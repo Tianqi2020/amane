@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Sequence
 
@@ -451,3 +452,13 @@ def test_pick_has_a_floor(scores: dict[str, float], expected: tuple[str, float] 
     """用户 12-31「增加一个下线零点二」: 一个都没达到门槛时, 最高分 >= unmask.min_fill_confidence (默认 0.2) 才填."""
     assert pick(scores, 0.8, None, 0.2) == expected
     assert pick(scores, 0.8, None, 0.0) == pick(scores, 0.8, None, 0.0)  # 下限设 0 就是旧行为 (有最高就填)
+
+
+def test_default_prompt_text_is_unchanged_and_follows_the_setting() -> None:
+    """(fork, Q406 复核 C) 默认下限下的提示词逐字不变 (已存答复按全文匹配); 改了设置才变."""
+    from amane.aggregate.unmask_llm import SYSTEM_PROMPT, system_prompt
+
+    assert "\n- 如果所有候选都不对, 给每个候选都打低分 (低于 0.2).\n" in SYSTEM_PROMPT
+    assert hashlib.sha256(SYSTEM_PROMPT.encode("utf-8")).hexdigest().startswith("e4829ff024cd")
+    assert system_prompt(0.2) == SYSTEM_PROMPT
+    assert "(低于 0.35)" in system_prompt(0.35)

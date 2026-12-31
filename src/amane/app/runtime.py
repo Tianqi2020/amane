@@ -1371,6 +1371,7 @@ def build_handlers(
                 store=ruling_store,
                 router=models,
                 unmask_fallback=hot.unmask.fallback_model,
+                unmask_min_fill=hot.unmask.min_fill_confidence,
             ),
             hot_source=hot_source,
         ),

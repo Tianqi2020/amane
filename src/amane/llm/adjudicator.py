@@ -42,6 +42,9 @@ from ..aggregate.unmask_llm import (
 )
 from ..aggregate.unmask_llm import build_user_prompt as build_unmask_prompt
 from ..aggregate.unmask_llm import parse_rulings as parse_unmask_rulings
+from ..aggregate.unmask_llm import (
+    system_prompt as unmask_system_prompt,
+)
 from ..build_info import code_version
 from ..config import NfoImportConfig, NfoLlmProvider
 from ..config.manager import LlmTask
@@ -350,6 +353,8 @@ class _BaseAdjudicator:
     一组失败不连累另一组 (失败组的裁决带 ``failed``).
     """
 
+    unmask_system: str = UNMASK_SYSTEM_PROMPT
+    """(fork) 打码还原的提示词; 下限设置改过时由 ``build_adjudicator`` 换上."""
     _store: RulingStore | None = None
     _signature: CallSignature | None = None
     _routes: Mapping[LlmTask, TaskRoute]
@@ -569,7 +574,7 @@ class _BaseAdjudicator:
 
         asked = await self._ask_kept(
             number,
-            UNMASK_SYSTEM_PROMPT,
+            self.unmask_system,
             build_unmask_prompt(number, title, questions),
             task=LlmTask.UNMASK,
             fields=["unmask"],
@@ -703,6 +708,7 @@ def build_adjudicator(
     store: RulingStore | None = None,
     router: ModelRouter | None = None,
     unmask_fallback: str | None = None,
+    unmask_min_fill: float | None = None,
 ) -> LLMAdjudicator | ClaudeCliAdjudicator | None:
     """三项裁决任务都用不了 (未启用, 或走接口而缺密钥) 时返回 ``None``: 调用方把冲突全部转人工.
     给了 ``store`` 时答复按输入留存与复用.
@@ -724,5 +730,7 @@ def build_adjudicator(
     else:
         adjudicator = LLMAdjudicator.routed()
     adjudicator.use_routes(routes, router.cli_client)
+    if unmask_min_fill is not None:  # (fork) 提示词里写的下限跟着设置走
+        adjudicator.unmask_system = unmask_system_prompt(unmask_min_fill)
     adjudicator.keep_rulings(store, call_signature(config))
     return adjudicator
