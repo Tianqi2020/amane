@@ -73,7 +73,9 @@ def swap_start_stamp(data_dir: Path, now: datetime) -> datetime | None:
         partial.replace(path)
     except OSError:  # 记不下: 下次按更早的那笔或没有处理
         logger.warning("start time not recorded", exc_info=True)
-    if previous is not None and (previous > now or (earlier is not None and previous.timestamp() < earlier.timestamp())):
+    if previous is not None and (
+        previous > now or (earlier is not None and previous.timestamp() < earlier.timestamp())
+    ):
         logger.warning("system clock went backwards since the last start", previous=previous.isoformat())
         return None
     return previous
