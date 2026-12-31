@@ -322,6 +322,7 @@ from .preferred_content_id import library_preferred_ids  # (fork)
 from .protocol import FollowupTask, TaskHandler, TaskResult
 from .rescue_failures import named_site_answers, record_rescue_report  # (fork)
 from .scrape_cover import run_cover_round, with_thumb_sources  # (fork) 封面兜底
+from .scrape_keep import fields_left_without_images  # (fork) 没取到图时不清掉现有的
 from .scrape_parts import (  # (fork) 按部分重刮
     IMAGE_FIELDS,
     PartsScope,
@@ -1899,6 +1900,20 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 self._witness_free_marks((prior.raw if prior is not None else None) or {}, result) if rejudge_on else {}
             ),
         }
+        # (fork) 这次一张图都没取到的字段 (多是兜底回合失败或没跑): 现用的图还站得住就保持, 不清掉
+        if images_materialized and not image_incomplete and prior is not None:
+            image_kept |= await fields_left_without_images(
+                self._resource_store,
+                prior,
+                {**(prior.raw or {}), **incoming_raw},
+                {
+                    MetadataField.POSTER_URLS: poster_out,
+                    MetadataField.THUMB_URLS: thumb_out,
+                    MetadataField.TRAILER_URLS: trailer_out,
+                    MetadataField.EXTRAFANART: result.metadata.extrafanart_urls,
+                },
+                images_hot.scraping.download_resources,
+            )
         # (fork) 保持库里现值的字段里出自「另一部片」的部分撤下, 那些字段改为照写
         keep_back = _Withdrawal.of(
             result,
