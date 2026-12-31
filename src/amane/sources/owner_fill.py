@@ -2,11 +2,13 @@
 
 首刮时条目还没建、早期版本与回填写下的行都没有归属; 以后同一番号拆出第二部片, 原片按归属就读不到它们.
 只填空值、只写 ``metadata_id`` 这一列 (正文、页面、取代链都不动), 且只在番号确定是哪一部片时填, 所以补完每部片读到的快照不变.
-拿不准的不填, 连原因记下来. 做过一次记在第二层 ``lineage_repairs`` (``detail`` 里有补过的行 id, 要退回把这些行的归属清空即可).
+拿不准的不填, 连原因记下来. 提交来源库之前先把要补的 (行 id, 影片 id) 写进归档 (``raw-snapshots-*.jsonl`` 里 ``snapshot_owner:v1`` 那一行), 写不成就不补, 下次启动再试;
+做过一次记在第二层 ``lineage_repairs``.
 """
 
 from __future__ import annotations
 
+import asyncio
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -15,6 +17,8 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from ..db import raw_archive
+from ..lineage import append_only as ao
 from .store import SNAPSHOTS
 
 if TYPE_CHECKING:
@@ -33,6 +37,10 @@ SPELLING = "spelling"
 """番号写法与条目不同 (读取时按番号认不到这一行), 填了会让这部片多读到它."""
 HAS_OWN = "has_own"
 """本片在同一站同一页已经有自己名下的当前行."""
+
+
+class ArchiveFailed(RuntimeError):
+    """补归属清单写不进归档: 来源库没有改."""
 
 
 @dataclass
@@ -78,6 +86,15 @@ async def fill_unowned_owners(store: SourcesStore, films: Sequence[tuple[int, st
                 out.sites[str(site)] += 1
                 continue
             out.skipped.setdefault(reason, Counter())[str(key)] += 1
+        if updates:
+            backup = {
+                "archived_at": ao.now_iso(),
+                "kind": "snapshot_owner:v1",
+                "reason": "snapshot_owner",
+                "pairs": [[row_id, film_id] for film_id, row_id in updates],
+            }
+            if not await asyncio.to_thread(raw_archive.archive_rows, [backup]):
+                raise ArchiveFailed("补归属清单写不进归档, 来源库没有改")
         try:
             await conn.executemany(
                 f"UPDATE {SNAPSHOTS} SET metadata_id = ? WHERE id = ? AND metadata_id IS NULL", updates

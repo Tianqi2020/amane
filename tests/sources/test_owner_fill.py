@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -9,15 +10,24 @@ from typing import TYPE_CHECKING
 import pytest
 
 from amane.aggregate.models import SiteObservation
+from amane.db.raw_archive import set_archive_dir
 from amane.lineage import append_only as ao
 from amane.lineage.store import LineageStore
 from amane.sources import SOURCES_DB_NAME, SourcesStore
-from amane.sources.owner_fill import REPAIR_NAME, fill_snapshot_owners, fill_unowned_owners
+from amane.sources.owner_fill import REPAIR_NAME, ArchiveFailed, fill_snapshot_owners, fill_unowned_owners
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
 
 NOW = datetime(2026, 12, 12, 1, 0, tzinfo=UTC)
+
+
+@pytest.fixture(autouse=True)
+def _archive(tmp_path: Path):
+    """补归属前要写归档: 没配归档目录就不补."""
+    set_archive_dir(tmp_path / "archive")
+    yield
+    set_archive_dir(None)
 
 
 async def _write(store: SourcesStore, number: str, title: str, site: str = "dmm", **kw) -> None:
@@ -89,5 +99,28 @@ async def test_startup_fill_runs_once_and_records_what_it_filled(repo: Repositor
     assert await lineage.repair_applied(REPAIR_NAME)
     await _write(store, "AAA-001", "后来的", site="javbus")
     assert await fill_snapshot_owners(repo, store, lineage) is None
+    await store.close()
+    await lineage.close()
+
+
+@pytest.mark.asyncio
+async def test_nothing_is_filled_until_the_row_list_is_archived(repo: Repository, tmp_path: Path) -> None:
+    store = SourcesStore(tmp_path / SOURCES_DB_NAME)
+    lineage = LineageStore(tmp_path / "lineage.db")
+    film = await repo.upsert_metadata("AAA-001", title="甲")
+    await _write(store, "AAA-001", "甲")
+    (tmp_path / "blocked").write_text("x", encoding="utf-8")  # 归档目录是个文件: 写不进
+    set_archive_dir(tmp_path / "blocked")
+    with pytest.raises(ArchiveFailed):
+        await fill_snapshot_owners(repo, store, lineage)
+    assert await _owners(store) == [("AAA-001", "dmm", None, True)]
+    assert not await lineage.repair_applied(REPAIR_NAME)
+    set_archive_dir(tmp_path / "archive")
+    out = await fill_snapshot_owners(repo, store, lineage)
+    assert out is not None
+    assert await _owners(store) == [("AAA-001", "dmm", film.id, True)]
+    (file,) = (tmp_path / "archive").glob("raw-snapshots-*.jsonl")
+    lines = [json.loads(line) for line in file.read_text(encoding="utf-8").splitlines()]
+    assert [line["pairs"] for line in lines if line["kind"] == "snapshot_owner:v1"] == [[[out.filled[0], film.id]]]
     await store.close()
     await lineage.close()
