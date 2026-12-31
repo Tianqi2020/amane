@@ -167,6 +167,8 @@ class SeriesCensus:
     """DMM 商品编号 -> 列有它的官方系列清单的系列比对键."""
     unavailable: bool = False
     """(fork) 库内统计这次读取失败 (其余都是空的): 第三方系列核对不了, 不取; 已有条目的系列保持库里现值 (不当成闸门拒绝)."""
+    keeps_stored: bool = False
+    """(fork) ``unavailable`` 且库里本片已有系列 (会保持现值): 第三段不把系列当成缺字段."""
 
     def with_works(self, works: Sequence[tuple[str, Sequence[Sequence[str]]]]) -> SeriesCensus:
         """加上本片这次抓到的系列页作品 (``(系列名, [[番号, 片名]])``; 库内统计里还没有). 没有就返回自身."""

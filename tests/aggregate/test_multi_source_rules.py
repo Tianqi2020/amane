@@ -139,9 +139,17 @@ async def test_rejection_without_statistics_is_not_a_gate_rejection() -> None:
 
 
 @pytest.mark.asyncio(loop_scope="function")
-@pytest.mark.parametrize("offered", ["系列乙", None])
+@pytest.mark.parametrize(
+    ("site", "offered", "expected"),
+    [("javdb", "系列乙", "系列甲"), ("javdb", None, "系列甲"), ("dmm", None, "系列甲"), ("dmm", "系列乙", "系列乙")],
+)
 async def test_stored_series_survives_a_failed_census_read(
-    repo: Repository, resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch, offered: str | None
+    repo: Repository,
+    resource_store: ResourceStore,
+    monkeypatch: pytest.MonkeyPatch,
+    site: str,
+    offered: str | None,
+    expected: str,
 ) -> None:
     class _Site:
         async def fetch(self, query: Any, options: Any = None) -> MediaMetadata:
@@ -149,7 +157,7 @@ async def test_stored_series_survives_a_failed_census_read(
 
     class _Factory:
         async def get_crawlers(self, names: Iterable[str]) -> dict[str, Any]:
-            return {name: _Site() for name in names if name == "javdb"}
+            return {name: _Site() for name in names if name == site}
 
     async def broken(*, fresh: bool = False) -> SeriesCensus:
         raise RuntimeError("db")
@@ -161,8 +169,18 @@ async def test_stored_series_survives_a_failed_census_read(
     assert result.success is True, result.error
     meta = await repo.get_metadata_by_number(NUMBER)
     assert meta is not None
-    assert meta.series == "系列甲"
-    assert meta.field_sources["series"] == "javdb"
+    assert meta.series == expected
+    assert meta.field_sources["series"] == ("javdb" if expected == "系列甲" else site)
+
+
+@pytest.mark.asyncio
+async def test_hmv_names_beside_a_placeholder_list_wait_for_review() -> None:
+    full = _full_dmm()
+    dmm = full.model_copy(update={"actors": _f("素人4名")})
+    hmv = MediaMetadata(number=NUMBER, title=full.title, release=full.release, runtime=full.runtime, actors=_f(A, B))
+    result = await aggregate(SearchQuery(NUMBER), {DMM: MockCrawler(dmm), HMV: MockCrawler(hmv)}, _priority([DMM, HMV]))
+    assert not {a.name for a in result.metadata.actors} & {A, B}
+    assert {e["name"]: e["reason"] for e in result.costars} == {A: "reference_only", B: "reference_only"}
 
 
 class TestCorroborateOnlyEdges:

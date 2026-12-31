@@ -125,6 +125,7 @@ from .actor_merge import (
     ReplacedName,
     UnsettledName,
     _Matcher,
+    _nameless_list,
     collapse_short_duplicates,
     corroborate_only,
     costar_is_protected,
@@ -3205,6 +3206,7 @@ def _resolve_actors(graph: FetchGraph, state: ExecutionState) -> None:
         return
     state.held_costars = [
         *(_held_costar_entry(held) for held in held_short),
+        *_backing_only_entries(state, screen.sources),  # (fork)
         *(_replaced_costar_entry(item) for item in merged.replaced),
     ]
     state.unsettled_costars = [_unsettled_costar_entry(item) for item in merged.unsettled]
@@ -3272,6 +3274,22 @@ def _resolve_actors(graph: FetchGraph, state: ExecutionState) -> None:
     state.actor_merge_warnings = merged.warnings
     if merged.added_by:
         current().debug("actors merged across sources", source=merged.source, added=merged.added_by)
+
+
+def _backing_only_entries(
+    state: ExecutionState, sources: Sequence[tuple[str, Sequence[FilmActor]]]
+) -> list[dict[str, Any]]:
+    """(fork) 别的来源的名单全是占位 / 人数 / 匿名写法、只有佐证站写了名字 (清单 A-39): 那些名字记 ``reference_only`` 待审 (用户采纳过的除外)."""
+    backing = [(key, actors) for key, actors in sources if corroborate_only(key)]
+    others = [actors for key, actors in sources if not corroborate_only(key)]
+    if not backing or not all(_nameless_list(actors) for actors in others):
+        return []
+    matcher = _Matcher(state.actor_identity)
+    return [
+        costar_entry(_listed_extra(a, backing, matcher.same), CostarStatus.PENDING, CostarReason.REFERENCE_ONLY)
+        for a in _dedupe_film_actors([item.model_copy() for _, actors in backing for item in actors])
+        if not _nameless_list([a]) and not any(matcher.same(a.name, name) for name in state.approved_costars)
+    ]
 
 
 def _withhold_corroborate_only_cast(
@@ -4985,6 +5003,15 @@ def _ref_actors(view: SiteView) -> list[FilmActor]:
     return [FilmActor(name=name) for name in view.actor_names]
 
 
+def _rescue_empty_fields(state: ExecutionState) -> frozenset[MetadataField]:
+    """第三段要补的空字段 (``empty_fields``). (fork) 库内系列统计读取失败、库里本片已有系列时, 系列不算缺 (落库保持库里现值)."""
+    empty = empty_fields(state.result)
+    census = state.series_census
+    if census is not None and census.keeps_stored:
+        return empty - {MetadataField.SERIES}
+    return empty
+
+
 async def _collect_rescue(
     graph: FetchGraph,
     state: ExecutionState,
@@ -5100,7 +5127,7 @@ async def _collect_rescue(
     partial = copy.deepcopy(state.result)
     # 只因共演缺口触发时只让兜底站补演员, 不借机把别的空字段也补了.
     only_costar = reasons == [RescueTrigger.COSTAR_GAP] and not approved_missing
-    base_empty = empty_fields(state.result) | ({MetadataField.ACTORS} if stale_actors else set())
+    base_empty = _rescue_empty_fields(state) | ({MetadataField.ACTORS} if stale_actors else set())
     # (fork) 只为共演缺口请求兜底站时也顺带补系列: 系列不再取旧 NFO, 网上只有兜底站 (avbase 等) 给了系列时不能因为「只补演员」而空着.
     empty = frozenset({MetadataField.ACTORS} | (base_empty & {MetadataField.SERIES})) if only_costar else base_empty
     if costar_gap or approved_missing:
@@ -5466,7 +5493,7 @@ async def _collect_rescue(
     # (fork) 第二轮: 触发原因要补的字段, 第一轮已补上 (按需站已重组进结果) 或预判兜底站稍后会补上 (保守口径, 见 ``provisional_rescue_fill``)
     # 就不请求; 身份存疑 / 旧快照复查照常请求.
     provisional = provisional_rescue_fill(state.rescue_candidates)
-    now_empty = empty_fields(state.result)
+    now_empty = _rescue_empty_fields(state)
     run_late: list[FetchNode] = []
     for node in late:
         key = node.cache_key

@@ -35,6 +35,7 @@ from ..aggregate import (
     void_witness_marks,
 )
 from ..aggregate.actor_merge import (
+    OFFICIAL_ACTOR_SITES,
     ActorEntity,
     name_keys,
 )
@@ -1052,6 +1053,14 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         remembered = await remembered_misses(payload, released)  # (fork) 「查无」记忆
 
         census = await self._series_census()  # (fork)
+        if census.unavailable:  # (fork) 记进任务结果, 之后可以重刮
+            task_issues.warn("系列库内统计没读到", payload.number, "官方没给的系列这次没核对")
+            stored_series_source = (
+                str((stored.field_sources or {}).get(str(MetadataField.SERIES)) or "") if stored else ""
+            )
+            census = dataclasses.replace(
+                census, keeps_stored=bool(stored and stored.series and stored_series_source != NFO_SOURCE)
+            )
         # (fork) 拆人认定的混页: 只凭它的署名, 不在拆开另一半的片上添人, 也不新建演员
         mixed_credits = await self._repo.get_blocked_mixed_credits(stored.id if stored is not None else None)
         split_pairs = await self._repo.get_split_pairs(stored.id if stored is not None else None)  # (fork)
@@ -5114,9 +5123,12 @@ def _unsupplied_kept_fields(
 
 def _keep_stored_series(result: AggregateResult, prior: Metadata | None, skip: Collection[str] = ()) -> bool:
     """(fork) 库内系列统计读取失败 (``SeriesCensus.unavailable``) 时, 把库里的系列与来源填回 ``result``; 返回是否保持 (调用方列入
-    ``keep_fields``). 锁着 / 范围外 (``skip``)、库里没有值、值取自旧 NFO (清单 A-41) 或这次判为另一部片的站时不保持."""
+    ``keep_fields``). 这次的系列取自官方来源时照写 (清单 A-20, 它不靠库内统计). 锁着 / 范围外 (``skip``)、库里没有值、值取自旧 NFO (清单 A-41) 或这次判为另一部片的站时不保持."""
     name = str(MetadataField.SERIES)
     if prior is None or prior.id is None or name in skip or not prior.series:
+        return False
+    taken = str(result.field_sources.get(name) or "")
+    if result.metadata.series and taken.split(",")[0].split(":", 1)[0] in OFFICIAL_ACTOR_SITES:
         return False
     source = (prior.field_sources or {}).get(name)
     if source:
