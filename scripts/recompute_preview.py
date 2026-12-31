@@ -180,7 +180,8 @@ def unblocked_changes(result: Any, full: Any, skip: Collection[str]) -> dict[str
     }
     extra["unmask_records"] = sorted(extra["unmask_missing"])
     for name in ("identity_marks", "stale_costars", "legacy_reviews", "edition_reviews", "costar_changes"):
-        extra[name] = [v for v in getattr(full, name) if v not in getattr(result, name)]
+        # 基线代码的比对结果可能还没有某一项
+        extra[name] = [v for v in getattr(full, name, ()) if v not in getattr(result, name, ())]
     extra = {k: v for k, v in extra.items() if v}
     if not changed and not extra:
         return {}

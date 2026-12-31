@@ -86,6 +86,8 @@ def test_masked_text_fields_are_not_counted_as_waiting() -> None:
 
     assert preview.unblocked_changes(blocked, comparison(["title"]), ("title",)) == {}
     assert preview.unblocked_changes(blocked, full, ("title",))["changed"] == ["tags"]
+    del blocked.edition_reviews, full.edition_reviews  # 基线代码的比对结果没有这一项
+    assert preview.unblocked_changes(blocked, full, ("title",))["changed"] == ["tags"]
 
 
 def test_image_rows_do_not_claim_the_result() -> None:
