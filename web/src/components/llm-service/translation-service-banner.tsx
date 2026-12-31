@@ -11,6 +11,7 @@ import {
 } from "@/client/@tanstack/react-query.gen";
 import { useAppMutation } from "@/hooks/use-app-mutation";
 import { useLlmServiceStatus } from "@/hooks/use-llm-service";
+import { toneColor } from "@/lib/ui-colors";
 
 /**
  * 全局提示: 翻译会发请求、服务在本机且交给 Amane 管理, 但服务没在运行时, 每一页顶部都显示.
@@ -39,7 +40,7 @@ export function TranslationServiceBanner() {
   if (!data?.warn_not_running) return null;
   return (
     <Alert
-      color="red"
+      color={toneColor("danger")}
       variant="filled"
       mb="md"
       icon={<IconAlertTriangle size={18} />}
@@ -52,7 +53,7 @@ export function TranslationServiceBanner() {
             size="xs"
             color="white"
             variant="white"
-            c="red"
+            c={toneColor("danger")}
             leftSection={<IconPlayerPlay size={14} />}
             loading={start.isPending || data.busy != null}
             onClick={() => start.mutate({})}

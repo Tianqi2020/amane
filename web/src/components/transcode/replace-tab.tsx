@@ -10,7 +10,7 @@ import { toneColor } from "@/lib/ui-colors";
 import { useUrlEnum } from "@/lib/url-state";
 import { FolderNeeded } from "./folder-modal";
 import { JobList } from "./job-list";
-import { idsOf, useAskFirst } from "./job-table";
+import { askUpload, idsOf, useAskFirst } from "./job-table";
 import { TranscodeTurningList } from "./turning-list";
 import { useTranscodeActions, useTranscodeStatus } from "./use-transcode";
 
@@ -131,7 +131,10 @@ function UnsentActions({
         leftSection={<IconCloudUpload size={14} />}
         loading={upload.isPending}
         disabled={picked.length === 0}
-        onClick={() => upload.mutate({ body: { ids: idsOf(picked) } })}
+        onClick={() => {
+          const ids = idsOf(picked);
+          askUpload(t, ids.length, () => upload.mutate({ body: { ids } }));
+        }}
       >
         {t("actions.upload")}
       </Button>

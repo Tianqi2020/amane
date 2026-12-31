@@ -5,6 +5,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { countSeriesAlertsOptions } from "@/client/@tanstack/react-query.gen";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
+import { toneColor } from "@/lib/ui-colors";
 
 const POLL_INTERVAL_MS = 5 * 60 * 1000;
 
@@ -24,14 +25,14 @@ export function SeriesAlertBell() {
       label={unread > 99 ? "99+" : unread}
       disabled={unread === 0}
       size={16}
-      color="yellow"
+      color={toneColor("warning")}
       autoContrast
       offset={4}
     >
       <HintedActionIcon
         label={label}
         variant="subtle"
-        color={unread > 0 ? "yellow" : "gray"}
+        color={unread > 0 ? toneColor("warning") : toneColor("neutral")}
         size="lg"
         onClick={() => void navigate({ to: "/series-gaps", search: { tab: "new" } })}
       >

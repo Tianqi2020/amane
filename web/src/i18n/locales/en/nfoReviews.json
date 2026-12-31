@@ -411,7 +411,7 @@
       "superseded": "Replaced by a newer record",
       "unrevoked": "Revocation undone",
       "male_protected": "Marked male elsewhere, but flagged trans or in a trans-themed film: please confirm",
-      "reference_only": "Listed only by JavLibrary, whose cast column is reference only; another site must list her too",
+      "reference_only": "Listed only by JavLibrary or HMV, whose cast lists are reference / corroboration only; another site must list her too",
       "ts_signal": "Trans (TS) signal: not added automatically, please confirm",
       "possible_rename": "Listed by a fallback site, but the head count matches the list: possibly another name of someone already listed, please confirm",
       "same_seat": "Two sources each name a different person for what looks like the same place in the cast; please confirm",
@@ -441,7 +441,7 @@
     },
     "groups": {
       "title": "Same name across films ({{num}})",
-      "hint": "Names pending in several films are grouped; adopt or revoke the whole group at once (like single actions, the cast only changes on the next rescrape)",
+      "hint": "When one name is pending in several films they are grouped and adopted or rejected together. Adopting recomputes those films' cast from cache automatically (no network, no organizing); rejecting leaves the cast until the next scrape",
       "count": "{{num}} films",
       "adoptAll": "Adopt all",
       "revokeAll": "Revoke all",
@@ -553,7 +553,9 @@
         "film_manual": "own"
       }
     },
-    "sourceItem": "{{source}} \"{{value}}\""
+    "sourceItem": "{{source}} \"{{value}}\"",
+    "moreRecords_one": "{{count}} more record is not listed",
+    "moreRecords_other": "{{count}} more records are not listed"
   },
   "unresolved": {
     "hint": "Before organizing, these films still have unresolved reviews (field conflicts, actor / studio spellings, unmasking, co-stars, cover images). Organize leaves them in place: the video is not moved and no NFO or images are written. Handle the items and the next organize lets them through; to stop one category from blocking, remove it in Settings › Organize rules › Pre-organize checks.",
@@ -758,5 +760,9 @@
   "emptyLlm": "No conflicts decided by the LLM",
   "emptyManual": "No processed conflicts yet",
   "emptySuperseded": "No history",
-  "totalCount": "{{num}} total"
+  "totalCount": "{{num}} total",
+  "resolveConfirm": {
+    "title": "Resolve this conflict for {{number}}?",
+    "message": "The chosen value is written to the library and the field is locked. If the library has auto-organize on, an organize task is queued next and files may be renamed or moved."
+  }
 }

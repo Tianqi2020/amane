@@ -2,6 +2,7 @@
 import { Button } from "@mantine/core";
 import { IconStar } from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
+import { toneColor } from "@/lib/ui-colors";
 
 export function FavoriteToggle({
   active,
@@ -14,7 +15,7 @@ export function FavoriteToggle({
   return (
     <Button
       variant={active ? "light" : "default"}
-      color={active ? "yellow" : undefined}
+      color={active ? toneColor("warning") : undefined}
       aria-pressed={active}
       leftSection={<IconStar size={16} fill={active ? "currentColor" : "none"} />}
       onClick={() => onChange(!active)}

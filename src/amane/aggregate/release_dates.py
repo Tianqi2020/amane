@@ -10,7 +10,8 @@
   还要它的日期比别的独立站的日期晚 ``REISSUE_GAP_DAYS`` 天以上才当再版日 (``nsps675so`` 与各站同日, 不是再版);
   某站的实体日比它自己的配信日晚 ``REISSUE_GAP_DAYS`` 天以上、而另一份快照 (含同一站点组的镜像) 给出接近该配信日的实体日时, 也丢掉当再版日.
 - 各站实体日不一致时, 取有 ``MIN_INDEPENDENT_SITES`` 个以上独立站点组支持的最早日期; 没有这样的日期时按取值顺序取第一个.
-- 选定的值只有一个独立来源、而且与别的来源的日期相差 ``REVIEW_GAP_DAYS`` 天以上时, 记成待人工审 (值仍照取).
+- 选定的值只有一个独立来源、而别的来源同一口径 (实体对实体、配信对配信) 的日期超出 ``DATE_AGREE_DAYS`` 天容差, 或任一口径的日期相差
+  ``REVIEW_GAP_DAYS`` 天以上时, 记成待人工审 (值仍照取: 清单 A-08 首选 DMM, 可能写错不自动换). 没有别的说法的单一来源日期照取.
 """
 
 from collections.abc import Sequence
@@ -26,7 +27,7 @@ from .identity import DATE_AGREE_DAYS, parse_date
 REISSUE_GAP_DAYS = 365
 """实体日比同一站自己的配信日晚这么多天以上, 又有别的站给出接近配信日的实体日: 当再版日."""
 REVIEW_GAP_DAYS = 365
-"""选定的单一来源日期与别的来源相差这么多天以上: 转人工审."""
+"""选定的单一来源日期与别的来源另一口径的日期 (实体 / 配信) 相差这么多天以上: 转人工审; 同一口径的超出 ``DATE_AGREE_DAYS`` 就转."""
 MIN_INDEPENDENT_SITES = 2
 
 _REISSUE_EDITIONS = frozenset({EditionKind.REISSUE, EditionKind.PACKAGING, EditionKind.BLURAY, EditionKind.RENTAL})
@@ -52,7 +53,7 @@ class DateSource:
 
 @dataclass(frozen=True)
 class ReleaseReview:
-    """选定的日期只有一个独立来源、却与别的来源相差一年以上."""
+    """选定的日期只有一个独立来源、别的来源与它分歧."""
 
     chosen: str
     chosen_key: str
@@ -235,6 +236,23 @@ def pick_dates(sources: Sequence[DateSource]) -> PickedDates:
     return picked
 
 
+def disagrees(sources: Sequence[DateSource], chosen: tuple[str, str], key: str, day: str) -> bool:
+    """来源 ``key`` 的日期 ``day`` 与选定的 ``chosen`` 算不算分歧: 同一口径超出 ``DATE_AGREE_DAYS`` 天, 或任一口径相差 ``REVIEW_GAP_DAYS`` 天以上."""
+    value, chosen_key = chosen
+    gap = _days(day, value)
+    if gap is None or _near(day, value):
+        return False
+    # 同一口径的日期: 选的是实体日就比实体日 (配信先行、碟晚出是常事), 否则比配信日与没声明种类的日期
+    entity = any(source.key == chosen_key and source.physical == value for source in sources)
+    comparable = [
+        date_
+        for source in sources
+        if source.key == key
+        for date_ in ((source.physical,) if entity else (source.digital, source.undeclared))
+    ]
+    return day in comparable or abs(gap) >= REVIEW_GAP_DAYS
+
+
 def _single_source_review(sources: Sequence[DateSource], chosen: tuple[str, str]) -> ReleaseReview | None:
     value, key = chosen
     group = site_group(key)
@@ -247,8 +265,7 @@ def _single_source_review(sources: Sequence[DateSource], chosen: tuple[str, str]
             if _near(day, value):
                 supporters.add(source.group)
                 continue
-            gap = _days(day, value)
-            if gap is not None and abs(gap) >= REVIEW_GAP_DAYS:
+            if disagrees(sources, chosen, source.key, day):
                 others.setdefault(source.key, day)
     supporters.add(group)
     if len(supporters) >= MIN_INDEPENDENT_SITES or not others:

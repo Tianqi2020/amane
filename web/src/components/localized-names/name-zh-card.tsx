@@ -9,6 +9,7 @@ import {
   refreshWikiLabelsMutation,
 } from "@/client/@tanstack/react-query.gen";
 import type { NameKind } from "@/client/types.gen";
+import { QueryError } from "@/components/common/query-error";
 import { extractErrorMessage } from "@/lib/api-error";
 import { exhaustiveTuple } from "@/lib/exhaustive";
 import { invalidateLocalizedNames } from "@/lib/localized-names";
@@ -73,6 +74,7 @@ export function NameZhCard() {
       <Text size="sm" fw={500}>
         {t("metadata:localizedNames.card.coverage")}
       </Text>
+      {stats.isError && <QueryError error={stats.error} onRetry={() => void stats.refetch()} />}
       {kinds.length > 0 && (
         <Table.ScrollContainer minWidth={560}>
           <Table striped withTableBorder fz="xs" verticalSpacing={4}>

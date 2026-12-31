@@ -43,12 +43,14 @@ import { FormModal } from "@/components/common/form-modal";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 
 const CLEAR_LIST_LIMIT = 20;
+/** (fork) 跟进任务时连续出错几次就停下并提示. */
+const WATCH_ERROR_LIMIT = 3;
 
 type BatchKind = "discard" | "restore";
 
 /** 轮询任务组到全部结束, 期间与结束时刷新片库列表, 结束后给出结果摘要; 组件卸载 (离开页面) 后停止. */
 function useGroupWatcher() {
-  const { t } = useTranslation("metadata");
+  const { t } = useTranslation(["metadata", "common"]);
   const queryClient = useQueryClient();
   const aliveRef = useRef(true);
   useEffect(() => {
@@ -60,12 +62,33 @@ function useGroupWatcher() {
   return function watch(kind: BatchKind, groupIds: readonly number[]) {
     if (groupIds.length === 0) return;
     void (async () => {
+      let errors = 0;
       for (let attempt = 0; attempt < 2400 && aliveRef.current; attempt += 1) {
-        const groups = await Promise.all(
-          groupIds.map(
-            async (groupId) => (await getTaskGroup({ path: { group_id: groupId } })).data,
-          ),
-        );
+        let groups;
+        try {
+          groups = await Promise.all(
+            groupIds.map(
+              async (groupId) =>
+                (await getTaskGroup({ path: { group_id: groupId }, throwOnError: true })).data,
+            ),
+          );
+          errors = 0;
+        } catch (err) {
+          if (!aliveRef.current) return;
+          errors += 1;
+          if (errors >= WATCH_ERROR_LIMIT) {
+            notifications.show({
+              message: t("discard.watchLost", {
+                reason: extractErrorMessage(err, t("common:toast.operationFailed")),
+              }),
+              color: "red",
+              autoClose: false,
+            });
+            return;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 2000));
+          continue;
+        }
         if (!aliveRef.current) return;
         void queryClient.invalidateQueries({ queryKey: listMetadataQueryKey() });
         if (groups.every((group) => group?.status === "finished")) {
@@ -82,6 +105,9 @@ function useGroupWatcher() {
           return;
         }
         await new Promise((resolve) => setTimeout(resolve, 2000));
+      }
+      if (aliveRef.current) {
+        notifications.show({ message: t("discard.watchTimeout"), color: "yellow" });
       }
     })();
   };
@@ -213,7 +239,13 @@ export function BatchDiscardActions({ items, onSubmitted }: BatchDiscardActionsP
             ? ""
             : t("batchDiscard.clearList", {
                 numbers: shown,
-                more: Math.max(0, clearNumbers.length - CLEAR_LIST_LIMIT),
+                // (fork) 超出上限才写「另 N 部」; 直接传数字会拼在最后一个番号后面.
+                more:
+                  clearNumbers.length > CLEAR_LIST_LIMIT
+                    ? t("batchDiscard.clearListMore", {
+                        count: clearNumbers.length - CLEAR_LIST_LIMIT,
+                      })
+                    : "",
               }),
       }),
       confirmLabel: t("discard.restore"),

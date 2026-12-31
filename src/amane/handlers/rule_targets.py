@@ -40,6 +40,7 @@ from ..aggregate.actor_merge import (
     ACTOR_MIN_INDEPENDENT_SOURCES,
     NON_INDEPENDENT_SITES,
     OFFICIAL_ACTOR_SITES,
+    corroborate_only,
     site_group,
 )
 from ..aggregate.actor_overview_pick import has_facts, is_thin_overview
@@ -1961,3 +1962,18 @@ async def _q319_conflicts(repo: Repository, actor_ids: Sequence[int]) -> set[int
 
 
 ACTOR_TARGETS["actor-q319-conflicts"] = _q319_conflicts
+
+
+async def _hmv_cast_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork) 库里 HMV 快照带出演者的片 (清单 A-39): 只有这些片的名单可能靠 HMV 一家进人."""
+    return {
+        metadata_id
+        async for metadata_id, _, raw in repo.iter_live_raws()
+        if any(
+            corroborate_only(key) and isinstance(snapshot, Mapping) and snapshot.get("actors")
+            for key, snapshot in (raw or {}).items()
+        )
+    }
+
+
+MOVIE_TARGETS["costar-hmv-corroborate"] = _hmv_cast_films

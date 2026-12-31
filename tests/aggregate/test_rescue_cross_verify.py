@@ -204,9 +204,9 @@ class TestChoose:
         assert choose_scalar(MetadataField.RUNTIME, [(WB, 148), (WBO, 150)]).status is ScalarStatus.AGREED  # type: ignore[union-attr]
         assert choose_scalar(MetadataField.RUNTIME, [(WB, 148), (WBO, 90)]).status is ScalarStatus.DISAGREED  # type: ignore[union-attr]
 
-    def test_tags_are_not_voted(self) -> None:
+    def test_tags_without_agreement_are_recorded_as_disagreement(self) -> None:
         choice = choose_scalar(MetadataField.TAGS, [(WB, ["甲"]), (WBO, ["乙"])])
-        assert choice is not None and choice.status is ScalarStatus.UNCHECKED and choice.order[0] == WB
+        assert choice is not None and choice.status is ScalarStatus.DISAGREED and choice.order[0] == WB
 
     def test_actor_consensus(self) -> None:
         both = consensus_actors([(WB, _unknown("甲", "乙")), (WBO, _unknown("乙", "丙"))])
