@@ -145,6 +145,7 @@ export function FanartLightbox({
 
   const src = images.length > 0 ? (proxyImageUrl(images[index]) ?? images[index]) : "";
   const { src: queuedSrc, release } = useQueuedImageUrl(src);
+  const [failedSrc, setFailedSrc] = useState<string | null>(null); // (fork) 大图加载失败
 
   const [seenSrc, setSeenSrc] = useState(queuedSrc);
   if (queuedSrc !== seenSrc) {
@@ -460,6 +461,11 @@ export function FanartLightbox({
               }}
             />
           )}
+          {queuedSrc !== null && failedSrc === queuedSrc && (
+            <Text size="sm" c="gray.4" style={{ margin: "auto" }}>
+              {t("imageNotFound")}
+            </Text>
+          )}
           <img
             ref={imgRef}
             key={queuedSrc}
@@ -478,6 +484,7 @@ export function FanartLightbox({
                   }),
               pointerEvents: "auto",
               opacity: loading ? 0 : 1,
+              display: failedSrc === queuedSrc && queuedSrc !== null ? "none" : undefined,
               transition: "opacity 150ms ease",
               userSelect: "none",
               WebkitUserSelect: "none",
@@ -498,6 +505,7 @@ export function FanartLightbox({
             }}
             onError={() => {
               release();
+              setFailedSrc(queuedSrc);
               setResolution(null);
               setLoading(false);
             }}

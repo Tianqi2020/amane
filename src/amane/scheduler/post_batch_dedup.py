@@ -43,6 +43,8 @@ DETERMINISTIC_KINDS = (FacetKind.SERIES, FacetKind.STUDIO, FacetKind.PUBLISHER, 
 """批量刮削后按「只做确定性合并」查重的分类 (人名分类另走 ``auto_only_key``)."""
 
 
+_HOOK_HINT = "下一批任务结束时会自动再试; 一直不消失请看日志"
+
 IDLE_SWEEP_COOLDOWN = timedelta(minutes=10)
 """(12-21 审计 P3) 同一类空闲兜底查重两次之间至少隔这么久."""
 
@@ -156,16 +158,19 @@ def chain_after(
     return run
 
 
-def settled_hooks(*hooks: Callable[[Sequence[int]], Awaitable[None]]) -> Callable[[Sequence[int]], Awaitable[None]]:
-    """(fork) 分组通知落地后依次跑几个钩子 (批量刮削后的查重、分类规则重跑的收尾); 一个出错只记日志, 不影响后面的."""
+def settled_hooks(
+    *hooks: tuple[str, Callable[[Sequence[int]], Awaitable[None]]],
+) -> Callable[[Sequence[int]], Awaitable[None]]:
+    """(fork) 分组通知落地后依次跑几个钩子 (批量刮削后的查重、分类规则重跑的收尾); 一个出错不影响后面的.
+
+    每个钩子是 ``(做的什么事, 函数)``: 连续失败进告警栏 (一件事一条), 做成一次撤掉."""
 
     async def run(group_ids: Sequence[int]) -> None:
-        for hook in hooks:
+        for what, hook in hooks:
             try:
-                await hook(group_ids)
+                with failures.watch(f"group_hook:{what}", f"批次结束后的{what}一直失败", hint=_HOOK_HINT):
+                    await hook(group_ids)
             except Exception:
-                logger.warning(
-                    "group settled hook failed", hook=getattr(hook, "__qualname__", str(hook)), exc_info=True
-                )
+                logger.warning("group settled hook failed", hook=what, exc_info=True)
 
     return run
