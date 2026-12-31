@@ -10,7 +10,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import text
+from sqlalchemy import TextClause, text
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -19,6 +19,7 @@ from ...aggregate.stale import IDENTITY_MARK, STALE_MARK, is_identity_marked, is
 from ...crawlers.actor.film_numbers import expand_listed_numbers
 from ...crawlers.parsing import fold_number
 from ...enums import ActorGender
+from .. import sql_casefold  # noqa: F401  # (fork) 注册 amane_casefold
 from ..models import Actor, SeriesCatalogWork
 from .base import RepositoryMixinBase
 
@@ -39,7 +40,7 @@ _CHUNK = 500
 # 在 SQL 里展开各站作品表, 只取回对得上的条目: 整份 raw 有几十 KB, 全读进 Python 会占住事件循环.
 # 粗筛: 折叠后等于要找的番号, 或带括号 (「错号（正号）」写法, 拆开后才知道); 细判在 ``hinted_actors``.
 # raw 不是合法 JSON、快照不是对象时当空对象, 一行坏数据不让整条查询报错.
-_LISTINGS = text(
+_LISTINGS_SQL = (
     "SELECT a.id, s.key, n.value, "
     f"json_type(s.value, '$.{STALE_MARK}') IS NOT NULL, "
     f"json_type(s.value, '$.{IDENTITY_MARK}') IS NOT NULL, "
@@ -48,9 +49,15 @@ _LISTINGS = text(
     "json_each(CASE WHEN json_valid(a.raw) THEN a.raw ELSE '{}' END) s, "
     "json_each(CASE WHEN s.type = 'object' THEN s.value ELSE '{}' END, '$.film_numbers') n "
     "WHERE n.type = 'text' AND ("
-    "lower(replace(replace(n.value, '-', ''), ' ', '')) IN (SELECT value FROM json_each(:keys)) "
+    "{fold}(replace(replace(n.value, '-', ''), ' ', '')) IN (SELECT value FROM json_each(:keys)) "
     "OR instr(n.value, '(') > 0 OR instr(n.value, '（') > 0)"
 )
+
+
+def _listings_query(keys: Sequence[str]) -> TextClause:
+    """番号全是 ASCII 时用内置 ``lower``; 否则两边都按 ``casefold`` 折 (内置的不折全角字母)."""
+    fold = "lower" if all(key.isascii() for key in keys) else "amane_casefold"
+    return text(_LISTINGS_SQL.replace("{fold}", fold))
 
 
 @dataclass(frozen=True)
@@ -121,7 +128,9 @@ async def _film_listings(session: AsyncSession, numbers: Sequence[str]) -> list[
     keys = json.dumps(sorted({fold_number(n) for n in numbers}))
     rows = [
         (int(actor_id), str(source), str(number))
-        for actor_id, source, number, stale, marked, state in (await conn.execute(_LISTINGS, {"keys": keys})).all()
+        for actor_id, source, number, stale, marked, state in (
+            await conn.execute(_listings_query(json.loads(keys)), {"keys": keys})
+        ).all()
         if _usable(stale, marked, state)
     ]
     ids = sorted({actor_id for actor_id, _, _ in rows})

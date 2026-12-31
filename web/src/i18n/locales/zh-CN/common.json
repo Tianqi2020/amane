@@ -304,6 +304,10 @@
     "trustHint": "以后不再撤回这个站给这位演员的内容, 之前撤掉的会还原"
   },
   "systemAlerts": {
+    "reviveSkippedWrites": {
+      "title": "有 {{value}} 个任务以前因一时故障失败, 没有自动重做",
+      "body": "要做请到「任务」页对这些任务点「重试」"
+    },
     "backgroundFailure": {
       "dismiss": "知道了",
       "showDetails": "查看明细",

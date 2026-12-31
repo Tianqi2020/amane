@@ -51,7 +51,8 @@
     "released": "已放行",
     "stale": "旧数据",
     "failed": "抓取失败",
-    "skipped": "熔断跳过"
+    "skipped": "熔断跳过",
+    "missing": "没有快照"
   },
   "origin": {
     "site": "站点",

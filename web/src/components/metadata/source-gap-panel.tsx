@@ -195,7 +195,12 @@ export function SourceGapPanel({
             ))}
             {gap.resources.length > 0 ? (
               <Text size="xs" c="dimmed">
-                {gap.resources.map((r) => `${r.name}: ${r.status}`).join(" · ")}
+                {gap.resources
+                  .map(
+                    (r) =>
+                      `${t(`sourceGaps.resourceName.${r.name}` as never, { defaultValue: r.name })}: ${t(`sourceGaps.resourceStatus.${r.status}` as never, { defaultValue: r.status })}`, // 键由后端代号拼成, 缺文案时原样显示
+                  )
+                  .join(" · ")}
               </Text>
             ) : null}
           </Stack>

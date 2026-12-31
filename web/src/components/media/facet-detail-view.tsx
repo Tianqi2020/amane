@@ -10,6 +10,7 @@ import {
   listMetadataInfiniteOptions,
 } from "@/client/@tanstack/react-query.gen";
 import type { FacetKind } from "@/client/types.gen";
+import { QueryError } from "@/components/common/query-error";
 import { OriginCrumb } from "@/components/common/origin-crumb";
 import { PageHeader } from "@/components/common/page-header";
 import { FacetHeadingName } from "@/components/localized-names/localized-name-editor"; // (fork)
@@ -63,11 +64,12 @@ export function FacetDetailView({
   const kind: FacetKind = validKind ? rawKind : "tag";
   const param = FACET_FILTER_PARAM[kind];
 
-  const { data: facet, isLoading: facetLoading } = useQuery({
+  const facetQuery = useQuery({
     ...getFacetOptions({ path: { kind, facet_id: id } }),
     enabled: validKind && validId,
   });
-  const { data, isLoading, hasNextPage, isFetchingNextPage, fetchNextPage } = useInfiniteQuery({
+  const { data: facet, isLoading: facetLoading } = facetQuery;
+  const filmsQuery = useInfiniteQuery({
     ...listMetadataInfiniteOptions({
       // (fork) 系列页按发行日排 (新的在前), 与下面「全部作品」的顺序一致; 别的分类沿用接口默认.
       query: {
@@ -81,6 +83,7 @@ export function FacetDetailView({
     getNextPageParam: nextOffsetPageParam,
     gcTime: BROWSE_GC_TIME,
   });
+  const { data, isLoading, hasNextPage, isFetchingNextPage, fetchNextPage } = filmsQuery;
 
   const items = useMemo(() => flattenUniquePages(data?.pages), [data]);
   const total = data?.pages[0]?.total ?? 0;
@@ -91,15 +94,19 @@ export function FacetDetailView({
   // 两个条数在各自查询 resolve 前都是 0, 因此加载期不能据此判定为空: 影片分区照常渲染
   // (PosterGrid 自带骨架), 空状态须等两侧都加载完, 否则冷加载会先闪一行「空」再被内容替换.
   const isUserTag = kind === "user_tag";
-  const { data: actorData, isLoading: actorLoading } = useQuery({
+  const actorQuery = useQuery({
     ...listActorsOptions({ query: { limit: ACTOR_PREVIEW, user_tag_ids: [id] } }),
     enabled: isUserTag && validId,
   });
+  const { data: actorData, isLoading: actorLoading } = actorQuery;
   const actorItems = actorData?.items ?? [];
   const actorTotal = actorData?.total ?? 0;
   const showFilms = !isUserTag || isLoading || total > 0;
   const showActors = isUserTag && actorTotal > 0;
-  const showEmpty = isUserTag && !isLoading && !actorLoading && total === 0 && actorTotal === 0;
+  // (fork) 读取失败要说出来, 不能当成「没有数据」.
+  const failed = [facetQuery, filmsQuery, actorQuery].find((query) => query.isError);
+  const showEmpty =
+    isUserTag && !failed && !isLoading && !actorLoading && total === 0 && actorTotal === 0;
 
   if (!validKind || !validId) {
     return (
@@ -167,7 +174,9 @@ export function FacetDetailView({
         }
       />
 
-      {showFilms && (
+      {failed && <QueryError error={failed.error} onRetry={() => void failed.refetch()} />}
+
+      {showFilms && !(filmsQuery.isError && items.length === 0) && (
         <Stack gap="xs">
           {isUserTag && (
             <Group gap="xs" align="center">

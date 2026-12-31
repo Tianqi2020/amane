@@ -14,6 +14,7 @@ import {
   updateScheduleMutation,
 } from "@/client/@tanstack/react-query.gen";
 import type { ScheduleCreateRequest, ScheduleResponse } from "@/client/types.gen";
+import { QueryError } from "@/components/common/query-error";
 import { TabToolbar } from "@/components/common/tab-toolbar";
 import { FormModal } from "@/components/common/form-modal";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
@@ -44,7 +45,8 @@ function displayCron(schedule: ScheduleResponse): string {
 export function SchedulesPage() {
   const { t } = useTranslation(["schedules", "tasks", "common"]);
   const queryClient = useQueryClient();
-  const { data, isLoading } = useQuery(listSchedulesOptions());
+  const query = useQuery(listSchedulesOptions());
+  const { data, isLoading } = query;
 
   const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState("");
@@ -190,7 +192,9 @@ export function SchedulesPage() {
       <TabToolbar
         start={
           <Text size="sm" c="dimmed">
-            {t("total", { count: data?.items.length ?? 0 })}
+            {data === undefined && query.isError
+              ? null
+              : t("total", { count: data?.items.length ?? 0 })}
           </Text>
         }
         end={
@@ -200,7 +204,9 @@ export function SchedulesPage() {
         }
       />
 
-      {!isLoading && (data?.items.length ?? 0) === 0 && (
+      {query.isError && <QueryError error={query.error} onRetry={() => void query.refetch()} />}
+
+      {!isLoading && !query.isError && (data?.items.length ?? 0) === 0 && (
         <Text c="dimmed" size="sm" ta="center" py="xl">
           {t("empty")}
         </Text>
