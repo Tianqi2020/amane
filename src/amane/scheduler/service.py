@@ -46,6 +46,8 @@ if TYPE_CHECKING:
 
 from . import root_watch  # (fork)
 
+_WATCH_ALERT = "native_watch"  # (fork) 告警键; 单个库的后面加 ":库 id"
+_WATCH_HINT = "排除原因后重启程序; inotify 配额不够时调大, 或在设置里改用轮询监视"
 _REMEMBER_SECONDS = 60.0
 
 logger = structlog.get_logger()
@@ -225,7 +227,12 @@ class WatcherService:
                 self._watcher.stop()
         self._watcher = None
 
-    async def _start_observer(self) -> bool:
+    def _watch_failed(self, key: str, exc: OSError) -> None:
+        """(fork) 监视没起来: 记日志、进告警栏 (这一次运行不会再自己试)."""
+        self._log_observer_start_error(exc)
+        failures.note(key, "库监视没有启动, 新文件不会被发现", exc, threshold=1, hint=_WATCH_HINT)
+
+    async def _start_observer(self, alert_key: str) -> bool:
         """在后台线程启动已 schedule 的 FileWatcher. 失败则清掉实例, 返回 False."""
         watcher = self._watcher
         if watcher is None:
@@ -234,7 +241,7 @@ class WatcherService:
         try:
             await _run_in_daemon_thread(watcher.start)
         except OSError as exc:
-            self._log_observer_start_error(exc)
+            self._watch_failed(alert_key, exc)  # (fork)
             self._abandon_watcher()
             return False
         _log_elapsed("native observer started", time.perf_counter() - started)
@@ -295,12 +302,16 @@ class WatcherService:
             try:
                 await _run_in_daemon_thread(_watch_all)
             except OSError as exc:
-                self._log_observer_start_error(exc)
+                if not cancel.is_set():
+                    self._watch_failed(_WATCH_ALERT, exc)  # (fork)
                 self._abandon_watcher()
             else:
                 if cancel.is_set():
                     return
-                await self._start_observer()
+                if await self._start_observer(_WATCH_ALERT):  # (fork) 起来了就撤掉以前的告警
+                    failures.ok(_WATCH_ALERT)
+                    for lib in native:
+                        failures.ok(f"{_WATCH_ALERT}:{lib.id}")
             _log_elapsed(
                 "native watcher ready",
                 time.perf_counter() - started,
@@ -384,7 +395,9 @@ class WatcherService:
                 for lib in await self._repo.list_libraries(watch_only=True):
                     assert lib.id is not None
                     await self._catch_up.remember(lib.id)
-            except Exception:
+                failures.ok("catch_up_remember")  # (fork)
+            except Exception as exc:
+                failures.note("catch_up_remember", "启动补登记的文件清单更新一直失败", exc)
                 logger.warning("file listing update failed", exc_info=True)
 
     async def stop(self) -> None:
@@ -495,7 +508,8 @@ class WatcherService:
             try:
                 await _run_in_daemon_thread(_swap)
             except OSError as exc:
-                self._log_observer_start_error(exc)
+                if not cancel.is_set():
+                    self._watch_failed(f"{_WATCH_ALERT}:{library_id}", exc)  # (fork)
                 if created:
                     self._abandon_watcher()
                     self._running = True
@@ -505,15 +519,17 @@ class WatcherService:
                 return
             _log_elapsed("library watch registered", time.perf_counter() - started, library_id=library_id, path=paths)
             if created:
-                if not await self._start_observer():
+                if not await self._start_observer(f"{_WATCH_ALERT}:{library_id}"):
                     self._running = True
                     logger.error(
                         "native observer not started; library saved without filesystem watch", library_id=library_id
                     )
                     return
                 self._running = True
+                failures.ok(f"{_WATCH_ALERT}:{library_id}")  # (fork)
                 logger.info("watcher service started for new library", library_id=library_id, path=paths)
                 return
+            failures.ok(f"{_WATCH_ALERT}:{library_id}")  # (fork)
             logger.info("library watch added", library_id=library_id, path=paths, recursive=recursive)
 
     def remove_library(self, library_id: int) -> None:
@@ -523,6 +539,7 @@ class WatcherService:
 
     def _detach_library(self, library_id: int) -> None:
         self._cloud_routes.pop(library_id, None)
+        failures.ok(f"{_WATCH_ALERT}:{library_id}")  # (fork) 不再监视它了
         if self._watcher is None and not self._native_tasks:
             return
         self._submit_native(self._remove_native(library_id, self._cancel))

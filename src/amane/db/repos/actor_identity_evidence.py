@@ -29,6 +29,7 @@ from ..performer_flag_models import ActorPerformerFlag
 from .base import chunks
 from .facet_dedup_reviews import FacetDedupReviewsRepoMixin
 from .facets import FacetsRepoMixin
+from .ownership import library_numbers
 
 _FILMS = 300
 """最多读演员最近这么多部影片的快照."""
@@ -399,17 +400,17 @@ class ActorIdentityEvidenceRepoMixin(FacetDedupReviewsRepoMixin):
             )
             own_names = [actor.name, *stored_aliases, *page_names]
             own = {key for n in own_names if n and (key := identity_key(str(n)))}
-            wanted = sorted({n for n in numbers if n} | folded)
-            films: list[tuple[str, Any, Any]] = []
-            for start in range(0, len(wanted), 400):
-                rows = (
-                    await session.exec(
-                        select(Metadata.number, Metadata.title, Metadata.raw).where(
-                            col(Metadata.number).in_(wanted[start : start + 400])
-                        )
+            by_fold = await library_numbers(session)
+            wanted = sorted({n for key in folded for n in by_fold.get(key, ())})
+            found: dict[int | None, tuple[str, Any, Any]] = {}  # 按影片 id: 只差大小写的写法可能分在两批里
+            for part in chunks(wanted):
+                rows = await session.exec(
+                    select(Metadata.id, Metadata.number, Metadata.title, Metadata.raw).where(
+                        col(Metadata.number).collate("NOCASE").in_(part)
                     )
-                ).all()
-                films.extend((str(n), t, raw) for n, t, raw in rows if fold_number(str(n)) in folded)
+                )
+                found.update((film_id, (str(n), t, raw)) for film_id, n, t, raw in rows.all())
+            films = list(found.values())
         checkable = 0
         candidates: list[tuple[str, frozenset[str]]] = []
         for number, title, raw in films:
@@ -463,6 +464,9 @@ class ActorIdentityEvidenceRepoMixin(FacetDedupReviewsRepoMixin):
     ) -> dict[str, dict[int, set[str]]]:
         """影片 -> 可能就是官方所列那一位的别的演员 (片上挂着的, 或展示名的比对键就在署名里的) 与她们的名字 (展示名加自己站点快照里的名字)."""
         out: dict[str, set[int]] = {number: set() for number, _ in films}
+        asked: dict[str, list[str]] = {}  # (fork) 番号忽略大小写: 折叠写法 -> 传入的写法
+        for number in out:
+            asked.setdefault(number.casefold(), []).append(number)
         wanted = sorted({key for _, credited in films for key in credited})
         async with self._session() as session:
             for chunk in chunks(sorted(out)):
@@ -470,10 +474,11 @@ class ActorIdentityEvidenceRepoMixin(FacetDedupReviewsRepoMixin):
                     await session.exec(
                         select(Metadata.number, MetadataActor.actor_id)
                         .join(MetadataActor, col(MetadataActor.metadata_id) == col(Metadata.id))
-                        .where(col(Metadata.number).in_(chunk))
+                        .where(col(Metadata.number).collate("NOCASE").in_(chunk))
                     )
                 ).all():
-                    out[str(number)].add(int(other))
+                    for written in asked.get(str(number).casefold(), ()):
+                        out[written].add(int(other))
             by_name: dict[str, set[int]] = {}
             for chunk in chunks(wanted):
                 for owner, key in (
