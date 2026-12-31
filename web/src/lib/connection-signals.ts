@@ -2,7 +2,8 @@
 // 登录与连接状态页: 登录窗口登录成功 (`connections.changed`, 后端 `connections/notify.py`) 与设置保存 (`config.updated`)
 // 之后立即重新取, 不等 `hooks/use-connections.ts` 的定时轮询.
 import type { QueryClient } from "@tanstack/react-query";
-import { getConnectionsQueryKey } from "@/client/@tanstack/react-query.gen";
+import { getConnectionsQueryKey, getUnattendedQueryKey } from "@/client/@tanstack/react-query.gen";
+import { UI_PAIR_REQUESTED_EVENT } from "@/lib/ui-session";
 
 const REFRESH_CONNECTIONS = new Set(["connections.changed", "config.updated"]);
 
@@ -13,6 +14,12 @@ export function handleControlSignal(
 ): boolean {
   const kind = data.type;
   if (typeof kind !== "string" || typeof data.message === "string") return false;
+  if (kind === "ui_session.requested") {
+    window.dispatchEvent(new CustomEvent(UI_PAIR_REQUESTED_EVENT, { detail: data }));
+  }
+  if (kind === "unattended.changed") {
+    void queryClient.invalidateQueries({ queryKey: getUnattendedQueryKey() });
+  }
   if (REFRESH_CONNECTIONS.has(kind)) {
     void queryClient.invalidateQueries({ queryKey: getConnectionsQueryKey() });
   }

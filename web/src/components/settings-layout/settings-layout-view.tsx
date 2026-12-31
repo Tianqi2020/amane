@@ -25,6 +25,7 @@ import { PluginsPanel } from "@/components/plugins/plugins-panel"; // (fork)
 import { useUnsavedGuard } from "@/hooks/use-unsaved-guard"; // (fork)
 import type { JSONSchemaObject } from "@/components/schema-form/schema"; // (fork)
 import { SchemaForm } from "@/components/schema-form/schema-form";
+import { AccessCard } from "@/components/auth/access-card"; // (fork)
 import { TestModeCard } from "@/components/test-mode/test-mode-card";
 import { FeatureVisibilityCard } from "@/components/ui-features/feature-visibility-card"; // (fork)
 import { NameZhCard } from "@/components/localized-names/name-zh-card"; // (fork)
@@ -43,6 +44,7 @@ import {
 /** 挂在某个 section 第一块上方的专属卡片. */
 const SECTION_CARDS: Record<string, () => ReactNode> = {
   test_mode: () => <TestModeCard />,
+  access: () => <AccessCard />, // (fork) 已配对的浏览器与无人模式
   performer_flag: () => <PerformerFlagCard />,
   compilation: () => <CompilationCard />, // (fork)
   forum: () => <ForumCard />, // (fork)

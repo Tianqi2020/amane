@@ -190,6 +190,7 @@
     "cd": "disc number",
     "checked_at": "checked at",
     "child_task_id": "child task ID",
+    "file_marks_pending": "File marks pending",
     "chinese_subtitle": "Chinese subtitles",
     "choice": "choice",
     "chosen_at": "chosen at",

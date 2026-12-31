@@ -19,7 +19,7 @@ from amane.config import HotSettings
 from amane.db.models import MediaFileStatus, Task, TaskStatus, TaskType, is_cancel_error
 from amane.db.repository import Repository
 from amane.scheduler.worker import AsyncWorker
-from tests.api.conftest import UI_HEADERS, make_app
+from tests.api.conftest import as_script, make_app, ui_headers
 from tests.helpers import finish_task
 
 
@@ -40,7 +40,9 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[tuple[FastAPI, AsyncClient]]:
     await ctx.__aenter__()
     try:
         transport = ASGITransport(app=app)
-        async with AsyncClient(transport=transport, base_url=f"http://test{API_PREFIX}/", headers=UI_HEADERS) as client:
+        async with AsyncClient(
+            transport=transport, base_url=f"http://test{API_PREFIX}/", headers=await ui_headers(app)
+        ) as client:
             yield app, client
     finally:
         await ctx.__aexit__(None, None, None)
@@ -193,7 +195,7 @@ class TestDecision:
     @pytest.mark.asyncio(loop_scope="function")
     async def test_restarting_an_unfinished_organize_needs_the_user(self, tmp_path: Path):
         async with _restarted(tmp_path, "ask") as (app, client, _):
-            del client.headers["Origin"]
+            as_script(client)
             body = {"action": "restart"}
             refused = await client.post("tasks/resume", json=body, headers={"X-Amane-Operator": "sync-script"})
             assert refused.status_code == 403

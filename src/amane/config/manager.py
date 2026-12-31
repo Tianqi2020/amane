@@ -581,8 +581,23 @@ class ColdSettings(BaseSettings):
     supervised: bool = False
     """为真时挂载重启端点 (AMANE_SUPERVISED=1)."""
 
+    ui_launch: bool = True
+    """(fork, Q501) 允不允许本机拉起浏览器配对 (AMANE_UI_LAUNCH=off 关掉; 没有桌面的环境如 Docker 用)."""
+
+    allowed_hosts: Annotated[list[str], NoDecode] = []
+    """(fork, Q501) 访问地址里另外允许的主机名 (AMANE_ALLOWED_HOSTS, 逗号分隔), 与设置 ``access.allowed_hosts`` 合用."""
+
     update_url: str | None = None
     """覆盖 GitHub /releases/latest. 空 = 官方 API."""
+
+    @field_validator("allowed_hosts", mode="before")
+    @classmethod
+    def _parse_hosts(cls, v: object) -> object:
+        if isinstance(v, str):
+            v = v.split(",")
+        if not isinstance(v, (list, tuple)):
+            return [] if v is None else v
+        return [_normalize_host(item) for item in v if str(item).strip()]
 
     @field_validator("trusted_origins", "cors_origins", mode="before")
     @classmethod
@@ -4332,6 +4347,36 @@ class AccessConfig(SettingsModel):
         json_schema_extra={"x-long": True},
         description="允许访问的网段 (如 192.168.0.0/16, 也可以写单个地址). 本机永远可以访问; 不在这些网段里的设备打开页面、调用接口都会被拒绝. 留空 = 只有本机能用. 改完立即生效",
     )
+
+    allowed_hosts: list[str] = Field(
+        default_factory=list,
+        json_schema_extra={"x-long": True},
+        description="访问地址里允许出现的主机名 (防别的网页借域名指到本机). localhost、IP 地址和本机电脑名不用写; 用域名或别的名字打开本服务 (如反向代理) 时加在这里. 改完立即生效",
+    )
+    ui_session_days: int = Field(default=30, ge=1, le=365, description="浏览器配对后多少天不用就失效 (用着会自动续期)")
+    ui_session_max: int = Field(
+        default=20, ge=1, le=200, description="最多同时保留几个已配对的浏览器; 超出时撤掉最久没用的"
+    )
+    ui_launch_nonce_seconds: int = Field(
+        default=120, ge=30, le=900, description="本机拉起配对页的一次性链接多少秒内有效"
+    )
+    ui_launch_interval_seconds: int = Field(default=10, ge=1, le=600, description="本机拉起配对页至少间隔多少秒")
+    ui_pair_request_minutes: int = Field(
+        default=10, ge=1, le=60, description="另一台设备申请配对的 6 位码多少分钟内有效"
+    )
+    ui_pending_limit: int = Field(default=3, ge=1, le=20, description="同时最多几个没完成的配对链接或配对申请")
+    ui_approve_max_failures: int = Field(default=10, ge=3, le=50, description="输错配对码几次后锁定批准")
+    ui_approve_lock_minutes: int = Field(
+        default=10, ge=1, le=240, description="输错配对码锁定多少分钟 (也是累计错误次数的时间窗)"
+    )
+    unattended_default_hours: int = Field(default=12, ge=1, le=168, description="打开无人模式时默认选中的时长 (小时)")
+
+    @field_validator("allowed_hosts", mode="before")
+    @classmethod
+    def _normalize_allowed_hosts(cls, value: object) -> object:
+        if not isinstance(value, list):
+            return value
+        return list(dict.fromkeys(_normalize_host(item) for item in value if not isinstance(item, str) or item.strip()))
 
     @field_validator("allowed_networks", mode="before")
     @classmethod

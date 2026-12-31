@@ -168,8 +168,13 @@
     },
     "accountConfirm": {
       "title": "写到 JavLibrary 账号",
-      "body": "这会改你真实 JavLibrary 账号的「我想要」清单. 确定继续?",
+      "body": "这会在你真实 JavLibrary 账号的「我想要」清单里加上或撤掉所选影片. 确定继续?",
       "confirm": "继续写入"
+    },
+    "writeHint": {
+      "add": "会加到 JavLibrary 账号的「我想要」",
+      "cancel": "会从 JavLibrary 账号的「我想要」撤掉",
+      "redownload": "会重新加到 JavLibrary 账号的「我想要」"
     },
     "archivedHint": "这部片已弃置, 115 上有存档, 算已拥有. 要取回请在影片页用「撤销弃置」",
     "onCloudHint": "115 上已有存档, 算已拥有, 不能加入下载",

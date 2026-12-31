@@ -14,6 +14,7 @@ from ...db.repos.facet_dedup_reviews import FILM_LIST_LIMIT
 from ...db.review_sort import FacetDedupSortField
 from ...handlers.nfo_field_sync import reverse_sync_payloads
 from ...handlers.tag_translation import follow_tag_translations
+from ...operator_context import refuse_unattended_organize  # (fork)
 from ...parsing import is_vr_tag
 from ...utils.glyphs import to_target_glyphs
 from ...utils.language import has_kana
@@ -222,6 +223,8 @@ async def batch_confirm(
 
     只处理 ``items`` 里写法与建议名都没变、仍是建议批量确认项的组 (合并时写锁内再核对仍是待审), 其余记进 ``skipped``;
     某一组失败 (名字已变等) 不影响别的组, 记进 ``failed``."""
+    if req.reorganize:  # (fork, Q505)
+        refuse_unattended_organize()
     wanted = {item.id: item for item in req.items}
     rows = [
         r
@@ -309,6 +312,8 @@ async def merge_facet_dedup_review(
     标签翻译开着且目标是中文时, 标签的标准名会转成目标字形 (合并写下的别名不会是「中文 → 日文」).
     已处理的项返回 409; 组里的实体已被别处合并掉、不够合并时也返回 409, 请重新查重.
     """
+    if req.reorganize:  # (fork, Q505)
+        refuse_unattended_organize()
     review = await repo.get_facet_dedup_review(review_id)
     if review is None:
         raise HTTPException(status_code=404, detail="待确认项不存在")
@@ -359,6 +364,8 @@ async def manual_merge_facets(
     与按待审项合并走同一条路径 (演员一律存档); 记录里的逐片改写也让之后重刮时这些片仍归合并成的演员
     (``db/repos/actor_merge_memory.py``). 组里现存的实体不足两个时 409.
     """
+    if req.reorganize:  # (fork, Q505)
+        refuse_unattended_organize()
     names = list(dict.fromkeys(n.strip() for n in req.names if n.strip()))
     canonical = req.canonical.strip()
     if len(names) < 2 or not canonical:

@@ -32,7 +32,7 @@ from sqlmodel.sql.expression import SelectOfScalar
 
 from ... import task_issues  # (fork)
 from ...lineage.guard import detached_scope  # (fork)
-from ...operator_context import current_operator  # (fork)
+from ...operator_context import UNATTENDED, UnattendedRefused, current_consent, current_operator  # (fork)
 from ...parsing.placeholder import is_placeholder
 from ...task_warnings import RESULT_KEY as WARNINGS_KEY  # (fork)
 from ...transient import RESULT_KEY as TRANSIENT_KEY  # (fork)
@@ -620,6 +620,9 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
     """
     if not pending:
         return []
+    # (fork, Q505) 兜底: 无人模式放行的请求不许排整理, 防以后新增的入口漏查
+    if current_consent() == UNATTENDED and any(row.task_type == TaskType.ORGANIZE for row in pending):
+        raise UnattendedRefused("整理（落盘）不在无人模式之内，只能由你在软件里发起")
 
     active: dict[TaskType, dict[int, int]] = {}
     for task_type in dict.fromkeys(row.task_type for row in pending):

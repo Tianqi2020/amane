@@ -943,8 +943,8 @@ async def test_worker_records_error_kind_on_failure(repo: Repository) -> None:  
     assert fetched.result == {RESULT_ERROR_KIND_KEY: "target_missing"}
 
 
-def test_requeue_whitelist_has_a_reason_per_type_and_excludes_file_mutating_types() -> None:
-    """重启后放回队列的白名单: 每个类型写明理由; 会动文件又没有逐步记账、重跑会重复写的类型一律不在内."""
+def test_requeue_whitelist_has_a_reason_per_type_and_excludes_delete_types() -> None:
+    """重启后放回队列的白名单: 每个类型写明理由; 删文件、弃置和抓论坛这类重跑补不回的一律不在内."""
     reasons = worker_module.REQUEUE_REASONS
     assert tuple(reasons) == worker_module.REQUEUE_ON_SHUTDOWN
     assert all(reason.strip() for reason in reasons.values())
@@ -956,27 +956,18 @@ def test_requeue_whitelist_has_a_reason_per_type_and_excludes_file_mutating_type
     } <= set(reasons)
     # 逐片刮削不计被中断次数 (重启脚本本身就是强杀), 其余白名单类型计
     assert set(worker_module.RESTART_COUNTED) == set(reasons) - {TaskType.SCRAPE, TaskType.ACTOR_SCRAPE}
-    for mutating in (
-        TaskType.POSTER_UPSCALE,
-        TaskType.UPSCALE,
-        TaskType.DELETE,
-        TaskType.DISCARD,
-        TaskType.JAVLIBRARY_SYNC,
-        TaskType.FORUM_SEARCH,
-        TaskType.ACTOR_PUSH,
-        TaskType.FILE_MARKS,
-    ):
+    for mutating in (TaskType.DELETE, TaskType.DISCARD, TaskType.FORUM_SEARCH):
         assert mutating not in reasons
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_restart_requeues_series_refresh_but_fails_poster_upscale(repo: Repository) -> None:
+async def test_restart_requeues_series_refresh_but_fails_delete(repo: Repository) -> None:
     refresh = await repo.create_task(TaskType.SERIES_REFRESH, payload={})
-    upscale = await repo.create_task(TaskType.POSTER_UPSCALE, payload={})
-    for task in (refresh, upscale):
+    delete = await repo.create_task(TaskType.DELETE, payload={})
+    for task in (refresh, delete):
         assert task.id is not None
     async with repo._write_session() as session:  # 模拟被强杀时留下的 RUNNING
-        for task in (refresh, upscale):
+        for task in (refresh, delete):
             row = await session.get(type(task), task.id)
             assert row is not None
             row.status = TaskStatus.RUNNING
@@ -984,10 +975,10 @@ async def test_restart_requeues_series_refresh_but_fails_poster_upscale(repo: Re
         await session.commit()
 
     assert await repo.recover_interrupted_tasks(worker_module.REQUEUE_ON_SHUTDOWN) == (1, 1)
-    assert refresh.id is not None and upscale.id is not None
-    after_refresh, after_upscale = await repo.get_task(refresh.id), await repo.get_task(upscale.id)
+    assert refresh.id is not None and delete.id is not None
+    after_refresh, after_delete = await repo.get_task(refresh.id), await repo.get_task(delete.id)
     assert after_refresh is not None and after_refresh.status == TaskStatus.QUEUED
-    assert after_upscale is not None and after_upscale.status == TaskStatus.FAILED
+    assert after_delete is not None and after_delete.status == TaskStatus.FAILED
 
 
 class ProgressThenBlockHandler(BlockingHandler):

@@ -72,5 +72,7 @@ ENV AMANE_LOG_DIR=/data/logs
 # .venv/bin/python 是指向 /opt/python 的符号链接, 因此 python 解析到托管解释器.
 ENV PATH="/app/.venv/bin:$PATH"
 ENV UV_NO_SYNC=1
+# 容器里没有浏览器, 别的设备用配对码
+ENV AMANE_UI_LAUNCH=off
 
 CMD ["python", "-m", "amane.server"]

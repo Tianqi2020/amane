@@ -122,6 +122,7 @@ async def test_subtitle_added_queues_one_task(
     assert [Path(p).name for p in payload.subtitle_files] == ["ABC-123.srt"]
     assert "无中字 → 有中字" in payload.reason and "ABC-123.srt" in payload.reason
     assert await _effective(seed_library, case.media_id) is True
+    await _run_task(runtime, seed_library, task)
     assert await _scan(seed_library, runtime, case.library_id, case.library_root) == []
 
 
@@ -158,7 +159,8 @@ async def test_unchanged_effective_value_does_not_queue(
     assert after != before  # 记录照常刷新 (mtime 变了), 只是生效值没变
 
     srt.unlink()
-    await _scan(seed_library, runtime, case.library_id, case.library_root)  # 有 → 无, 触发一次 (见上一个用例)
+    (task,) = await _scan(seed_library, runtime, case.library_id, case.library_root)  # 有 → 无, 触发一次 (见上一个用例)
+    await _run_task(runtime, seed_library, task)
     (case.folder / "ABC-123-C.srt").write_text(JA_SRT, encoding="utf-8")  # 无 → 日文字幕: 生效值仍是无
     assert await _scan(seed_library, runtime, case.library_id, case.library_root) == []
     assert await _effective(seed_library, case.media_id) is False
@@ -606,6 +608,7 @@ async def test_permanent_unreadable_does_not_block_chinese_added(
     (task,) = await _scan(seed_library, runtime, case.library_id, case.library_root)
     assert FileMarksPayload.model_validate(task.payload).current is True
     assert await _effective(seed_library, case.media_id) is True
+    await _run_task(runtime, seed_library, task)
     for _ in range(2):
         result = await _scan_result(seed_library, runtime, case.library_id, case.library_root)
         assert (result.result.file_marks, result.result.file_marks_deferred) == (0, 0)
@@ -768,7 +771,8 @@ async def test_rule_version_change_updates_db_without_task(
     _enable(runtime)
     case = await make_case("ABC-123-C.mp4")
     (case.folder / "ABC-123-C.srt").write_text(JA_SRT, encoding="utf-8")  # 现规则判日文, 生效值假
-    await _scan(seed_library, runtime, case.library_id, case.library_root)
+    for queued in await _scan(seed_library, runtime, case.library_id, case.library_root):
+        await _run_task(runtime, seed_library, queued)
     assert await _effective(seed_library, case.media_id) is False
     import amane.library.subtitle_judgement as sj
 
@@ -776,3 +780,39 @@ async def test_rule_version_change_updates_db_without_task(
     (case.folder / "ABC-123-C.srt").write_text(ZH_SRT, encoding="utf-8")  # 文件也变了: 仍按规则变处理
     await _no_task_scan(seed_library, runtime, case)
     assert await _effective(seed_library, case.media_id) is True
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("how", ["failed", "never_ran"])
+async def test_next_scan_queues_again_until_the_task_succeeds(
+    how: str,
+    runtime: AppRuntime,
+    make_case: Callable[..., Any],
+    seed_library: Repository,
+    stop_worker: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """(Q556④) 库里的中字值排任务时就写了: 任务失败、或没跑成 (扫描中强杀 / 取消) 时, 下次扫描要补排, 做成了才不再排."""
+    _enable(runtime)
+    case = await make_case()
+    await _scan(seed_library, runtime, case.library_id, case.library_root)
+    (case.folder / "ABC-123.srt").write_text(ZH_SRT, encoding="utf-8")
+    (task,) = await _scan(seed_library, runtime, case.library_id, case.library_root)
+
+    if how == "failed":
+        with monkeypatch.context() as patch:
+
+            def refuse(*_: object, **__: object) -> None:
+                raise PermissionError("read only")
+
+            patch.setattr("amane.handlers.file_marks.patch_nfo_file_marks", refuse)
+            assert (await _run_task(runtime, seed_library, task)).success is False
+        assert [a for a in runtime.alerts.items() if a.key.endswith(":file_marks")]
+
+    (again,) = await _scan(seed_library, runtime, case.library_id, case.library_root)
+    payload = FileMarksPayload.model_validate(again.payload)
+    assert (again.key, payload.previous, payload.current) == (task.key, False, True)
+
+    assert (await _run_task(runtime, seed_library, again)).success is True
+    assert not [a for a in runtime.alerts.items() if a.key.endswith(":file_marks")]
+    assert await _scan(seed_library, runtime, case.library_id, case.library_root) == []

@@ -15,8 +15,10 @@ _BROWSER = {"Origin": "http://localhost:8000", "User-Agent": "Mozilla/5.0 Chrome
     [
         ({}, "api"),
         ({"User-Agent": "python-httpx/0.28"}, "api"),
-        (_BROWSER, "ui"),
-        ({"Sec-Fetch-Site": "same-origin"}, "ui"),
+        (_BROWSER, "api"),  # Q501: 请求头自称浏览器不算界面
+        ({"Sec-Fetch-Site": "same-origin"}, "api"),
+        ({"origin": "http://localhost:5173"}, "api"),
+        ({"sec-fetch-site": "same-origin", "sec-fetch-mode": "cors"}, "api"),
         ({**_BROWSER, "User-Agent": "Mozilla/5.0 HeadlessChrome/140.0"}, "api:browser-automation"),
         ({"User-Agent": "Playwright/1.50"}, "api:browser-automation"),
         ({"User-Agent": "Puppeteer"}, "api:browser-automation"),
@@ -32,6 +34,19 @@ _BROWSER = {"Origin": "http://localhost:8000", "User-Agent": "Mozilla/5.0 Chrome
 )
 def test_classify(headers: dict[str, str], expected: str) -> None:
     assert classify(headers) == expected
+
+
+@pytest.mark.parametrize(
+    ("headers", "expected"),
+    [
+        ({}, "ui"),
+        (_BROWSER, "ui"),
+        ({**_BROWSER, "X-Amane-Automated": "1"}, "api:browser-automation"),
+        ({"X-Amane-Operator": "s"}, "api:s"),
+    ],
+)
+def test_classify_verified_ui(headers: dict[str, str], expected: str) -> None:
+    assert classify(headers, ui=True) == expected
 
 
 @pytest.mark.asyncio(loop_scope="function")
