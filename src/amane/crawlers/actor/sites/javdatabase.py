@@ -30,7 +30,7 @@ from amane.plugins.models import SourceCapability
 from amane.utils.dates import normalize_calendar_date
 
 from ...base import CrawlerProfile
-from ...host_gate import paced
+from ...host_gate import paced, site_interval
 from ...parsing import normalize_name
 from ..base import ActorCrawler
 from ..models import ActorMetadata
@@ -181,7 +181,12 @@ class JavDatabaseActorCrawler(ActorCrawler):
     async def _get(self, url: str) -> str | None:
         """取页; 404 是「站内没有」(``None``), 其它失败冒泡."""
         try:
-            return await paced(self.client, HOST, MIN_INTERVAL, lambda: self.client.get_html(url, cookies=self.cookies))
+            return await paced(
+                self.client,
+                HOST,
+                site_interval(self.client, HOST, self.config, SiteName.JAVDATABASE, MIN_INTERVAL),
+                lambda: self.client.get_html(url, cookies=self.cookies),
+            )
         except RequestError as exc:
             if exc.reason is FailureReason.NOT_FOUND:
                 return None

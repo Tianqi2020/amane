@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING
 from sqlalchemy import func
 from sqlmodel import col, select
 
+from ..live_setting import live
 from .models import Metadata, Series
 from .repo_types import _utcnow
 
@@ -120,7 +121,7 @@ async def activate_due(
         if row is None:
             continue
         ids = await _live_film_ids(session, name)
-        if len(ids) < MIN_FILMS:
+        if len(ids) < live("series_shelf.min_films", MIN_FILMS):
             continue
         row.activated_at = _utcnow()
         session.add(row)
@@ -148,7 +149,7 @@ async def backfill_activation(session: AsyncSession) -> BackfillResult:
     inactive = 0
     for row in rows:
         films = int(counts.get(row.name, 0))
-        if row.activated_at is None and films >= MIN_FILMS:
+        if row.activated_at is None and films >= live("series_shelf.min_films", MIN_FILMS):
             row.activated_at = now
             session.add(row)
             newly += 1

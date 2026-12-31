@@ -25,6 +25,7 @@ from amane.parsing.alias_clean import clean_actor_alias, is_common_word
 from amane.plugins.models import SourceCapability
 from amane.utils.dates import normalize_calendar_date
 
+from ....live_setting import live
 from ...archive import COOLDOWN_DEFAULT, COOLDOWN_MAX
 from ...base import CrawlerProfile
 from ...host_gate import MINNANO_HOST, MINNANO_INTERVAL, gate_for, one_visit, paced
@@ -98,7 +99,12 @@ async def get_minnano_page(client: HttpClient, url: str, cookies: dict[str, str]
     drop_captured_since(mark)
     if gate.odd_url is not None and gate.odd_url != url:
         gate.odd_url = None
-        gate.cool_down(min(COOLDOWN_DEFAULT, COOLDOWN_MAX))
+        gate.cool_down(
+            min(
+                live("network.archive_cooldown_seconds", COOLDOWN_DEFAULT),
+                live("network.archive_cooldown_max_seconds", COOLDOWN_MAX),
+            )
+        )
     else:
         gate.odd_url = url
     raise SourceError(FailureReason.EMPTY_RESPONSE, url=url, detail=UNRECOGNIZED_PAGE)

@@ -45,7 +45,7 @@ from ...net.errors import FailureReason, RequestError, SourceError
 from ...parsing.file_info import ContentType
 from ...plugins.models import SourceTrait
 from ..base import Crawler, CrawlerProfile
-from ..host_gate import paced
+from ..host_gate import paced, site_interval
 from ..http import capture_detail
 from ..models import FetchOptions, FilmActor, MediaMetadata, SearchQuery
 from ..parsing import is_same_number
@@ -287,7 +287,12 @@ class JavTrailersCrawler(Crawler):
     async def _get(self, url: str) -> str | None:
         """取页 (经主机门限速); 404 是「站内没有」(``None``), 其它失败冒泡."""
         try:
-            return await paced(self.client, HOST, MIN_INTERVAL, lambda: self.client.get_html(url, cookies=self.cookies))
+            return await paced(
+                self.client,
+                HOST,
+                site_interval(self.client, HOST, self.config, SiteName.JAVTRAILERS, MIN_INTERVAL),
+                lambda: self.client.get_html(url, cookies=self.cookies),
+            )
         except RequestError as exc:
             if exc.reason is FailureReason.NOT_FOUND:
                 return None

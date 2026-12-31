@@ -34,7 +34,7 @@ from ...parsing.file_info import ContentType
 from ...plugins.models import SourceTrait
 from ...utils.dates import normalize_calendar_date
 from ..base import Crawler, CrawlerProfile
-from ..host_gate import paced
+from ..host_gate import paced, site_interval
 from ..http import capture_detail
 from ..models import FetchOptions, MediaMetadata, SearchQuery
 from ..parsing import is_same_number
@@ -188,7 +188,12 @@ class JavDatabaseCrawler(Crawler):
     async def _load(self, url: str, number: str | None, references: list[date]) -> MediaMetadata | None:
         """取页并解析; 404 / 不是作品页 / 页面品番与查询番号不等 / 发售日与参照差太多都是「站内没有这部片」(``None``)."""
         try:
-            text = await paced(self.client, HOST, MIN_INTERVAL, lambda: self.client.get_html(url, cookies=self.cookies))
+            text = await paced(
+                self.client,
+                HOST,
+                site_interval(self.client, HOST, self.config, SiteName.JAVDATABASE, MIN_INTERVAL),
+                lambda: self.client.get_html(url, cookies=self.cookies),
+            )
         except RequestError as exc:
             if exc.reason is FailureReason.NOT_FOUND:
                 return None

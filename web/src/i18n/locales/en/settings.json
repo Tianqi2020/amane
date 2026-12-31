@@ -1847,6 +1847,14 @@
       "placeholder_auto": {
         "label": "Automatic placeholder rules",
         "description": "Calibrate image-host sizes from data, compare small images with other sites' covers, and treat a URL shared by several numbers as a placeholder; verdicts are recorded and can be undone per rule. Off leaves everything in the review list"
+      },
+      "rescue_timeout_seconds": {
+        "label": "Gap-filling fetch time limit (seconds)",
+        "description": "Longest fetch phase for sources only asked when fields are missing, queueing excluded. 10-3600 s, default 180"
+      },
+      "rescue_queue_max_seconds": {
+        "label": "Gap-filling queue extension limit (seconds)",
+        "description": "Queueing extends the limit by at most this much; beyond it the source times out. 0-86400 s, default 1200"
       }
     },
     "media_server": {
@@ -2311,6 +2319,62 @@
       "challenge_rotations": {
         "label": "Fingerprint rotations on challenge",
         "description": "On a Cloudflare challenge (403 + cf-mitigated), retry with this many untried TLS fingerprints before handing over to the browser / solver; 0 = none. If only the fingerprint was rejected this succeeds without pausing the proxy exit"
+      },
+      "minnano_interval_seconds": {
+        "label": "minnano-av interval per IP (seconds)",
+        "description": "Minimum time between two requests from the same IP. 1-600 s, default 6"
+      },
+      "minnano_total_multiple": {
+        "label": "minnano-av site-wide multiple",
+        "description": "With nodes, the total rate is at most this many times the single-IP rate. 1-64, default 4"
+      },
+      "seesaawiki_interval_seconds": {
+        "label": "seesaawiki.jp interval per IP (seconds)",
+        "description": "Three wiki sources combined: minimum time between two requests from the same IP. 1-600 s, default 5"
+      },
+      "archive_min_interval_seconds": {
+        "label": "Web archive request interval (seconds)",
+        "description": "Minimum time between two requests per exit. 0.5-600 s, default 4"
+      },
+      "archive_429_wait_seconds": {
+        "label": "Web archive default 429 wait (seconds)",
+        "description": "Wait before one retry when a 429 names no delay. 1-600 s, default 30"
+      },
+      "archive_429_wait_max_seconds": {
+        "label": "Web archive longest 429 wait (seconds)",
+        "description": "Longest wait for one 429. 1-600 s, default 60"
+      },
+      "archive_queue_limit_seconds": {
+        "label": "Web archive single queue limit (seconds)",
+        "description": "Longest a request queues once. 10-86400 s, default 600"
+      },
+      "archive_queue_total_seconds": {
+        "label": "Web archive total queue limit (seconds)",
+        "description": "Longest total queueing for one fallback site and one title. 10-86400 s, default 900"
+      },
+      "archive_cooldown_seconds": {
+        "label": "Web archive default pause (seconds)",
+        "description": "Pause after two 429s without a delay. 1-3600 s, default 60"
+      },
+      "archive_cooldown_max_seconds": {
+        "label": "Web archive longest pause (seconds)",
+        "description": "Cap on a pause requested by the server. 1-86400 s, default 3600"
+      },
+      "archive_all_cooling_wait_seconds": {
+        "label": "Web archive wait when all exits rest (seconds)",
+        "description": "Wait if an exit recovers within this time, otherwise give up. 0-3600 s, default 60"
+      },
+      "archive_exit_cooldown_seconds": {
+        "label": "Web archive first exit rest (seconds)",
+        "description": "First rest of a rate-limited exit, then 2x and 4x. 1-600 s, default 30"
+      },
+      "archive_exit_cooldown_max_seconds": {
+        "label": "Web archive longest exit rest (seconds)",
+        "description": "Longest rest of a single exit. 1-86400 s, default 600"
+      },
+      "archive_max_exit_tries": {
+        "label": "Web archive exits tried per request",
+        "description": "Most exits tried for one request. 1-20, default 3"
       }
     },
     "worker": {
@@ -2916,6 +2980,18 @@
           "label": "Start timeout (s)",
           "description": "How long to wait for /api/version after starting; on timeout the process is not killed"
         }
+      },
+      "retry_hold_streak": {
+        "label": "Retry back-off: failures in a row",
+        "description": "After this many rejected plot translations in a row, queued retranslation tasks wait. 1-100, default 3"
+      },
+      "retry_hold_base_seconds": {
+        "label": "Retry back-off: first wait (seconds)",
+        "description": "First wait; doubles with each further rejection. 0-3600 s, default 30"
+      },
+      "retry_hold_max_seconds": {
+        "label": "Retry back-off: longest wait (seconds)",
+        "description": "Upper bound of the doubled wait. 0-86400 s, default 300"
       }
     },
     "agent": {
@@ -3387,6 +3463,10 @@
       "height_review_gap_cm": {
         "label": "Height review gap (cm)",
         "description": "Heights from different sites that differ by less than this are not sent to review (heights are often revised and people grow): decided by source tier (official > high > low), then majority within the tier, then source order. A gap this large or larger still goes to review"
+      },
+      "xslist_concurrent_actors": {
+        "label": "Actors queried on xslist at once",
+        "description": "Actor scrape tasks using xslist at the same time. 1-16, default 2"
       }
     },
     "plugins": {
@@ -4250,6 +4330,10 @@
       "stop_require_subtitle": {
         "label": "Also require Chinese subtitles to stop",
         "description": "On = quality must be met and Chinese subtitles must be present (a subtitle file on the forum, a title that says so, or a library video with them) before tracking stops; off = quality only"
+      },
+      "window_check_seconds": {
+        "label": "Off-screen window check interval (seconds)",
+        "description": "How often the forum browser window is checked once it stays off screen. 0.08-10 s, default 0.25"
       }
     },
     "cloud115": {
@@ -4519,6 +4603,14 @@
       "upload_discards": {
         "label": "Upload packs after discarding",
         "description": "Queue the packs of a discarded movie for upload to 115; when off, upload from the movie page or 115 › Transfers"
+      },
+      "read_retry_waits": {
+        "label": "Read retry waits (seconds)",
+        "description": "Waits before each resend when background tasks cannot reach 115, comma separated; the count is the number of retries. Default 5,15,45,90,180,300"
+      },
+      "repack_parallel": {
+        "label": "Parallel unpack/pack jobs",
+        "description": "How many unpack, checksum and pack jobs run at once; slower in parallel on one disk. 1-8, default 1"
       }
     },
     "access": {
@@ -4942,6 +5034,10 @@
       "edge_hover_seconds": {
         "label": "Hover delay (seconds)",
         "description": "How long to hover before it starts flipping"
+      },
+      "min_films": {
+        "label": "Minimum titles per series",
+        "description": "A series is active once the library has this many titles; raising it does not deactivate active ones. 1-5, default 2"
       }
     },
     "dependencies": {

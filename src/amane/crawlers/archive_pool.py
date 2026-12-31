@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 import httpx2 as httpx
 
 from ..concurrency.net_activity import net_waiting
+from ..live_setting import live
 from ..net.errors import FailureReason, RequestError, SourceError
 from ..net.proxy_pool import ExitRouter, ExitSpec, SitePlan, pin_exit
 from .queue_clock import QueueClock, current_queue_clock
@@ -34,6 +35,13 @@ EXIT_COOL_LADDER: tuple[float, ...] = (30.0, 60.0, 120.0)
 EXIT_COOL_CAP = 600.0
 MAX_EXIT_TRIES = 3
 """一次请求最多试几个出口 (都 429 才按 ``rate_limited`` 失败; 网络错误也换出口, 用完才失败)."""
+
+
+def _cool_ladder() -> tuple[float, ...]:
+    """(fork) 单个出口连续受限时依次休息的秒数: 设置的首次值, 之后 2 倍、4 倍."""
+    first = live("network.archive_exit_cooldown_seconds", EXIT_COOL_LADDER[0])
+    return (first, first * 2, first * 4)
+
 
 type _GateKey = tuple[str, str]
 
@@ -80,7 +88,7 @@ class ArchiveGatePool:
         clock = current_queue_clock()
         last_error: RequestError | None = None
         tried = 0
-        limit = min(len(plan.exits), MAX_EXIT_TRIES)
+        limit = min(len(plan.exits), live("network.archive_max_exit_tries", MAX_EXIT_TRIES))
         while tried < limit:
             with net_waiting():  # (fork) 任务层让位: 等空闲出口也是排队
                 spec = await self._claim(router, plan, host, queue_limit, sleep, clock)
@@ -106,7 +114,13 @@ class ArchiveGatePool:
                     retry_after = exc.failure.retry_after if exc.failure else None
                     if health.paused_in(host) > 0:  # 使用 Surfshark 节点的网站可能已整站暂停: 不换出口
                         raise
-                    health.cool(spec, host, retry_after, ladder=EXIT_COOL_LADDER, cap=EXIT_COOL_CAP)
+                    health.cool(
+                        spec,
+                        host,
+                        retry_after,
+                        ladder=_cool_ladder(),
+                        cap=live("network.archive_exit_cooldown_max_seconds", EXIT_COOL_CAP),
+                    )
                     last_error = exc
                     continue
                 health.succeed(spec, host)
@@ -170,7 +184,10 @@ class ArchiveGatePool:
                             continue
                         cooling_wait = min(waits)
                     remaining = queue_limit - (time.monotonic() - start)
-                    if cooling_wait > ALL_COOLING_WAIT_MAX or cooling_wait > remaining:
+                    if (
+                        cooling_wait > live("network.archive_all_cooling_wait_seconds", ALL_COOLING_WAIT_MAX)
+                        or cooling_wait > remaining
+                    ):
                         if clock is not None:
                             clock.abort = "cooldown"
                         raise SourceError(FailureReason.RATE_LIMITED, detail="cooldown")
