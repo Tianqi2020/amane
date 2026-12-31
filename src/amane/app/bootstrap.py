@@ -754,6 +754,8 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
 
     # (fork) 系列门槛: 补算存量系列的激活状态; 须先于 worker
     await steps.run("series_activation", "启动时系列激活状态没补算成", partial(backfill_series_state, repo), None)
+    # (Q114) 12-19 前批量写进去的填字判定撤销 (清单 A-32); 只标取代, 不排重新还原
+    await steps.run("unmask_bulk_fill", "启动时批量填字判定没撤销成", repo.revoke_bulk_fill_decisions, 0)
 
     # 片长不符的审核是派生记录: 配置在关机期间改过 (手改 TOML) 时, 按当前容差对一遍.
     try:
