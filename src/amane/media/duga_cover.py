@@ -45,7 +45,12 @@ RETRY_NOTE = "duga_cover:retry"
 EDITION_NOTE = "edition_cover"
 """版次官网封面的留痕前缀 (DUGA 的是 ``duga_cover``)."""
 
-RULE_SENSITIVE_RESULTS = (":used:", ":rejected:different_picture:", ":rejected:different_shape:")
+RULE_SENSITIVE_RESULTS = (
+    ":used:",
+    ":rejected:different_picture:",
+    ":rejected:different_shape:",
+    ":rejected:unreadable:",  # (fork) 读不出没比成: 规则升版时照旧重比
+)
 """比对结论里可能随比对规则改变的几种 (留痕里的片段); 「不够大」「取不到」与规则无关."""
 
 COMPARE_NOTES = ("duga_cover:", f"{EDITION_NOTE}:")
