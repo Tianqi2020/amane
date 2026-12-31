@@ -328,6 +328,13 @@ def test_common_words_do_not_break_the_actor_names_around_them() -> None:
     assert guarded.missing("上司把梨奈叫了出来。") == ["りな"]
 
 
+def test_fewer_term_guards_find_names_written_with_a_space() -> None:
+    text = "『架空 花子』と架空月子は駅へ。"
+    only_first = protect(text, ["架空花子"]).text
+    assert only_first == "『⟦T1⟧』と架空月子は駅へ。"
+    assert only_first in [g.text for g in fewer_term_guards(text, ["架空花子", "架空月子"], [])]
+
+
 def test_fewer_term_guards_include_the_earlier_matching() -> None:
     """(fork, A-04) 汉字加助词后的位置以前不换占位符: 按那时写法记的记录、缓存还要认得出."""
     text = "町田がりんを襲い、りんは泣いた。"

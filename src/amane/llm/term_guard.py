@@ -293,7 +293,8 @@ _MAX_TERM_SUBSETS = 10
 def fewer_term_guards(text: str, required: Sequence[str], aliases: Sequence[str]) -> Iterator[GuardedText]:
     """(fork, A-04) 这份原文按更少的术语换占位符的各种写法 (术语表后来才加了名字时, 旧记录、旧缓存的键);
     每种另给一份以前的匹配法 (``term_pattern`` 的 ``after_kanji=False``) 换出来的."""
-    names = [n for n in dict.fromkeys([*required, *aliases]) if n in text]
+    squashed = squash(text)  # 原文写「姓 名」、名单里不带空格的也算写到了
+    names = [n for n in dict.fromkeys([*required, *aliases]) if squash(n) in squashed]
     if len(names) > _MAX_TERM_SUBSETS:
         names = []
     for size in range(len(names), -1, -1):
