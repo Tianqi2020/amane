@@ -306,6 +306,15 @@ _ENTRIES: dict[tuple[str, str], Entry] = {
         "surugaya": _fetch_entry,
         "sougouwiki_film": _sougouwiki_entry,
         "javstash": _stashbox_entry,
+        "dmm": _scrape_entry,
+        "wayback_dmm": _scrape_entry,
+        "javdb": _scrape_entry,
+        "javlibrary": _scrape_entry,
+        "javbus": _scrape_entry,
+        "avbase": _scrape_entry,
+        "deeps": _scrape_entry,
+        "javdatabase": _scrape_entry,
+        "jptt": _scrape_entry,
     }.items()
 }
 
@@ -453,6 +462,22 @@ async def _stored_pages(sources: SourcesStore, owner_id: int, owner: str = "snap
                     out[method, url] = StoredPage(method, url, final_url, status, content_type, body)
                     break
     return list(out.values())
+
+
+async def _snapshot_pages(sources: SourcesStore, snapshot_id: int) -> list[StoredPage]:
+    """这份快照的网页; 自己名下一页也没有时 (存量回填的快照, 网页挂在它取代的旧行上) 沿取代链往回找最近的一份."""
+    conn = await sources.connection()
+    current = snapshot_id
+    while True:
+        if pages := await _stored_pages(sources, current):
+            return pages
+        async with conn.execute(
+            f"SELECT id FROM {SNAPSHOTS} WHERE superseded_by = ? AND id < ? ORDER BY id DESC LIMIT 1", [current, current]
+        ) as cursor:
+            older = await cursor.fetchone()
+        if older is None:
+            return []
+        current = int(older[0])
 
 
 async def _write(
@@ -690,7 +715,7 @@ async def reparse_movies(
             if found is None:
                 continue
             row["payload"] = found[0]
-            outcome = await reparse_payload(row["site_key"], row, await _stored_pages(sources, row["id"]), web)
+            outcome = await reparse_payload(row["site_key"], row, await _snapshot_pages(sources, row["id"]), web)
             snapshot_id = row["id"]
             if outcome.payload is not None:
                 new_id = await _write(sources, row, outcome.payload, task_id=task_id)
