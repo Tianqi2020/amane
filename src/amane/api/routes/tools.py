@@ -177,6 +177,15 @@ async def _check_approval(name: str, args: dict[str, Any], deps: AgentDeps, requ
                 task.type in GUARDED_TASK_TYPES or (nfo_sync_enabled(deps) and syncs_nfo(task.type, task.payload))
             ):
                 require_approval(request)
+        case "create_schedule":
+            submission = args.get("submission")
+            if isinstance(submission, dict) and str(submission.get("type")) in GUARDED_TASK_TYPES:
+                require_approval(request)
+        case "update_schedule" | "trigger_schedule":
+            schedule_id = args.get("schedule_id")
+            schedule = await deps.repo.get_schedule(schedule_id) if isinstance(schedule_id, int) else None
+            if schedule is not None and str(schedule.task_type) in GUARDED_TASK_TYPES:
+                require_approval(request)
         case "update_library":
             patch = args.get("patch")
             if isinstance(patch, dict) and touches_library_guard(patch):

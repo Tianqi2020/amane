@@ -157,7 +157,7 @@ async def test_requeueing_a_failed_organize_task_is_refused(
 async def test_other_writes_stay_open_to_scripts(script: AsyncClient, repo: Repository) -> None:
     preview = await script.post("reviews/unresolved/requeue-organize")  # 预演: 只数不排
     assert preview.status_code == 200 and preview.json()["dry_run"] is True
-    assert (await script.post("tasks", json={"type": "cleanup"})).status_code == 202
+    assert (await script.post("tasks", json={"type": "r18_import"})).status_code == 202
     assert (await script.post("tools/sql_explore", json={"args": {"sql": "SELECT 1"}})).status_code == 200
 
 
@@ -315,3 +315,43 @@ async def test_retrying_a_task_that_syncs_nfo_needs_the_user(
     assert (await script.post("tools/retry_task", json=args)).status_code == 403
     assert len(await repo.list_tasks()) == 1
     assert (await script.post("tasks/batch", json=body, headers=_APPROVED)).status_code == 200
+
+
+def test_guarded_task_types_are_pinned() -> None:
+    """名单写死: 从里面去掉任何一类都要在这里改, 并说明为什么脚本可以不经用户同意排它."""
+    assert {t.value for t in GUARDED_TASK_TYPES} == {
+        "organize",
+        "delete",
+        "legacy_cleanup",
+        "discard",
+        "discard_restore",
+        "discard_movie_nfo",
+        "discard_data_pack",
+        "test_mode_undo",
+        "nfo_field_sync",
+        "file_marks",
+        "transcode_replace",
+        "cloud115_apply",
+        "genre_canonicalize",
+        "facet_names_sync",
+        "facet_dedup",
+        "actor_dup_merge",
+        "poster_upscale",
+        "upscale",
+        "actor_push",
+        "cleanup",
+    }
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_schedules_of_guarded_types_need_the_user(script: AsyncClient, repo: Repository) -> None:
+    body = {"cron": "0 3 * * *", "submission": {"type": "cleanup"}}
+    assert (await script.post("schedules", json=body)).status_code == 403
+    assert (await script.post("tools/create_schedule", json={"args": body | {"confirm": True}})).status_code == 403
+    assert (await repo.list_schedules()) == []
+    created = await script.post("schedules", json=body, headers=_APPROVED)
+    assert created.status_code == 201, created.text
+    path = f"schedules/{created.json()['id']}"
+    assert (await script.post(f"{path}/trigger")).status_code == 403
+    assert (await script.patch(path, json={"enabled": True})).status_code == 403
+    assert (await script.post(f"{path}/trigger", headers=_APPROVED)).status_code == 200

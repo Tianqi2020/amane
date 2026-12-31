@@ -8,6 +8,7 @@ from pydantic import BaseModel, ValidationError
 from pydantic_ai import RunContext
 from pydantic_ai.capabilities import Capability
 
+from ..api.human_only import GUARDED_TASK_TYPES  # (fork)
 from ..api.models.schedules import ScheduleResponse
 from ..db.models import RoutineType, Schedule
 from ..db.repo_types import ScheduleUpdates
@@ -51,6 +52,12 @@ def _schedule_summary(schedule: Schedule) -> ScheduleSummary:
         enabled=schedule.enabled,
         next_run=schedule.next_run,
     )
+
+
+def _gate(ctx: RunContext[AgentDeps], task_type: str, *, tool: str, detail: str) -> None:
+    """(fork) 定时任务排的是受限类型的, 内置助理建、改、立即触发要用户批准 (外部通道按请求头另判)."""
+    if task_type in GUARDED_TASK_TYPES:
+        require_approval(ctx, sql=detail, tool=tool, extra={"task_type": str(task_type)})
 
 
 def build_schedule_ops_capability() -> Capability[AgentDeps]:
@@ -105,6 +112,7 @@ def build_schedule_ops_capability() -> Capability[AgentDeps]:
             return ROUTINE_SUBMISSION.error(submission, exc)
         next_run = next_run_after(cron, True, datetime.now(UTC))
         task_type = RoutineType(routine.type)
+        _gate(ctx, task_type, tool="create_schedule", detail=f"新建定时任务: {task_type.value}")  # (fork)
         schedule = await ctx.deps.repo.create_schedule(
             name=name,
             cron=cron,
@@ -128,6 +136,8 @@ def build_schedule_ops_capability() -> Capability[AgentDeps]:
             return {"error": f"schedule {schedule_id} 不存在"}
         if not patch.model_fields_set:
             return {"error": "patch 为空"}
+        detail = f"修改定时任务 id={schedule_id}"
+        _gate(ctx, current.task_type, tool="update_schedule", detail=detail)  # (fork)
 
         updates: dict[str, object] = {}
         if "name" in patch.model_fields_set:
@@ -156,6 +166,8 @@ def build_schedule_ops_capability() -> Capability[AgentDeps]:
         schedule = await ctx.deps.repo.get_schedule(schedule_id)
         if schedule is None:
             return {"error": f"schedule {schedule_id} 不存在"}
+        detail = f"立即触发定时任务 id={schedule_id}"
+        _gate(ctx, schedule.task_type, tool="trigger_schedule", detail=detail)  # (fork)
         assert schedule.id is not None
         updated = await ctx.deps.repo.update_schedule(schedule.id, next_run=datetime.now(UTC))
         if updated is None:

@@ -37,7 +37,7 @@ ALWAYS_CONFIRM = frozenset(
     }
 )
 _DESTRUCTIVE_TASKS = frozenset(str(t) for t in GUARDED_TASK_TYPES) | {"cleanup", "upscale"}
-_DESTRUCTIVE_ROUTINES = frozenset({"cleanup", "upscale"})
+_DESTRUCTIVE_ROUTINES = _DESTRUCTIVE_TASKS  # (fork) 定时任务同直接提交
 
 
 def _mapping(value: object) -> Mapping[str, Any]:

@@ -45,6 +45,15 @@ GUARDED_TASK_TYPES: Final[frozenset[TaskType]] = frozenset(
         TaskType.FILE_MARKS,
         TaskType.TRANSCODE_REPLACE,
         TaskType.CLOUD115_APPLY,
+        # 改分类与演员资料、改图、写 Emby、删库记录和缓存
+        TaskType.GENRE_CANONICALIZE,
+        TaskType.FACET_NAMES_SYNC,
+        TaskType.FACET_DEDUP,
+        TaskType.ACTOR_DUP_MERGE,
+        TaskType.POSTER_UPSCALE,
+        TaskType.UPSCALE,
+        TaskType.ACTOR_PUSH,
+        TaskType.CLEANUP,
     }
 )
 """会改写、挪动或删除片库与 115 上文件的任务类型: 提交、重试、重做都只认本人."""
@@ -192,6 +201,7 @@ HUMAN_ONLY: Final[frozenset[tuple[str, str]]] = frozenset(
             "/transcode/upload",
             "/plugins",
             "/dependencies/{name}/{action}",
+            "/system/restart",
         ),
         *_routes("DELETE", "/downloads/{number}"),
         *_routes("DELETE", "/media/{media_id}", "/libraries/{library_id}"),
@@ -498,7 +508,6 @@ SCRIPT_ALLOWED: Final[tuple[tuple[str, tuple[tuple[str, str], ...]], ...]] = (
                 "/llm/service/stop",
                 "/llm/service/restart",
                 "/semantic/release",
-                "/system/restart",
                 "/system/alerts/manual-ops/dismiss",
                 "/system/alerts/manual-ops/retry",
                 "/system/alerts/background/dismiss",
