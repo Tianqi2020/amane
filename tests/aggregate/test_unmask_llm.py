@@ -47,10 +47,13 @@ class _Asker:
 
 
 def test_questions_only_for_askable_spans() -> None:
-    record = _record("痴●電車で女子●生と")  # 痴漢 (词表唯一) 已还原, 女子●生 中/校/高 待审
-    [span_ok] = [s for s in record.spans if s.status is UnmaskStatus.REVIEW]
-    assert askable(span_ok)
-    [question] = build_questions([record])
+    record = _record(
+        "痴●電車で女子●生と"
+    )  # 痴漢 (词表唯一) 只作参考、女子●生 中/校/高 待审: 两处都问 (用户 12-30, Q406)
+    ref, span_ok = [s for s in record.spans if s.status is UnmaskStatus.REVIEW]
+    assert ref.suggestion == "漢" and askable(ref) and askable(span_ok)
+    reference_q, question = build_questions([record])
+    assert reference_q.options == ("漢",) and reference_q.window == "痴●電車で女子●生と"
     assert question.options == ("中", "校", "高") and "女子●生" in question.window
     # 单一候选 (进审核只因紧挨字) / 来源写法不一的不问.
     assert not askable(span_ok.model_copy(update={"options": ["校"]}))
@@ -137,7 +140,8 @@ async def test_unanswered_question_stays_pending_and_counts_as_failed() -> None:
         ({"中": 0.1, "校": 0.9, "高": 0.3}, ("校", 0.9)),  # 恰好一个达到门槛
         ({"校": 0.8}, ("校", 0.8)),  # 等于门槛算达到
         ({"中": 0.1, "校": 0.55, "高": 0.5}, ("校", 0.55)),  # 都没达到: 填最高
-        ({"校": 0.05}, ("校", 0.05)),  # 不设下限
+        ({"校": 0.25}, ("校", 0.25)),  # 没达到门槛, 但不低于下限 0.2 仍填
+        ({"校": 0.05}, None),  # 低于下限: 待审
         ({"校": 0.95, "高": 0.85}, None),  # 两个以上达到: 待审
         ({"校": 0.9, "高": 0.9}, None),
         ({"中": 0.4, "校": 0.4, "高": 0.1}, None),  # 最高分并列: 待审
@@ -252,7 +256,13 @@ async def test_resolve_with_llm_paths() -> None:
     [same], stats = await resolve_with_llm(None, "N-1", "片名", [record], 0.8)
     assert same is record and stats.asked == 0
     quiet = _Asker("高", 0.95)
-    await resolve_with_llm(quiet, "N-1", "片名", [_record("痴●電車")], 0.8)
+    await resolve_with_llm(quiet, "N-1", "片名", [_record("痴●電車")], 0.8, fresh=[])
+    # 词表唯一选出的字也只作参考, 照问 (用户 12-30, Q406); 来源给了明文的才不问.
+    assert len(quiet.calls) == 1
+    quiet = _Asker("高", 0.95)
+    restored, spans = unmask_text("痴●電車", {"javbus": "痴漢電車"}, UnmaskOptions())
+    sourced = FieldUnmask(field=MetadataField.TITLE, original="痴●電車", restored=restored, spans=spans)
+    await resolve_with_llm(quiet, "N-1", "片名", [sourced], 0.8)
     assert quiet.calls == []
 
 
@@ -285,7 +295,7 @@ def test_prompt_window_restores_every_span_in_the_paragraph_to_masked() -> None:
 
 def test_cached_rulings_reuse_only_same_original_and_candidate() -> None:
     record = _record("痴●電車で女子●生と")
-    [question] = build_questions([record])
+    [_, question] = build_questions([record])  # 第一题是痴● (词表唯一选出的字, 作参考)
     llm_span = record.spans[-1].model_copy(
         update={
             "status": UnmaskStatus.APPLIED,
@@ -425,3 +435,19 @@ async def test_reused_answer_keeps_its_model(tie: bool) -> None:
     old = prior.model_copy(update={"spans": [prior.spans[0].model_copy(update={"model": ""})]})
     [kept], _ = await resolve_with_llm(quiet, "N-1", "片名", [record], 0.8, [old])
     assert quiet.calls == [] and "model" not in kept.spans[0].model_dump(mode="json")
+
+
+@pytest.mark.parametrize(
+    ("scores", "expected"),
+    [
+        ({"校": 0.1}, None),  # 单候选低于下限 0.2: 待审 (模型说不对)
+        ({"校": 0.3}, ("校", 0.3)),  # 单候选不低于下限: 填
+        ({"中": 0.15, "校": 0.1, "高": 0.05}, None),  # 多候选都没达到门槛、最高 0.15 < 0.2: 待审
+        ({"中": 0.15, "校": 0.1}, None),
+        ({"中": 0.25, "校": 0.1}, ("中", 0.25)),
+    ],
+)
+def test_pick_has_a_floor(scores: dict[str, float], expected: tuple[str, float] | None) -> None:
+    """用户 12-31「增加一个下线零点二」: 一个都没达到门槛时, 最高分 >= unmask.min_fill_confidence (默认 0.2) 才填."""
+    assert pick(scores, 0.8, None, 0.2) == expected
+    assert pick(scores, 0.8, None, 0.0) == pick(scores, 0.8, None, 0.0)  # 下限设 0 就是旧行为 (有最高就填)

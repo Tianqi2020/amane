@@ -1922,6 +1922,11 @@ class _MaskedCrawler(MockCrawler):
         )
 
 
+def _scores_for(question, scores: dict[str, float]) -> dict[str, float]:
+    """假裁决器的答案: 候选里有 ``scores`` 里的字 (女子●生) 就照它; 否则 (痴● 的参考字「漢」) 给唯一候选高分."""
+    return scores if set(question.options) & set(scores) else {question.options[0]: 0.95}
+
+
 def _unmask_handler(repo, resource_store, **unmask: bool) -> ScrapeHandler:
     config = HotSettings()
     config.unmask = config.unmask.model_copy(update=unmask)
@@ -1945,7 +1950,7 @@ class TestScrapeUnmask:
     @pytest.mark.asyncio(loop_scope="function")
     @pytest.mark.parametrize("tags_on", [True, False])
     async def test_restores_censored_tags(self, repo: Repository, resource_store, tags_on: bool):
-        """DMM 删掉的类别: 片商官网给了就补上, 只有一个收录站给的也补 (分级记 archive_single); 关闭时不补、不留记录."""
+        """DMM 删掉的类别: 片商官网给了就补上, 只有一个第三方收录站给的不补、记待审 (分级记 archive_single, 用户 12-30 Q500); 关闭时不补、不留记录."""
         config = HotSettings()
         config.unmask = config.unmask.model_copy(update={"tags": tags_on})
         # 标签取自路由里第一个有值的站: 固定 dmm 在前.
@@ -1969,18 +1974,19 @@ class TestScrapeUnmask:
             assert rows == [] and len(meta.tags) == 1
             return
         [row] = rows
-        assert (row.original, row.restored, row.pending) == ("巨乳", "巨乳\nレイプ\n痴漢", 0)
+        assert (row.original, row.restored, row.pending) == ("巨乳", "巨乳\nレイプ", 1)
         assert [(i["code"], i["status"], i["grade"]) for i in row.spans] == [
             ("ne", "applied", "maker"),
-            ("arkq", "applied", "archive_single"),
+            ("arkq", "review", "archive_single"),
         ]
-        assert len(meta.tags) == 3
+        assert len(meta.tags) == 2
 
     @pytest.mark.asyncio(loop_scope="function")
     @pytest.mark.parametrize(
         ("enabled", "title", "plot", "records"),
         [
-            (True, "痴漢電車で女子●生と", "強姦魔に狙われた", {"title": 1, "plot": 0}),
+            # 词表唯一 / 规则选出的字只作参考交大模型判 (用户 12-30, Q406): 没有大模型时值里仍是打码, 记录里待审并带建议字.
+            (True, "痴●電車で女子●生と", "強●魔に狙われた", {"title": 2, "plot": 1}),
             (False, "痴●電車で女子●生と", "強●魔に狙われた", {}),
         ],
     )
@@ -2000,7 +2006,9 @@ class TestScrapeUnmask:
         if enabled:
             [title_row] = [r for r in rows if r.field is MetadataField.TITLE]
             assert title_row.original == "痴●電車で女子●生と"
-            assert [s["status"] for s in title_row.spans] == ["applied", "review"]
+            assert [s["status"] for s in title_row.spans] == ["review", "review"]
+            assert [s["suggestion"] for s in title_row.spans] == ["漢", "校"]
+            assert [s["fill"] for s in title_row.spans] == [None, None]
 
     @pytest.mark.asyncio(loop_scope="function")
     @pytest.mark.parametrize(
@@ -2021,7 +2029,7 @@ class TestScrapeUnmask:
 
             async def adjudicate_unmask(self, number, title, questions):
                 _Asker.asked += 1
-                return {q.id: UnmaskRuling(id=q.id, scores=scores, reason="制服") for q in questions}
+                return {q.id: UnmaskRuling(id=q.id, scores=_scores_for(q, scores), reason="制服") for q in questions}
 
             async def adjudicate(self, number, conflicts):
                 return {}
@@ -2055,7 +2063,21 @@ class TestScrapeUnmask:
 
         from amane.aggregate import unmask
 
-        h = _unmask_handler(repo, resource_store, enabled=True)
+        class _Asker:
+            async def adjudicate_unmask(self, number, title, questions):
+                # 只答词表唯一的「痴●」(参考字漢); 女子●生 不答, 仍待审
+                return {q.id: UnmaskRuling(id=q.id, scores={"漢": 0.95}) for q in questions if q.options == ("漢",)}
+
+            async def adjudicate(self, number, conflicts):
+                return {}
+
+        h = ScrapeHandler(
+            repo=repo,
+            factory=FakeFactory({"javdb": _MaskedCrawler()}),
+            resource_store=resource_store,
+            pipeline_config=HotSettings(),
+            adjudicator=_Asker(),
+        )
         media = await repo.create_media_file(library_id=1, path="/media/MIDV-123.mp4")
         payload = ScrapePayload(media_file_id=media.id, number="MIDV-123", content_type=ContentType.CENSORED)
         await h.handle(payload)
@@ -2071,6 +2093,7 @@ class TestScrapeUnmask:
         assert meta.title == "痴漢電車で女子●生と"
         [row] = [r for r in await repo.list_unmask_records(meta.id) if r.field is MetadataField.TITLE]
         assert [s["status"] for s in row.spans] == ["applied", "review"]
+        assert row.spans[0]["method"] == "llm"
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_llm_unmask_answer_is_reused_on_rescrape(self, repo: Repository, resource_store):
@@ -2081,7 +2104,9 @@ class TestScrapeUnmask:
 
             async def adjudicate_unmask(self, number, title, questions):
                 _Asker.asked += 1
-                return {q.id: UnmaskRuling(id=q.id, scores={"校": 0.9}, reason="制服") for q in questions}
+                return {
+                    q.id: UnmaskRuling(id=q.id, scores=_scores_for(q, {"校": 0.9}), reason="制服") for q in questions
+                }
 
             async def adjudicate(self, number, conflicts):
                 return {}
@@ -2115,7 +2140,7 @@ class TestScrapeUnmask:
                 self.scores: dict[str, float] = {"校": 0.9}
 
             async def adjudicate_unmask(self, number, title, questions):
-                return {q.id: UnmaskRuling(id=q.id, scores=self.scores) for q in questions}
+                return {q.id: UnmaskRuling(id=q.id, scores=_scores_for(q, self.scores)) for q in questions}
 
             async def adjudicate(self, number, conflicts):
                 return {}
@@ -2205,15 +2230,15 @@ class TestScrapeUnmask:
 
         await _unmask_handler(repo, resource_store).handle(payload)
         meta = await repo.get_metadata_by_number("MIDV-123")
-        assert meta is not None and meta.id is not None and meta.title == "痴漢電車で女子校生と"
+        assert meta is not None and meta.id is not None and meta.title == "痴●電車で女子校生と"
         [row] = [r for r in await repo.list_unmask_records(meta.id) if r.field is MetadataField.TITLE]
-        assert row.pending == 0
-        assert [(s["status"], s["method"]) for s in row.spans] == [("applied", "lexicon"), ("applied", "manual")]
+        assert row.pending == 1  # 痴● 的词表唯一字只作参考, 待大模型判
+        assert [(s["status"], s["method"]) for s in row.spans] == [("review", "lexicon"), ("applied", "manual")]
 
         await repo.record_unmask_decisions(meta.id, [dataclasses.replace(decision, action=None, fill=None)])
         await _unmask_handler(repo, resource_store).handle(payload)
         meta = await repo.get_metadata_by_number("MIDV-123")
-        assert meta is not None and meta.title == "痴漢電車で女子●生と"
+        assert meta is not None and meta.title == "痴●電車で女子●生と"
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_tag_exclude_sources_and_skip_decision(self, repo: Repository, resource_store):

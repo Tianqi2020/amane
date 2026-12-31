@@ -31,6 +31,16 @@ NAME_REASON = "一个片假名词里有几处符号, 多半是专有名称, 保�
 WEAK_KANA_REASON = "只露出一个假名、左边不是词的边界, 保留打码"
 ASK_MODEL_REASON = "只露出一个假名、左边不是词的边界: 词表不自动填, 交大模型看上下文判"
 """待审 (大模型只有一个候选也问), 不在 ``REASONS`` 里."""
+ASK_REFERENCE_REASON = "词表、规则、上下文或同片证据选出了这个字, 只作参考, 交大模型判 (清单 A-32)"
+"""待审 (用户 12-30, Q406): 没有来源明文时, 词表唯一 / 上下文 / 规则 / 同片证据能定的字也不直接填, 作参考交大模型判; 只有一个候选也问.
+理由里带这一句 (前面可能有规则自己的说明), 认法见 ``asks_reference``; 不在 ``REASONS`` 里."""
+
+
+def asks_reference(reason: str) -> bool:
+    """这条待审理由是不是「选出的字只作参考, 交大模型判」."""
+    return ASK_REFERENCE_REASON in reason
+
+
 DOUBLED_REASON = "填上会出现词表里没有的叠字, 保留打码"
 PLACE_REASON = "后面紧跟地名用字, 多半是地名, 保留打码"
 CODE_REASON = "像型号或代号, 保留打码"
