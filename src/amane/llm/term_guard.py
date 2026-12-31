@@ -50,8 +50,6 @@ _SHORT_HIRAGANA = 2
 """这么短的纯平假名名字常是普通词的一截 (「つ|かな|い」「で|はな|く」), 前面要有词界; 更长的按 ``kana_words`` 排除普通词."""
 _PARTICLE_BEFORE = "のとたるにく"
 """前面紧挨这些平假名时, 短平假名名字仍认作名字 (「…と」「…の」是助词或动词词尾, 「うっか|りさん」「嫌が|りな」不在其内)."""
-_NOT_GARU = "(?!(?<=が)(?:りな|るな|るか))"
-"""汉字后的「が」接这几个词尾时是「強がりな」「怖がるな」「嫌がるか」, 不是助词加名."""
 HONORIFICS = "ちゃん|チャン|たん|さん|くん|先生"
 """紧跟在名后面的称呼."""
 _CANONICAL = re.compile(rf"{_OPEN}\s*T(\d+)\s*{_CLOSE}")
@@ -124,15 +122,16 @@ def _guard(char: str) -> str | None:
 def term_pattern(term: str, after_kanji: bool = True) -> str:
     """名字的匹配式 (不带命名组): 字间允许一个空格, 两端按文字种类加词边界.
 
-    ``after_kanji=False``: (fork, A-04) 短平假名名字不认汉字加单字助词后的位置, 即以前的换法 (只给认旧记录用)."""
+    ``after_kanji=False``: (fork, A-04) 以前的换法 (只给认旧记录用): 短平假名名字不认汉字加单字助词后的位置, 也不套这次新加的普通词."""
     body = "[ 　]?".join(re.escape(ch) for ch in squash(term))  # (fork) 名字表里带空格的, 正文连写也认
     head, tail = _guard(term[0]), _guard(term[-1])
     if head is None and re.fullmatch(f"[{_HIRA}ー]+", term):
         # 短的纯平假名名字前面不能紧挨平假名 (うっか「りさ」ん), 紧挨助词类的字、汉字后的单字助词 (「名前はゆり」)、或后面就是称呼的除外 (「小さい|つな|ちゃん」); 长的只排除落在普通词里的.
         short = len(term) <= _SHORT_HIRAGANA or term in FUNCTION_WORDS
-        glued = f"(?<=[一-鿿々][をはがでもへや]){_NOT_GARU}|" if after_kanji else ""
+        # 「や」「へ」不在内: 那两个位置上全是「艶やかな」「へようこそ」之类; 与虚词同形的名 (「接客はかなり」) 也不认这个位置
+        glued = "(?<=[一-鿿々][をはがでも])|" if after_kanji and term not in FUNCTION_WORDS else ""
         starts = f"(?:(?<![{_HIRA}])|(?<=[{_PARTICLE_BEFORE}])|{glued}(?={body}(?:{HONORIFICS})))"
-        prefix = (starts if short else "") + ordinary_word_guard(term)
+        prefix = (starts if short else "") + ordinary_word_guard(term, added=after_kanji)
         if len(term) <= _SHORT_HIRAGANA:
             return f"{prefix}{body}(?={NAME_TAIL})"  # (fork)
     else:

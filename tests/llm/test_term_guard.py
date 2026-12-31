@@ -292,12 +292,40 @@ def test_library_wide_three_letter_names_still_need_a_word_start(text: str, foun
 def test_short_hiragana_name_after_kanji_and_particle() -> None:
     """(fork) 「名前はゆり」「媚薬をうたに」: 汉字后的单字助词也算词界, 要换占位符."""
     assert protect("全て知っている。名前はゆり。28歳。", ["ゆり"]).terms == ("ゆり",)
-    for particle in "をはがでもへや":
+    for particle in "をはがでも":
         assert protect(f"名前{particle}ゆり。", ["ゆり"]).terms == ("ゆり",), particle
+    for particle in "へや":  # 「艶やかな」「へようこそ」: 不认
+        assert protect(f"名前{particle}ゆり。", ["ゆり"]).terms == (), particle
     assert protect("運命のであいが", ["あい"]).terms == ()  # 前面的助词接在平假名后面: 是词的一部分
     for text, name in [("強がりな性格", "りな"), ("怖がるな", "るな"), ("嫌がるか", "るか")]:
         assert protect(text, [name]).terms == (), text
     assert protect("町田がりんを襲い", ["りん"]).terms == ("りん",)
+
+
+@pytest.mark.parametrize(
+    ("text", "name"),
+    [
+        ("妻は爽やかな笑顔で", "かな"),
+        ("妻は昼下がりの公園で", "りの"),
+        ("女をさらって犯す", "さら"),
+        ("浅はかな夫", "かな"),
+        ("教師である", "ある"),
+        ("病気がちな母", "ちな"),
+        ("愛液をまき散らし", "まき"),
+        ("接客はかなり近い", "かなり"),
+        ("夜の世界へようこそ", "よう"),
+    ],
+)
+def test_common_words_after_kanji_are_not_names(text: str, name: str) -> None:
+    assert protect(text, [name]).terms == ()
+
+
+def test_common_words_do_not_break_the_actor_names_around_them() -> None:
+    assert protect("妻のかなは爽やかな笑顔で", ["かな"]).text == "妻の⟦T1⟧は爽やかな笑顔で"
+    assert protect("妻のりのは昼下がりの公園で", ["りの"]).text == "妻の⟦T1⟧は昼下がりの公園で"
+    guarded = protect("上司がりなを呼び出す。", ["りな"])  # 只按「強がり」等词干排除, 不是任何汉字加「が」
+    assert guarded.text == "上司が⟦T1⟧を呼び出す。"
+    assert guarded.missing("上司把梨奈叫了出来。") == ["りな"]
 
 
 def test_fewer_term_guards_include_the_earlier_matching() -> None:
