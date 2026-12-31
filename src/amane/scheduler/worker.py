@@ -867,15 +867,19 @@ class AsyncWorker:
                 nonlocal alive_marked
                 if alive_marked or task.type not in RESTART_COUNTED:
                     return
-                alive_marked = True
+                alive_marked = True  # 先占住: 进度与宽限期可能同时进来
                 try:
                     await self._repo.clear_interrupt_count(task_id)
                 except Exception:
+                    alive_marked = False  # (fork) 没清成: 下次有进展或再过一个宽限期再试
                     logger.warning("clear interrupt count failed", task_id=task_id, exc_info=True)
 
             async def _alive_after_grace() -> None:
-                await asyncio.sleep(INTERRUPT_GRACE_SECONDS)
-                await _mark_alive()
+                while True:
+                    await asyncio.sleep(INTERRUPT_GRACE_SECONDS)
+                    await _mark_alive()
+                    if alive_marked or task.type not in RESTART_COUNTED:
+                        return
 
             progress_seen = 0  # 认领时没有进度; 只有真正前进 (current > 0 且超过已报告的) 才算有进展, 开头报 0 不算
 

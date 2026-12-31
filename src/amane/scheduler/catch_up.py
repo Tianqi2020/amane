@@ -98,9 +98,8 @@ class CatchUp:
                 skipped = await self._add(library_id, [path for path in new if not _under_any(path, blind)])
             self._compared.add((library_id, root))
             state[root] = await asyncio.to_thread(self._entry, listing, old, known, media, skipped)
-            if state[root] != old:
-                await asyncio.to_thread(self._save, library_id, state)
-            if not skipped:  # 有没登记成的就留着下一趟再比清单
+            saved = state[root] == old or await self._store(library_id, state)
+            if saved and not skipped:  # 清单没写成、有没登记成的, 都留着下一趟再比清单
                 self._last[(library_id, root)] = same
 
     @staticmethod
@@ -140,7 +139,7 @@ class CatchUp:
                 rows = await self._repo.list_media_files_under(library_id, root)
                 changed |= await asyncio.to_thread(self._merge, entry, [row.path for row in rows])
             if changed:
-                await asyncio.to_thread(self._save, library_id, state)
+                await self._store(library_id, state)
 
     @staticmethod
     def _merge(entry: dict[str, list[str]], paths: list[str]) -> bool:
@@ -186,12 +185,25 @@ class CatchUp:
             logger.warning("file listing unreadable, recording it again", path=str(path), exc_info=True)
             return {}
 
-    def _save(self, library_id: int, state: dict[str, dict[str, list[str]]]) -> None:
+    async def _store(self, library_id: int, state: dict[str, dict[str, list[str]]]) -> bool:
+        """写清单; 写不进进告警栏, 下次写成撤掉. 返回写成没有."""
+        key = f"catch_up_save:{library_id}"
+        error = await asyncio.to_thread(self._save, library_id, state)
+        if error is None:
+            failures.ok(key)
+            return True
+        hint = "下次启动可能把已移除记录的旧文件当成新文件登记; 请检查数据盘"
+        failures.note(key, "启动补登记的文件清单写不进", error, threshold=1, hint=hint)
+        return False
+
+    def _save(self, library_id: int, state: dict[str, dict[str, list[str]]]) -> OSError | None:
         path = self._path(library_id)
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             temporary = path.with_suffix(".json.tmp")
             temporary.write_text(json.dumps({"roots": state}, ensure_ascii=False), "utf-8")
             temporary.replace(path)
-        except OSError:
+        except OSError as exc:
             logger.warning("file listing not saved", path=str(path), exc_info=True)
+            return exc
+        return None

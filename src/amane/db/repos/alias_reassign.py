@@ -90,6 +90,7 @@ class AliasReassignRepoMixin(ActorFieldReviewsRepoMixin):
     async def set_actor_alias_scopes(self, actor_id: int, scopes: Mapping[str, list[str]]) -> None:
         """把 minnano 页面写的别名适用范围记进她的 minnano 快照 (旧快照解析时没留)."""
         async with self._write_session() as session:
+            await acquire_write_lock(session)
             actor = await session.get(Actor, actor_id)
             page = (actor.raw or {}).get("minnano") if actor is not None else None
             if actor is None or not isinstance(page, dict) or page.get("alias_scopes", {}) == dict(scopes):

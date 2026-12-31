@@ -952,7 +952,7 @@ class AppRuntime:
                 forum=self.forum,
                 recompute_worker=self.recompute_worker,  # (fork)
                 cloud115_repack=self.cloud115_repack,  # (fork)
-                rehold_data_pack=lambda: _hold_task_type(self.config, TaskType.DISCARD_DATA_PACK),  # (fork)
+                rehold_data_pack=data_pack_rehold(self.config),  # (fork)
             ),
             concurrency=hot.worker.concurrency,
             external_active=self._retiring_active_count,
@@ -964,10 +964,10 @@ class AppRuntime:
             log_dir=self.config.cold.log_dir,
             get_hot=lambda: self.config.hot,
             on_groups_settled=settled_hooks(  # (fork) 先后与启动时相同 (app/bootstrap.py)
-                facet_rule_rerun.on_groups,
-                post_batch_dedup.on_groups,
-                OutputsStaleAuto(self.repo, facet_rule_rerun.underway).on_groups,
-                request_on_groups,  # 空条目清理
+                ("规则重跑", facet_rule_rerun.on_groups),
+                ("自动查重", post_batch_dedup.on_groups),
+                ("NFO 过期检查", OutputsStaleAuto(self.repo, facet_rule_rerun.underway).on_groups),
+                ("空条目清理", request_on_groups),
             ),
             on_groups_closing=post_batch_dedup.defer,  # (fork)
             extra_held_types=translation_gate().held_task_types,  # (fork) 翻译后端在等条件时纯翻译任务留队
@@ -1300,6 +1300,11 @@ def _hold_task_type(config: ConfigManager, task_type: TaskType) -> None:
     held = list(config.hot.worker.held_types)
     if task_type not in held:
         config.update({"worker": {"held_types": [str(t) for t in [*held, task_type]]}})
+
+
+def data_pack_rehold(config: ConfigManager) -> Callable[[], None]:
+    """(fork) ``build_handlers`` 的 ``rehold_data_pack``: 启动与热重建都用它, 补写 .data 放行一次只管一个任务."""
+    return partial(_hold_task_type, config, TaskType.DISCARD_DATA_PACK)
 
 
 def build_handlers(

@@ -37,6 +37,7 @@ import { DeleteDiscardedDataButton } from "./discarded-data-delete";
 
 /** 弃置 / 撤销都是后台任务: 轮询到任务结束, 再交给调用方 (失败时带任务的原因). */
 function useWatchedTask(onSettled: (error: string | null) => void) {
+  const { t } = useTranslation(["metadata", "common"]);
   const [watching, setWatching] = useState(false);
   const aliveRef = useRef(true);
   const settledRef = useRef(onSettled);
@@ -52,9 +53,27 @@ function useWatchedTask(onSettled: (error: string | null) => void) {
 
   async function watch(taskId: number) {
     setWatching(true);
+    let errors = 0;
     try {
       while (aliveRef.current) {
-        const { data } = await getTask({ path: { task_id: taskId } });
+        let data;
+        try {
+          ({ data } = await getTask({ path: { task_id: taskId }, throwOnError: true }));
+          errors = 0;
+        } catch (err) {
+          // (fork) 连续查不到就停下并说明, 不一直转圈.
+          errors += 1;
+          if (errors >= 3 && aliveRef.current) {
+            notifications.show({
+              message: t("discard.watchLost", {
+                reason: extractErrorMessage(err, t("common:toast.operationFailed")),
+              }),
+              color: "red",
+              autoClose: false,
+            });
+            return;
+          }
+        }
         if (data?.status === "done" || data?.status === "failed") {
           if (aliveRef.current)
             settledRef.current(data.status === "failed" ? (data.error ?? "") : null);
@@ -191,18 +210,22 @@ function PackLine({ label, pack }: { label: string; pack?: DiscardPackStatus | n
       <Text size="xs" c="dimmed">
         {label}
       </Text>
-      <Text size="xs" ff="monospace" truncate="end" title={pack.path}>
-        {name}
-      </Text>
+      <Tooltip label={pack.path}>
+        <Text size="xs" ff="monospace" truncate="end">
+          {name}
+        </Text>
+      </Tooltip>
       <Text size="xs" c="dimmed">
         {pack.encrypted
           ? t("discard.pack.encrypted", { key: pack.key_id ?? "?" })
           : t("discard.pack.plain")}
       </Text>
       {pack.found_path && (
-        <Text size="xs" c="dimmed" truncate="end" title={pack.found_path}>
-          {t("discard.pack.foundAt", { path: pack.found_path })}
-        </Text>
+        <Tooltip label={pack.found_path}>
+          <Text size="xs" c="dimmed" truncate="end">
+            {t("discard.pack.foundAt", { path: pack.found_path })}
+          </Text>
+        </Tooltip>
       )}
       {pack.remote_path != null && (
         <Tooltip label={pack.remote_path}>

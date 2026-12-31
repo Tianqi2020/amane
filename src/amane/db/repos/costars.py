@@ -57,6 +57,7 @@ from ..models import (
     Metadata,
     MetadataActor,
     SortOrder,
+    metadata_number_predicate,
 )
 from ..repo_types import _utcnow
 from ..review_sort import CostarSortField, order_clauses
@@ -64,6 +65,7 @@ from .actor_merge_memory import split_away_names  # (fork)
 from .actor_page_claims import not_fill_only
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 from .orphans import prune_recorded, scan_orphans
+from .ownership import library_numbers
 
 logger = structlog.get_logger()
 
@@ -941,7 +943,7 @@ class CostarsRepoMixin(RepositoryMixinBase):
         wanted = set(names)
         async with self._session() as session:
             persons: dict[str, set[str]] = {}
-            for raw in (await session.exec(select(Metadata.raw).where(Metadata.number == number))).all():
+            for raw in (await session.exec(select(Metadata.raw).where(metadata_number_predicate(number)))).all():
                 for snap in (raw or {}).values():
                     for item in snap.get("actors") or [] if isinstance(snap, Mapping) else []:
                         if not (pid := item.get("source_person_id")):
@@ -1035,7 +1037,7 @@ class CostarsRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             listings = await actor_film_index(session).listings(session, number)
             stmt = select(col(Metadata.release), col(Metadata.title), col(Metadata.external_ids)).where(
-                col(Metadata.number) == number
+                metadata_number_predicate(number)
             )
             film = (await session.exec(stmt)).first()
             release, title, external = film or (None, None, None)
@@ -1108,13 +1110,17 @@ class CostarsRepoMixin(RepositoryMixinBase):
                 dated = select(col(Metadata.id), col(Metadata.release)).join(
                     MetadataActor, col(MetadataActor.metadata_id) == col(Metadata.id)
                 )
-                dated = dated.where(col(MetadataActor.actor_id) == actor_id, col(Metadata.number) != number)
+                dated = dated.where(
+                    col(MetadataActor.actor_id) == actor_id, col(Metadata.number).collate("NOCASE") != number
+                )
                 others = [str(day) for film, day in (await session.exec(dated)).all() if day and film not in added]
                 works = (
                     await session.exec(
                         select(col(Metadata.release), col(Metadata.studio))
                         .join(MetadataActor, col(MetadataActor.metadata_id) == col(Metadata.id))
-                        .where(col(MetadataActor.actor_id) == actor_id, col(Metadata.number) != number)
+                        .where(
+                            col(MetadataActor.actor_id) == actor_id, col(Metadata.number).collate("NOCASE") != number
+                        )
                     )
                 ).all()
                 released = sorted(str(day)[:10] for day, _ in works if day)
@@ -1389,24 +1395,31 @@ class CostarsRepoMixin(RepositoryMixinBase):
             if exclude_metadata_id is not None:
                 row = (await session.exec(select(Metadata.release).where(Metadata.id == exclude_metadata_id))).first()
             else:
-                row = (await session.exec(select(Metadata.release).where(Metadata.number == number))).first()
+                row = (await session.exec(select(Metadata.release).where(metadata_number_predicate(number)))).first()
             release = str(row)[:10] if row else None
             if release is None:
                 return None, library
+            by_fold: dict[str, list[str]] | None = None
             for actor_id in ids:
                 for rec in records.get(actor_id, ()):
                     if rec.status != "accepted":
                         continue
-                    numbers = _listed(raws.get(actor_id, {}).get(rec.site))
+                    folded = {fold_number(n) for n in _listed(raws.get(actor_id, {}).get(rec.site))}
+                    if by_fold is None:
+                        by_fold = await library_numbers(session)
+                    stored = list(dict.fromkeys(n for key in folded for n in by_fold.get(key, ())))
                     dates: list[str] = []
-                    for batch in chunks(numbers):
-                        dates += [
-                            str(r)[:10]
-                            for r in (
-                                await session.exec(select(Metadata.release).where(col(Metadata.number).in_(batch)))
-                            ).all()
-                            if r
-                        ]
+                    seen: set[int] = set()  # (fork) 只差大小写的几种写法可能分在两批里
+                    for batch in chunks(stored):
+                        found = await session.exec(
+                            select(Metadata.id, Metadata.release).where(
+                                col(Metadata.number).collate("NOCASE").in_(batch)
+                            )
+                        )
+                        for film_id, day in found.all():
+                            if day and film_id is not None and film_id not in seen:
+                                seen.add(film_id)
+                                dates.append(str(day)[:10])
                     library[(actor_id, rec.site)] = dates
         return release, library
 

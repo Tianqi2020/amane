@@ -96,10 +96,18 @@ export function useReviewRetry(): ReviewRetry {
           color: "blue",
         });
         // 批量可能在第一次轮询前就做完了: 主动取一次, 已结束就直接收尾.
-        void queryClient.fetchQuery({ ...nfoRetryStatusOptions(), staleTime: 0 }).then((s) => {
-          queryClient.setQueryData(nfoRetryStatusQueryKey(), s);
-          if (!s.running) finish(s);
-        });
+        void queryClient
+          .fetchQuery({ ...nfoRetryStatusOptions(), staleTime: 0 })
+          .then((s) => {
+            queryClient.setQueryData(nfoRetryStatusQueryKey(), s);
+            if (!s.running) finish(s);
+          })
+          .catch((err: unknown) =>
+            notifications.show({
+              message: extractErrorMessage(err, t("common:toast.operationFailed")),
+              color: "red",
+            }),
+          );
         return;
       }
       refreshLists();
