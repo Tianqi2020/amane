@@ -21,6 +21,7 @@ from ..aggregate.cast_explain import CastSignals
 from ..crawlers.actor.film_numbers import expand_listed_numbers
 from ..crawlers.parsing import fold_number
 from ..db.repos.costars import APPROVED, UNREVOKED, CostarsRepoMixin
+from ..sources.safeopen import sqlite_uri
 from ..utils.name_key import match_key
 from . import cast_changes as cc
 from . import trigger as lineage_trigger
@@ -52,7 +53,7 @@ class Hooks:
 
 
 def _query(path: Path, sql: str, params: Sequence[Any] = ()) -> list[sqlite3.Row]:
-    with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=60)) as conn:
+    with closing(sqlite3.connect(sqlite_uri(path, "ro"), uri=True, timeout=60)) as conn:
         conn.row_factory = sqlite3.Row
         return conn.execute(sql, tuple(params)).fetchall()
 

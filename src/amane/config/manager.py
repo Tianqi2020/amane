@@ -89,7 +89,9 @@ from .cover_marks import CoverMarkStyle, merge_duplicate_marks  # (fork) 封面�
 from .proxy_exits import (  # (fork) 代理池
     EXIT_VISIBLE_WHEN,
     PROXY_EXITS_PATH,
+    SCOPE_VISIBLE_WHEN,
     SITES_WITH_EXIT_SCOPE,
+    SITES_WITH_SCOPE_CHOICE,
     SITES_WITHOUT_EXIT_SCOPE,
     NodeSite,
     apply_site_field_omission,
@@ -1017,9 +1019,9 @@ class SiteConfig(SettingsModel):
         description="该站点直连 HTTP 请求用的出口 (有序): 出口名、direct (直连)、global (全局代理)、@pool (池里全部可用出口). 留空 = 沿用「使用代理 / 专用代理」, 无账号站另看「默认出口」. 填了之后「使用代理 / 专用代理」对直连 HTTP 不再生效; 浏览器渲染与 solver 不走出口池. javdb / javlibrary / javstash / stashdb 一个账号固定一个出口, 只能选一个",
     )
     rate_limit_scope: Literal["site", "exit"] = Field(
-        default="site",
-        json_schema_extra={"x-visible-keys": SITES_WITH_EXIT_SCOPE, "x-visible-when": EXIT_VISIBLE_WHEN},
-        description="限速按谁算: site = 整站共用一个限速; exit = 每个出口 (公网 IP) 各按站点限速算一份. 只在配了出口时有效",
+        default="exit",
+        json_schema_extra={"x-visible-keys": SITES_WITH_SCOPE_CHOICE, "x-visible-when": SCOPE_VISIBLE_WHEN},
+        description="限速按谁算: site = 整站共用一个限速; exit = 每个出口 (公网 IP) 各按站点限速算一份. 只在配了出口时有效; 账号站、要过盾的站、配了 cookie 或 API 密钥的站固定整站一份",
     )
     sticky_exit: bool = Field(
         default=True,
@@ -1127,8 +1129,7 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
     },
     # (fork) javten 整站过盾取页, 连接方式与节奏照 javlibrary (用户 12-27); 不设站点代理 (过盾服务不在本机).
     # 节奏: 每次 5 到 7 秒, 同 javlibrary 现行值 (用户 12-30: 「JavLibrary 的读取间隔就按照现行的来。」).
-    # 归属 (用户 12-30: 「这个要看它是不是要过盾，如果不是要过盾，那就是每个接口分开来；如果要过盾或者是有账号的，那就是按照统一计算。」,
-    # 「接口」指出口): 过盾取页 (浏览器 / solver 与过盾记录直连) 整站一份桶; 不过盾的直连 HTTP (如关了浏览器时) 按出口各一份, 间隔同值.
+    # 归属 (用户 12-30: 「如果要过盾或者是有账号的，那就是按照统一计算。」): javten 要过盾, 全部请求整站一份 (``enums.CLEARANCE_SITES``).
     # 依据分三层: 站点层照 javlibrary 定 (本站自己的限制没核实); 账号层不适用 (不登录); IP 层 Cloudflare 门槛没核实.
     SiteName.JAVTEN: {"rate_limit": 0.2, "jitter_seconds": 2, "max_concurrency": 1},
 }

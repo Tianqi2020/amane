@@ -91,7 +91,7 @@ export function FieldRouter(props: FieldRouterProps) {
   );
   const when = schema["x-visible-when"];
   if (!when) return body;
-  return (
+  const gated = (
     <form.Field name={siblingName(name, when.field)}>
       {(field) => {
         // (fork) non_empty: 兄弟字段是非空数组才显示 (代理池的站点出口)
@@ -102,6 +102,21 @@ export function FieldRouter(props: FieldRouterProps) {
       }}
     </form.Field>
   );
+  // (fork) unset: 列出的兄弟字段有一个填了就不显示
+  return (when.unset ?? []).reduceRight(
+    (inner, sibling) => (
+      <form.Field name={siblingName(name, sibling)}>
+        {(field) => (isFilled(field.state.value) ? null : inner)}
+      </form.Field>
+    ),
+    gated,
+  );
+}
+
+/** (fork) 设置项算不算「填了」: 非空字符串、非空对象 / 数组. */
+function isFilled(value: unknown): boolean {
+  if (typeof value === "string") return value.trim() !== "";
+  return typeof value === "object" && value !== null && Object.keys(value).length > 0;
 }
 
 function FieldRouterBody({

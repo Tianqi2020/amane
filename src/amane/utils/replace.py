@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import tempfile
 import time
 from pathlib import Path
@@ -31,3 +32,24 @@ def write_via_unique_tmp(path: Path, data: bytes) -> None:
         replace_with_retry(tmp, path)
     finally:
         tmp.unlink(missing_ok=True)
+
+
+_STALE_TMP = re.compile(r"^.+\.json\.[a-z0-9_]{8}\.tmp$")
+"""本程序唯一临时名的格式: ``<目标>.json.<mkstemp 的 8 位>.tmp``."""
+
+
+def sweep_stale_tmp(root: Path, *, older_than: float = 86400.0, now: float | None = None) -> int:
+    """清掉 ``root`` 与它下一层子目录里残留的唯一临时名 (进程中途崩溃留下的): 只清本程序命名格式、且超过 ``older_than`` 秒
+    没动过的. 返回清掉的个数; 删不掉的跳过, 下次启动再试."""
+    cutoff = (time.time() if now is None else now) - older_than
+    removed = 0
+    for path in [*root.glob("*.tmp"), *root.glob("*/*.tmp")]:
+        if not _STALE_TMP.match(path.name):
+            continue
+        try:
+            if path.is_file() and path.stat().st_mtime < cutoff:
+                path.unlink()
+                removed += 1
+        except OSError:
+            continue
+    return removed

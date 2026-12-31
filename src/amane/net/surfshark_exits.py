@@ -38,6 +38,7 @@ from .proxy_pool import (
     ExitSpec,
     HostLimits,
     SitePlan,
+    _address_group,
     exit_key,
     missing_image,
     pinned_exit,
@@ -444,7 +445,7 @@ def _original_plan(
     key = exit_key(name, proxy)
     return SitePlan(
         sites=(site,),
-        exits=(ExitSpec(name, proxy, "unknown", key, key),),
+        exits=(ExitSpec(name, proxy, "unknown", _address_group(proxy, {}), key),),
         scope="site",
         sticky=False,
         rate=cfg.rate_limit if cfg.rate_limit is not None else hot.network.default_rate_limit,

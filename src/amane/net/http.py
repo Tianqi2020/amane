@@ -72,6 +72,7 @@ _IMPERSONATE_OPTIONS: tuple[BrowserTypeLiteral, ...] = (
 """进程内可用的指纹; 轮换按此顺序取下一个."""
 
 # (fork)
+_SENT_VIA_PROXY: ContextVar[bool] = ContextVar("sent_via_proxy", default=False)  # (fork) 最近一次发出是否经代理
 _PAID_PERMIT: ContextVar[list[bool] | None] = ContextVar("amane_paid_permit", default=None)
 
 _RETRYABLE_STATUS_CODES = frozenset({408, 429, 503, 504})
@@ -775,6 +776,10 @@ class WebClient:
         try:
             with net_waiting():  # (fork) 任务层让位
                 await self._limiters.get(host).acquire()
+                # (fork) 浏览器与按出口限速的直连经同一地址时共用那个出口的桶 (``ExitRouter.shared_limiter``)
+                router = self.exit_router
+                if router is not None and host and (extra := router.shared_limiter(host, self._proxy_for(host))):
+                    await extra.acquire()
         finally:
             if clock is not None:
                 clock.end()
@@ -813,18 +818,13 @@ class WebClient:
             proxied=lambda host: self._resolved_by_proxy(host, use_proxy),
         )
 
-    async def _ensure_connected(self, egress: EgressPolicy, url: str, resp: Response, *, use_proxy: bool) -> None:
+    async def _ensure_connected(self, egress: EgressPolicy, url: str, resp: Response) -> None:
         """(fork) 没经任何代理发出的应答, 复查 curl 实际连上的地址 (见 ``EgressPolicy.ensure_connected``).
-        经代理时应答里记的是代理的地址, 不查."""
+        看这次实际用的出口 (``_send`` 记下的), 不看整个出口计划; 经代理时应答里记的是代理的地址, 不查."""
         if not isinstance(resp, Response) or not resp.primary_ip or getproxies_environment():
             return
-        host = httpx.URL(url).host
-        if self.clearance_gate is not None and self.clearance_gate.handles(host):
-            return  # 过盾直连用的是过盾记录里的出口, 可能是代理
-        if use_proxy:
-            plan = self.exit_router.plan_for(host) if self.exit_router is not None else None
-            if any(spec.proxy for spec in plan.exits) if plan is not None else self._proxy_for(host):
-                return
+        if _SENT_VIA_PROXY.get():
+            return
         try:
             egress.ensure_connected(url, resp.primary_ip)
         except RequestError:
@@ -947,7 +947,7 @@ class WebClient:
                 fail_fast_statuses=fail_fast_statuses,
                 rotate_on_block=rotate_on_block,  # (fork)
             )
-            await self._ensure_connected(egress, current_url, resp, use_proxy=use_proxy)  # (fork)
+            await self._ensure_connected(egress, current_url, resp)  # (fork)
             location = resp.headers.get("Location") if resp.status_code in _REDIRECT_STATUSES else None
             if not location:
                 return resp
@@ -1114,6 +1114,7 @@ class WebClient:
                     if access is not None:  # (fork)
                         proxy = access.proxy
                         sent_cookies = {**(sent_cookies or {}), **access.cookies}
+                    _SENT_VIA_PROXY.set(bool(proxy))  # (fork) 见 ``_ensure_connected``
                     # (fork) 第一层记出口名; 过盾记录走代理时出口名不明, 记空 (同时清掉上一次请求留下的)
                     note_exit(url, (exit_name or "direct") if access is None or access.proxy is None else None)
                     resp = await session.request(

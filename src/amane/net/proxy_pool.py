@@ -32,7 +32,7 @@ from curl_cffi import CurlError
 from ..account_keys import SITES_WITH_ACCOUNTS, account_key, split_account_key
 from ..concurrency.priority import PrioritySemaphore
 from ..crawlers.queue_clock import queue_wait, queued_semaphore
-from ..enums import SITES_WITHOUT_EXIT_SCOPE
+from ..enums import CLEARANCE_SITES, SITES_WITHOUT_EXIT_SCOPE
 from .errors import FailureKind, FailureReason, RequestFailure
 from .exit_errors import ExitsUnavailable
 from .http import _DOMAIN_KEY_PREFIX, HostPace
@@ -135,18 +135,35 @@ def exit_key(name: str, proxy: str | None) -> str:
 
 
 def _proxy_address(url: str) -> str:
-    """(fork) 代理的「协议 + 主机 + 端口」; 账号密码不参与. ``localhost`` 与 ``127.0.0.1`` 是同一台."""
+    """(fork) 代理的「主机 + 端口」; 账号密码与协议都不参与 (mixed-port 在同一端口上同时接 http 与 socks). 没写端口按协议补默认
+    (https 443, 其余 1080, 同 curl). ``localhost`` 与 ``127.0.0.1`` 是同一台. 端口写错 (设置校验不查端口) 时退回去掉账号密码的
+    原文参与归组, 不抛出: 归组在每次建网络栈时跑, 抛出会让程序起不来."""
     parts = urlsplit(url if "://" in url else f"http://{url}")
+    try:
+        port = parts.port
+    except ValueError:
+        return parts.netloc.rpartition("@")[2].lower()
     host = (parts.hostname or "").lower()
-    return f"{parts.scheme.lower()}://{'127.0.0.1' if host == 'localhost' else host}:{parts.port}"
+    if port is None:
+        port = 443 if parts.scheme.lower() == "https" else 1080
+    return f"{'127.0.0.1' if host == 'localhost' else host}:{port}"
+
+
+def _down_key(spec: ExitSpec) -> str:
+    """(fork) 不可达标记按什么记: 代理地址 (同一地址起几个名字时, 一个连不上就都算); 直连按出口键."""
+    return spec.key if spec.proxy is None else _proxy_address(spec.proxy)
 
 
 def _shared_groups(network: NetworkConfig) -> dict[str, str]:
     """(fork) 代理地址 → 池里给这个地址显式填的出口分组 (几个都填了取先列的)."""
     shared: dict[str, str] = {}
-    for cfg in network.proxy_exits.values():
+    first: dict[str, str] = {}  # 地址 → 先列的那个出口名
+    for name, cfg in network.proxy_exits.items():
         if cfg.enabled and cfg.egress_group:
-            shared.setdefault(_proxy_address(cfg.url), f"g:{cfg.egress_group}")
+            address, group = _proxy_address(cfg.url), f"g:{cfg.egress_group}"
+            if shared.setdefault(address, group) != group:
+                logger.warning("proxy exit same address in different groups", exit=name, other=first[address])
+            first.setdefault(address, name)
     return shared
 
 
@@ -169,7 +186,7 @@ class _Streak:
 
 
 class ExitHealth:
-    """出口 × host 的限速冷却与不可达标记. 冷却按 (``ExitSpec.group``, host) 记 (同一公网 IP 合并), 不可达按 (``ExitSpec.key``, host) 记.
+    """出口 × host 的限速冷却与不可达标记. 冷却按 (``ExitSpec.group``, host) 记 (同一公网 IP 合并), 不可达按 (代理地址, host) 记 (同一地址起几个名字时一起算).
 
     会话级: ``AppRuntime`` 持有, 热重载重建网络栈时原样传入, 冷却记录跨重建保留. 时钟可注入 (测试用).
     """
@@ -208,7 +225,8 @@ class ExitHealth:
         groups = {spec.group for spec in keep.values()}
         self._specs = keep
         self._cool = {k: v for k, v in self._cool.items() if k[0] in groups}
-        self._down = {k: v for k, v in self._down.items() if k[0] in keep}
+        addresses = {_down_key(spec) for spec in keep.values()}
+        self._down = {k: v for k, v in self._down.items() if k[0] in addresses}
         self._rejects = {k: v for k, v in self._rejects.items() if k[0] in groups}
         self._reject_rungs = {k: v for k, v in self._reject_rungs.items() if k[0] in groups}
         self._ok_at = {k: v for k, v in self._ok_at.items() if k[0] in groups}
@@ -265,14 +283,14 @@ class ExitHealth:
         """因整站暂停而不能请求的来源."""
         return frozenset(site for host in self.paused_hosts() for site in self._paused_sites.get(host, ()))
 
-    def down_in(self, key: str, host: str) -> float:
-        """该出口在 host 上还要标记不可达多少秒; 0 = 未标记. 按 (出口, host) 记: 一个 host 的隧道失败不连累别的 host."""
-        entry = self._down.get((key, host))
+    def down_in(self, spec: ExitSpec, host: str) -> float:
+        """该出口在 host 上还要标记不可达多少秒; 0 = 未标记. 按 (地址, host) 记: 一个 host 的隧道失败不连累别的 host."""
+        entry = self._down.get((_down_key(spec), host))
         return max(0.0, entry.until - self.clock()) if entry is not None else 0.0
 
     def available_in(self, spec: ExitSpec, host: str) -> float:
         """出口在 host 上最早可用的等待秒数 (取冷却与不可达的较大者)."""
-        return max(self.ready_in(spec.group, host), self.down_in(spec.key, host))
+        return max(self.ready_in(spec.group, host), self.down_in(spec, host))
 
     def cool(
         self,
@@ -303,7 +321,7 @@ class ExitHealth:
         if spec.proxy is None:
             return 0.0
         self.remember(spec)
-        entry = self._down.setdefault((spec.key, host), _Streak())
+        entry = self._down.setdefault((_down_key(spec), host), _Streak())
         seconds = DOWN_LADDER[min(entry.count, len(DOWN_LADDER) - 1)]
         entry.count += 1
         entry.until = self.clock() + seconds
@@ -320,8 +338,8 @@ class ExitHealth:
         self._blocked_rungs.pop((spec.group, host), None)
         self._blocked_until.pop((spec.group, host), None)
         self._ok_at[(spec.group, host)] = self.clock()
-        if (spec.key, host) in self._down:
-            del self._down[(spec.key, host)]
+        if (down := (_down_key(spec), host)) in self._down:
+            del self._down[down]
             self._notes.pop(spec.key, None)
 
     def reject(self, spec: ExitSpec, host: str, others: Iterable[ExitSpec]) -> float | None:
@@ -399,7 +417,7 @@ class ExitHealth:
                 for (group, host), entry in self._cool.items()
                 if group == spec.group and entry.until > now
             }
-            down_s = max((self.down_in(key, host) for (k, host) in self._down if k == key), default=0.0)
+            down_s = max((self.down_in(spec, host) for (k, host) in self._down if k == _down_key(spec)), default=0.0)
             rows.append(
                 {
                     "name": spec.name,
@@ -1005,14 +1023,14 @@ class ExitRouter:
                 return self._lease(plan, spec, host, pinned=True)
             if wait > ALL_COOLING_WAIT_MAX:
                 logger.warning("proxy exit account cooling", host=host, exit=spec.name, wait_s=round(wait, 1))
-                raise _cooling_error(host, wait, down=self.health.down_in(spec.key, host) > 0)
+                raise _cooling_error(host, wait, down=self.health.down_in(spec, host) > 0)
             with queue_wait():
                 await asyncio.sleep(wait)
         raise _cooling_error(host, 0.0, down=False)
 
     def _choose(self, plan: SitePlan, host: str) -> tuple[ExitSpec | None, float, bool]:
         """(选中的出口, 否则最早可用的等待秒数, 等待是否因为全部不可达)."""
-        usable = [spec for spec in plan.exits if self.health.down_in(spec.key, host) <= 0]
+        usable = [spec for spec in plan.exits if self.health.down_in(spec, host) <= 0]
         candidates = usable
         if plan.sticky and usable:
             candidates = [self._sticky_exit(plan, usable)]
@@ -1093,6 +1111,18 @@ class ExitRouter:
         if plan.scope == "site" or (plan.accounts and plan.is_primary(lease.spec)):  # 主账号与浏览器渲染共用整站那一份
             return self.limiters.get(host)
         return self._exit_limiter(plan, host, lease.spec)
+
+    def shared_limiter(self, host: str, proxy: str | None) -> SpacedLimiter | None:
+        """(fork, G-14) 不走出口路由的请求 (浏览器 / solver) 经 ``proxy`` 发出时, 若按出口限速的计划里有同一地址的出口,
+        返回那个出口的限速桶: 它同时占这个桶, 同一个 IP 不会有两份节奏. 没有这样的出口返回 ``None``."""
+        plan = self.plan_for(host)
+        if plan is None or plan.scope != "exit" or plan.accounts:
+            return None
+        address = None if not proxy else _proxy_address(proxy)
+        for spec in plan.exits:
+            if (None if not spec.proxy else _proxy_address(spec.proxy)) == address:
+                return self._exit_limiter(plan, host, spec)
+        return None
 
     def _exit_limiter(self, plan: SitePlan, host: str, spec: ExitSpec) -> SpacedLimiter:
         key = (host, spec.group)
@@ -1187,7 +1217,7 @@ class ExitRouter:
             if not specs:
                 _warn_region_unmet(site, cfg.exit_region)
                 continue
-            scope: Scope = "site" if site in _ACCOUNT_SITES else cfg.rate_limit_scope
+            scope: Scope = "site" if _whole_site(site, cfg) else cfg.rate_limit_scope
             sticky = True if site in _ACCOUNT_SITES else cfg.sticky_exit
             for key in keys:
                 builders.setdefault(key, _PlanBuilder()).merge(
@@ -1249,11 +1279,18 @@ def _site_keys(
     return list(dict.fromkeys(keys))
 
 
+def _whole_site(site: str, cfg: SiteConfig) -> bool:
+    """(fork) 限速整站一份的站: 账号站、要过盾的站、配了 cookie 或 API 密钥的站. 用户 12-30: 「这个要看它是不是要过盾，如果不是要过盾，
+    那就是每个接口分开来；如果要过盾或者是有账号的，那就是按照统一计算。」(「接口」指出口, 「它」按站理解, 只会更慢)."""
+    keyed = (cfg.api_token or "").strip() or (cfg.api_user or "").strip()
+    return site in _ACCOUNT_SITES or site in CLEARANCE_SITES or bool(cfg.cookie or keyed)
+
+
 def _takes_default_exits(site: str, cfg: SiteConfig) -> bool:
     """(fork) 站点没配自己的出口时, 是否改走 ``network.default_exits``: 只限原本走全局代理 (``use_proxy`` 开、没填专用代理)、
-    没配 cookie (登录态可能绑 IP) 和 API key (限额按账号算, 换 IP 不会多) 的无账号站. 账号站 (javdb / javlibrary) 永远不用默认出口."""
-    keyed = (cfg.api_token or "").strip() or (cfg.api_user or "").strip()
-    return site not in _ACCOUNT_SITES and cfg.use_proxy and not cfg.proxy and not cfg.cookie and not keyed
+    且限速不必整站一份 (``_whole_site``) 的站: 账号站、要过盾的站、配了 cookie (登录态可能绑 IP) 或 API key (限额按账号算,
+    换 IP 不会多) 的站都不用默认出口."""
+    return not _whole_site(site, cfg) and cfg.use_proxy and not cfg.proxy
 
 
 def _merge_direct_and_default(

@@ -11,7 +11,7 @@ from collections.abc import Mapping
 from copy import copy
 from typing import Any, Literal
 
-from ..enums import SITES_WITHOUT_EXIT_SCOPE, SiteName
+from ..enums import CLEARANCE_SITES, SITES_WITHOUT_EXIT_SCOPE, SiteName
 
 PROXY_EXITS_PATH = "/network.proxy_exits.*.url"
 """代理池出口的地址: 站点 cookie 与 api_token 经池出口发出时同样会被它截获, 绑定它们 (见 ``net/proxy_pool.py``)."""
@@ -19,6 +19,8 @@ _EXIT_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 RESERVED_EXIT_NAMES = frozenset({"direct", "global"})
 """出口名的保留字: 站点的 ``proxy_exits`` 里 ``direct`` 是直连, ``global`` 是 ``network.proxy``, ``@pool`` 是池里全部可用出口."""
 SITES_WITH_EXIT_SCOPE: list[Any] = [s for s in SiteName if s not in SITES_WITHOUT_EXIT_SCOPE]
+SITES_WITH_SCOPE_CHOICE: list[Any] = [s for s in SITES_WITH_EXIT_SCOPE if s not in CLEARANCE_SITES]
+"""(fork) 「限速按谁算」可选的站: 账号站与要过盾的站固定整站一份."""
 
 NodeSite = Literal["av_league", "archive", "minnano"]
 """可以使用 Surfshark 节点的网站 (``network.surfshark.sites`` 的取值): 不需要登录, 允许程序访问, 不要求日本 IP."""
@@ -30,6 +32,7 @@ NODE_SITE_SOURCES: Mapping[NodeSite, tuple[SiteName, ...]] = {
 """网站 -> 它对应的来源. 增加网站时先逐个节点实测是否被拦; 账号站不得加入."""
 
 EXIT_VISIBLE_WHEN: dict[str, Any] = {"field": "proxy_exits", "in": [], "non_empty": True}
+SCOPE_VISIBLE_WHEN: dict[str, Any] = {**EXIT_VISIBLE_WHEN, "unset": ["cookie", "api_token", "api_user"]}
 """``x-visible-when`` 的扩展写法: 站点配了出口才显示 (前端 ``field-router.tsx`` 认 ``non_empty``)."""
 
 SITE_FIELD_FILL_MISSING: dict[SiteName, frozenset[str]] = {
@@ -67,10 +70,14 @@ def validate_exit_names(exits: dict[str, Any]) -> dict[str, Any]:
 
 
 def check_account_sites_scope(site_config: Mapping[str, Any]) -> None:
-    """账号站 (``SITES_WITHOUT_EXIT_SCOPE``) 的请求预算与账号停用按账号算, 限速只能整站一份."""
+    """账号站 (``SITES_WITHOUT_EXIT_SCOPE``) 的请求预算与账号停用按账号算, 限速只能整站一份. 没写这一项的取 ``site``."""
     for site in SITES_WITHOUT_EXIT_SCOPE:
         cfg = site_config.get(str(site))
-        if cfg is not None and cfg.rate_limit_scope != "site":
+        if cfg is None:
+            continue
+        if "rate_limit_scope" not in cfg.model_fields_set:
+            cfg.rate_limit_scope = "site"
+        if cfg.rate_limit_scope != "site":
             raise ValueError(f"{site} 的限速只能按整站算 (rate_limit_scope = site)")
 
 

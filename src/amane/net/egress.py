@@ -124,7 +124,13 @@ class EgressPolicy:
     def ensure_connected(self, url: str, address: str) -> None:
         """(fork) 直连发出后复查实际连上的地址: curl 自己再解析一次主机名, 不一定是 ``ensure_allowed`` 判过的那个.
         请求已经发出, 这里拦的是把内网应答交给调用方. 解析结果随时会变, 不算确定性失败."""
-        if not self.allow_private and is_internal_address(address):
+        if self.allow_private:
+            return
+        try:
+            internal = is_internal_address(address)
+        except ValueError:  # 认不出的地址按不放行处理, 走同一条路 (调用方关掉应答)
+            internal = True
+        if internal:
             raise _rejected(url, f"实际连到内网地址: {address}", detail="不支持内网地址", permanent=False)
 
     async def ensure_allowed(self, url: str) -> None:

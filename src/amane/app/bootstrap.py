@@ -133,6 +133,7 @@ from ..sources.purge import SourcesPurger
 from ..sources.reparse_sync import sync_all_reparsed  # (fork)
 from ..transcode.service import TranscodeService  # (fork)
 from ..utils.random_logging import run_random_logging
+from ..utils.replace import sweep_stale_tmp  # (fork)
 from .alerts import (
     AlertBoard,
     broadcast_changes,
@@ -399,6 +400,9 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     enable_log_queue()  # (fork) 写日志文件与控制台放单独线程, 磁盘忙时不停住事件循环
 
     logger.info("starting amane service", data_dir=str(cold.data_dir), code_version=code_version())
+
+    if swept := await asyncio.to_thread(sweep_stale_tmp, cold.data_dir):  # (fork) 上次崩溃留下的临时文件
+        logger.info("stale temp files removed", count=swept)
 
     # 测试模式账本: 随进程一份, 路径固定在数据目录下; 开关随热配置 (启动与每次 rebuild 同步).
     journal = ChangeJournal(journal_path_for(cold.data_dir))

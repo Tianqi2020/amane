@@ -3,19 +3,23 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
 from typing import Any, ClassVar
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock
 
 import pytest
 import structlog.testing
-from curl_cffi import CurlError
+from curl_cffi import CurlError, Response
 
 from amane.app.runtime import build_network_stack
 from amane.config import HotSettings, NetworkConfig, SiteConfig
 from amane.crawlers import host_gate
+from amane.crawlers.actor import actor_registry
 from amane.crawlers.http import HttpClient
-from amane.enums import BrowserBackendName
+from amane.crawlers.registry import registry as crawler_registry
+from amane.enums import CLEARANCE_SITES, SiteName
 from amane.net import proxy_pool
+from amane.net.egress import EgressPolicy
 from amane.net.errors import RequestError
 from amane.net.http import RateLimiters, SpacedLimiter, WebClient
 from amane.net.proxy_pool import (
@@ -268,7 +272,7 @@ class TestExitHealth:
             health.mark_down(self.SPEC, HOST),
         ] == [60, 300, 300]
         health.succeed(self.SPEC, HOST)
-        assert health.down_in(self.SPEC.key, HOST) == 0
+        assert health.down_in(self.SPEC, HOST) == 0
         assert health.mark_down(self.SPEC, HOST) == 60
 
     def test_snapshot_has_names_not_addresses(self) -> None:
@@ -417,7 +421,7 @@ class TestLeaseVerdicts:
         lease = await router.begin(HOST)
         assert lease is not None
         assert lease.failed(error=error) is down
-        assert (health.down_in(lease.spec.key, HOST) > 0) is down
+        assert (health.down_in(lease.spec, HOST) > 0) is down
 
 
 class TestRejectedExitBreaker:
@@ -591,7 +595,7 @@ class TestDownScope:
         lease = await router.begin(HOST)
         assert lease is not None
         assert lease.failed(error=CurlError("Proxy CONNECT aborted due to timeout", code=28)) is False
-        assert health.down_in(lease.spec.key, HOST) == 0
+        assert health.down_in(lease.spec, HOST) == 0
 
     @pytest.mark.asyncio
     async def test_down_mark_is_per_host(self) -> None:
@@ -600,8 +604,8 @@ class TestDownScope:
         lease = await router.begin(HOST)
         assert lease is not None
         assert lease.failed(error=CurlError("Failed to connect", code=7)) is True
-        assert health.down_in(lease.spec.key, HOST) > 0
-        assert health.down_in(lease.spec.key, "archive.org") == 0
+        assert health.down_in(lease.spec, HOST) > 0
+        assert health.down_in(lease.spec, "archive.org") == 0
 
     @pytest.mark.asyncio
     async def test_direct_exit_is_never_marked_down(self) -> None:
@@ -613,7 +617,7 @@ class TestDownScope:
             lease = await router.begin(HOST)
         assert lease is not None
         assert lease.failed(error=CurlError("Failed to connect", code=7)) is False
-        assert health.down_in(direct.key, HOST) == 0
+        assert health.down_in(direct, HOST) == 0
         assert health.mark_down(direct, HOST) == 0
 
     @pytest.mark.asyncio
@@ -622,7 +626,7 @@ class TestDownScope:
         lease = await router.begin(HOST)
         assert lease is not None
         assert lease.failed(error=CurlError("Failed to connect", code=7)) is False
-        assert health.down_in(lease.spec.key, HOST) == 0
+        assert health.down_in(lease.spec, HOST) == 0
 
     @pytest.mark.asyncio
     async def test_pinned_request_marks_down_but_does_not_switch(self) -> None:
@@ -633,7 +637,7 @@ class TestDownScope:
             lease = await router.begin(HOST)
         assert lease is not None
         assert lease.failed(error=CurlError("Failed to connect", code=7)) is False
-        assert health.down_in(plan.exits[0].key, HOST) > 0
+        assert health.down_in(plan.exits[0], HOST) > 0
 
     @pytest.mark.asyncio
     async def test_all_down_after_waits_still_reports_exits_down(self) -> None:
@@ -1312,42 +1316,160 @@ def test_sites_with_an_api_key_keep_one_exit(config: dict[str, str], expected: b
     assert _takes_default_exits("theporndb", site) is expected
 
 
-@pytest.mark.asyncio
-async def test_javten_clearance_pages_share_one_bucket_across_exits() -> None:
-    """(fork) javten 过盾取页整站一份桶: 默认出口有两个时, 并发的两页仍至少隔 5 秒; 不过盾的直连按出口各一份."""
-    host = "javten.com"
-    urls = {"javten": [f"https://{host}"]}
-    exits = {name: _THREE[name] for name in ("jp1", "jp2")}
-    hot = HotSettings.model_validate({"network": {"proxy_exits": exits, "default_exits": ["jp1", "jp2"]}})
-    cfg = hot.scraping.site_config["javten"]
-    assert (cfg.rate_limit, cfg.jitter_seconds, cfg.max_concurrency) == (0.2, 2, 1)
-    limiters = RateLimiters.from_config({}, hot.scraping.site_config, urls)
-    router = ExitRouter.from_config(hot, urls, {}, ExitHealth(FakeClock()), limiters)
-    assert router is not None
-    plan = router.plan_for(host)
-    assert plan is not None and plan.scope == "exit" and [s.name for s in plan.exits] == ["jp1", "jp2"]
-
+def _clock_limiters(monkeypatch: pytest.MonkeyPatch) -> FakeClock:
+    """让之后新建的限速器用假时钟: 睡眠只拨时钟."""
     clock = FakeClock()
 
     async def sleep(seconds: float) -> None:
         clock.now += seconds
 
-    bucket = limiters.get(host)
-    assert isinstance(bucket, SpacedLimiter)
-    bucket._clock, bucket._sleep = clock, sleep
-    started: list[float] = []
+    defaults = SpacedLimiter.__init__.__kwdefaults__
+    assert defaults is not None
+    monkeypatch.setitem(defaults, "clock", clock)
+    monkeypatch.setitem(defaults, "sleep", sleep)
+    return clock
 
-    async def get_page(url: str, **kwargs: Any) -> tuple[str, None]:
-        started.append(clock.now)
-        return "<html>ok</html>", None
 
-    browser = MagicMock()
-    browser.resolve.return_value = (BrowserBackendName.SOLVER,)
-    browser.has_usable_backend.return_value = True
-    browser.paused.return_value = False
-    browser.get_page = get_page
-    web = WebClient(limiters=limiters, exit_router=router)
-    view = HttpClient(web=web, browser=browser).for_source("javten", cfg, urls["javten"], needs_browser=True)
-    await asyncio.gather(*(view.get_html(f"https://{host}/ja/jav/search?kw={n}") for n in ("a", "b")))
-    assert len(started) == 2
-    assert started[1] - started[0] >= 5
+_JP = {name: _THREE[name] for name in ("jp1", "jp2")}
+
+
+@pytest.mark.parametrize("site", ["javlibrary", "javten", "surugaya", "xslist"])
+def test_clearance_sites_are_paced_as_one_whole_site(site: str) -> None:
+    """(fork) 要过盾的站: 不走默认出口; 自己配了多个出口、写了 exit 也整站一份."""
+    urls = {site: [f"https://{site}.test"]}
+    network = {"proxy_exits": _JP, "default_exits": ["jp1", "jp2"]}
+    plain = HotSettings.model_validate({"network": network})
+    router, _ = _router(plain, urls=urls)
+    assert router.plan_for(f"{site}.test") is None
+    own = {site: {"proxy_exits": ["jp1", "jp2"], "rate_limit_scope": "site" if site == "javlibrary" else "exit"}}
+    explicit = HotSettings.model_validate({"network": network, "scraping": {"site_config": own}})
+    router, _ = _router(explicit, urls=urls)
+    plan = router.plan_for(f"{site}.test")
+    assert plan is not None and plan.scope == "site"
+
+
+def test_clearance_site_list_matches_crawler_profiles() -> None:
+    declared = {
+        str(cls.profile().name)
+        for found in (crawler_registry, actor_registry)
+        for site in SiteName
+        if (cls := found.get(site)) is not None and cls.profile().needs_browser
+    }
+    assert declared == {str(site) for site in CLEARANCE_SITES}
+
+
+@pytest.mark.parametrize("field", [{"cookie": {"a": "b"}}, {"api_token": "FAKE-TOKEN"}])
+def test_site_with_credentials_is_paced_as_one_whole_site(field: dict[str, Any]) -> None:
+    hot = _hot(_THREE, {"rate_limit_scope": "exit", **field})
+    router, _ = _router(hot)
+    plan = router.plan_for(HOST)
+    assert plan is not None and plan.scope == "site"
+
+
+def test_scope_defaults_to_exit_except_account_sites() -> None:
+    config = HotSettings().scraping.site_config
+    assert config["dmm"].rate_limit_scope == "exit"
+    assert {str(config[site].rate_limit_scope) for site in ("javdb", "javlibrary", "javstash", "stashdb")} == {"site"}
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("http://127.0.0.1:25970", "socks5://localhost:25970"),
+        ("http://proxy.exit.test", "socks5://proxy.exit.test:1080"),
+        ("https://proxy.exit.test", "http://proxy.exit.test:443"),
+        ("http://127.0.0.1:2597O", "http://user:FAKE-PW@127.0.0.1:2597O"),  # 端口写错: 照样归组, 不抛出
+    ],
+)
+def test_one_proxy_address_is_one_group(first: str, second: str) -> None:
+    hot = _hot({"a": {"url": first}, "b": {"url": second}})
+    named, _, _ = _known_exits(hot.network)
+    assert named["a"].group == named["b"].group
+
+
+def test_bad_port_does_not_stop_the_network_stack() -> None:
+    hot = _hot({"a": {"url": "http://127.0.0.1:99999"}}, network={"proxy": "http://127.0.0.1:2597O"})
+    router, _ = _router(hot)
+    assert router.plan_for(HOST) is not None
+
+
+def test_unreachable_mark_is_shared_by_names_of_one_address() -> None:
+    hot = _hot({"a": {"url": JP1}, "b": {"url": JP1}, "c": {"url": JP2}})
+    named, _, _ = _known_exits(hot.network)
+    health = ExitHealth(FakeClock())
+    health.mark_down(named["a"], HOST)
+    assert health.down_in(named["b"], HOST) > 0
+    assert health.down_in(named["c"], HOST) == 0
+
+
+@pytest.mark.asyncio
+async def test_two_names_of_one_address_keep_the_site_interval(monkeypatch: pytest.MonkeyPatch) -> None:
+    """(fork, Q485 验收) 假时钟: 全局代理与 jp1 同一地址时, 直连请求在这个 IP 上的间隔不小于设定."""
+    clock = _clock_limiters(monkeypatch)
+    hot = _hot(
+        {"jp1": {"url": JP1}, "jp2": {"url": JP1}},
+        {"proxy_exits": ["global", "jp1", "jp2"], "rate_limit": 0.5, "sticky_exit": False},
+        {"proxy": JP1},
+    )
+    limiters = RateLimiters.from_config({}, hot.scraping.site_config, SITE_URLS)
+    router = ExitRouter.from_config(hot, SITE_URLS, {}, ExitHealth(FakeClock()), limiters)
+    assert router is not None
+    sent: list[float] = []
+    for _ in range(3):
+        lease = await router.begin(HOST)
+        assert lease is not None
+        async with lease.slot():
+            await lease.permit()
+            sent.append(clock.now)
+        lease.release()
+    assert [b - a >= 2 for a, b in itertools.pairwise(sent)] == [True, True]
+
+
+@pytest.mark.asyncio
+async def test_browser_and_direct_on_one_address_keep_the_site_interval(monkeypatch: pytest.MonkeyPatch) -> None:
+    """(fork, Q485 验收 / G-14) 假时钟: 浏览器经全局代理、直连经同地址的出口, 两路合起来的间隔不小于设定."""
+    clock = _clock_limiters(monkeypatch)
+    hot = _hot({"jp1": {"url": JP1}, "jp2": {"url": JP2}}, {"proxy_exits": ["jp1"], "rate_limit": 0.5}, {"proxy": JP1})
+    limiters = RateLimiters.from_config({}, hot.scraping.site_config, SITE_URLS)
+    router = ExitRouter.from_config(hot, SITE_URLS, {}, ExitHealth(FakeClock()), limiters)
+    assert router is not None
+    web = WebClient(proxy=JP1, limiters=limiters, exit_router=router)
+    sent: list[float] = []
+
+    async def direct() -> None:
+        lease = await router.begin(HOST)
+        assert lease is not None
+        async with lease.slot():
+            await lease.permit()
+            sent.append(clock.now)
+        lease.release()
+
+    async def browser() -> None:
+        await web.acquire(f"https://{HOST}/web")
+        sent.append(clock.now)
+
+    for send in (direct, browser, direct, browser):
+        await send()
+    assert all(b - a >= 2 for a, b in itertools.pairwise(sent)), sent
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("proxy", [None, JP1])
+async def test_connected_address_is_checked_only_for_direct_requests(
+    monkeypatch: pytest.MonkeyPatch, proxy: str | None
+) -> None:
+    """(fork, Q412-06) 直连发出后复查对端地址; 经代理的不查. 认不出的地址同样拒绝."""
+    for name in ("http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr("amane.net.egress.resolve_addresses", AsyncMock(return_value={"93.184.216.34"}))
+    for address in ("192.168.0.1", "not-an-address"):
+        response = Response()
+        response.status_code, response.primary_ip = 200, address
+        web = WebClient(proxy=proxy, limiters=RateLimiters(default_rate=1000))
+        stub_web_session(monkeypatch, web, AsyncMock(return_value=response))
+        request = web.request("GET", "http://public.example.com/a.jpg", egress=EgressPolicy())
+        if proxy is None:
+            with pytest.raises(RequestError):
+                await request
+        else:
+            assert await request is response
