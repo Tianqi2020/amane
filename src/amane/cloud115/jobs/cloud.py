@@ -37,9 +37,9 @@ from .sending import job_applier
 if TYPE_CHECKING:
     from collections.abc import Coroutine, Sequence
 
+    from ...config import ForumConfig
     from ...db.repos.cloud115 import FileRow
     from ...db.repository import Repository
-    from ...forum.config import ForumConfig
     from ..api import Entry
     from ..cloud_download.api import AddedLink, CloudDownloadApi, CloudTask
     from ..cloud_download.board import CloudTaskBoard
