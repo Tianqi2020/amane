@@ -1,6 +1,8 @@
 """(fork) 外部编号写回: 各采用页给的值不同时按独立来源组计票, 不再是「资料来源顺序里排前面的先占」.
 
-同一个编号的不同写法 (整条网址 / 裸编号 / 大小写) 按 ``actor_dup.normalize_id`` 算一个值. 得票多的胜; 平票时保留库里现值.
+同一个编号的不同写法 (整条网址 / 裸编号 / 大小写) 按 ``actor_dup.normalize_id`` 算一个值. 得票多的胜; 同一来源组内打平时保留库里现值.
+(用户 12-30) **不同来源组打平时不采用编号** (网址照留): 库里没有的不写; 库里现值只靠只凭名字采用的页撑着的撤下 (``tie_unadopted``);
+库里现值有核对通过的页给着的, 说不出错在哪, 原样留着.
 胜出值与库里现值是同一个编号时保留库里原来的字符串 (不为改格式而改); 新写入的按项目现有写法存 (见 ``stored_form``).
 """
 
@@ -17,7 +19,7 @@ if TYPE_CHECKING:
     from ..crawlers.actor import ActorMetadata
     from .actor import AggregatedActor
 
-__all__ = ["pick_provider_id", "settle_provider_ids", "stored_form"]
+__all__ = ["pick_provider_id", "settle_provider_ids", "stored_form", "tie_unadopted"]
 
 _BARE_KEYS = frozenset({"wikidata", "imdb", "tmdb", "twitter", "instagram"})
 """库里按裸编号 / 用户名存的键. 别的键照页面原样 (minnano 项目里存整条网址; iafd 等的网址最后一段不是编号)."""
@@ -43,14 +45,10 @@ def stored_form(key: str, raw: str) -> str:
     return path[at : at + len(norm)] if at >= 0 else text
 
 
-def pick_provider_id(
-    key: str, claims: Mapping[str, str], stored: str | None, backing: Mapping[str, str] | None = None
-) -> str | None:
-    """``claims`` 是 站点 -> 该站给的值, 按资料来源顺序. 没有一个读得出编号时给 ``None`` (调用方照旧处理).
-
-    ``backing`` 是全部采用页给的值, 含只凭名字采用、不写编号的页面 (``actor_identity.weak_sites``): 它们只给库里现值记票,
-    不让别的值进库. 所在来源组已经由核对通过的页给了别的值时, 名字页这一票也不算 (同组不能两头记票).
-    """
+def _tally(
+    key: str, claims: Mapping[str, str], stored: str | None, backing: Mapping[str, str] | None
+) -> tuple[dict[str, set[str]], dict[str, str], str | None]:
+    """归一值 -> 投给它的来源组; 归一值 -> 页面原值; 库里现值归一后的值."""
     groups: dict[str, set[str]] = {}
     first: dict[str, str] = {}
     for site, raw in claims.items():
@@ -58,16 +56,49 @@ def pick_provider_id(
             continue
         groups.setdefault(norm, set()).add(_id_group(site))
         first.setdefault(norm, raw)
-    if not groups:
-        return None
     kept = normalize_id(key, stored)
-    if kept is not None:
+    if groups and kept is not None:
         spoken = set().union(*groups.values())
         for site, raw in (backing or {}).items():
             if normalize_id(key, raw) == kept and _id_group(site) not in spoken:
                 groups.setdefault(kept, set()).add(_id_group(site))
+    return groups, first, kept
+
+
+def _leaders(groups: Mapping[str, set[str]]) -> list[str]:
     best = max(len(g) for g in groups.values())
-    top = [norm for norm, g in groups.items() if len(g) == best]
+    return [norm for norm, g in groups.items() if len(g) == best]
+
+
+def tie_unadopted(
+    key: str, claims: Mapping[str, str], stored: str | None, backing: Mapping[str, str] | None = None
+) -> bool:
+    """(用户 12-30) 不同来源组打平, 这个编号不采用: 库里没有值, 或现值在打平的几方里却没有一个核对通过的页给着它 (只凭名字写进的).
+
+    现值有核对通过的页给着、或不在打平的几方里 (这次没有页面说它错) 的为假.
+    """
+    groups, first, kept = _tally(key, claims, stored, backing)
+    if not groups:
+        return False
+    top = _leaders(groups)
+    if len(top) < 2 or len(set().union(*(groups[n] for n in top))) < 2:
+        return False
+    return stored is None or (kept in top and kept not in first)
+
+
+def pick_provider_id(
+    key: str, claims: Mapping[str, str], stored: str | None, backing: Mapping[str, str] | None = None
+) -> str | None:
+    """``claims`` 是 站点 -> 该站给的值, 按资料来源顺序. 没有一个读得出编号时给 ``None`` (调用方照旧处理);
+    不同来源组打平、不采用时也给 ``None`` (``tie_unadopted``, 调用方要先问它).
+
+    ``backing`` 是全部采用页给的值, 含只凭名字采用、不写编号的页面 (``actor_identity.weak_sites``): 它们只给库里现值记票,
+    不让别的值进库. 所在来源组已经由核对通过的页给了别的值时, 名字页这一票也不算 (同组不能两头记票).
+    """
+    groups, first, kept = _tally(key, claims, stored, backing)
+    if not groups or tie_unadopted(key, claims, stored, backing):
+        return None
+    top = _leaders(groups)
     if stored is not None and kept is not None and (kept in top or len(top) > 1):
         return stored
     return stored_form(key, first[top[0]])
@@ -78,10 +109,11 @@ def settle_provider_ids(
     fetched: AggregatedActor,
     current: AggregatedActor,
     adopted: Mapping[str, ActorMetadata | None] | None = None,
+    unadopted: set[str] | None = None,
 ) -> AggregatedActor:
     """按 ``fetched.id_claims`` (本次可写编号的页给的值) 与 ``current`` (库内现值) 定 ``merged.provider_ids``; 只动本次有页面给值的键.
 
-    ``adopted`` 是本次全部采用页 (``Resolution.kept``).
+    ``adopted`` 是本次全部采用页 (``Resolution.kept``). ``unadopted`` 收下因不同来源组打平而不采用的键 (``fix_profile`` 据此记撤销记录).
     """
     ids = dict(merged.provider_ids)
     for key, claims in fetched.id_claims.items():
@@ -90,6 +122,11 @@ def settle_provider_ids(
         backing = {
             site: meta.provider_ids[key] for site, meta in (adopted or {}).items() if meta and key in meta.provider_ids
         }
+        if tie_unadopted(key, claims, current.provider_ids.get(key), backing):
+            ids.pop(key, None)
+            if unadopted is not None:
+                unadopted.add(key)
+            continue
         if value := pick_provider_id(key, claims, current.provider_ids.get(key), backing):
             ids[key] = value
     for key, value in ids.items():  # 不经计票新写入的 (别的路径带进来的页面原值) 同样按现有写法存

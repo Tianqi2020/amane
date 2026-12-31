@@ -10,7 +10,14 @@ from urllib.parse import unquote, urlsplit
 from ..aggregate.actor_basis import basis_key
 from ..aggregate.actor_conflict_settle import user_decided
 from ..aggregate.actor_dup import normalize_id
-from ..aggregate.actor_identity import PAGE_ID_OWNER, RIVAL_PAGE, Evidence, Resolution, SiteStatus
+from ..aggregate.actor_identity import (
+    PAGE_ID_OWNER,
+    RIVAL_PAGE,
+    Evidence,
+    Resolution,
+    SiteStatus,
+    weak_sites,
+)
 from ..aggregate.actor_profile_fix import PROFILE_KEYS, unfit_value
 from ..aggregate.page_claims import identity_ids, identity_key_of
 from ..crawlers.actor import ActorMetadata
@@ -85,12 +92,13 @@ async def fix_profile(
     *,
     fill_only: Collection[str] = (),
     keep_image_sites: set[str] | None = None,
+    tied_ids: Collection[str] = (),
 ) -> AggregatedActor:
     """返回改过的合并结果; 用户锁定、手填、还原过的值不动. 从她身上撤掉的库内值记纠正行 (可按批次还原).
 
     库里已有的头像跟来源网址走: 只填空的页 (``fill_only``)、没采用但网址照留的页, 它们的图这次没进结果的按原来的相对位置放回
     (不新加); 判为别人的、撤网址的、撤头像的页的图不放回. ``keep_image_sites`` 收下网址照留的未采用站: 头像来源记着它们时
-    不该再整份回退 (``actor_withdraw``)."""
+    不该再整份回退 (``actor_withdraw``). ``tied_ids``: 不同来源组打平、不采用编号的键 (``actor_id_vote.tie_unadopted``)."""
     locked = locked_fields_of(actor)
     values = merged.model_dump()
     sources = dict(merged.field_sources)
@@ -195,6 +203,18 @@ async def fix_profile(
     if keep_image_sites is not None and not (theirs | revoked).intersection(images):
         keep_image_sites.update(linked)
     ids = dict(merged.provider_ids)
+    for key in sorted(tied_ids):  # (fork, 用户 12-30) 只凭名字写进、又与另一来源组打平的编号撤下, 网址照留
+        value = (actor.provider_ids or {}).get(key)
+        if value is None or key in ids:
+            continue
+        if (key, normalize_id(key, value)) in restored.provider_ids:
+            ids[key] = value
+        else:
+            removed("provider_id", key, value, "不同来源组打平, 现值只有只凭名字采用的页给过: 不采用编号")
+    for key, value in _contradicted_own_ids(actor, ids, resolution):
+        if (key, normalize_id(key, value)) not in restored.provider_ids:
+            del ids[key]
+            removed("provider_id", key, value, "只凭名字采用的页不写编号; 现值与库里链着的那一页自己的编号不一致")
     disowned = await _disowned_ids(repo, actor, resolution, results)  # (fork)
     for key, value in list(ids.items()):
         norm = normalize_id(key, value)
@@ -220,6 +240,23 @@ async def fix_profile(
             f"profile-fix-{actor.id}-{uuid.uuid4().hex[:8]}", drafts, applied_by="actor_scrape.profile_fix"
         )
     return merged.model_copy(update={**update, "field_sources": sources, "source_urls": urls, "provider_ids": ids})
+
+
+def _contradicted_own_ids(actor: Actor, ids: Mapping[str, str], resolution: Resolution) -> list[tuple[str, str]]:
+    """(fork, 用户 12-30) 只凭名字采用的页自己的编号不写; 库里这个站的现值和链着的正是这一页的编号不一样、别的采用页也没有一个给过现值:
+    返回这样的 (键, 现值). 页面的新编号同样不写, 只留网址."""
+    found: list[tuple[str, str]] = []
+    for site in sorted(weak_sites(resolution, resolution.kept)):
+        page, value = resolution.kept.get(site), ids.get(site)
+        url = (actor.source_urls or {}).get(site)
+        if page is None or value is None or not url or not _same_page(url, page):
+            continue
+        norm, own = normalize_id(site, value), _page_id(page, site)
+        if norm is None or own is None or norm == own:
+            continue
+        if not any(_page_id(meta, site) == norm for meta in resolution.kept.values()):
+            found.append((site, value))
+    return found
 
 
 def _put_back(images: list[str], library: list[str], retain: Collection[str]) -> list[str]:

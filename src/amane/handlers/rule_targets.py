@@ -2020,6 +2020,17 @@ async def _followed_avatars(repo: Repository, actor_ids: Sequence[int]) -> set[i
 ACTOR_TARGETS["actor-avatar-follows-link"] = _followed_avatars
 
 
+async def _q319_conflicts(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 编号与采用页给的值不全相同的、有认领页记录的、有没采用但网址还链着的页的演员."""
+    found: set[int] = set()
+    for pick in (_split_page_ids, _claim_held_actors, _unadopted_page_links):
+        found |= await pick(repo, actor_ids)
+    return found
+
+
+ACTOR_TARGETS["actor-q319-conflicts"] = _q319_conflicts
+
+
 async def _hmv_cast_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
     """(fork) 库里 HMV 快照带出演者的片 (清单 A-39): 只有这些片的名单可能靠 HMV 一家进人."""
     return {
