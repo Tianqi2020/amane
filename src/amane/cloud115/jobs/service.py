@@ -35,11 +35,11 @@ from ..scope import Scope
 from ..session_store import clear_session
 from ..stops import TRANSFER_FOLDER, Cloud115PauseReason, NotReady, check_rar, local_limit, work_folder
 from ..transfer.slots import Lane
-from .cloud import cloud_download, drop_canceled, fetch_job
+from .cloud import cloud_download, drop_canceled, fetch_job, replaceable_unasked
 from .cloud_move import cloud_move
 from .fetch import fetch_copies
 from .pack_upload import upload_packs
-from .records import CloudProgress, JobContext, JobDropped, JobPlan, JobTrouble, JobWaits, plan_of
+from .records import CloudProgress, JobContext, JobDropped, JobPlan, JobTrouble, JobWaits, blocked_token, plan_of
 from .relocate import relocate
 from .transcoded_upload import drop_unsent_packs, upload_transcoded
 from .undiscard import fetch_packs
@@ -125,7 +125,9 @@ class _Running:
 
 def _skipping(cloud: CloudProgress | None) -> dict[str, object]:
     """不要现在这组链接的云下载."""
-    changed = (cloud or CloudProgress()).model_copy(update={"skip": True, "accepted": False, "uncanceled": ""})
+    changed = (cloud or CloudProgress()).model_copy(
+        update={"skip": True, "accepted": False, "uncanceled": "", "confirmed_at": None, "prefer": None}
+    )
     return JobPlan(cloud=changed).model_dump(mode="json")
 
 
@@ -321,6 +323,21 @@ class JobService:
         await self._repo.cloud115_change_job(job_id, plan=plan.model_dump(mode="json"))
         return await self.retry(job_id)
 
+    async def replace_old_task(self, job_id: int, token: str) -> bool:
+        """(fork) 用户确认撤掉挡路的旧离线任务并重下. 只记下, 传输那一轮去撤.
+
+        不是停在这里、或 ``token`` (当时给用户看的那几条) 对不上的返回假.
+        """
+        row = await self._repo.cloud115_job(job_id)
+        if row is None or (row.status, row.problem) != (Cloud115JobStatus.PROBLEM, Cloud115JobProblem.OLD_TASK):
+            return False
+        plan = plan_of(row)
+        if plan.cloud is None or not plan.cloud.blocked or token != blocked_token(plan.cloud.blocked):
+            return False
+        plan.cloud.confirmed_at = datetime.now(UTC)
+        await self._repo.cloud115_change_job(job_id, plan=plan.model_dump(mode="json"))
+        return await self.retry(job_id)
+
     async def another_post(self, job_id: int) -> Cloud115Job | None:
         """云下载换一个帖子的链接, 从云下载到取回没做完时都可以. 已经下到 115 上的留着. 换不了的返回空."""
         row = await self._repo.cloud115_job(job_id)
@@ -420,6 +437,18 @@ class JobService:
             if turn.stage is not None and row.id is not None and job.status != Cloud115JobStatus.WORKING:
                 await self._repo.change_transcode_turn(row.id, frm=(turn.stage,), asked_at=datetime.now(UTC))
 
+    async def _queue_unblocked(self) -> None:
+        """(fork) 停着等确认旧离线任务、而设置已经打开的, 放回去做; 撤之前照样重读列表核对."""
+        config = self._hot().cloud115
+        if not config.replace_blocking_tasks:
+            return
+        jobs, _ = await self._repo.cloud115_query_jobs((Cloud115JobStatus.PROBLEM,), offset=0, limit=100_000)
+        for job in jobs:
+            if job.problem != Cloud115JobProblem.OLD_TASK or job.id is None:
+                continue
+            if (cloud := plan_of(job).cloud) is not None and replaceable_unasked(config, cloud):
+                await self.retry(job.id)
+
     async def _tell_turns(self, job: Cloud115Job, reason: str) -> None:
         """传输做不下去或被取消: 记到这部片等着传的件上, 不再自动排, 用户点「接着做」重来."""
         if job.kind != Cloud115JobKind.TRANSCODED:
@@ -446,6 +475,7 @@ class JobService:
             return
         await self._queue_discards()
         await self._queue_transcoded()
+        await self._queue_unblocked()
         latest = await self._repo.cloud115_latest_scan()
         if latest is None or latest.id is None or not latest.completed:
             return
@@ -501,7 +531,7 @@ class JobService:
                     self.wake()
                     return
                 await self._hub.adjust_slots(lease.connection, self._repo)
-                await drop_canceled(self._repo, lease.connection, self._board)
+                await drop_canceled(self._repo, self._hot().forum, lease.connection, self._board)
                 await self._queue_transcoded()  # 换进片库的不用等整队做完
                 while (job := await self._next_in_turn()) is not None:
                     assert job.id is not None

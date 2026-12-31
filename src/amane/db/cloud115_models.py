@@ -30,6 +30,8 @@ class Cloud115OpKind(StrEnum):
     """删到 115 回收站."""
     COPY = "copy"
     """复制一份; ``file_id`` 做成后记新文件的 id, ``path_before`` 是原件."""
+    CANCEL_TASK = "cancel_task"
+    """(fork) 撤离线任务: ``file_id`` 是任务编号, ``path_before`` 是链接, 批次 0, 不能撤销."""
 
 
 class Cloud115OpReason(StrEnum):
@@ -54,6 +56,8 @@ class Cloud115OpReason(StrEnum):
     """弃置的包传上来归位."""
     CLOUD_MOVE = "cloud_move"
     """云下载的文件夹换了位置, 里面的跟着搬."""
+    CLOUD_TASK = "cloud_task"
+    """(fork) 撤掉挡住重下的旧离线任务."""
 
 
 class Cloud115OpStatus(StrEnum):
@@ -354,6 +358,8 @@ class Cloud115JobProblem(StrEnum):
     """这个月的云下载配额用完了."""
     NOTHING_TO_FETCH = "nothing_to_fetch"
     """撤销弃置要用的包都在本机, 没有要从 115 取回的."""
+    OLD_TASK = "old_task"
+    """(fork) 115 上早有的离线任务挡住了重下, 等用户确认撤掉它."""
 
 
 class Cloud115Job(SQLModel, table=True):

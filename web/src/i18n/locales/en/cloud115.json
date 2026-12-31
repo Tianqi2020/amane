@@ -463,10 +463,12 @@
       "empty_dir": "Emptied folders",
       "repack": "Replaced by repacked archive",
       "upload": "Discarded packs filed",
-      "cloud_move": "Cloud download folder changed"
+      "cloud_move": "Cloud download folder changed",
+      "cloud_task": "Removed an old offline task"
     },
     "kind": {
       "mkdir": "New folder",
+      "cancel_task": "Cancel offline task",
       "move": "Move",
       "rename": "Rename",
       "delete": "Delete",
@@ -580,7 +582,8 @@
       "cloud_running": "The cloud download on 115 has not stopped yet",
       "no_links": "No magnet or ed2k link found on the forum yet",
       "links_failed": "115 could not download any of the links",
-      "no_quota": "This month's cloud download quota is used up"
+      "no_quota": "This month's cloud download quota is used up",
+      "old_task": "Waiting for you: an old task on 115 blocks the re-download"
     },
     "what": "What",
     "place": "Location",
@@ -659,6 +662,9 @@
     "details": "Progress",
     "anotherPost": "Try another post",
     "accept": "The film is right, keep it",
+    "replaceOld": "Remove old task and download again",
+    "replaceOldConfirm_one": "Remove {{count}} old offline task on 115: {{names}}. The links are then sent again; a removed task cannot be restored",
+    "replaceOldConfirm_other": "Remove {{count}} old offline tasks on 115: {{names}}. The links are then sent again; removed tasks cannot be restored",
     "stage": {
       "running": "115 is downloading",
       "stored": "On 115",

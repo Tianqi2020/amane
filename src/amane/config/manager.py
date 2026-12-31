@@ -5126,6 +5126,13 @@ class Cloud115Config(SettingsModel):
             "论坛的链接交给 115 云下载时存到网盘的哪个文件夹 (从根目录写起), 每部片一个番号文件夹. 不盘点也不整理里面的文件"
         ),
     )
+    replace_blocking_tasks: bool = Field(
+        default=False,
+        description=(
+            "重下时自动撤掉挡路的旧离线任务. 115 说下载列表里已有同样的任务、而那条任务的结果不能用时, 打开后直接撤掉它并重新新建 "
+            "(只撤下载列表里的记录, 不删已下载的文件; 原来就有的任务也会撤); 关着时停下等你确认"
+        ),
+    )
     upload_discards: bool = Field(
         default=False,
         description="弃置影片后, 把打好的包自动排队传到 115; 关着时在影片页或「115 网盘 → 传输」里手动传",

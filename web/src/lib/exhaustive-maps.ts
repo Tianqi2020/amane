@@ -301,6 +301,7 @@ export const CLOUD115_OP_REASONS = exhaustiveTuple<Cloud115OpReason>()(
   "repack",
   "upload",
   "cloud_move",
+  "cloud_task",
 );
 
 export const DOWNLOADABLE_RESOURCES = exhaustiveTuple<DownloadableResource>()(

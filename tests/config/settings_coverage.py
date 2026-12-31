@@ -589,6 +589,9 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/cloud115/jobs/test_service.py::test_discards_are_queued_once_when_the_setting_is_on",
     ),
     "cloud115.fetch_folder": ("tests/cloud115/jobs/test_relocate.py::test_fetched_films_follow_the_folder",),
+    "cloud115.replace_blocking_tasks": (
+        "tests/cloud115/jobs/test_cloud.py::test_a_blocking_old_task_is_replaced_only_when_allowed",
+    ),
     "cloud115.cloud_folder": ("tests/cloud115/jobs/test_cloud.py::test_downloaded_films_follow_the_cloud_folder",),
     "cloud115.repack_line_city": (
         "tests/cloud115/repack/test_service.py::test_transfers_go_through_the_dedicated_line",

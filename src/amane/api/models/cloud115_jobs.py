@@ -40,6 +40,11 @@ class Cloud115JobItem(BaseModel):
     can_retry: bool
     can_cancel: bool
     can_change_post: bool = Field(description="云下载的, 可以换一个帖子的链接")
+    can_replace_old: bool
+    old_tasks: list[str]
+    """(fork) 确认后要撤掉的旧离线任务名."""
+    old_tasks_token: str
+    """(fork) 确认时原样带回: 只撤当时看到的那几条."""
     can_accept: bool = Field(description="云下载的影片番号对不上, 用户看过后可以照样要")
     can_fetch: bool = Field(description="云下载好了, 还没取回本机")
 
@@ -66,6 +71,11 @@ class Cloud115JobsStatus(BaseModel):
 
 class Cloud115JobIds(BaseModel):
     ids: list[int] = Field(min_length=1, max_length=MAX_JOB_IDS)
+
+
+class Cloud115ReplaceOldTask(BaseModel):
+    token: str
+    """(fork) 件上的 ``old_tasks_token``."""
 
 
 class Cloud115JobsChanged(BaseModel):
