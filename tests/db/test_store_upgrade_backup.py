@@ -23,6 +23,7 @@ from amane.db.backup_daily import daily_backup_others
 from amane.handlers.protocol import TaskHandler, TaskResult
 from amane.library.outputs import OutputsStore
 from amane.llm.cache import TranslationCache
+from amane.llm.rulings import RulingStore
 from amane.sources import safeopen, store
 from tests.helpers import alembic_config
 
@@ -117,6 +118,21 @@ def test_missing_columns_are_backed_up_once(tmp_path: Path) -> None:
     _make(path, "ALTER TABLE avbase_works ADD COLUMN covers TEXT")
     assert store_backup.backup_if_columns_missing(path, {"avbase_works": ("covers",)}) is None
     assert store_backup.backup_if_columns_missing(path, {"not_there": ("x",)}) is None
+
+
+@pytest.mark.asyncio
+async def test_rulings_are_backed_up_before_new_columns(tmp_path: Path) -> None:
+    path = tmp_path / "llm_rulings.db"
+    opened = RulingStore(path)
+    await opened._ensure()
+    await opened.close()
+    assert _backups(tmp_path, path.name) == []
+    _make(path, "ALTER TABLE rulings DROP COLUMN fallback_from")
+    again = RulingStore(path)
+    await again._ensure()
+    await again.close()
+    [backup] = _backups(tmp_path, path.name)
+    assert _scalar(backup, "SELECT count(*) FROM pragma_table_info('rulings') WHERE name = 'fallback_from'") == 0
 
 
 class _Empty(BaseModel):

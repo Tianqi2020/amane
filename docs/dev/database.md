@@ -91,7 +91,7 @@ SQLite 不能直接存储 Python `datetime`, 迁移回填中的裸 `INSERT` 须�
 
 ## 独立库升级前备份 (fork)
 
-主库以外的库不走 Alembic, 第一次打开时自己改结构: `sources.db` / `raw-pages.db` / `outputs.db` / `translations.db` 升 `user_version`, `lineage.db` / `performer-lists.db` / `compilations.db` 补列. 改之前按 `amane.db` 迁移前备份的写法在线备份到 `backups/<库名>.pre-migrate-<旧版本>-<UTC>.bak` (`store_backup.py`); 空间不够或备份失败就**不升级**, 这个库暂时用不了, 记 error 并进告警栏, 10 分钟内不重做. 只建表 / 建索引不算改结构. 新增改结构的步骤时接上 `backup_if_outdated` / `backup_if_columns_missing`.
+主库以外的库不走 Alembic, 第一次打开时自己改结构: `sources.db` / `raw-pages.db` / `outputs.db` / `translations.db` 升 `user_version`, `lineage.db` / `performer-lists.db` / `compilations.db` / `llm_rulings.db` 补列. 改之前按 `amane.db` 迁移前备份的写法在线备份到 `backups/<库名>.pre-migrate-<旧版本>-<UTC>.bak` (`store_backup.py`); 空间不够或备份失败就**不升级**, 这个库暂时用不了, 记 error 并进告警栏, 10 分钟内不重做. 只建表 / 建索引不算改结构. 新增改结构的步骤时接上 `backup_if_outdated` / `backup_if_columns_missing`.
 
 每日备份 (`db/backup_daily.py`): 主库之外, 数据目录顶层不超过 `backup.daily_other_max_gb` 的 `*.db` 也每天一份, 每个库只留最近 `backup.daily_other_keep` 份每日备份 (最新一份没通过检查或行数少了一半以上时不删; 升级前备份不删). 更大的库 (页面原文库、第二层记录库长大后) 每天复制一份会很快占满盘, 只在升级前备份.
 

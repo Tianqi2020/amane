@@ -32,6 +32,7 @@ import structlog
 
 from .. import failures  # (fork)
 from ..observability import get_task_id
+from ..store_backup import backup_if_columns_missing
 from ..utils.claude_models import model_line
 
 if TYPE_CHECKING:
@@ -227,6 +228,9 @@ class RulingStore:
         if self._conn is None:
             async with self._lock:
                 if self._conn is None:
+                    # (fork) 旧库要补列: 先备份, 做不成就不打开
+                    wanted = {"rulings": _APPENDED_COLUMNS}
+                    await asyncio.to_thread(backup_if_columns_missing, self._db_path, wanted)
                     conn = await aiosqlite.connect(self._db_path)
                     await conn.execute("PRAGMA journal_mode=WAL")
                     await conn.execute(_SCHEMA)
