@@ -663,6 +663,10 @@ function TasksPage() {
     );
     if (!listed?.data) return;
     const ids = listed.data.ids;
+    if (ids.length === 0) {
+      notifications.show({ message: t("batch.nothing"), color: "blue" });
+      return;
+    }
     const ok = await confirm({ title, message: message(ids.length), confirmLabel });
     if (!ok) return;
     batchMutation.mutate({ body: { action, ...body, seen_ids: ids } });

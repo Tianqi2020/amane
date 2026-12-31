@@ -126,12 +126,31 @@ class FacetDedupBatchSuggestions(BaseModel):
     """前 200 组; 一键确认只处理请求里点名的组, 界面点名的就是这里列出的."""
 
 
+class FacetDedupBatchPick(BaseModel):
+    """(fork) 用户在清单上看到的一组. 审核行 id 重新查重后会复用, 内容对得上才算同一组."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: int
+    names: list[str]
+    suggested_canonical: str
+
+
+class FacetDedupRejectRequest(BaseModel):
+    """(fork) 驳回时带上看到的这组写法."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    names: list[str] = Field(min_length=1)
+
+
 class FacetDedupBatchConfirmRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")  # (fork) 写错键名回 422, 不按「没给」执行
 
     kind: FacetKind | None = Field(default=None, description="只处理这一类; 空表示全部分类")
-    ids: list[int] = Field(
-        min_length=1, description="只确认这几组 (用户看到的建议批量确认项); 仍是建议批量确认项的才合并, 之后新进的不动"
+    items: list[FacetDedupBatchPick] = Field(
+        min_length=1,
+        description="只确认这几组 (用户看到的建议批量确认项, 带写法与建议名); 仍一致且仍是建议批量确认项的才合并",
     )
     reorganize: bool = Field(default=False, description="同 merge: 同步 NFO 后按模板整理 (会挪动文件夹)")
 

@@ -75,5 +75,5 @@ async def batch_confirm_suggestions(
 ) -> ReviewSuggestionBatchConfirmResponse:
     """把清单里的建议按各审核页自己的决定一次执行: 共演 ``adopt`` = 采纳、``reject`` = 撤回 (与逐条同一路径, 不改名单, 重刮才生效);
     演员来源 ``other`` = 确认保留库里现值、``same`` = 确认页面就是这个演员 (与逐条确认同一条路径, 并排一次按缓存的演员刮削). 每条的依据 (理由、把握度) 记在日志与建议行里; 某条失败不影响别的."""
-    result = await _service(repo, config, None).confirm(kind, req.ids)
+    result = await _service(repo, config, None).confirm(kind, {item.ref_id: item.choice for item in req.items})
     return ReviewSuggestionBatchConfirmResponse(done=result.done, failed=result.failed, skipped=result.skipped)

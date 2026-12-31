@@ -626,3 +626,19 @@ async def test_new_image_kept_when_trashed_original_cannot_be_put_back(
 
     assert undo.result is not None and undo.result.failed >= 1
     assert poster.read_bytes() == b"new image"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_undo_refuses_when_the_journal_grew_after_confirmation(
+    world: _World, test_mode_journal: ChangeJournal
+) -> None:
+    """(fork) 任务开始时账本里有确认之后的新记录: 什么也不撤."""
+    await world.build()
+    victim = world.root / "victim.txt"
+    victim.write_text("x", encoding="utf-8")
+    test_mode_journal.set_active(True)
+    fsops.remove(victim, library_root=world.root)
+    handler = TestModeUndoHandler(world.repo, library_locks=world.locks)
+    with pytest.raises(RuntimeError, match="又有了新记录"):
+        await handler.handle(TestModeUndoPayload(through_seq=0))
+    assert not victim.exists() and len(test_mode_journal.entries()) == 1

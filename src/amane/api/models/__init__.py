@@ -180,6 +180,7 @@ from .system import DesktopResponse, ReleaseResponse, SystemAlertResponse, Syste
 from .task_groups import (
     TaskGroupClearRequest,
     TaskGroupClearResponse,
+    TaskGroupClearScope,
     TaskGroupCounts,
     TaskGroupItem,
     TaskGroupListResponse,
@@ -444,6 +445,7 @@ __all__ = [
     "TaskChildStatusCounts",
     "TaskGroupClearRequest",
     "TaskGroupClearResponse",
+    "TaskGroupClearScope",
     "TaskGroupCounts",
     "TaskGroupItem",
     "TaskGroupListResponse",

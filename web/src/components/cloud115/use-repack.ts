@@ -57,7 +57,8 @@ export function useRepackActions() {
     onSuccess: submitted,
   });
   const retry = useAppMutation({
-    mutationOptions: cloud115RepackRetryMutation(),
+    // 清单变了会回 409: 重取后界面上是现在这份.
+    mutationOptions: { ...cloud115RepackRetryMutation(), onError: refresh },
     successToast: (data) => t("repack.retried", { count: data.changed }),
     toastKind: "submitted",
     onSuccess: refresh,

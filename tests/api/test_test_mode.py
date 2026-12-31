@@ -2,10 +2,11 @@
 
 import asyncio
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from amane.api.routes import test_mode as test_mode_routes
 from amane.db.models import TaskStatus, TaskType
 from amane.library import fsops
 from amane.library.journal import get_journal
@@ -292,3 +293,30 @@ async def test_changes_after_confirming_are_left_alone(client: AsyncClient, safe
         assert (await client.post(url, json=seen)).status_code == 409
     assert (await client.post("test-mode/clear-residues", json=paths)).json()["removed"] == 1
     assert not listed.exists() and later.exists()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_commit_keeps_what_was_recorded_after_the_check(
+    client: AsyncClient, safe_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(fork) 核对之后、删除之前又记了一笔 (并发写 NFO 等): 那一笔和它的原件不删."""
+    root = safe_path / "lib"
+    _library_id, video = await _library_with_video(client, root)
+    other = root / "late.nfo"
+    other.write_text("late", encoding="utf-8")
+    journal = get_journal()
+    journal.set_active(True)
+    fsops.remove(video, library_root=root)
+    body = await _seen(client)
+    real = test_mode_routes.commit_journal
+
+    def late(*args: Any) -> Any:
+        fsops.remove(other, library_root=root)
+        return real(*args)
+
+    monkeypatch.setattr(test_mode_routes, "commit_journal", late)
+    assert (await client.post("test-mode/commit", json=body)).status_code == 200
+
+    [left] = journal.entries()
+    assert left.seq > body["through_seq"]
+    assert (await client.get("test-mode")).json()["storage_bytes"] == len(b"late")

@@ -2,6 +2,7 @@
 
 import sqlite3
 from pathlib import Path
+from typing import Any
 
 import pytest
 from httpx2 import AsyncClient
@@ -139,6 +140,25 @@ async def test_delete_refused_when_the_preview_is_stale(
     await _add_tags(repo, "孤一")
     seen = (await client.post("maintenance/orphans", json={"kinds": ["tag"]})).json()["seen"]
     await _add_tags(repo, "孤二")
+    got = await client.post("maintenance/orphans", json={"dry_run": False, "kinds": ["tag"], "seen": seen})
+    assert got.status_code == 409
+    assert _by_kind((await client.post("maintenance/orphans")).json())["tag"]["total"] == 2
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_delete_rolls_back_when_the_set_changes_inside_the_transaction(
+    client: AsyncClient, repo: Repository, stop_worker: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(fork) 过了前置核对之后又多出孤条目: 事务内复核不符, 一条也不删."""
+    await _add_tags(repo, "孤一")
+    seen = (await client.post("maintenance/orphans", json={"kinds": ["tag"]})).json()["seen"]
+    real = repo.delete_orphan_facets
+
+    async def late(*args: Any, **kwargs: Any) -> Any:
+        await _add_tags(repo, "新孤")
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(repo, "delete_orphan_facets", late)
     got = await client.post("maintenance/orphans", json={"dry_run": False, "kinds": ["tag"], "seen": seen})
     assert got.status_code == 409
     assert _by_kind((await client.post("maintenance/orphans")).json())["tag"]["total"] == 2

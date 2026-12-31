@@ -9,6 +9,7 @@
     "previewExpired": "Scan or build the preview again"
   },
   "batch": {
+    "nothing": "No matching tasks",
     "retrySkippedPermanent_one": "Retried {{count}}, skipped {{skipped}} (target deleted, a retry would fail again)",
     "retrySkippedPermanent_other": "Retried {{count}}, skipped {{skipped}} (target deleted, a retry would fail again)",
     "cancel": "Cancelled {{count}}",
@@ -1624,6 +1625,7 @@
     "pausedBySystem": "The app paused the task queue at {{time}} (it stays paused after a restart)"
   },
   "groups": {
+    "clearNothing": "No requests to clear",
     "kind": {
       "scan": "Scan",
       "batch_submit": "Batch submit",
@@ -1688,8 +1690,10 @@
     "organizeWaiting": "Organize waiting to be released",
     "taskTotal": "{{count}} items",
     "clearTitle": "Clear finished",
-    "clearMessage": "Remove completed and cancelled task records from every request (including failed records whose retry succeeded)? Other failed, queued and running tasks stay; a request is removed once empty.",
-    "clearMessageIncludeFailed": "Remove completed, cancelled and failed task records from every request? Failed records are deleted together with their logs and cannot be restored; tasks with a failed translation are kept by the usual rules, and queued and running tasks stay; a request is removed once empty.",
+    "clearMessage_one": "Remove completed and cancelled task records from {{count}} request (including failed records whose retry succeeded)? Other failed, queued and running tasks stay; a request is removed once empty.",
+    "clearMessage_other": "Remove completed and cancelled task records from {{count}} requests (including failed records whose retry succeeded)? Other failed, queued and running tasks stay; a request is removed once empty.",
+    "clearMessageIncludeFailed_one": "Remove completed, cancelled and failed task records from {{count}} request? Failed records are deleted together with their logs and cannot be restored; tasks with a failed translation are kept by the usual rules, and queued and running tasks stay; a request is removed once empty.",
+    "clearMessageIncludeFailed_other": "Remove completed, cancelled and failed task records from {{count}} requests? Failed records are deleted together with their logs and cannot be restored; tasks with a failed translation are kept by the usual rules, and queued and running tasks stay; a request is removed once empty.",
     "clearDone": "Removed {{deleted}} tasks; {{cleared}} requests emptied, {{skipped}} kept",
     "viewGroups": "By request",
     "viewTasks": "All tasks",

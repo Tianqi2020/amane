@@ -94,7 +94,7 @@ export function useTransferActions() {
       onSuccess,
     }),
     relocate: useAppMutation({
-      mutationOptions: cloud115JobsRelocateMutation(),
+      mutationOptions: { ...cloud115JobsRelocateMutation(), onError: onSuccess },
       successToast: queued,
       toastKind: "submitted",
       onSuccess,
@@ -132,7 +132,7 @@ export function useTransferActions() {
       onSuccess,
     }),
     moveCloud: useAppMutation({
-      mutationOptions: cloud115JobsCloudMoveMutation(),
+      mutationOptions: { ...cloud115JobsCloudMoveMutation(), onError: onSuccess },
       successToast: queued,
       toastKind: "submitted",
       onSuccess,

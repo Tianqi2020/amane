@@ -151,13 +151,17 @@ export function BatchConfirmButton() {
   if (total === 0) return null;
   async function onClick() {
     // 点按钮时列出的这几组; 之后新进的、超出清单上限的都不带上.
-    const ids = (data?.items ?? []).map((item) => item.id);
-    const rest = total - ids.length;
+    const listed = (data?.items ?? []).flatMap((item) =>
+      item.suggested_canonical == null
+        ? []
+        : [{ id: item.id, names: item.names, suggested_canonical: item.suggested_canonical }],
+    );
+    const rest = total - listed.length;
     const ok = await confirm({
       title: t("facetDedup.batch.confirmTitle"),
       message: [
         t("facetDedup.batch.confirmMessage", {
-          total: ids.length,
+          total: listed.length,
           threshold: Math.round((data?.threshold ?? 0.9) * 100),
         }),
         rest > 0 ? t("facetDedup.batch.confirmRest", { rest }) : null,
@@ -167,7 +171,7 @@ export function BatchConfirmButton() {
       confirmLabel: t("facetDedup.batch.confirm"),
       danger: false,
     });
-    if (ok) run.mutate({ body: { ids } });
+    if (ok) run.mutate({ body: { items: listed } });
   }
   return (
     <Button size="sm" variant="light" loading={run.isPending} onClick={() => void onClick()}>
@@ -414,7 +418,9 @@ export function FacetDedupReviews() {
                   item={item}
                   busy={busy}
                   onMerge={(canonical, names) => void doMerge(item, canonical, names)}
-                  onReject={() => reject.mutate({ path: { review_id: item.id } })}
+                  onReject={() =>
+                    reject.mutate({ path: { review_id: item.id }, body: { names: item.names } })
+                  }
                 />
               ) : (
                 <HistoryRow

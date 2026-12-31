@@ -26,6 +26,7 @@ from ..models.facet_dedup_reviews import (
     FacetDedupBatchSuggestions,
     FacetDedupManualMergeRequest,
     FacetDedupMergeRequest,
+    FacetDedupRejectRequest,
     FacetDedupReviewItem,
     FacetDedupReviewListResponse,
     FacetDedupSourcesResponse,
@@ -219,10 +220,16 @@ async def batch_confirm(
 ) -> FacetDedupBatchConfirmResponse:
     """把「建议批量确认」里的组按各自的建议名一次合并 (逐组走与 ``/merge`` 相同的路径, 同样排 NFO 同步、每组可单独撤销).
 
-    只处理 ``ids`` 里仍是建议批量确认项的组 (合并时写锁内再核对仍是待审), 其余记进 ``skipped``;
+    只处理 ``items`` 里写法与建议名都没变、仍是建议批量确认项的组 (合并时写锁内再核对仍是待审), 其余记进 ``skipped``;
     某一组失败 (名字已变等) 不影响别的组, 记进 ``failed``."""
-    wanted = dict.fromkeys(req.ids)
-    rows = [r for r in await _batch_suggested(repo, config, req.kind) if r.id in wanted]
+    wanted = {item.id: item for item in req.items}
+    rows = [
+        r
+        for r in await _batch_suggested(repo, config, req.kind)
+        if r.id in wanted
+        and frozenset(r.names) == frozenset(wanted[r.id].names)
+        and r.suggested_canonical == wanted[r.id].suggested_canonical
+    ]
     found = {r.id for r in rows}
     skipped = [i for i in wanted if i not in found]
     broken = False
@@ -234,7 +241,10 @@ async def batch_confirm(
         try:
             result = await merge_facet_dedup_review(
                 row.id,
-                FacetDedupMergeRequest(canonical=row.suggested_canonical, reorganize=req.reorganize),
+                # (fork) 带 names: 这期间行被重新查重换掉的话对不上, 不合并.
+                FacetDedupMergeRequest(
+                    canonical=row.suggested_canonical, names=list(row.names), reorganize=req.reorganize
+                ),
                 repo,
                 config,
             )
@@ -379,11 +389,13 @@ async def manual_merge_facets(
 
 
 @router.post("/{review_id}/reject")
-async def reject_facet_dedup_review(review_id: int, repo: RepoDep) -> FacetDedupActionResponse:
+async def reject_facet_dedup_review(
+    review_id: int, req: FacetDedupRejectRequest, repo: RepoDep
+) -> FacetDedupActionResponse:
     """记为「不是同一个」: 以后查重不再提出这一组 (及其子集). 已处理的项返回 409."""
     _BRIEF_CACHES.pop(repo, None)
     try:
-        review = await repo.reject_facet_dedup(review_id)
+        review = await repo.reject_facet_dedup(review_id, names=req.names)
     except ValueError as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
     if review is None:

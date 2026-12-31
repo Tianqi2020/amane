@@ -125,7 +125,7 @@ async def commit_test_mode(req: TestModeSeenRequest, repo: RepoDep, runtime: Run
         if max((e.seq for e in entries), default=0) > req.through_seq:
             raise HTTPException(status_code=409, detail=STALE)
         try:
-            result = await settle_before_cancel(asyncio.to_thread(commit_journal, get_journal()))
+            result = await settle_before_cancel(asyncio.to_thread(commit_journal, get_journal(), req.through_seq))
         except OSError as exc:
             raise HTTPException(status_code=500, detail=f"清空失败, 记录已保留: {exc}") from exc
     logger.info("test mode committed", removed_stores=result.removed_stores, orphans=len(result.orphans))

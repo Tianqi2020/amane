@@ -88,7 +88,7 @@ def _require_listed(req: ManualOpsSeenRequest, current: list[str]) -> None:
 async def dismiss_manual_ops_alert(req: ManualOpsSeenRequest, runtime: RuntimeDep) -> None:
     """(fork) 中断的写盘操作里拿不准、保留的记录, 用户处理完后消掉: 只删记录, 不碰任何文件. 盘读不到的记录不删."""
     _require_listed(req, [t["token"] for t in op_intents.pending() if t.get("kept") and not t.get("offline")])
-    op_intents.dismiss_kept()
+    op_intents.dismiss_kept(req.tokens)
     runtime.alerts.clear(CODE_MANUAL_OPS_RECOVERED)
     left = [r["kept"] for r in op_intents.pending() if r.get("offline")]
     raise_recovery_alert(runtime.alerts, RecoveryReport(kept=left), offline=len(left))
@@ -102,7 +102,7 @@ async def retry_manual_ops(req: ManualOpsSeenRequest, runtime: RuntimeDep, repo:
         for library_id in sorted(lib.id for lib in libraries if lib.id is not None):
             await stack.enter_async_context(await runtime.library_locks.get(library_id))
         _require_listed(req, [t["token"] for t in op_intents.pending() if t.get("offline")])
-        report = await retry_offline_ops(repo)
+        report = await retry_offline_ops(repo, req.tokens)
     runtime.alerts.clear(CODE_MANUAL_OPS_RECOVERED)
     raise_recovery_alert(runtime.alerts, report, offline=offline_count())
 

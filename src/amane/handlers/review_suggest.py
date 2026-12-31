@@ -8,7 +8,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -214,12 +214,12 @@ class ReviewSuggestService:
             ),
         )
 
-    async def confirm(self, kind: ReviewSuggestionKind, ids: Sequence[int]) -> ConfirmResult:
+    async def confirm(self, kind: ReviewSuggestionKind, picks: Mapping[int, str]) -> ConfirmResult:
         result = ConfirmResult()
-        wanted = dict.fromkeys(ids)
-        items = [i for i in await self.suggested(kind) if i.applies and i.ref_id in wanted]
+        # (fork) 结论和用户看到的不一样 (之后重问过) 的也跳过
+        items = [i for i in await self.suggested(kind) if i.applies and picks.get(i.ref_id) == i.choice]
         found = {i.ref_id for i in items}
-        result.skipped = [i for i in wanted if i not in found]
+        result.skipped = [i for i in picks if i not in found]
         for item in items:
             try:
                 if kind is ReviewSuggestionKind.COSTAR:

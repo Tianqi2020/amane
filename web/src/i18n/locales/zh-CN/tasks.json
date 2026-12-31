@@ -9,6 +9,7 @@
     "previewExpired": "请重新扫描或生成预览"
   },
   "batch": {
+    "nothing": "没有符合的任务",
     "retrySkippedPermanent": "已重试 {{count}} 个, 跳过 {{skipped}} 个（对象已删除, 重试必然再失败）",
     "cancel": "已取消 {{count}} 个",
     "retry": "已重试 {{count}} 个",
@@ -1539,6 +1540,7 @@
     "pausedBySystem": "程序在 {{time}} 暂停了任务队列（重启后仍是暂停）"
   },
   "groups": {
+    "clearNothing": "没有可清除的请求",
     "kind": {
       "scan": "扫描",
       "batch_submit": "批量提交",
@@ -1591,8 +1593,8 @@
     "organizeWaiting": "整理等待放行",
     "taskTotal": "共 {{count}} 项",
     "clearTitle": "清除已完成",
-    "clearMessage": "清除各请求里已完成和已取消的任务记录（失败后重试成功的原记录也一并清除）？其余失败的、排队中和运行中的任务不动；清空后请求一并移除。",
-    "clearMessageIncludeFailed": "清除各请求里已完成、已取消和失败的任务记录？失败记录连同日志一起删除, 撤不回；翻译失败的任务记录按规则保留, 排队中和运行中的任务不动；清空后请求一并移除。",
+    "clearMessage": "清除 {{count}} 个请求里已完成和已取消的任务记录（失败后重试成功的原记录也一并清除）？其余失败的、排队中和运行中的任务不动；清空后请求一并移除。",
+    "clearMessageIncludeFailed": "清除 {{count}} 个请求里已完成、已取消和失败的任务记录？失败记录连同日志一起删除, 撤不回；翻译失败的任务记录按规则保留, 排队中和运行中的任务不动；清空后请求一并移除。",
     "clearDone": "已清除 {{deleted}} 个任务, {{cleared}} 个请求已清空, {{skipped}} 个请求保留",
     "viewGroups": "按请求",
     "viewTasks": "全部任务",

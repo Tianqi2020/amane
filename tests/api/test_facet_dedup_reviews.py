@@ -32,6 +32,9 @@ if TYPE_CHECKING:
 pytestmark = pytest.mark.asyncio(loop_scope="function")
 
 
+_PAIR = {"names": ["Foo Bar", "FooBar"]}
+
+
 async def _pending(repo: Repository, names: dict[str, int], kind: FacetKind = FacetKind.STUDIO) -> int:
     async with repo._write_session() as session:
         serial = 0
@@ -180,13 +183,13 @@ async def _merge_body(repo: Repository) -> dict[str, object]:
 async def test_reject_is_remembered(client: AsyncClient, repo: Repository) -> None:
     review_id = await _pending(repo, {"Foo Bar": 2, "FooBar": 1})
 
-    resp = await client.post(f"facet-dedup-reviews/{review_id}/reject")
+    resp = await client.post(f"facet-dedup-reviews/{review_id}/reject", json=_PAIR)
 
     assert (
         resp.status_code == 200 and resp.json()["review"]["status"] == "rejected" and resp.json()["sync_task_ids"] == []
     )
     assert await repo.list_facet_dedup_declined(FacetKind.STUDIO) == [frozenset({"Foo Bar", "FooBar"})]
-    assert (await client.post(f"facet-dedup-reviews/{review_id}/reject")).status_code == 409
+    assert (await client.post(f"facet-dedup-reviews/{review_id}/reject", json=_PAIR)).status_code == 409
     assert (
         await client.post(f"facet-dedup-reviews/{review_id}/merge", json={"canonical": "Foo Bar"})
     ).status_code == 409
@@ -795,7 +798,7 @@ async def test_merge_reject_undo_drop_the_name_brief_cache(client: AsyncClient, 
     review_id = await _pending(repo, {"Foo Bar": 1, "FooBar": 1})
     await client.get("facet-dedup-reviews", params={"status": "pending", "with_sources": True})
     assert _BRIEF_CACHES.get(repo)
-    assert (await client.post(f"facet-dedup-reviews/{review_id}/reject")).status_code == 200
+    assert (await client.post(f"facet-dedup-reviews/{review_id}/reject", json=_PAIR)).status_code == 200
     assert not _BRIEF_CACHES.get(repo)
 
 
@@ -895,7 +898,7 @@ async def test_batch_suggestions_list_only_high_confidence_llm_groups_and_confir
     assert listed["threshold"] == 0.8 and listed["total"] == 1
     assert listed["items"][0]["names"] == ["甲社", "甲社 "]
 
-    body = {"ids": [i["id"] for i in listed["items"]]}
+    body = {"items": _picks(listed["items"])}
     done = (await client.post("facet-dedup-reviews/batch-confirm", json=body)).json()
     assert len(done["merged"]) == 1 and done["failed"] == {} and done["skipped"] == []
     pending = (await client.get("facet-dedup-reviews", params={"status": "pending"})).json()["items"]
@@ -940,9 +943,14 @@ async def test_batch_hold_keeps_guarded_groups_out_of_batch_suggestions(client: 
         for i in (await client.get("facet-dedup-reviews", params={"status": "pending"})).json()["items"]
     }
     assert pending == {"甲社": None, "乙社": "variant"}
-    every = [i["id"] for i in (await client.get("facet-dedup-reviews", params={"status": "pending"})).json()["items"]]
-    done = (await client.post("facet-dedup-reviews/batch-confirm", json={"ids": every})).json()
+    every = _picks((await client.get("facet-dedup-reviews", params={"status": "pending"})).json()["items"])
+    done = (await client.post("facet-dedup-reviews/batch-confirm", json={"items": every})).json()
     assert len(done["merged"]) == 1 and len(done["skipped"]) == 1  # 带护栏标记的不会被一键确认带走
+
+
+def _picks(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """(fork) 清单项 -> 批量确认带的内容."""
+    return [{k: i[k] for k in ("id", "names", "suggested_canonical")} for i in items]
 
 
 async def _llm_groups(repo: Repository, *bases: str) -> None:
@@ -976,11 +984,13 @@ async def test_batch_confirm_only_merges_the_groups_named_in_the_request(client:
     await _llm_groups(repo, "甲社", "乙社", "丙社")
     listed = (await client.get("facet-dedup-reviews/batch-suggestions")).json()["items"]
     by_name = {i["names"][0]: i["id"] for i in listed}
-    for body in ({}, {"ids": []}, {"ids": None}):
+    for body in ({}, {"items": []}, {"items": None}, {"ids": [by_name["甲社"]]}):
         assert (await client.post("facet-dedup-reviews/batch-confirm", json=body)).status_code == 422
-    assert (await client.post(f"facet-dedup-reviews/{by_name['乙社']}/reject")).status_code == 200
+    assert (
+        await client.post(f"facet-dedup-reviews/{by_name['乙社']}/reject", json={"names": ["乙社", "乙社 "]})
+    ).status_code == 200
 
-    body = {"ids": [by_name["甲社"], by_name["乙社"]]}
+    body = {"items": _picks([i for i in listed if i["names"][0] in ("甲社", "乙社")])}
     done = (await client.post("facet-dedup-reviews/batch-confirm", json=body)).json()
     assert done["merged"] == [by_name["甲社"]] and done["skipped"] == [by_name["乙社"]] and done["failed"] == {}
     left = (await client.get("facet-dedup-reviews/batch-suggestions")).json()["items"]
@@ -991,7 +1001,7 @@ async def test_batch_confirm_reports_what_was_merged_when_a_later_group_raises(
     client: AsyncClient, repo: Repository, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await _llm_groups(repo, "甲社", "乙社")
-    ids = [i["id"] for i in (await client.get("facet-dedup-reviews/batch-suggestions")).json()["items"]]
+    picks = _picks((await client.get("facet-dedup-reviews/batch-suggestions")).json()["items"])
     real = repo.merge_facet_group
     calls: list[int] = []
 
@@ -1002,7 +1012,7 @@ async def test_batch_confirm_reports_what_was_merged_when_a_later_group_raises(
         return await real(*args, **kwargs)
 
     monkeypatch.setattr(repo, "merge_facet_group", flaky)
-    response = await client.post("facet-dedup-reviews/batch-confirm", json={"ids": ids})
+    response = await client.post("facet-dedup-reviews/batch-confirm", json={"items": picks})
     assert response.status_code == 200
     done = response.json()
     assert done["merged"] == calls[:1] and list(done["failed"]) == [str(calls[1])]
@@ -1045,3 +1055,18 @@ async def test_manual_merge_records_a_review(
     assert meta.actors == ["加藤みゆ紀"]
     undone = await client.post(f"facet-dedup-reviews/{review['id']}/undo", params={"sync_nfo": "false"})
     assert undone.status_code == 200, undone.text
+
+
+async def test_recycled_review_id_is_not_merged_or_rejected(client: AsyncClient, repo: Repository) -> None:
+    """(fork) 清单打开后重新查重, 旧 id 落到别的组: 批量确认跳过, 驳回回 409."""
+    await _llm_groups(repo, "甲社")
+    listed = (await client.get("facet-dedup-reviews/batch-suggestions")).json()["items"]
+    await _llm_groups(repo, "丙社")
+    [now] = (await client.get("facet-dedup-reviews/batch-suggestions")).json()["items"]
+    assert now["id"] == listed[0]["id"] and now["names"][0] == "丙社"
+
+    done = (await client.post("facet-dedup-reviews/batch-confirm", json={"items": _picks(listed)})).json()
+    assert done["merged"] == [] and done["skipped"] == [now["id"]]
+    url = f"facet-dedup-reviews/{now['id']}/reject"
+    assert (await client.post(url, json={"names": listed[0]["names"]})).status_code == 409
+    assert (await client.get("facet-dedup-reviews/batch-suggestions")).json()["total"] == 1

@@ -51,21 +51,25 @@ async def test_batch_list_and_confirm_costar_suggestions(client: AsyncClient, re
     )
     listed = (await client.get("review-suggestions/costar/batch")).json()
     assert listed["total"] == 2 and {i["subject"].split(" · ")[1] for i in listed["items"]} == {"甲", "乙"}
-    assert (await client.post("review-suggestions/costar/batch-confirm", json={"ids": []})).status_code == 422
+    assert (await client.post("review-suggestions/costar/batch-confirm", json={"items": []})).status_code == 422
 
     assert (await client.post("review-suggestions/costar/batch-confirm", json={})).status_code == 422
     ids = [i["ref_id"] for i in listed["items"]]
+    picks = [{"ref_id": i["ref_id"], "choice": i["choice"]} for i in listed["items"]]
+    flipped = [p | {"choice": "reject" if p["choice"] == "adopt" else "adopt"} for p in picks]
+    stale = (await client.post("review-suggestions/costar/batch-confirm", json={"items": flipped})).json()
+    assert stale["done"] == [] and sorted(stale["skipped"]) == sorted(ids)  # (fork) 结论对不上不执行
     # 清单打开之后新出的建议: 不在请求里, 不动
     await repo.put_review_suggestions(
         ReviewSuggestionKind.COSTAR, [SuggestionDraft(meta.id, "丙", "adopt", 0.99, "后来查到了")]
     )
 
-    done = (await client.post("review-suggestions/costar/batch-confirm", json={"ids": ids})).json()
+    done = (await client.post("review-suggestions/costar/batch-confirm", json={"items": picks})).json()
     assert len(done["done"]) == 2 and done["failed"] == {} and done["skipped"] == []
     states = {i["name"]: i["status"] for i in (await client.get(f"metadata/{meta.id}/costars")).json()["items"]}
     assert states == {"甲": "adopted", "乙": "revoked", "丙": "pending"}
     assert (await client.get("review-suggestions/costar/batch")).json()["total"] == 1  # 后出的那条还在清单里
-    again = (await client.post("review-suggestions/costar/batch-confirm", json={"ids": ids})).json()
+    again = (await client.post("review-suggestions/costar/batch-confirm", json={"items": picks})).json()
     assert again["done"] == [] and sorted(again["skipped"]) == sorted(ids)
 
 

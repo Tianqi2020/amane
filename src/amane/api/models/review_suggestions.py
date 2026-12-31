@@ -9,6 +9,7 @@ __all__ = [
     "ReviewSuggestionBatchList",
     "ReviewSuggestionItem",
     "ReviewSuggestionKind",
+    "ReviewSuggestionPick",
 ]
 
 
@@ -41,11 +42,21 @@ class ReviewSuggestionBatchList(BaseModel):
     items: list[ReviewSuggestionItem]
 
 
+class ReviewSuggestionPick(BaseModel):
+    """(fork) 用户在清单上看到的一条建议."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    ref_id: int
+    choice: str
+
+
 class ReviewSuggestionBatchConfirmRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")  # (fork) 写错键名回 422, 不按「没给」执行
 
-    ids: list[int] = Field(
-        min_length=1, description="只处理这些 (用户看到的清单项) 里仍是建议批量确认项的待审行, 之后新出的建议不动"
+    items: list[ReviewSuggestionPick] = Field(
+        min_length=1,
+        description="只处理这些 (用户看到的清单项) 里仍是建议批量确认项、结论没变的待审行, 之后新出的建议不动",
     )
 
 

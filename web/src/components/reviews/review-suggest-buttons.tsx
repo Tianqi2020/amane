@@ -81,13 +81,15 @@ export function ReviewSuggestButtons({
   const total = data?.total ?? 0;
   async function onConfirm() {
     // 点按钮时列出的这几条; 之后新出的建议、超出清单上限的都不带上.
-    const ids = (data?.items ?? []).filter((item) => item.applies).map((item) => item.ref_id);
-    const rest = total - ids.length;
+    const listed = (data?.items ?? [])
+      .filter((item) => item.applies)
+      .map(({ ref_id, choice }) => ({ ref_id, choice }));
+    const rest = total - listed.length;
     const ok = await confirm({
       title: t("reviewSuggest.confirmTitle"),
       message: [
         t(`reviewSuggest.confirmMessage.${kind}`, {
-          total: ids.length,
+          total: listed.length,
           threshold: Math.round((data?.threshold ?? 0.8) * 100),
         }),
         rest > 0 ? t("reviewSuggest.confirmRest", { rest }) : null,
@@ -97,7 +99,7 @@ export function ReviewSuggestButtons({
       confirmLabel: t("reviewSuggest.confirm"),
       danger: false,
     });
-    if (ok) run.mutate({ ...query, body: { ids } });
+    if (ok) run.mutate({ ...query, body: { items: listed } });
   }
   const showAsk = part !== "confirm";
   const showConfirm = part !== "ask" && total > 0;

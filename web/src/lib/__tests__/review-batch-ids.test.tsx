@@ -64,12 +64,26 @@ describe("批量处理只带列出来的条目", () => {
 
   it("分类重名一键确认带清单里的 id", async () => {
     serve(
-      { threshold: 0.8, total: 3, items: [{ id: 5 }, { id: 6 }] },
+      {
+        threshold: 0.8,
+        total: 3,
+        items: [
+          { id: 5, names: ["甲", "甲 "], suggested_canonical: "甲" },
+          { id: 6, names: ["乙", "乙 "], suggested_canonical: "乙" },
+        ],
+      },
       { merged: [5, 6], failed: {}, skipped: [], sync_task_ids: [] },
     );
     await show(<BatchConfirmButton />);
     await click("facetDedup.batch.button");
-    expect(posts).toEqual([{ ids: [5, 6] }]);
+    expect(posts).toEqual([
+      {
+        items: [
+          { id: 5, names: ["甲", "甲 "], suggested_canonical: "甲" },
+          { id: 6, names: ["乙", "乙 "], suggested_canonical: "乙" },
+        ],
+      },
+    ]);
   });
 
   it("建议批量确认只带清单里会执行的 id", async () => {
@@ -78,14 +92,14 @@ describe("批量处理只带列出来的条目", () => {
         threshold: 0.8,
         total: 1,
         items: [
-          { ref_id: 7, applies: true },
-          { ref_id: 8, applies: false },
+          { ref_id: 7, choice: "adopt", applies: true },
+          { ref_id: 8, choice: "same", applies: false },
         ],
       },
       { done: [7], failed: {}, skipped: [] },
     );
     await show(<ReviewSuggestButtons kind="costar" part="confirm" onChanged={() => {}} />);
     await click("reviewSuggest.button");
-    expect(posts).toEqual([{ ids: [7] }]);
+    expect(posts).toEqual([{ items: [{ ref_id: 7, choice: "adopt" }] }]);
   });
 });
