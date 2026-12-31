@@ -15,7 +15,8 @@
     "delete": "已删除 {{count}} 个",
     "deleteSkippedFailed": "已清 {{count}} 个, 跳过 {{skipped}} 个（后续任务有失败, 先处理或一起清除失败的任务）",
     "deleteSkippedOther": "已清 {{count}} 个, 跳过 {{skipped}} 个（后续任务不在本次清除范围内, 如保留的刮削任务）",
-    "deleteSkipped": "已清 {{count}} 个, 跳过 {{skipped}} 个（后续任务还没做完）"
+    "deleteSkipped": "已清 {{count}} 个, 跳过 {{skipped}} 个（后续任务还没做完）",
+    "separator": "；"
   },
   "batchScrape": {
     "toggle": "批量刮削",
@@ -23,7 +24,8 @@
     "previewLabel": "预览",
     "previewEmpty": "输入模板以预览结果",
     "submit": "提交 {{count}} 个任务",
-    "templateDescription": "用 Liquid 语法写番号; 支持循环与过滤器"
+    "templateDescription": "用 Liquid 语法写番号; 支持循环与过滤器",
+    "previewFailed": "模板有错: {{reason}}"
   },
   "childrenCount": "{{count}} 个子任务",
   "confirm": {
@@ -355,7 +357,16 @@
       "groupsSkipped": "有 {{num}} 组因预估之后判定变了整组跳过, 需要重新预估再做",
       "previewOnly": "预估 (只读, 没有写库), 共 {{total}} 行",
       "undo": "撤销本次重审 ({{num}})",
-      "undoHint": "把这次重审改动的待审行全部还原, 从新到旧逐条撤销"
+      "undoHint": "把这次重审改动的待审行全部还原, 从新到旧逐条撤销",
+      "outcome": {
+        "auto": "自动处理",
+        "withdraw": "撤回",
+        "retag": "改写理由",
+        "keep": "保持不动",
+        "needs_rescrape": "需要重刮",
+        "needs_model": "需要模型",
+        "skipped": "跳过"
+      }
     },
     "posterUpscale": {
       "stopped": "到时停止, 剩 {{value}}",
@@ -515,6 +526,7 @@
     "tagRepair": {
       "translationsDeleted": "删除译名 {{value}}",
       "rulesDeleted": "删除别名规则 {{value}}",
+      "manualRulesKept": "保留手动来路别名规则 {{value}}",
       "tagsChanged": "改名或并入标签 {{value}}",
       "metadataAffected": "影片 {{value}}",
       "nfoSyncTasks": "NFO 同步任务 {{value}}",
@@ -771,7 +783,19 @@
       "failed": "失败 {{value}}",
       "duration": "用时 {{value}} 秒",
       "incomplete": "没有算完, 可用同一个运行编号续跑",
-      "blocked": "沙盒跳过的写操作: {{list}}"
+      "blocked": "沙盒跳过的写操作: {{list}}",
+      "blockedName": {
+        "record_sources": "记录来源",
+        "mark_raw_stale": "标记快照过期",
+        "note_translation_health": "记翻译状态",
+        "release_stale_locks": "解开过期的锁",
+        "materialize_images": "下载图片",
+        "upsert_metadata": "写影片资料",
+        "lineage_record": "记来源追溯",
+        "followups": "派生后续任务",
+        "identity_review": "提身份审核",
+        "genre_canon_record": "记类别映射"
+      }
     },
     "outputsCheck": {
       "scanned": "核对 {{value}} 个文件",
@@ -854,7 +878,29 @@
       "truncated": "只列出了前 500 条, 其余只计数.",
       "internalWritten": "缓存包 {{value}}"
     },
-    "lockedSkipped": "因锁跳过 {{value}}"
+    "lockedSkipped": "因锁跳过 {{value}}",
+    "forumFailure": {
+      "navigation_failed": "打开页面失败",
+      "page_content_failed": "读页面内容失败",
+      "member_check_failed": "会员状态查不到",
+      "wallet_unparsed": "会员页认不出",
+      "search_timeout": "搜索超时",
+      "search_cooldown": "搜索冷却中",
+      "no_attachment": "帖子里没有附件",
+      "quota_unknown": "判断不了下载次数, 没有点下载",
+      "bad_attachment_id": "附件编号认不出",
+      "download_failed": "下载失败",
+      "unexpected_error": "意外错误, 详见日志",
+      "rejected": "附件被拒收",
+      "attachment_too_large": "附件超过大小上限",
+      "archive_too_large": "压缩包太大",
+      "archive_bad_archive": "压缩包损坏",
+      "archive_too_many_entries": "压缩包里文件太多",
+      "archive_unsupported": "不支持的附件类型",
+      "torrent_unparsable": "种子解析不了",
+      "read_failed": "读下载文件失败",
+      "archive_error": "解压出错"
+    }
   },
   "status": {
     "queued": "排队中",
@@ -1476,6 +1522,8 @@
     "continueHint": "接着跑队列里剩下的任务",
     "restart": "重新开始",
     "restartHint": "取消这些任务, 未整理的影片全部重新刮削, 不用旧的网页缓存（译文缓存保留）；已整理落盘的不动",
+    "restartTitle": "重新开始未完成任务？",
+    "restartMessage": "取消上次没做完的刮削 {{scrape}} 个、整理 {{organize}} 个、刷新 {{refresh}} 个并重新提交（演员刮削不动）：影片重新刮削, 不用旧的网页缓存（译文缓存保留）, 并清掉上一轮的字段审核结果、解开没有用户证据的锁；整理任务重新提交, 整理类型没被挡住时会移动/改名库内的文件。此操作撤不回。",
     "discard": "全部放弃",
     "discardTitle": "放弃全部未完成任务？",
     "discardMessage": "上次没做完的刮削、整理、演员刮削和刷新会全部取消, 不会再自动执行（清理、超分等其他任务不动）。已整理的文件不受影响。",
@@ -1543,7 +1591,8 @@
     "organizeWaiting": "整理等待放行",
     "taskTotal": "共 {{count}} 项",
     "clearTitle": "清除已完成",
-    "clearMessage": "清除各请求里已完成和已取消的任务记录？失败的、排队中和运行中的任务不动；清空后请求一并移除。",
+    "clearMessage": "清除各请求里已完成和已取消的任务记录（失败后重试成功的原记录也一并清除）？其余失败的、排队中和运行中的任务不动；清空后请求一并移除。",
+    "clearMessageIncludeFailed": "清除各请求里已完成、已取消和失败的任务记录？失败记录连同日志一起删除, 撤不回；翻译失败的任务记录按规则保留, 排队中和运行中的任务不动；清空后请求一并移除。",
     "clearDone": "已清除 {{deleted}} 个任务, {{cleared}} 个请求已清空, {{skipped}} 个请求保留",
     "viewGroups": "按请求",
     "viewTasks": "全部任务",
@@ -1569,8 +1618,12 @@
     "message": "已挡住：{{types}}（排队中的不会被认领, 已在运行的不受影响）",
     "release": "放行",
     "confirmTitle": "放行被挡住的任务？",
-    "confirmOrganize": "将开始整理 {{count}} 个排队任务, 会移动/改名库内的文件。",
-    "confirmCounts": "排队任务数：{{lines}}。"
+    "confirmOrganize": "将开始整理 {{count}} 个排队任务, 之后新提交的整理也会直接开始；整理会移动/改名库内的文件（库在 NAS 上就是改 NAS 上的文件）。",
+    "releaseOrganize": "放行整理",
+    "pick": "勾选要放行的类型, 没勾的继续挡着。",
+    "typeRow": "{{type}}（排队 {{count}} 个）",
+    "organizeHint": "整理会移动/改名库内的文件（库在 NAS 上就是改 NAS 上的文件）, 只能单独放行。",
+    "released": "已放行：{{types}}"
   },
   "rescueFailed": {
     "badge": "兜底站失败",

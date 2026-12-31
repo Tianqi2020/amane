@@ -122,6 +122,8 @@ class UnmaskGroupFilm(BaseModel):
     """这部片里这样定的处数."""
     scores: list[dict[str, float | None]] = Field(default_factory=list)
     """(fork) 模型打过分的每一处各一项: 候选 → 分 (没打分的为空)."""
+    score_models: list[str] = Field(default_factory=list)
+    """(fork) 与 ``scores`` 一一对应: 打分的型号; 记录里没记的为空字符串."""
 
 
 class UnmaskWordDecisionView(BaseModel):

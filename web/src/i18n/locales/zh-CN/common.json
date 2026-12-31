@@ -39,7 +39,8 @@
     "previous": "上一个",
     "next": "下一个",
     "expand": "展开",
-    "collapse": "收起"
+    "collapse": "收起",
+    "selectValue": "请选择{{label}}"
   },
   "showAllFilms": "展开全部 {{num}} 部",
   "imageNotFound": "未找到图片",
@@ -244,7 +245,8 @@
     "tokenPlaceholder": "粘贴 Token",
     "serverSettings": "服务器设置",
     "invalidToken": "Token 无效, 请检查后重试",
-    "connectionFailed": "无法连接服务器, 请确认服务已启动"
+    "connectionFailed": "无法连接服务器, 请确认服务已启动",
+    "serverError": "服务器出错 ({{status}}), 请稍后再试"
   },
   "errorBoundary": {
     "crashed": "出错了",
@@ -373,7 +375,8 @@
       "title": "上次中断的写盘操作已处理",
       "body": "程序被中途关闭时正在进行的弃置、删除或回收: 做完 {{finished}} 项, 退回 {{reverted}} 项, 拿不准没动 {{kept}} 项 (没有删掉任何原文件)。{{detail}} 点「知道了」后这份清单不再保留 (硬盘读不到的项除外), 需要的话先记下来。",
       "dismiss": "知道了",
-      "retry": "重试"
+      "retry": "重试",
+      "dismissConfirm": "清掉拿不准项的这份清单 (只删记录, 不动文件; 硬盘读不到的项保留). 清掉后查不回来."
     },
     "backupCleanup": {
       "title": "数据库备份清理需要处理",
@@ -392,6 +395,10 @@
     "backupDisk": {
       "title": "磁盘快满了",
       "body": "备份共 {{value}} 份 {{size}}, 占整个磁盘 {{percent}}%, 只剩 {{free}}. 暂不自动清理, 需要时请自己挪走旧备份. 备份在数据文件夹和它下面的 backups 子文件夹里."
+    },
+    "unknown": {
+      "title": "系统提示",
+      "body": "这条提示还没有说明 (代号 {{code}}), 详情见日志"
     }
   },
   "dictField": {

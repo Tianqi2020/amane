@@ -98,7 +98,6 @@ export function ActorDetailHeader({
         <>
           {/* (fork) 刮削 + 强制刮削合成分体按钮 */}
           <SplitButton
-            size="md"
             label={t("browse.scrapeActor")}
             leftSection={<IconRefresh size={16} />}
             loading={scrapePending}

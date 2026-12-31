@@ -38,10 +38,15 @@ def title_key(value: object) -> str:
     return "".join(ch for ch in _MARKS.sub("", normalized).casefold() if ch.isalnum())
 
 
+def same_title_start(a: str, b: str) -> bool:
+    """规范化后的两个标题相同, 或短的那个 (至少 ``_MIN_PREFIX`` 字) 是另一个的开头."""
+    return a == b or (min(len(a), len(b)) >= _MIN_PREFIX and (a.startswith(b) or b.startswith(a)))
+
+
 def _titles_agree(main: dict, other: dict) -> bool:
     a, b = title_key(main.get("title_ja")), title_key(other.get("title_ja"))
     if a and b:
-        return a == b or (min(len(a), len(b)) >= _MIN_PREFIX and (a.startswith(b) or b.startswith(a)))
+        return same_title_start(a, b)
     # 有一行没有日文标题: 只认发售日相同的
     return main.get("release_date") is not None and main.get("release_date") == other.get("release_date")
 
@@ -70,7 +75,7 @@ async def _other_number_rows(repo: R18Repository, main: dict) -> list[dict]:
         text(
             "SELECT content_id, service_code, title_ja, maker_id, label_id, series_id, release_date FROM derived_video "
             "WHERE maker_id = :maker AND release_date >= :since AND release_date <= :until AND title_ja IS NOT NULL "
-            "ORDER BY release_date ASC NULLS LAST, content_id, service_code LIMIT 400"
+            "ORDER BY release_date ASC NULLS LAST, content_id, service_code"
         ),
         {"maker": maker, "since": released - _WINDOW, "until": released + _WINDOW},
     )

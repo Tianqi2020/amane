@@ -24,6 +24,7 @@ import {
   updateLibraryMutation,
 } from "@/client/@tanstack/react-query.gen";
 import type { MediaFileStatus, MediaSortField } from "@/client/types.gen";
+import { QueryError } from "@/components/common/query-error";
 import { BrowsePageShell } from "@/components/common/browse-page-shell";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { FormModal } from "@/components/common/form-modal";
@@ -106,7 +107,8 @@ function LibraryDetailPage() {
   const id = Number(libraryId);
   const validId = Number.isInteger(id) && id > 0;
 
-  const { data, isLoading } = useQuery({ ...listLibrariesOptions(), enabled: validId });
+  const librariesQuery = useQuery({ ...listLibrariesOptions(), enabled: validId });
+  const { data, isLoading } = librariesQuery;
   const library = data?.items.find((lib) => lib.id === id);
 
   const [editOpen, setEditOpen] = useState(false);
@@ -204,6 +206,13 @@ function LibraryDetailPage() {
         <Text fw={600}>{t("invalidId")}</Text>
         <BackLink from={search.from} />
       </Stack>
+    );
+  }
+
+  // (fork) 读取失败不当成「未找到媒体库」.
+  if (librariesQuery.isError && !library) {
+    return (
+      <QueryError error={librariesQuery.error} onRetry={() => void librariesQuery.refetch()} />
     );
   }
 

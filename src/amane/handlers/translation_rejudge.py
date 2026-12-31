@@ -9,6 +9,8 @@
 - 实体残留: 现行简介里没解码的字符实体 (含全角写错的 ``＆#39;``) 直接按写库口径解码, 不重译; 不依赖模型,
   单独记 ``ENTITY_REPAIR_ID``, 翻译没启用也做. 锁定的简介不动.
 
+只开大模型、翻译字段不含简介时只补译文记录 (记 ``RELINK_ID``), 重判不做也不记.
+
 **语言判定改过** (``LANGUAGE_ID``): 上面那一遍做过的库, 再挑一次没有译文的演员记录 (``skipped`` / ``failed``) —— 现在判为英文 / 中文、与记下的
 来源语言不一样的, 和被判「模型答的不是译文」的 (判法改过) —— 排队重译; 有 ok 译文的不动. 判定再改时换一个编号.
 停在「答的不是译文」上的一句话介绍同一步清零次数再看一遍 (只是名字的记 ``skipped``, 不再送模型).
@@ -67,6 +69,8 @@ __all__ = [
 ]
 
 REJUDGE_ID = "translation-check-2"
+RELINK_ID = "translation-relink-1"
+"""没开简介翻译时只补过译文记录; 整库重判 (``REJUDGE_ID``) 留到开了之后."""
 ENTITY_REPAIR_ID = "translation-entities-1"
 LANGUAGE_ID = "overview-language-1"
 _BATCH = 200
@@ -130,7 +134,8 @@ async def relink_translation_records(repo: Repository, store: LineageStore) -> i
                 candidates.append((meta, rows))
         items = await asyncio.to_thread(_successors, candidates)
         if items:
-            linked += sum(await store.record_translation_batch(items, source="relink"))
+            # 写不进去的项返回 None (已记任务问题), 不计数.
+            linked += sum(n or 0 for n in await store.record_translation_batch(items, source="relink"))
     return linked
 
 
@@ -182,13 +187,12 @@ async def _queue_films(repo: Repository, store: LineageStore, target: Language, 
     ids = sorted(i for i in await repo.live_metadata_ids() if i > after)
     queued = 0
     for batch in _batches(ids):
-        films: list[tuple[Metadata, list[tuple[str, str]]]] = []
-        for meta_id in batch:
-            meta = await repo.get_metadata(meta_id)
-            if meta is None or not meta.plot:
-                continue
-            records = await repo.list_unmask_records(meta_id)
-            films.append((meta, [(r.original, r.restored) for r in records if r.field == MetadataField.PLOT]))
+        metas = sorted((m for m in await repo.get_metadata_by_ids(batch) if m.plot), key=lambda m: m.id or 0)
+        unmasked = await repo.list_unmask_records_map([m.id for m in metas if m.id is not None])
+        films = [
+            (m, [(r.original, r.restored) for r in unmasked.get(m.id or 0, []) if r.field == MetadataField.PLOT])
+            for m in metas
+        ]
         payloads = await asyncio.to_thread(_bad_films, films, target)
         if payloads:
             await repo.create_tasks(TaskType.SCRAPE, payloads, priority=RETRY_PRIORITY)
@@ -219,12 +223,14 @@ async def _queue_actors(repo: Repository, store: LineageStore, target: Language,
     for batch in _batches(ids):
         bad: list[int] = []
         texts: list[_ActorText] = []
-        for actor_id in batch:
-            actor = await repo.get_actor(actor_id)
-            source = overview_source(actor) if actor is not None else None
-            if actor is None or source is None:
+        actors = await repo.get_actors(batch)
+        rows = await repo.live_overview_translations(actors)
+        aliases = await repo.get_actor_aliases_map(batch)
+        for actor in actors:
+            actor_id, source = actor.id, overview_source(actor)
+            if actor_id is None or source is None:
                 continue
-            row = (await repo.live_overview_translations([actor])).get(actor_id)
+            row = rows.get(actor_id)
             if row is None or row.source_hash != source_hash(actor.overview):
                 continue  # 还没译过的由下面的补译处理
             if row.status is OverviewTranslationStatus.OK:
@@ -234,7 +240,7 @@ async def _queue_actors(repo: Repository, store: LineageStore, target: Language,
             else:
                 bad.append(actor_id)  # 以前没译成的: 换了做法, 再试
                 continue
-            texts.append((actor_id, actor.name, await repo.get_actor_aliases(actor_id), source.text, shown))
+            texts.append((actor_id, actor.name, aliases.get(actor_id, []), source.text, shown))
         bad += await asyncio.to_thread(_bad_actors, texts, known, target)
         if bad:
             # 只重做简介: 合格的一句话介绍不动
@@ -316,14 +322,19 @@ async def rejudge_translations(
                 await _mark(store, LANGUAGE_ID)
                 logger.info("misjudged actor overviews queued", actors=queued, tagline_actors=taglines)
             return
+        if not translating:  # 重判没做, 不记 REJUDGE_ID: 以后开了简介翻译还要整库重判
+            if RELINK_ID not in done:
+                linked = await relink_translation_records(repo, store)
+                await _mark(store, RELINK_ID)
+                logger.info("translation records relinked", records_linked=linked)
+            return
         linked = await relink_translation_records(repo, store)
-        if translating:  # 整库重判最后那条补译任务会带上它们
-            await repo.reopen_tagline_failures(str(TranslationFailureKind.INVALID_OUTPUT))
-        films = await _queue_films(repo, store, target, done) if translating else 0
-        actors = await _queue_actors(repo, store, target, done) if translating else 0
+        # 整库重判最后那条补译任务会带上它们
+        await repo.reopen_tagline_failures(str(TranslationFailureKind.INVALID_OUTPUT))
+        films = await _queue_films(repo, store, target, done)
+        actors = await _queue_actors(repo, store, target, done)
         await _mark(store, REJUDGE_ID)
-        if translating:
-            await _mark(store, LANGUAGE_ID)  # 整库重判已经包含没有译文的记录
+        await _mark(store, LANGUAGE_ID)  # 整库重判已经包含没有译文的记录
         logger.info("translations rejudged", films_queued=films, actors_queued=actors, records_linked=linked)
     except Exception as exc:
         logger.warning("translation rejudge failed", exc_info=True)

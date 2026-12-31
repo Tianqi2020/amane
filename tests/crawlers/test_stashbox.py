@@ -16,6 +16,7 @@ from structlog.testing import capture_logs
 from amane.config import SiteConfig
 from amane.config.manager import _DEFAULT_CONTENT_ROUTES, _SITE_CONFIG_DEFAULTS
 from amane.config.proxy_exits import SITES_WITHOUT_EXIT_SCOPE
+from amane.connections.log import connection_log
 from amane.crawlers.http import HttpClient
 from amane.crawlers.models import FileDuration, FilmActor, SearchQuery
 from amane.crawlers.sites.stashbox import (
@@ -471,11 +472,13 @@ async def test_filters_deleted_and_mismatched_code(
 )
 async def test_graphql_errors_and_bad_payloads_are_failures(payload: object, mock_web_client: AsyncMock) -> None:
     mock_web_client.post_json.return_value = payload
+    connection_log().reset()  # 进程级记录, 别的用例可能记过 javstash
 
     with capture_logs() as logs, pytest.raises(SourceError):  # (fork, Q374) 接口出错不是「站内没有」
         await _javstash(mock_web_client).fetch(SearchQuery(number="X-1"))
 
     assert [e for e in logs if e["log_level"] == "warning"], "失败的原因必须记 warning"
+    assert connection_log().latest("javstash") is None  # (fork) 这样的应答不算密钥被接受
 
 
 # --- 同号多部 ---

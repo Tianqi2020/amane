@@ -61,6 +61,7 @@ from ..models.unresolved_reviews import (
     UnresolvedReleaseRequest,
     UnresolvedReleaseResponse,
     UnresolvedReleaseState,
+    UnresolvedRequeueRequest,
     UnresolvedRequeueResponse,
     UnresolvedSummaryResponse,
     UnresolvedUnreleaseResponse,
@@ -194,19 +195,25 @@ async def requeue_organize(
     runtime: RuntimeDep,
     dry_run: Annotated[bool, Query(description="默认只数会排多少, 不排队; 真排须显式 false 并带 confirm=true")] = True,
     confirm: Annotated[bool, Query(description="真排 (dry_run=false) 的确认; 只给用户在界面上点确认框后传")] = False,
+    body: UnresolvedRequeueRequest | None = None,
 ) -> UnresolvedRequeueResponse:
     """重新整理已放行的片 (用户手动发起): 上次整理被待审项挡下、没整理过、现在门槛已放行 (改了设置或人工放行) 的文件排整理.
 
+    真排只处理请求体里点名的文件 (预演给出的 ``media_file_ids``), 没给返回 422.
     不限开了自动整理的库; 排进去的任务照常受 ``worker.held_types`` 约束, 已排队的不重复排. 默认 ``dry_run=true`` 只数不排; 真排须 ``dry_run=false&confirm=true`` (前端确认框之后才传).
     排整理只由用户本人发起: 任何线程、脚本都不得调用真排, 预演可以调; 脚本真排要带用户同意的原话 (``api/human_only.py``)."""
     held = runtime.worker.is_paused or TaskType.ORGANIZE in config.hot.worker.held_types
     if dry_run:
-        files, films = await count_organize_released(repo, config.hot)
-        return UnresolvedRequeueResponse(queued_files=files, films=films, organize_held=held, dry_run=True)
+        file_ids, films = await count_organize_released(repo, config.hot)
+        return UnresolvedRequeueResponse(
+            queued_files=len(file_ids), films=films, media_file_ids=file_ids, organize_held=held, dry_run=True
+        )
     if not confirm:
         raise HTTPException(status_code=422, detail="真排整理须带 confirm=true (只由用户在界面确认后发起)")
     require_approval(request)
-    queued = await requeue_organize_released(repo, config.hot)
+    if body is None or not body.media_file_ids:
+        raise HTTPException(status_code=422, detail="真排整理须带预演给出的 media_file_ids")
+    queued = await requeue_organize_released(repo, config.hot, set(body.media_file_ids))
     return UnresolvedRequeueResponse(queued_files=queued, organize_held=held)
 
 
@@ -248,9 +255,8 @@ async def reject_actor_field_review(review_id: int, repo: RepoDep, config: Confi
     """(fork) 按别名认的片待审选「不是她的」: 待审里的片挪给展示名是这个别名的那一位.
 
     返回纠正批次号, 可经 ``POST /actors/withdraw-batches/{batch_id}/revert`` 撤销 (不进「修改记录」; NFO 里的名字按设置跟着改回)."""
-    rows = await repo.list_actor_field_reviews(status=ActorFieldReviewStatus.PENDING)
-    review = next((r for r in rows if r.id == review_id), None)
-    if review is None:
+    review = await repo.get_actor_field_review(review_id)
+    if review is None or review.status is not ActorFieldReviewStatus.PENDING:
         raise HTTPException(status_code=404, detail="没有这条待审")
     batch_id = new_alias_batch(review.actor_id)
     try:
@@ -279,9 +285,8 @@ async def split_actor_field_review(review_id: int, repo: RepoDep, config: Config
     """(fork) 「可能混了两个人」的待审选「拆开」: 走现成的拆分, 两个条目各按缓存重算一次.
 
     返回纠正批次号, 可经 ``POST /actors/withdraw-batches/{batch_id}/revert`` 撤销 (不进「修改记录」; NFO 里的名字按设置跟着改回)."""
-    rows = await repo.list_actor_field_reviews(status=ActorFieldReviewStatus.PENDING)
-    review = next((r for r in rows if r.id == review_id and r.field == SPLIT_REVIEW_FIELD), None)
-    if review is None:
+    review = await repo.get_actor_field_review(review_id)
+    if review is None or review.status is not ActorFieldReviewStatus.PENDING or review.field != SPLIT_REVIEW_FIELD:
         raise HTTPException(status_code=404, detail="没有这条待定的拆分")
     plan = await repo.plan_actor_split(review.actor_id, forced=True)
     if plan.action != "split":
@@ -362,10 +367,8 @@ def _merge_candidates(rows: list[ImageReview]) -> list[ImageGroupCandidate]:
 async def _image_group(repo: Repository, group: ImageReviewGroupRows, *, pending: bool) -> ImageReviewGroup:
     undoable = False
     if not pending:
-        for row in group.rows:
-            if row.id is not None and row.resolution is ImageReviewResolution.CLEARED:
-                logs, _ = await repo.list_rejudge_log(kind="image", row_id=row.id, include_undone=False, limit=1)
-                undoable = undoable or bool(logs)
+        cleared = [r.id for r in group.rows if r.id is not None and r.resolution is ImageReviewResolution.CLEARED]
+        undoable = bool(cleared) and await repo.has_live_rejudge_log("image", cleared)  # (fork) 一组查一次
     return ImageReviewGroup(
         metadata_id=group.metadata_id,
         number=group.number,
@@ -425,6 +428,7 @@ async def resolve_image_review_group(
         raise HTTPException(status_code=422, detail="只有「与已有图片不同」可以选保留本地图")
     if req.action is ImageReviewAction.KEEP and has_local:
         raise HTTPException(status_code=422, detail="「与已有图片不同」要选「用新图」或「保留本地图」")
+    seen = {row.id: row.fingerprint for row in rows if row.id is not None}  # (fork) 只结案用户看到的
     try:
         if req.action is ImageReviewAction.CHOOSE:
             if not req.url:
@@ -440,17 +444,19 @@ async def resolve_image_review_group(
                 raise HTTPException(status_code=404, detail="封面待审不存在")
             try:
                 await _apply_chosen_cover(repo, runtime, owner, req.url)
-                done = await repo.finish_image_review(owner.id)
+                done = await repo.finish_image_review(owner.id, seen=seen)
             except BaseException:
                 await repo.reopen_image_review(owner.id)
                 raise
             if done is None:
                 raise HTTPException(status_code=404, detail="封面待审不存在")
         else:
-            await repo.settle_image_review_group(metadata_id, keep_local=req.action is ImageReviewAction.KEEP_LOCAL)
+            keep_local = req.action is ImageReviewAction.KEEP_LOCAL
+            await repo.settle_image_review_group(metadata_id, keep_local=keep_local, seen=seen)
     except ImageAlreadyResolved as e:
         raise HTTPException(status_code=409, detail="这部片的封面待审已处理") from e
-    return ImageGroupResolveResponse(metadata_id=metadata_id, resolved=[r.id for r in rows if r.id is not None])
+    still = {r.id for r in await repo.pending_image_reviews(metadata_id)}
+    return ImageGroupResolveResponse(metadata_id=metadata_id, resolved=[i for i in seen if i not in still])
 
 
 LOCAL_IMAGE_MAX_BYTES = 40 * 1024 * 1024

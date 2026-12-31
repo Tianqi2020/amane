@@ -8,10 +8,12 @@ import pytest
 from amane.config import HotSettings, NfoConfig
 from amane.db.models import DuplicateResolution, DuplicateReviewStatus, MediaFile, MediaFileStatus
 from amane.handlers import OrganizeHandler, OrganizePayload
+from amane.handlers import duplicates as duplicate_handlers
 from amane.media import ResourceStore
 from amane.observability.models import OrganizeConflictReason
 from amane.organize import duplicates as duplicates_module
 from amane.organize.duplicates import is_amane_nfo as real_is_amane_nfo
+from amane.organize.worklog import WorkResult
 from amane.parsing import Mosaic, version_folders
 from amane.parsing.nfo_files import is_nfo_backup
 from tests.helpers import NUMBER_ONLY_TEMPLATE
@@ -360,3 +362,38 @@ async def test_outside_source_folders_keeps_the_stored_mark(
     result = await _run(repo, resource_store, lib_id, media_id)
     assert result.organized == 1
     assert (await _media(repo, media_id)).mosaic is Mosaic.UNCENSORED
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_review_handled_during_check_is_not_reported_as_duplicate(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(fork, Q415) 查重算完、用户先处理: 不整理, 不记「重复」冲突, 整理记录如实写; 审核行保持用户的处理."""
+    lib_id, root = await _library(repo, tmp_path)
+    meta_id = await _metadata(repo)
+    old_id, _ = await _file(repo, lib_id, root, meta_id, f"old/{NUMBER}.mp4")
+    new_id, new_video = await _file(repo, lib_id, root, meta_id, f"new/{NUMBER}.mp4")
+    old = await _media(repo, old_id)
+    held = await repo.hold_duplicate(new_id, old_id, meta_id, str(new_video), old.path)
+    assert held.id is not None
+    target_root = tmp_path / "done"  # 整理记录只在整理到别的库时写
+    target_root.mkdir()
+    target = await repo.create_library(name="done", path=str(target_root))
+    await repo.update_library(lib_id, organize_target_id=target.id)
+
+    async def found_then_user_resolves(*_args: object, **_kwargs: object) -> list[MediaFile]:
+        assert held.id is not None
+        await repo.resolve_duplicate(held.id, DuplicateResolution.REPLACE)
+        return [old]
+
+    monkeypatch.setattr(duplicate_handlers, "find_duplicates", found_then_user_resolves)
+    result = await _run(repo, resource_store, lib_id, new_id)
+
+    assert not result.conflicts
+    assert new_video.exists()
+    review = await repo.get_duplicate_review(held.id)
+    assert review is not None
+    assert (review.status, review.resolution) == (DuplicateReviewStatus.RESOLVED, DuplicateResolution.REPLACE)
+    records = "".join(path.read_text(encoding="utf-8-sig") for path in target_root.glob("*整理记录.csv"))
+    assert WorkResult.REVIEW_HANDLED.value in records
+    assert WorkResult.DUPLICATE.value not in records

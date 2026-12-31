@@ -208,12 +208,23 @@ class ReviewRejudgeRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             return await session.get(ReviewRejudgeLog, log_id)
 
+    async def has_live_rejudge_log(self, kind: str, row_ids: Sequence[int]) -> bool:
+        """(fork) 这些审核行里有没有还没撤销的重审日志."""
+        async with self._session() as session:
+            stmt = select(ReviewRejudgeLog.id).where(
+                col(ReviewRejudgeLog.kind) == kind,
+                col(ReviewRejudgeLog.row_id).in_(row_ids),
+                col(ReviewRejudgeLog.undone_at).is_(None),
+            )
+            return (await session.exec(stmt.limit(1))).first() is not None
+
     async def list_rejudge_log(
         self,
         *,
         kind: str | None = None,
         task_id: int | None = None,
         row_id: int | None = None,
+        row_ids: list[int] | None = None,
         include_undone: bool = True,
         offset: int = 0,
         limit: int = 50,
@@ -226,6 +237,8 @@ class ReviewRejudgeRepoMixin(RepositoryMixinBase):
             conditions.append(since_task(col(ReviewRejudgeLog.created_at), task_id))
         if row_id is not None:
             conditions.append(col(ReviewRejudgeLog.row_id) == row_id)
+        if row_ids is not None:
+            conditions.append(col(ReviewRejudgeLog.row_id).in_(row_ids))
         if not include_undone:
             conditions.append(col(ReviewRejudgeLog.undone_at).is_(None))
         async with self._session() as session:

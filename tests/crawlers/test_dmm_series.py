@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
+from structlog.testing import capture_logs
 
 from amane.crawlers.http import HttpClient
 from amane.crawlers.sites.dmm import DmmCrawler
@@ -198,6 +199,18 @@ async def test_mono_series_works_pages(
     urls = [call.args[0] for call in client.get_html.await_args_list]
     assert len(urls) == expected_calls
     assert urls[1:] == [f"{MONO_SERIES_URL}page={n}/" for n in range(2, expected_calls + 1)]
+
+
+@pytest.mark.asyncio
+async def test_mono_series_page_cap_is_logged() -> None:
+    """(fork) 翻到页数上限还没取全要记下来."""
+    pages = [_mono_page(1, MONO_SERIES_PAGE_SIZE, None)] * MONO_SERIES_MAX_PAGES
+    crawler, _ = _html_crawler(*pages)
+
+    with capture_logs() as logs:
+        await crawler.mono_series_works("4600001")
+
+    assert any(e["event"] == "mono series truncated" for e in logs)
 
 
 @pytest.mark.asyncio

@@ -226,7 +226,10 @@ export function useRejudge(kind: RejudgeKind, scope?: RejudgeScope) {
         estimateMutation.mutate(false);
         return;
       }
-      setError(extractErrorMessage(err, t("common:toast.operationFailed")));
+      const message = extractErrorMessage(err, t("common:toast.operationFailed"));
+      setError(message);
+      // 确认框在点执行时已经关了, 只写进框里用户看不到.
+      notifications.show({ message, color: notificationColor("error") });
     },
   });
 
