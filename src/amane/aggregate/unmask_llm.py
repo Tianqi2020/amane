@@ -659,6 +659,7 @@ def cached_rulings(
     模型判为保留的处存着的候选分数也沿用 (先问候选、候选都被否掉才补问「保留原样」的处, 两题都不再问)."""
     by_field = {p.field: p for p in prior}
     originals = {record.field: record.original for record in records}
+    sourced = {(r.field, s.start, s.masked) for r in records for s in r.spans if s.sources}
     out: dict[int, UnmaskRuling] = {}
     for question in questions:
         old = by_field.get(question.field)
@@ -670,6 +671,8 @@ def cached_rulings(
                 continue
             if refused(span.model_reason):  # 旧记录里拒答打的分不沿用, 重新问
                 break
+            if is_model_kept(span) and (question.field, question.start, question.masked) in sourced:
+                break  # 判保留时没有来源写法, 现在有了: 重新问
             if keep:
                 if tuple(span.options) == question.options[:-1] and set(question.options) <= span.scores.keys():
                     out[question.id] = UnmaskRuling(

@@ -331,3 +331,25 @@ def test_the_fill_floor_setting_decides_what_counts_as_rejected() -> None:
     assert [q.options for q in build_questions([scored], 0.2)] == [("幼", "犯")]
     assert [q.options for q in build_questions([scored], 0.4)] == [("幼", "犯", KEEP_OPTION)]
     assert askable(span, 0.4) and count_askable([scored], 0.4) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_source_that_shows_up_later_beats_a_model_kept_mask() -> None:
+    """模型判保留之后来源给了明文: 以来源为准 (等长直接填; 不等长进待审、不沿用保留), 离线也算差异."""
+    fresh = _record("菅野●穂似の美少女")
+    [kept], _ = await resolve_with_llm(_Asker(_keep(0.9)), "N-1", "片名", [fresh], 0.8)
+    assert kept.spans[0].status is UnmaskStatus.KEPT
+
+    def judged(plain: str) -> FieldUnmask:
+        restored, spans = unmask_text(fresh.original, {"prestige": plain}, UnmaskOptions())
+        return fresh.model_copy(update={"restored": restored, "spans": spans})
+
+    equal = judged("菅野美穂似の美少女")
+    [merged] = keep_filled([equal], [kept], {})
+    assert merged.restored == "菅野美穂似の美少女" and merged.spans[0].method is UnmaskMethod.SOURCE
+    unequal = judged("菅野みほみ穂似の美少女")
+    [merged] = keep_filled([unequal], [kept], {})
+    assert merged.spans[0].status is UnmaskStatus.REVIEW and merged.spans[0].sources and merged.spans[0].scores == {}
+    now = [span.model_dump() for span in unequal.spans]
+    stored = [span.model_dump() for span in kept.spans]
+    assert _unmask_changes(now, stored) == {(2, "●", "review")}

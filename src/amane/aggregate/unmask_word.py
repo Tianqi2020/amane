@@ -138,7 +138,12 @@ def _keep_scores(records: Sequence[FieldUnmask], prior: Sequence[FieldUnmask]) -
         choose: dict[int, UnmaskSpan] = {}
         for i, span in enumerate(record.spans):
             old = scored.get((record.field, record.original, span.start, span.masked, tuple(span.options)))
-            if old is not None and not span.scores and span.status is UnmaskStatus.REVIEW:
+            if (
+                old is not None
+                and not span.scores
+                and span.status is UnmaskStatus.REVIEW
+                and not _outdated_keep(old, span)
+            ):
                 choose[i] = span.model_copy(
                     update={"scores": dict(old.scores), "model_reason": old.model_reason, "model": old.model}
                 )
@@ -151,6 +156,11 @@ def _model_kept(span: UnmaskSpan) -> bool:
     return span.status is UnmaskStatus.KEPT and span.method is UnmaskMethod.LLM
 
 
+def _outdated_keep(old: UnmaskSpan, span: UnmaskSpan) -> bool:
+    """模型当时没看到来源写法就判了保留, 这次来源给了写法: 以来源为准, 旧的保留答复作废."""
+    return _model_kept(old) and bool(span.sources)
+
+
 def keep_filled(
     records: Sequence[FieldUnmask], prior: Sequence[FieldUnmask], decisions: WordDecisions
 ) -> list[FieldUnmask]:
@@ -158,6 +168,7 @@ def keep_filled(
     例外: 模型填的处重新问模型、两个以上候选达到门槛时退回待审 (``unmask_llm.apply_rulings``).
     以前由词表 / 上下文 / 规则 / 同片证据直接填的 (``REFERENCE_METHODS``) 同样沿用旧字, 但算「待模型复核」(用户 12-30, Q406): 出题时重新问, 模型答了按模型, 没答 / 请求失败 / 没配模型就保留旧字.
     (Q568) 模型判为不是审查打码、原样保留的处, 这次规则判成待审时也沿用 (只换待审的处); 有模型时同样按现在的选项再判、沿用上次的答案.
+    后来来源给了写法的 (``sources``, 模型当时没看到) 不沿用, 以来源为准.
 
     只看同一字段、同一份原文、同一处. 这次判出了字的 (依据更好、换了写法) 按这次的; 这次由人定的按人的;
     原来是人工填的不沿用 (人撤回了判定就该回到自动判定); 旧处的键已有全库人工判定 (``decisions``) 的也不沿用, 不能盖过人定的.
@@ -193,7 +204,12 @@ def keep_filled(
             if span.status is UnmaskStatus.APPLIED or span.method is UnmaskMethod.MANUAL:
                 continue
             old = filled.get((record.field, record.original, span.start, span.masked))
-            if old is not None and old.end == span.end and (span.status is UnmaskStatus.REVIEW or not _model_kept(old)):
+            if (
+                old is not None
+                and old.end == span.end
+                and (span.status is UnmaskStatus.REVIEW or not _model_kept(old))
+                and not _outdated_keep(old, span)
+            ):
                 choose[i] = old
         out.append(_decide(record, choose))
     return out
