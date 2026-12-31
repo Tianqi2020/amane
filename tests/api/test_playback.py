@@ -9,6 +9,7 @@ from urllib.parse import urlparse
 
 import pytest
 
+from amane.api.support.config_history import config_lock
 from amane.playback.factory import SOURCE_ID_MAX_LEN
 from tests.helpers import HTTP_STUB_POLL_INTERVAL, requires_symlink
 from tests.plugins.test_plugin_system import playback_plugin_source, write_plugin
@@ -1389,3 +1390,16 @@ class TestResolveCache:
             assert _resolve_count(app) == 2
         finally:
             server.shutdown()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_plugin_update_waits_for_the_settings_lock(client: AsyncClient, app: FastAPI) -> None:
+    """改插件设置和保存设置排队, 不落进别人读改写的中间."""
+    await _install_cached_plugin(client, app)
+    config = app.state.runtime.config
+    before = config.hot.plugins.get(_CACHED_SOURCE)
+    async with config_lock(config):
+        request = asyncio.create_task(client.patch(f"plugins/{_CACHED_SOURCE}", json={"enabled": True}))
+        await asyncio.sleep(0.3)
+        assert not request.done() and config.hot.plugins.get(_CACHED_SOURCE) == before
+    assert (await request).status_code == 200

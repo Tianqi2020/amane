@@ -12,11 +12,12 @@ import type { LibraryResponse } from "@/client/types.gen";
 import { FormModal } from "@/components/common/form-modal";
 import { CleanupPanel } from "@/components/library/cleanup-panel";
 import { extractErrorMessage } from "@/lib/api-error";
+import { confirm } from "@/lib/confirm";
 
 const TABS = ["records", "files"] as const;
 type CleanupTab = (typeof TABS)[number];
 
-/** 清理失效记录: 删除磁盘上已不存在的文件记录 (原扫描菜单里的「清理失效记录」, 动作不变, 没有确认步骤). */
+/** 清理失效记录: 删除磁盘上已不存在的文件记录 (原扫描菜单里的「清理失效记录」, 动作不变, 先确认). */
 function InvalidRecordsTab({ library }: { library: LibraryResponse }) {
   const { t } = useTranslation(["library", "common"]);
   const mutation = useMutation({
@@ -28,18 +29,22 @@ function InvalidRecordsTab({ library }: { library: LibraryResponse }) {
         color: "red",
       }),
   });
+  const ask = () => {
+    void confirm({
+      title: t("scan.modes.remove.label"),
+      message: t("cleanupDialog.removeConfirm", { name: library.name }),
+      confirmLabel: t("scan.modes.remove.label"),
+    }).then((ok) => {
+      if (ok)
+        mutation.mutate({ body: { type: "refresh", library_id: library.id, scan: ["remove"] } });
+    });
+  };
   return (
     <Stack gap="sm" align="flex-start">
       <Text size="sm" c="dimmed">
         {t("scan.modes.remove.desc")}
       </Text>
-      <Button
-        variant="light"
-        loading={mutation.isPending}
-        onClick={() =>
-          mutation.mutate({ body: { type: "refresh", library_id: library.id, scan: ["remove"] } })
-        }
-      >
+      <Button variant="light" loading={mutation.isPending} onClick={ask}>
         {t("scan.modes.remove.label")}
       </Button>
     </Stack>

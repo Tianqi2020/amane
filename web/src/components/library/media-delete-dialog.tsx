@@ -2,6 +2,7 @@ import { Alert, Group, Loader, Modal, Stack, Text } from "@mantine/core";
 import { IconAlertTriangle } from "@tabler/icons-react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
+import { QueryError } from "@/components/common/query-error";
 import { expandCleanupSelection } from "@/client/sdk.gen";
 import { InventoryTree } from "@/components/library/inventory-tree";
 import { TruncationNotice } from "@/components/library/cleanup-panel";
@@ -47,6 +48,8 @@ export function MediaDeleteDialog({
         <Group justify="center" p="lg">
           <Loader size="sm" />
         </Group>
+      ) : preview.isError ? (
+        <QueryError error={preview.error} onRetry={() => void preview.refetch()} />
       ) : !preview.data?.exists ? (
         <Text size="sm" c="dimmed">
           {t("cleanup.empty")}

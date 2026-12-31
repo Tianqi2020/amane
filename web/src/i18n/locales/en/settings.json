@@ -2976,7 +2976,7 @@
       },
       "read_password": {
         "label": "Read-only Password",
-        "description": "Password of the read-only account. The next import writes it to this account (accounts with superuser, create-role or create-database rights are not changed); until then the query connection fails"
+        "description": "Password of the read-only account. The next import writes it to this account (accounts with superuser, create-role or create-database rights, and the account the connection string logs in with, are not changed); until then the query connection fails"
       },
       "read_timeout": {
         "label": "Query Timeout (s)",
@@ -3678,6 +3678,10 @@
       "nhpedia": {
         "label": "Use NHpedia",
         "description": "Fetch actor list, aliases and works from NHpedia (one page per actor, in batches)"
+      },
+      "av_somurie_min_kept_ratio": {
+        "label": "av-somurie shrink threshold",
+        "description": "If a sync gets fewer actor categories, or a full pass sees fewer known work sources, than this share of what is stored, it is treated as a site fault and nothing is marked removed; 0 = only block empty results. Lower it if the site really removed a lot"
       },
       "auto_sync": {
         "label": "Scheduled sync",
@@ -5096,7 +5100,8 @@
     "prompt": "These settings take effect after a restart: {{names}}.",
     "later": "These settings take effect after a restart: {{names}}. Please restart Amane manually.",
     "banner_one": "{{count}} setting takes effect after a restart: {{names}}",
-    "banner_other": "{{count}} settings take effect after a restart: {{names}}"
+    "banner_other": "{{count}} settings take effect after a restart: {{names}}",
+    "unknown": "Saved, but could not tell which settings need a restart. Check the restart notice at the top of the page."
   },
   "savedHint": {
     "tasks_one": "{{count}} task is running or queued. Its next steps use the new settings; steps already finished keep the old ones.",
@@ -5104,7 +5109,8 @@
     "affected_one": "{{count}} film affected; you can redo only: {{stages}}.",
     "affected_other": "{{count}} films affected; you can redo only: {{stages}}.",
     "separator": ", ",
-    "open": "View affected films"
+    "open": "View affected films",
+    "failed": "Saved, but could not read which films and tasks are affected."
   },
   "provenance": {
     "title": "Affected films",
@@ -5329,7 +5335,10 @@
         "markWatched": "Titles to mark as watched here: {{total}}",
         "unmarkOwned": "Owned marks to remove from the account: {{total}}",
         "wantOwned": "Download requests to add and pre-scrape (the account's owned mark is kept): {{total}}",
-        "skip": "Differences to skip and not ask about again: {{total}}"
+        "skip": "Differences to skip and not ask about again: {{total}}",
+        "toCloudScopeTitle": "Sync this selection to the account?",
+        "toCloudScope": "{{total}} entries will be written to the JavLibrary account from the local state",
+        "toLocalScope": "Sync {{total}} entries to local"
       },
       "skippedHint": "Listed again after clearing it in the history"
     },
@@ -5507,7 +5516,9 @@
       "label": "Master key",
       "file": "Choose file",
       "note": "Generate and keep the master key in Vaultwarden; the app does not store it."
-    }
+    },
+    "readFailed": "Could not read the file: {{reason}}",
+    "readFailedUnknown": "the file is unreadable"
   },
   "modelField": {
     "latest": "Latest {{line}}",

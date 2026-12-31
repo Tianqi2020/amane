@@ -28,8 +28,19 @@ class TestEventBus:
     @pytest.mark.asyncio(loop_scope="function")
     async def test_emit_creates_event(self):
         """emit() is a convenience wrapper around broadcast()"""
+        sent: list[dict] = []
+
+        class Socket:
+            async def accept(self) -> None:
+                pass
+
+            async def send_json(self, payload: dict) -> None:
+                sent.append(payload)
+
         bus = EventBus()
+        await bus.connect(Socket())  # type: ignore[arg-type]
         await bus.emit(EventType.TASK_STARTED, {"task_id": 1})
+        assert [(item["type"], item["data"]) for item in sent] == [(EventType.TASK_STARTED, {"task_id": 1})]
 
     @pytest.mark.asyncio(loop_scope="function")
     @pytest.mark.parametrize(

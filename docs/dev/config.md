@@ -245,6 +245,7 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 | `scraping.placeholder_auto` | 开 | 占位图自动规则 (按数据校准图源、同片别站比封面、同一网址多个番号共用); 裁决留 `by`, `POST /api/placeholders/auto-undo` 按规则撤销 (`media/placeholder_auto.py`) |
 | `worker.fair_share` / `worker.fair_share_slots` | 开 / 2 | 工作位公平分配 (`scheduler/worker.py::_claim`): 优先级高于 0 的排队任务 (交互 / 管理任务) 照旧最先; 其余每种有排队任务的类型在跑个数不足 `fair_share_slots` 时先取它 (类型之间仍按优先级、创建时间), 再回到全局按优先级. 类型上限、`held_types`、互斥组、暂停照常生效; 关闭 = 严格按优先级 |
 | `worker.interactive_priority` | 10 | 用户手动提交的交互任务 (一次不超过 3 个) 入队优先级; 0 = 关闭; 只在路由入队处生效, 认领逻辑不变 (`scheduler/interactive.py`) |
+| `performer_flag.av_somurie_min_kept_ratio` | 0.5 | av-somurie 同步的缩水门槛 (0 ~ 1): 这次解析出的演员分类数少于库里现有的这个比例时整个来源不做; 全量对账重新见到的已登记出处少于这个比例时不标移除. 0 = 只挡一个都没拿到 (`performer_flag/sync.py`). 同步任务开跑时现读 |
 | `reviews.rejudge_frozen_scope` | 开 | 重审预估时冻结判过的行 (`review_rejudge_previews`, 保留 24 小时), 执行按行核对, 变动的行只跳过 (`reviews/rejudge/frozen.py`) |
 | `scraping.costar_gap_narrow` | 开 | 共演缺口只问完整名单站, 两站一致即停 |
 | `scraping.rescue_auto_retry` | 开 | 站点恢复后自动补抓兜底失败行 |

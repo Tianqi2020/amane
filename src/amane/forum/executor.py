@@ -31,7 +31,6 @@ from .gateway import MAX_ATTACHMENT_BYTES, Downloaded
 from .hub import DOWNLOADS_SUBDIR
 from .ingest import relative_path, store_extraction
 from .plan import (
-    ORIGIN_DOWNLOAD,
     ORIGIN_MANUAL,
     ORIGIN_WANTED,
     RESULT_BELOW_TARGET,
@@ -256,43 +255,33 @@ class ForumExecutor:
                     last_result=RESULT_EXPIRED if schedule.next_search_at is None else None,
                 )
             )
+        await self._repo.forum_tracking_add_missing(rows)
         for number in unknown:
             row = existing[number]
             release = releases.get(number)
             if release is None or row.last_searched_at is not None or row.found:
                 continue
             schedule = initial_schedule(ORIGIN_WANTED, release, now)
-            rows.append(
-                TrackingRow(
-                    number,
-                    ORIGIN_WANTED,
-                    release,
-                    row.added_at,
-                    schedule.next_search_at,
-                    stop_after=schedule.stop_after,
-                    last_result=RESULT_EXPIRED if schedule.next_search_at is None else None,
-                )
+            await self._repo.forum_tracking_update(  # 只写发售日与排期; 期间被下载接管 / 删掉的不动
+                number,
+                expect_origin=[ORIGIN_WANTED],
+                release_date=release,
+                next_search_at=schedule.next_search_at,
+                stop_after=schedule.stop_after,
+                last_result=RESULT_EXPIRED if schedule.next_search_at is None else None,
             )
-        for number in dict.fromkeys(manual):
-            schedule = initial_schedule(ORIGIN_MANUAL, None, now)
-            if (current := existing.get(number)) is not None and current.origin == ORIGIN_DOWNLOAD:
-                # 下载列表接管的番号: 来源不改成手动 (取消时要还原), 只让它立即到期
-                await self._repo.forum_tracking_update(
-                    number, found=False, next_search_at=schedule.next_search_at, stop_after=schedule.stop_after
-                )
-                continue
-            rows.append(
-                TrackingRow(
-                    number,
-                    ORIGIN_MANUAL,
-                    releases.get(number),
-                    now,
-                    schedule.next_search_at,
-                    stop_after=schedule.stop_after,
-                )
+        schedule = initial_schedule(ORIGIN_MANUAL, None, now)
+        await self._repo.forum_tracking_add_manual(  # 已有行的来源与搜索记录保留, 只让它立即到期
+            TrackingRow(
+                number,
+                ORIGIN_MANUAL,
+                releases.get(number),
+                now,
+                schedule.next_search_at,
+                stop_after=schedule.stop_after,
             )
-        if rows:
-            await self._repo.forum_tracking_save(rows)
+            for number in dict.fromkeys(manual)
+        )
         logger.info("forum tracking synced", added=len(fresh), removed=len(gone), manual=len(set(manual)))
 
     async def _due(self, manual: Sequence[str]) -> list[TrackingRow]:

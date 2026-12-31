@@ -16,7 +16,7 @@ from ..task_group_context import is_user_request
 from .base import RepositoryMixinBase
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Iterable, Mapping
+    from collections.abc import Callable, Collection, Iterable, Mapping
     from datetime import datetime
 
     from sqlalchemy.sql.elements import ColumnElement
@@ -160,10 +160,13 @@ class TaskTransientRepoMixin(RepositoryMixinBase):
         self._notify_groups([group])
         return child.id
 
-    async def requeue_transient_failed(self, task_types: Iterable[TaskType]) -> int:
+    async def requeue_transient_failed(
+        self, task_types: Iterable[TaskType], *, leave: Callable[[Task], bool] | None = None
+    ) -> int:
         """启动时补做: 以前因一时资源不够直接记了失败的任务, 原地放回队列, 每个只放一次.
 
         不动: 结果里已有 ``_transient`` 的 (走过新机制, 次数用完才失败)、已被重试过的、之后又建过同样任务的.
+        ``leave`` 对本来要放回的任务返回真时原样不动.
         返回放回的条数."""
         types = list(task_types)
         matches = or_(*(col(Task.error).contains(marker) for marker, _ in MARKERS))
@@ -202,6 +205,8 @@ class TaskTransientRepoMixin(RepositoryMixinBase):
             count = 0
             for task in candidates:
                 if newest.get(_same_task(task.type, task.payload), 0) > (task.id or 0):
+                    continue
+                if leave is not None and leave(task):
                     continue
                 task.status = TaskStatus.QUEUED
                 task.started_at = None

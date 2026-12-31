@@ -23,12 +23,14 @@ from typing import Any, NamedTuple
 from ..crawlers.models import FileDuration, MediaMetadata
 from ..crawlers.same_number import CLOSEST_MAX_MINUTES, RUNNER_UP_MIN_MINUTES, RUNNER_UP_RATIO, clearly_closer
 from ..enums import ActorGender, SiteName
+from ..lineage.product import product_key_of_url
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
 from ..utils.film_page_date import unrelated_titles  # (fork)
 from ..utils.name_key import match_key
 from .actor_merge import ActorEntity, site_group
 from .given_name import given_fits, given_only  # (fork)
 from .reconcile import norm_text
+from .stale import NARROWED_REASON
 
 DATE_AGREE_DAYS = 60
 """任一对日期相差不超过它算一致 (实体版与配信日常差几周)."""
@@ -324,8 +326,6 @@ def build_views(items: Iterable[tuple[str, MediaMetadata | None]]) -> list[SiteV
         if meta.title:
             acc["titles"].append(meta.title)
         if not acc["product"] and meta.source_url:
-            from ..lineage.product import product_key_of_url  # 延迟导入: lineage 包反过来依赖 aggregate
-
             acc["product"] = product_key_of_url(meta.source_url, meta.number) or ""
         if not acc["lead"] and (lead := _LEAD_DIGITS.match(meta.number or "")) is not None:
             acc["lead"] = lead.group(1)
@@ -1360,8 +1360,9 @@ USER_WITNESS_BASIS = "user_witness"
 
 def is_nfo_witness_mark(mark: Mapping[str, Any]) -> bool:
     """(旧记录) 用旧 NFO 当证人判出来的排除 / 搁置标记 (离线重判时作废): ``basis`` 是 ``file_witness``; 12-15 那批标记还没写 ``basis``,
-    冲突对象只有 ``file_witness`` 的同样算. 与别的站一起判的 (冲突对象里还有站) 不算: 去掉旧 NFO 后站与站之间的冲突仍在."""
-    if mark.get("basis") == WITNESS_BASIS:
+    冲突对象只有 ``file_witness`` 的同样算. 与别的站一起判的 (冲突对象里还有站) 不算: 去掉旧 NFO 后站与站之间的冲突仍在.
+    (fork) 旧 NFO 窄化打的 (``NARROWED_REASON``: 按旧 NFO 挑站后丢掉其余的) 同样算."""
+    if mark.get("basis") == WITNESS_BASIS or mark.get("reason") == NARROWED_REASON:
         return True
     conflicts = mark.get("conflicts_with")
     return (
@@ -1576,11 +1577,6 @@ class _WitnessPlan:
     sup: list[SiteView]
     opp: list[SiteView]
     pairs: dict[str, PairComparison]
-
-
-def user_basis(witness: FileWitness) -> SiteView | None:
-    """强度 USER 适用的比对视图: 只由用户手改锁定的字段组成 (旧 NFO 不参与, 见 ``build_file_witness``); 没有时 None."""
-    return witness.view
 
 
 def decision_basis(witness: FileWitness, decision: WitnessDecision | None) -> SiteView | None:

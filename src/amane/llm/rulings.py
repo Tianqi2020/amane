@@ -17,13 +17,14 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import sqlite3
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit, urlunsplit
 
 import aiosqlite
@@ -32,6 +33,9 @@ import structlog
 from .. import failures  # (fork)
 from ..observability import get_task_id
 from ..utils.claude_models import model_line
+
+if TYPE_CHECKING:
+    from .fallback import FallbackEvent
 
 logger = structlog.get_logger()
 
@@ -57,10 +61,32 @@ CREATE TABLE IF NOT EXISTS rulings (
     superseded_by   INTEGER REFERENCES rulings(id)
 )
 """
+_APPENDED_COLUMNS = {"fallback_from": "TEXT", "primary_failure": "TEXT"}
+"""建表之后才追加的列 (旧库没有): 打开时按列名补, 只追加、不改旧行."""
+
+_CALLS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS llm_calls (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at       TEXT NOT NULL,
+    task_id          INTEGER,
+    task             TEXT NOT NULL,
+    subject          TEXT NOT NULL,
+    primary_name     TEXT NOT NULL,
+    primary_model    TEXT,
+    reason           TEXT,
+    refusal_category TEXT,
+    backup_name      TEXT,
+    backup_model     TEXT,
+    result           TEXT NOT NULL,
+    ruling_id        INTEGER
+)
+"""
+
 _INDEXES = (
     "CREATE INDEX IF NOT EXISTS ix_rulings_key ON rulings(key)",
     "CREATE INDEX IF NOT EXISTS ix_rulings_task ON rulings(task_id)",
     "CREATE INDEX IF NOT EXISTS ix_rulings_user ON rulings(user_hash)",
+    "CREATE INDEX IF NOT EXISTS ix_llm_calls_task ON llm_calls(task_id)",
 )
 
 
@@ -178,6 +204,15 @@ class RulingRecord:
     metadata_id: int | None
     task_id: int | None
     response: str
+    fallback_from: str | None = None
+    """主用的调用身份; 只在备用作答时填."""
+    primary_failure: str | None = None
+
+
+def _call_result(event: FallbackEvent) -> str:
+    if event.switched:
+        return "备用答出" if event.backup_failure is None else f"备用失败：{event.backup_failure.label}"
+    return "主用答出" if event.failure is None else f"主用失败：{event.failure.label}"
 
 
 class RulingStore:
@@ -195,6 +230,8 @@ class RulingStore:
                     conn = await aiosqlite.connect(self._db_path)
                     await conn.execute("PRAGMA journal_mode=WAL")
                     await conn.execute(_SCHEMA)
+                    await conn.execute(_CALLS_SCHEMA)
+                    await _append_columns(conn)
                     for statement in _INDEXES:
                         await conn.execute(statement)
                     await conn.commit()
@@ -236,8 +273,9 @@ class RulingStore:
         async with self._lock:
             cur = await conn.execute(
                 "INSERT INTO rulings (key, model, model_resolved, params, system_hash, user_hash, prompt_version,"
-                " code_version, kind, fields, number, media_file_id, metadata_id, task_id, response, created_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " code_version, kind, fields, number, media_file_id, metadata_id, task_id, response, created_at,"
+                " fallback_from, primary_failure)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     record.key,
                     record.signature.model,
@@ -255,6 +293,8 @@ class RulingStore:
                     record.task_id,
                     record.response,
                     datetime.now(UTC).isoformat(timespec="seconds"),
+                    record.fallback_from,
+                    record.primary_failure,
                 ),
             )
             new_id = cur.lastrowid
@@ -265,6 +305,37 @@ class RulingStore:
             )
             await conn.commit()
         return int(new_id)
+
+    async def log_call(self, event: FallbackEvent, task_id: int | None) -> None:
+        """``llm_calls`` 追加一行 (不含提示词原文)."""
+        conn = await self._ensure()
+        async with self._lock:
+            await conn.execute(
+                "INSERT INTO llm_calls (created_at, task_id, task, subject, primary_name, primary_model, reason,"
+                " refusal_category, backup_name, backup_model, result, ruling_id)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    datetime.now(UTC).isoformat(timespec="seconds"),
+                    task_id,
+                    event.task,
+                    event.subject,
+                    event.primary,
+                    event.primary_model,
+                    event.failure.label if event.failure else None,
+                    event.failure.refusal_category if event.failure else None,
+                    event.backup or None,
+                    event.backup_model,
+                    _call_result(event),
+                    event.ruling_id,
+                ),
+            )
+            await conn.commit()
+
+    async def seen_models(self) -> list[str]:
+        """留存里记过的实际作答型号 (找「上一版」时用)."""
+        conn = await self._ensure()
+        async with conn.execute("SELECT DISTINCT model_resolved FROM rulings WHERE model_resolved IS NOT NULL") as cur:
+            return [str(row[0]) for row in await cur.fetchall()]
 
     async def set_metadata(self, ids: Sequence[int], metadata_id: int) -> None:
         if not ids:
@@ -280,6 +351,19 @@ class RulingStore:
         if self._conn is not None:
             await self._conn.close()
             self._conn = None
+
+
+async def _append_columns(conn: aiosqlite.Connection) -> None:
+    async with conn.execute("PRAGMA table_info(rulings)") as cur:
+        have = {row[1] for row in await cur.fetchall()}
+    for column, sql_type in _APPENDED_COLUMNS.items():
+        if column not in have:
+            try:
+                await conn.execute(f"ALTER TABLE rulings ADD COLUMN {column} {sql_type}")
+            except sqlite3.OperationalError as exc:
+                # 另一个进程刚把这一列加上: 目的已达到.
+                if "duplicate column name" not in str(exc).lower():
+                    raise
 
 
 def current_task_id() -> int | None:

@@ -1,11 +1,12 @@
 """/reviews: 落盘前确认的汇总、封面待审的处理、演员字段待审的确认."""
 
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from sqlmodel import col, select
 
+from amane.api.routes import unresolved_reviews
 from amane.db.models import (
     Actor,
     ActorFieldReview,
@@ -13,6 +14,7 @@ from amane.db.models import (
     ActorFieldReviewStatus,
     ImageReviewKind,
     ImageReviewResolution,
+    ImageReviewStatus,
     Library,
     MediaFileStatus,
     NfoFieldReview,
@@ -26,7 +28,7 @@ from tests.helpers import NUMBER_ONLY_TEMPLATE
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from httpx2 import AsyncClient
+    from httpx2 import AsyncClient, Response
 
     from amane.db.repository import Repository
 
@@ -386,6 +388,8 @@ async def test_release_gate_and_reblock_on_new_item(client: AsyncClient, repo: R
     a, _ = await _blocked_film(repo, "REL-001")
     kinds = frozenset(UnresolvedKind)
     assert await unresolved_gate(repo, a, kinds) != []
+    long = await client.post("reviews/unresolved/release", json={"metadata_ids": [a], "note": "长" * 201})
+    assert long.status_code == 422  # (fork) 备注限 200 字
     r = await client.post("reviews/unresolved/release", json={"metadata_ids": [a], "note": "看过了"})
     assert r.json() == {"released": [a], "skipped": []}
     assert await unresolved_gate(repo, a, kinds) == []  # 放行
@@ -441,6 +445,38 @@ async def _queued_files(repo: Repository) -> list[int]:
     return sorted(i for t in tasks for i in t.payload["media_file_ids"])
 
 
+async def _requeue_seen(client: AsyncClient) -> Response:
+    """界面的两步: 预演, 再带着预演给出的文件真排; 预演为空时界面不再发请求, 这里带一个不存在的 id."""
+    preview = (await client.post("reviews/unresolved/requeue-organize")).json()
+    return await client.post(
+        "reviews/unresolved/requeue-organize",
+        params={"dry_run": "false", "confirm": "true"},
+        json={"media_file_ids": preview["media_file_ids"] or [0]},
+    )
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_requeue_leaves_files_released_after_preview(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    """预演之后才放行的片不在用户确认过的那一批里, 不排; 不带文件清单的真排返回 422."""
+    await client.post("tasks/worker/hold", json={"types": ["organize"]})
+    a, fa = await _blocked_film(repo, "SEEN-001")
+    b, fb = await _blocked_film(repo, "SEEN-002")
+    await _record_blocked_organize(repo, "/l/SEEN-001.mp4", "/l/SEEN-002.mp4")
+    await client.post("reviews/unresolved/release", json={"metadata_ids": [a]})
+    preview = (await client.post("reviews/unresolved/requeue-organize")).json()
+    assert preview["media_file_ids"] == [fa]
+    await client.post("reviews/unresolved/release", json={"metadata_ids": [b]})
+    real = {"dry_run": "false", "confirm": "true"}
+    assert (await client.post("reviews/unresolved/requeue-organize", params=real)).status_code == 422
+    r = await client.post(
+        "reviews/unresolved/requeue-organize", params=real, json={"media_file_ids": preview["media_file_ids"]}
+    )
+    assert r.json()["queued_files"] == 1
+    assert await _queued_files(repo) == [fa] and fb != fa
+
+
 @pytest.mark.asyncio(loop_scope="function")
 async def test_requeue_after_settings_change_and_manual_release(
     client: AsyncClient, repo: Repository, stop_worker: None
@@ -451,18 +487,16 @@ async def test_requeue_after_settings_change_and_manual_release(
     _, fb = await _blocked_film(repo, "REQ-002")
     assert fa is not None and fb is not None
     await _record_blocked_organize(repo, "/l/REQ-001.mp4", "/l/REQ-002.mp4")
-    r = await client.post("reviews/unresolved/requeue-organize", params={"dry_run": "false", "confirm": "true"})
+    r = await _requeue_seen(client)
     assert r.json()["queued_files"] == 0 and await _queued_files(repo) == []  # 都还挡着
     # 人工放行 a
     await client.post("reviews/unresolved/release", json={"metadata_ids": [a]})
-    r = await client.post("reviews/unresolved/requeue-organize", params={"dry_run": "false", "confirm": "true"})
+    r = await _requeue_seen(client)
     assert r.json()["queued_files"] == 1 and await _queued_files(repo) == [fa]
-    assert (
-        await client.post("reviews/unresolved/requeue-organize", params={"dry_run": "false", "confirm": "true"})
-    ).json()["queued_files"] == 0  # 去重
+    assert (await _requeue_seen(client)).json()["queued_files"] == 0  # 去重
     # 改设置关掉「NFO 字段冲突」: b 也放行
     assert (await client.patch("config", json={"nfo": {"gate_disabled_kinds": ["nfo_field"]}})).status_code == 200
-    r = await client.post("reviews/unresolved/requeue-organize", params={"dry_run": "false", "confirm": "true"})
+    r = await _requeue_seen(client)
     assert r.json()["queued_files"] == 1 and await _queued_files(repo) == sorted([fa, fb])
 
 
@@ -473,15 +507,11 @@ async def test_requeue_reports_held_organize(client: AsyncClient, repo: Reposito
     await _record_blocked_organize(repo, "/l/REQ-001.mp4")
     await client.post("reviews/unresolved/release", json={"metadata_ids": [a]})
     await client.post("tasks/worker/hold", json={"types": ["organize"]})
-    body = (
-        await client.post("reviews/unresolved/requeue-organize", params={"dry_run": "false", "confirm": "true"})
-    ).json()
+    body = (await _requeue_seen(client)).json()
     assert body["queued_files"] == 1 and body["organize_held"] is True
     assert await _queued_files(repo) == [fa]
     await client.post("tasks/worker/release", json={"types": ["organize"]})
-    assert (
-        await client.post("reviews/unresolved/requeue-organize", params={"dry_run": "false", "confirm": "true"})
-    ).json()["organize_held"] is False
+    assert (await _requeue_seen(client)).json()["organize_held"] is False
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -535,9 +565,7 @@ async def test_requeue_dry_run_only_counts(client: AsyncClient, repo: Repository
     body = (await client.post("reviews/unresolved/requeue-organize", params={"dry_run": "true"})).json()
     assert (body["queued_files"], body["films"], body["dry_run"], body["organize_held"]) == (1, 1, True, True)
     assert await _queued_files(repo) == []  # 只数, 没排
-    assert (
-        await client.post("reviews/unresolved/requeue-organize", params={"dry_run": "false", "confirm": "true"})
-    ).json()["queued_files"] == 1
+    assert (await _requeue_seen(client)).json()["queued_files"] == 1
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -731,3 +759,62 @@ async def test_group_keep_actions_follow_the_local_differs_rule(client: AsyncCli
     rows = (await repo.page_image_reviews(metadata_id=meta.id))[0]
     assert {r.review.resolution for r in rows} == {ImageReviewResolution.KEEP_LOCAL, ImageReviewResolution.KEPT}
     assert (await client.get("reviews/images/groups")).json()["total"] == 0
+
+
+@pytest.mark.parametrize("action", ["keep", "choose"])
+@pytest.mark.asyncio(loop_scope="function")
+async def test_group_resolve_leaves_reviews_that_arrive_meanwhile(
+    client: AsyncClient, repo: Repository, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    """整组处理读完待审之后新出的问题, 用户没看到: 留着待审."""
+    meta = await _film(repo, "IMG-G6", thumb_urls=["http://a/p.jpg"])
+    await repo.replace_image_reviews(
+        meta, [_finding(ImageReviewKind.LOW_RESOLUTION, "http://a/p.jpg")], checked=[ImageReviewKind.LOW_RESOLUTION]
+    )
+    read = repo.pending_image_reviews
+    added: list[bool] = []
+
+    async def read_then_add(metadata_id: int) -> list[Any]:
+        rows = await read(metadata_id)
+        if not added:
+            added.append(True)
+            await repo.replace_image_reviews(
+                meta,
+                [_finding(ImageReviewKind.COVER_MISMATCH, "http://a/p.jpg")],
+                checked=[ImageReviewKind.COVER_MISMATCH],
+            )
+        return rows
+
+    monkeypatch.setattr(repo, "pending_image_reviews", read_then_add)
+    resp = await client.post(f"reviews/images/groups/{meta}/resolve", json={"action": action, "url": "http://a/p.jpg"})
+
+    assert resp.status_code == 200, resp.text
+    assert len(resp.json()["resolved"]) == 1
+    assert [row.kind for row in await read(meta)] == [ImageReviewKind.COVER_MISMATCH]
+
+
+@pytest.mark.parametrize("by_group", [False, True], ids=["单条", "整组"])
+@pytest.mark.asyncio(loop_scope="function")
+async def test_review_changed_while_applying_is_a_conflict(
+    client: AsyncClient, repo: Repository, monkeypatch: pytest.MonkeyPatch, by_group: bool
+) -> None:
+    """(fork) 认领之后这一行被别处改了状态: 报 409 (不是 404), 不盖掉别处的状态."""
+    meta = await repo.upsert_metadata(number="IMG-409", thumb_urls=["http://a/1.jpg"])
+    assert meta.id is not None
+    candidates = [{"url": "http://b/2.jpg", "site": "b", "role": "other"}]
+    await repo.replace_image_reviews(
+        meta.id,
+        [ImageFinding(ImageReviewKind.LOW_RESOLUTION, "低清", candidates)],
+        checked=[ImageReviewKind.LOW_RESOLUTION],
+    )
+    review_id = (await client.get("reviews/images")).json()["items"][0]["id"]
+
+    async def apply(*_: object) -> None:
+        await repo.reopen_image_review(review_id)  # 别处把它退回了待审
+
+    monkeypatch.setattr(unresolved_reviews, "_apply_chosen_cover", apply)
+    path = f"reviews/images/groups/{meta.id}/resolve" if by_group else f"reviews/images/{review_id}/resolve"
+    resp = await client.post(path, json={"action": "choose", "url": "http://b/2.jpg"})
+    assert resp.status_code == 409
+    row = await repo.get_image_review(review_id)
+    assert row is not None and row.status is ImageReviewStatus.PENDING

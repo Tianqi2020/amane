@@ -43,7 +43,7 @@
 
 ## 找不到商品的特典版
 
-文件比标称片长长 (超出容差), 且没有来源给出片长吻合的特典版商品时, 看有没有特典版证据 (`aggregate/special_edition.py::unfound_special_edition`): 文件名里的特典标记, 旧 NFO 的标题带特典标记或其商品编号带 `v` / `ex` / `sp` 后缀, 镜像里确有这部片的特典版商品 (`edition_candidates`). 有证据时刮削处理器把片长写成文件实测分钟数, `field_sources.runtime` 记 `file_measured`, 第二层来源记 `file`, 依据 (`file_measured:<依据>`) 经 `AggregateResult.field_notes` 写进该字段的 steps (界面的合并对话框有对应文案); 因为标称与实际一致, 不再进「片长不符」待审, 并记一条警告. 只是更长、没有证据的照旧进待审. 这种情形不加「特典版」标签 (没有商品可指).
+文件比标称片长长 (超出容差), 且没有来源给出片长吻合的特典版商品时, 看有没有特典版证据 (`aggregate/special_edition.py::unfound_special_edition`): 文件名里的特典标记, 或镜像里确有这部片的特典版商品 (`edition_candidates`). 有证据时刮削处理器把片长写成文件实测分钟数, `field_sources.runtime` 记 `file_measured`, 第二层来源记 `file`, 依据 (`file_measured:<依据>`) 经 `AggregateResult.field_notes` 写进该字段的 steps (界面的合并对话框有对应文案); 因为标称与实际一致, 不再进「片长不符」待审, 并记一条警告. 只是更长、没有证据的照旧进待审. 这种情形不加「特典版」标签 (没有商品可指).
 
 证据只看正常的来源快照: 旧 NFO 导入的、带降级 / 存疑 / 排除标记的、兜底来源的快照都不算; 镜像里的特典版候选要片长为空或与文件吻合; 身份存疑 (`held_sources` 非空或文件证据没有定论) 时不改片长. 片长核对 (`check_durations`) 只在刮削写库之后、按最终取值做 (`handlers/scrape.py` 里 `upsert_metadata` 与 `finalize_media_file` 之后的那一处调用), 版次选定与片长改写都在它之前; 复验时每秒轮询待审表, 重刮途中没有出现新的待审. 重刮前因旧的普通版标称片长留下的待审, 在这一轮写库后的核对里撤掉 (`test_rescrape_clears_the_stale_duration_review_in_one_step`).
 
@@ -90,7 +90,15 @@
 
 同一部片有普通版、AI 重制 (`ai`)、再版 (`re` / `rejo` / `so` / `dod` / `bod`, 标题【再販】廉価版 復刻)、特典版 (`v` / `ex` / `sp`, 标题特典映像 / SP特典版)、包装版 (＋通販限定特典付き)、分割版. `EditionKind` 新增 `REISSUE`.
 
-- **快照定版次** (`snapshot_kinds`, 对所有站): 来源自己标的 `edition` > 标题标记 (`editions.marker_kind`) > 图片地址里的商品编号后缀 (`cid_edition_kind`) > 与别的快照比 (三个以上没标记的快照里片长偏离多数 10% 以上、发售日比最早日期晚一年以上). 「豪華版」「完全版」只有站间有的写有的没写才算标记. 结果写进第一层快照的 `edition` (普通版不写, 旧快照哈希不变).
+- **快照定版次** (`snapshot_kinds`, 对所有站; 刮削时只要有网上快照, `engine._refresh_editions` 就不把旧 NFO `local_nfo` 交给版次判定), 依次:
+  1. 来源自己标的 `edition` (非普通版直接用; 来源按文件实测片长挑中的普通版, `FILE_DURATION`, 直接定为普通版, 不再比片长).
+  2. 标题标记 (`editions.marker_kind`); 蓝光标记只在商品页 (`dmm` / `wayback_dmm`) 上算.
+  3. 详情页地址或 `external_id` 在 `/rental/` 下: 租赁版.
+  4. 图片地址里的商品编号后缀 (`cid_edition_kind`; 再版后缀不在这一步判, `bod` 判蓝光).
+  5. 「豪華版」「完全版」: 只有站间有的写有的没写才算特典版标记 (`deluxe_titles=False` 时不看).
+  6. 再版要后缀加日期两样证据: DMM / r18dev 的商品图带再版后缀, 且它的日期比别的站或自己的配信日晚一年以上.
+  7. 以上都没有标记的快照互相比: 三个以上有片长时, 偏离中位数超过 3 分钟、5%、10% 三者最大值的, 长的是特典版, 短的是分割版; 没标记的快照有三个以上且至少两个有实体日时, 实体发售日 (`release_physical`) 比最早实体日晚一年以上的是再版 (自己的配信日与最早实体日相差不到一年的除外; 配信日与没声明种类的 `release` 不参与比较).
+  引擎推断出的版次不写回第一层快照, 只记进 `field_notes["edition_inferred"]`.
 - **文件定版次** (`file_kind`): 文件名标记 (`-V` / `SP`) > 片长 (比普通版长 = 特典版, 短 = 分割版) > 分辨率 (原版是标清的年代 (≤2012) 文件 ≥1080p, 或文件 ≥4K 才算重制; 文件 <1080p 是原版). 判不准 (有重制快照、片长相同又拿不到分辨率) 时商品级字段按普通版取并在 `field_notes["edition"]` 记 `undecided`, 不自动选非普通版. 文件高度来自 `SearchQuery.file_height` (库里的 `video_height`).
 - **取值**: 作品级字段 (简介、标签、演员、导演、系列) 跨版次取. 商品级字段 (标题、发售日、片长、片商、发行商、封面、剧照、预告; `engine.PRODUCT_FIELDS` 含标题) 只取与文件同版次的快照: 版次不同的快照并入 `ExecutionState.demoted_keys` (与「同作品不同商品」降级同一机制, 排到链尾), 别的都没有值才用; 跨版次兜底取来的标题去掉版次标记 (`strip_edition_markers`).
 - **DMM 选商品**: `dmm.py::_selection_key` 改成「精确普通版 > 柜台分类」(原先分类在前, 通販的 `7gvg268so` 会压过配信普通版); 只剩带后缀的商品时按后缀给结果标上版次 (`_label_suffix_edition`). `_pick_by_duration` 未改动.

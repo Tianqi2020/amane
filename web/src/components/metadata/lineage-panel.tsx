@@ -26,7 +26,7 @@ import type { CastChangeItem, LineageFieldSource } from "@/client/types.gen";
 import { SortableTh } from "@/components/common/sortable-th";
 import { CastChangesTable, CastSection } from "@/components/lineage/cast-changes-table";
 import { useLocalSort, useSortedRows, type SortAccessors } from "@/lib/table-sort";
-import { BARRED_VERDICTS, useLineageLabels } from "./lineage-labels";
+import { useLineageLabels, verdictColor } from "./lineage-labels";
 
 function shown(value: unknown): string {
   if (value == null) return "—";
@@ -246,17 +246,7 @@ export function LineagePanel({ metadataId }: { metadataId: number }) {
                   </Table.Td>
                   <Table.Td>
                     {row.verdict && (
-                      <Badge
-                        size="sm"
-                        variant="light"
-                        color={
-                          BARRED_VERDICTS.has(row.verdict)
-                            ? "red"
-                            : row.verdict === "demoted"
-                              ? "yellow"
-                              : "teal"
-                        }
-                      >
+                      <Badge size="sm" variant="light" color={verdictColor(row.verdict)}>
                         {labels.verdict(row.verdict)}
                       </Badge>
                     )}

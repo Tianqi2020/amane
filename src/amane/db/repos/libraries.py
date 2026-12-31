@@ -38,10 +38,10 @@ from ...organize.target_library import (
 )
 from ...undo import recording  # (fork)
 from ...utils.path import path_is_under, path_key, resolved_path
-from ..models import Library, MediaFile, OrganizeIntent, default_copy_resources
+from ..models import Library, MediaFile, OrganizeIntent, Task, TaskStatus, TaskType, default_copy_resources
 from ..removal_log import record_media
 from ..repo_types import LibraryUpdates
-from .base import RepositoryMixinBase, chunks
+from .base import RepositoryMixinBase, acquire_write_lock, chunks
 
 logger = structlog.get_logger()
 
@@ -76,6 +76,50 @@ async def _reject_overlapping_cloud_path(
     for other in others:
         if other.cloud_path is not None and cloud_paths_overlap(cloud_path, other.cloud_path):
             raise ValueError("cloud_path 与已有 CloudDrive 媒体库重叠")
+
+
+class LibraryBusy(Exception):
+    """(fork) 删库被排队 / 运行中的任务挡住."""
+
+    def __init__(self, blockers: LibraryDeleteBlockers) -> None:
+        super().__init__(blockers)
+        self.blockers = blockers
+
+
+class LibraryDeleteBlockers(NamedTuple):
+    test_undo: bool
+    """有测试模式撤回任务."""
+    organizing: list[str]
+    """有整理任务的库名: 本库自己, 或以本库为整理 / 纠错去向的库."""
+
+
+async def _delete_blockers(session: AsyncSession, library_id: int) -> LibraryDeleteBlockers:
+    names = {
+        row.id: row.name
+        for row in await session.exec(
+            select(Library).where(
+                or_(
+                    col(Library.id) == library_id,
+                    col(Library.organize_target_id) == library_id,
+                    col(Library.misfit_target_id) == library_id,
+                )
+            )
+        )
+    }
+    tasks = await session.exec(
+        select(Task).where(
+            col(Task.status).in_((TaskStatus.QUEUED, TaskStatus.RUNNING)),
+            col(Task.type).in_((TaskType.ORGANIZE, TaskType.TEST_MODE_UNDO)),
+        )
+    )
+    test_undo = False
+    organizing: set[str] = set()
+    for task in tasks:
+        if task.type is TaskType.TEST_MODE_UNDO:
+            test_undo = True
+        elif name := names.get(task.payload.get("library_id")):
+            organizing.add(name)
+    return LibraryDeleteBlockers(test_undo, sorted(organizing))
 
 
 class LibraryDeleteReport(NamedTuple):
@@ -433,14 +477,26 @@ class LibrariesRepoMixin(RepositoryMixinBase):
         """须同时删除归属 MediaFile, 否则留下悬空非空 FK. 返回被级联删除的文件数."""
         return (await self.delete_library_report(library_id)).media_count
 
-    async def delete_library_report(self, library_id: int) -> LibraryDeleteReport:
-        """同 ``delete_library``, 另给出因去向库被删而关掉自动整理 / 系列检查的库名."""
+    async def library_delete_blockers(self, library_id: int) -> LibraryDeleteBlockers:
+        """(fork) 现在删这个库会被什么挡住."""
+        async with self._session() as session:
+            return await _delete_blockers(session, library_id)
+
+    async def delete_library_report(self, library_id: int, *, refuse_busy: bool = False) -> LibraryDeleteReport:
+        """同 ``delete_library``, 另给出因去向库被删而关掉自动整理 / 系列检查的库名.
+
+        ``refuse_busy`` (fork): 删除事务里再查一次任务, 有挡路的抛 ``LibraryBusy``."""
         auto_organize_off: list[str] = []
         series_check_off: list[str] = []
         async with self._write_session() as session:
+            await acquire_write_lock(session)
             lib = await session.get(Library, library_id)
             if lib is None:
                 return LibraryDeleteReport(0, auto_organize_off, series_check_off)
+            if refuse_busy:
+                blockers = await _delete_blockers(session, library_id)
+                if blockers.test_undo or blockers.organizing:
+                    raise LibraryBusy(blockers)
             stmt = select(MediaFile).where(MediaFile.library_id == library_id)
             result = await session.exec(stmt)
             media_files = list(result.all())
