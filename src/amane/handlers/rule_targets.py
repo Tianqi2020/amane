@@ -100,6 +100,7 @@ from ..aggregate.unmask import (
     Lexicon,
     UnmaskOptions,
     UnmaskSpan,
+    UnmaskStatus,
     load_lexicon,
     new_rules_touch,
     unmask_value,
@@ -608,6 +609,27 @@ async def _unmask_keep_films(repo: Repository, lineage: LineageStore, sources: S
     (现在交大模型问是不是审查打码)."""
     rows = await repo.list_unmask_originals()
     return await asyncio.to_thread(_keep_open_films, rows)
+
+
+def _never_asked_films(rows: Sequence[tuple[int, str, Sequence[Mapping[str, object]]]]) -> set[int]:
+    return {
+        metadata_id
+        for metadata_id, _original, spans in rows
+        if any(
+            span.get("status") == UnmaskStatus.REVIEW.value
+            and span.get("reason") == UNRECOGNIZED_PENDING
+            and not span.get("options")
+            and not span.get("sources")
+            and not span.get("scores")
+            for span in spans
+        )
+    }
+
+
+async def _unmask_pending_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(Q406 追加) 现行打码还原记录里停着「判不出」待审处的片: 没有候选、没有来源写法、模型从没打过分 (清单 A-32, 装后交大模型重算)."""
+    rows = await repo.list_unmask_originals()
+    return await asyncio.to_thread(_never_asked_films, rows)
 
 
 _NO_WORD_REASONS = frozenset(
@@ -1929,6 +1951,7 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "translate-echo": _echoed_translation_films,
     "unmask-keep-exit": _unmask_keep_films,
     "unmask-unequal-source": _unmask_unequal_films,
+    "unmask-pending-reask": _unmask_pending_films,
 }
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
     "actor-films-cap-rest": _truncated_sougouwiki,

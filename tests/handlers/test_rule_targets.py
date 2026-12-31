@@ -826,6 +826,35 @@ async def test_films_whose_masked_series_has_unequal_plain_text(
     assert await movie_targets(["unmask-unequal-source"], repo, lineage, sources) == {ids[0]}
 
 
+@pytest.mark.asyncio
+async def test_films_with_never_asked_pending_masks(
+    repo: Repository, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """(Q406 追加) 待审、没有候选、没有来源写法、模型没打过分的「判不出」处: 挑; 模型打过分或有候选的不挑."""
+    lineage, sources = layers
+
+    def span(status: UnmaskStatus, reason: str, options: Sequence[str] = (), **extra: Any) -> UnmaskSpan:
+        return UnmaskSpan(
+            start=1, end=2, masked="●", context="", status=status, reason=reason, options=list(options), **extra
+        )
+
+    spans = [
+        span(UnmaskStatus.REVIEW, UNRECOGNIZED_PENDING),
+        span(UnmaskStatus.REVIEW, UNRECOGNIZED_PENDING, scores={"保留原样": 0.1}),
+        span(UnmaskStatus.REVIEW, UNRECOGNIZED_PENDING, ["子"]),
+        span(UnmaskStatus.KEPT, UNRECOGNIZED_GENERIC),
+    ]
+    ids: list[int] = []
+    for i, item in enumerate(spans):
+        meta = await repo.upsert_metadata(number=f"ZZK-40{i}", title="女●生")
+        assert meta.id is not None
+        record = FieldUnmask(field=MetadataField.TITLE, original="女●生", restored="女●生", spans=[item])
+        await repo.record_unmask(meta.id, [record])
+        ids.append(meta.id)
+
+    assert await movie_targets(["unmask-pending-reask"], repo, lineage, sources) == {ids[0]}
+
+
 async def _discard(repo: Repository, metadata_id: int) -> None:
     async with repo._write_session() as session:
         film = await session.get(Metadata, metadata_id)
