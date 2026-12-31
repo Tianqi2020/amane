@@ -296,6 +296,7 @@ def _detail_response(
                 sources=[source for source in WorkSource if source in row.sources],
                 discarded=bool((info := (flags or {}).get(number_key(row.work.number))) and info.discarded),
                 archived=bool((info := (flags or {}).get(number_key(row.work.number))) and info.archived),
+                cloud_only=bool((info := (flags or {}).get(number_key(row.work.number))) and info.cloud_only),
                 download=(briefs or {}).get(number_key(row.work.number)),
             )
             for row in detail.works

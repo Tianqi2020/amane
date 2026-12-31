@@ -183,6 +183,8 @@ class SeriesWorkItem(BaseModel):
     """(fork) 片库里这部片已弃置 (``Metadata.discarded_at``): 状态仍是「只有资料」, 角标另标「弃置」, 按钮是「重新下载」."""
     archived: bool = False
     """(fork) 弃置了且 115 上有存档: 算已拥有, 不能加入下载 (用撤销弃置取回)."""
+    cloud_only: bool = False
+    """(fork) 没弃置, 库里没有视频而 115 上有视频或压缩包: 算已拥有, 不能加入下载."""
     download: DownloadBrief | None = None
     """(fork) 加入下载的请求摘要 (没有请求为空; 已取消 / 已完成的也给, ``status`` 区分)."""
 

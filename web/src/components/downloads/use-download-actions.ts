@@ -61,7 +61,13 @@ export function useDownloadActions(source: AddSource = "list") {
       const inLibrary = res.results.filter((r) => r.result === "in_library").length;
       const added = res.results.filter((r) => r.result === "added").length;
       const archived = res.results.filter((r) => r.result === "archived").length;
-      if (archived > 0 && added === 0) {
+      const onCloud = res.results.filter((r) => r.result === "on_cloud").length;
+      if (onCloud > 0 && added === 0) {
+        notifications.show({
+          message: t("forum:download.toast.onCloud"),
+          color: notificationColor("warning"),
+        });
+      } else if (archived > 0 && added === 0) {
         notifications.show({
           message: t("forum:download.toast.archived"),
           color: notificationColor("warning"),

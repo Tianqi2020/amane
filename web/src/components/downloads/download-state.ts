@@ -4,7 +4,7 @@ import type { DownloadBrief, SeriesWorkStatus } from "@/client/types.gen";
 export type DownloadBadgeKind = "pending" | "has_links" | "not_found" | "redownload";
 
 /** 按钮种类: add 加入下载 / redownload 重新下载 / cancel 取消下载 (进行中) / archived 置灰 (115 上有存档) / none 不出按钮. */
-export type DownloadActionKind = "add" | "redownload" | "cancel" | "archived" | "none";
+export type DownloadActionKind = "add" | "redownload" | "cancel" | "archived" | "on_cloud" | "none";
 
 export interface DownloadUi {
   badge: DownloadBadgeKind | null;
@@ -19,6 +19,8 @@ export interface DownloadUiInput {
   discarded: boolean;
   /** 弃置了且 115 上有存档. */
   archived?: boolean;
+  /** 没弃置, 115 上有视频或压缩包. */
+  cloudOnly?: boolean;
   download: DownloadBrief | null | undefined;
 }
 
@@ -30,7 +32,7 @@ export interface DownloadUiInput {
  * - 只有资料且弃置: 按钮「重新下载」, 不出角标 (「已弃置」由影片状态的标记说); 其余 (没有片 / 只有资料): 按钮「加入下载」.
  */
 export function downloadUi(input: DownloadUiInput): DownloadUi {
-  const { number, status, discarded, archived, download } = input;
+  const { number, status, discarded, archived, cloudOnly, download } = input;
   const base = { target: number };
   if (status === "owned") return { ...base, badge: null, action: "none" };
   if (download?.status === "active") {
@@ -45,6 +47,7 @@ export function downloadUi(input: DownloadUiInput): DownloadUi {
     return { ...base, badge, action: "cancel" };
   }
   if (archived) return { ...base, badge: null, action: "archived" };
+  if (cloudOnly) return { ...base, badge: null, action: "on_cloud" };
   if (discarded) return { ...base, badge: null, action: "redownload" };
   return { ...base, badge: null, action: "add" };
 }
@@ -55,6 +58,7 @@ interface WorkLike {
   status: SeriesWorkStatus;
   discarded?: boolean;
   archived?: boolean;
+  cloud_only?: boolean;
   edition_of?: string | null;
   download?: DownloadBrief | null;
 }
@@ -72,6 +76,7 @@ export function workDownloadUi(work: WorkLike, byNumber?: Map<string, WorkLike>)
       status: original.status,
       discarded: original.discarded ?? false,
       archived: original.archived,
+      cloudOnly: original.cloud_only,
       download: original.download,
     });
   }
@@ -80,6 +85,7 @@ export function workDownloadUi(work: WorkLike, byNumber?: Map<string, WorkLike>)
     status: work.status,
     discarded: work.discarded ?? false,
     archived: work.archived,
+    cloudOnly: work.cloud_only,
     download: work.download,
   });
 }

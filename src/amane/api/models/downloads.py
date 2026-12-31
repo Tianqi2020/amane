@@ -100,7 +100,7 @@ class DownloadStartRequest(BaseModel):
 class DownloadActionResult(BaseModel):
     number: str
     result: str = Field(
-        description="added / already / in_library (片库里已有视频, 用弃置) / archived (弃置了且 115 上有存档, 用撤销弃置) / canceled / not_active / scheduled / listed"
+        description="added / already / in_library (片库里已有视频, 用弃置) / archived (弃置了且 115 上有存档, 用撤销弃置) / on_cloud (没弃置, 115 上有视频或压缩包) / canceled / not_active / scheduled / listed"
     )
 
 
@@ -114,4 +114,7 @@ class DownloadByNumberResponse(BaseModel):
     discarded: bool
     in_library: bool
     archived: bool = Field(default=False, description="弃置了且 115 上有存档: 算已拥有, 不能加入下载 (用撤销弃置取回)")
+    cloud_only: bool = Field(
+        default=False, description="没弃置, 库里没有视频而 115 上有视频或压缩包: 算已拥有, 不能加入下载"
+    )
     download: DownloadBrief | None = None

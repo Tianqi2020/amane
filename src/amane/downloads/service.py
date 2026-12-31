@@ -66,6 +66,7 @@ ADDED = "added"
 ALREADY = "already"
 IN_LIBRARY = "in_library"
 ARCHIVED = "archived"
+ON_CLOUD = "on_cloud"
 EMPTY = "empty"
 
 
@@ -142,6 +143,9 @@ class DownloadService:
                 continue
             if info is not None and info.archived and (old is None or old.status != STATUS_ACTIVE):
                 out.append(ActionResult(key, ARCHIVED))
+                continue
+            if info is not None and info.cloud_only and (old is None or old.status != STATUS_ACTIVE):
+                out.append(ActionResult(key, ON_CLOUD))
                 continue
             # 读到行之后 WANT 可能改了状态: 条件写入, 没写上就重读再算, 不按旧值整行覆盖
             while old is None or old.status != STATUS_ACTIVE:

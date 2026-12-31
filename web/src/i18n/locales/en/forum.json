@@ -171,6 +171,7 @@
       "cancel": "Cancel download"
     },
     "archivedHint": "Discarded, but archived on 115, so it counts as owned. Use Restore on the film page to get it back",
+    "onCloudHint": "115 already has a video or archive of this film, so it counts as owned and cannot be added to downloads",
     "testModeConfirm": {
       "title": "Test mode does not cover the JavLibrary account",
       "body": "Test mode is on: writes to the JavLibrary Wanted list are not journaled, so one-click undo will not revert them. Continue?",
@@ -181,6 +182,7 @@
       "added_other": "Added {{count}} to the download list. Open Links > Download list and choose Start now or Add to schedule to search the forum",
       "inLibrary": "The library already has a video for this film. Discard it first to replace it, then choose Download again",
       "archived": "Discarded, but archived on 115, so it counts as owned. Use Restore on the film page to get it back",
+      "onCloud": "115 already has a video or archive of this film, so it counts as owned and cannot be added to downloads",
       "canceled": "Download canceled",
       "researched": "Back to waiting for a search: Start now or the schedule will search it again",
       "startedNow": "Queued: searching the forum now",
