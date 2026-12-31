@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from .. import task_issues  # (fork)
 from ..db.models import TaskErrorKind
 from ..db.repo_types import RemovedMediaFiles
 from ..library import (
@@ -34,6 +35,7 @@ from ..library.cleanup.footprint import LIKELY_VIDEO_EXTENSIONS
 from ..library.cleanup.inventory import InventoryEntryKind
 from ..library.cleanup.orphan import JunkKind, classify_junk
 from ..library.cleanup.tree_check import file_refusal, tree_refusal
+from ..library.delete import EMPTY_ROOT_CODE, EMPTY_ROOT_HINT  # (fork)
 from ..library.presence import RootState, confirm_missing
 from ..library.recycle import RecycleBatch, TrashBatchKind
 from ..utils.path import is_name_surrogate, path_key
@@ -195,6 +197,8 @@ class DeleteHandler(TaskHandler[DeletePayload, DeleteResult]):
                 removed_paths.append(entry.path)
             elif outcome.error:
                 logger.warning("delete item failed", path=str(entry.path), error=outcome.error)
+                if outcome.code == EMPTY_ROOT_CODE:  # (fork) 结果里只有失败条数, 原因另给一行
+                    task_issues.warn("删除", "", EMPTY_ROOT_HINT, code=EMPTY_ROOT_CODE)
             await self.report_progress(i, total, entry.path.name)
 
         indexed = await delete_index_rows(self._repo, self._video_info(), inventory.library_id, removed_paths, moved)
