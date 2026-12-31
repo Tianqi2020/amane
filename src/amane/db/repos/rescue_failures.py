@@ -356,14 +356,17 @@ class RescueFailuresRepoMixin(RepositoryMixinBase):
     async def reopen_rescue_failures(self, resolved_by: str, ids: Collection[int] | None = None) -> int:
         """撤销: ``resolved_by`` 标的已解决行恢复成未解决 (给了 ``ids`` 只动这些); 返回行数."""
         async with self._write_session() as session:
-            stmt = update(RescueFailure).where(
-                col(RescueFailure.resolved_by) == resolved_by, col(RescueFailure.resolved_at).is_not(None)
-            )
+            matching = [col(RescueFailure.resolved_by) == resolved_by, col(RescueFailure.resolved_at).is_not(None)]
             if ids is not None:
-                stmt = stmt.where(col(RescueFailure.id).in_(list(ids)))
-            result = await session.exec(stmt.values(resolved_at=None, resolved_by=""))  # type: ignore[call-overload]
+                matching.append(col(RescueFailure.id).in_(list(ids)))
+            # Q491: 撤销后这些行和从没结案的分不开, 改之前把行号记下来
+            reopened = list((await session.exec(select(RescueFailure.id).where(*matching))).all())
+            stmt = update(RescueFailure).where(*matching).values(resolved_at=None, resolved_by="")
+            result = await session.exec(stmt)  # type: ignore[call-overload]
             await session.commit()
-            return result.rowcount
+        if reopened:
+            logger.info("rescue failures reopened", resolved_by=resolved_by, count=len(reopened), ids=reopened)
+        return result.rowcount
 
     async def mark_rescue_retried(self, failure_ids: Collection[int], *, now: datetime | None = None) -> None:
         if not failure_ids:

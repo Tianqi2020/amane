@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 import pytest_asyncio
+from structlog.testing import capture_logs
 
 from amane.cloud115.api import Cloud115LoginApp, Session, Throttled
 from amane.cloud115.classify import Classifier
@@ -211,8 +212,11 @@ async def test_retry_and_accept(desk: Desk) -> None:
     items = (await desk.client.get(f"{URL}/originals", params={"status": "problem"})).json()["items"]
     assert {item["number"]: item["can_accept"] for item in items} == {None: False, "ABC-001": True, "ABC-002": False}
 
-    changed = await desk.client.post(f"{URL}/originals/retry", json={"ids": [short, broken], "accept": True})
+    with capture_logs() as logs:
+        changed = await desk.client.post(f"{URL}/originals/retry", json={"ids": [short, broken], "accept": True})
     assert changed.json() == {"changed": 1}
+    [line] = [r for r in logs if r["event"] == "cloud115 originals reset"]
+    assert line["previous"] == [f"{short}:problem:duration_mismatch"] and line["count"] == 1
     row, other = await desk.repo.cloud115_original(short), await desk.repo.cloud115_original(broken)
     assert row is not None and (row.status, row.accepted) == (Cloud115OriginalStatus.PENDING, ["duration_mismatch"])
     assert other is not None and (other.status, other.accepted) == (Cloud115OriginalStatus.PROBLEM, [])

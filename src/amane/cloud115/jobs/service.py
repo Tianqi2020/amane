@@ -305,6 +305,14 @@ class JobService:
         await self._repo.cloud115_change_job(
             job_id, status=Cloud115JobStatus.PENDING, problem=None, detail=None, wait_until=None, finished_at=None
         )
+        logger.info(
+            "cloud115 job retry requested",
+            job=job_id,
+            number=row.number,
+            previous_status=row.status,
+            previous_problem=row.problem,
+            previous_detail=row.detail,
+        )
         self.wake()
         return True
 

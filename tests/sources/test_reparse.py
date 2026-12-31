@@ -442,3 +442,41 @@ async def test_earlier_reparses_are_backfilled_after_the_code_moved_on(
     assert ids == {"r18dev": {"5151"}}
     await repo.upsert_metadata("ZZZ-011", actors=["架空花子"], raw={"r18dev:jp": old})
     assert await sync_all_reparsed(repo, sources, lineage) == 0  # 做过就不再扫
+
+
+class _FakeBatches:
+    """按快照 id 分批读出的假来源库: 每批一行, 同一部片的两个站落在两批里 (Q493)."""
+
+    def __init__(self, batches: list[list[tuple[int, int, str]]]) -> None:
+        self.batches = batches
+
+    async def connection(self) -> _FakeBatches:
+        return self
+
+    def execute(self, _query: str, _params: list[Any]) -> _FakeBatches:
+        return self
+
+    async def __aenter__(self) -> _FakeBatches:
+        return self
+
+    async def __aexit__(self, *_exc: object) -> None:
+        return None
+
+    async def fetchall(self) -> list[tuple[int, int, str]]:
+        return self.batches.pop(0) if self.batches else []
+
+
+@pytest.mark.asyncio
+async def test_backfill_counts_a_film_once_across_batches(
+    lineage: LineageStore, repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """一部片几个站的快照落在不同批、几批里都改了, 启动日志里也只算一部 (Q493)."""
+
+    async def changed_every_batch(_repo: object, _conn: object, found: list[tuple[int, int]]) -> set[int]:
+        return {film for _, film in found}
+
+    monkeypatch.setattr("amane.sources.reparse_sync._apply", changed_every_batch)
+    await lineage.connection()  # 第二层库没建过时直接返回 0, 不读来源库
+    fake = _FakeBatches([[(1, 7, "ZZZ-001")], [(2, 7, "ZZZ-001")], [(3, 8, "ZZZ-002")]])
+
+    assert await sync_all_reparsed(repo, fake, lineage) == 2  # type: ignore[arg-type]

@@ -99,6 +99,7 @@ from ..net.surfshark_line import NodeLine, attach_node_line, close_node_line  # 
 from ..observability import get_task_id, setup_logging
 from ..observability.log_queue import enable_log_queue  # (fork)
 from ..observability.loop_watch import watch_event_loop  # (fork)
+from ..observability.rotation import log_inventory  # (fork)
 from ..performer_flag.auto import PerformerFlagAutoSync  # (fork)
 from ..playback import PlaybackFactory, PlaybackState
 from ..plugins.manager import PluginManager
@@ -411,11 +412,17 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     # 事件总线须先于日志, 以便日志转发到 WS
     event_bus = EventBus()
     setup_logging(
-        hot.logging.level, event_bus=event_bus, log_dir=cold.log_dir, max_mb=cold.log_max_mb, backups=cold.log_backups
+        hot.logging.level,
+        event_bus=event_bus,
+        log_dir=cold.log_dir,
+        max_mb=cold.log_max_mb,
+        backups=cold.log_backups,
+        keep_days=lambda: config.hot.logging.app_log_keep_days,
     )
     enable_log_queue()  # (fork) 写日志文件与控制台放单独线程, 磁盘忙时不停住事件循环
 
     logger.info("starting amane service", data_dir=str(cold.data_dir), code_version=code_version())
+    log_inventory(cold.log_dir)  # (fork) Q489: 现有日志文件记一次
 
     if swept := await asyncio.to_thread(sweep_stale_tmp, cold.data_dir):  # (fork) 上次崩溃留下的临时文件
         logger.info("stale temp files removed", count=swept)

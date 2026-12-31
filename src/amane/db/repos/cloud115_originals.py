@@ -41,6 +41,11 @@ if TYPE_CHECKING:
 
     from .cloud115 import FileRow
 
+logger = structlog.get_logger()
+
+_LOGGED_IDS = 500
+"""批量重置时日志里逐条列出的上限, 超出的只记条数."""
+
 _REPLACEABLE = (Cloud115OriginalStatus.PENDING, Cloud115OriginalStatus.PROBLEM)
 """还没动过 115 的行: 盘点后跟着索引更新, 旧文件不在了就删掉."""
 _BARE = "bare"
@@ -416,6 +421,7 @@ class Cloud115OriginalsRepoMixin(RepositoryMixinBase):
     ) -> int:
         """放回待处理, 从头再做. ``accept``: 用户看过这个问题, 让照样往下做. 不传 ``ids`` 时 ``only`` 里的全部放回."""
         changed = 0
+        previous: list[str] = []
         async with self._write_session() as session:
             for chunk in chunks(sorted(ids)) if ids is not None else [None]:
                 stmt = select(Cloud115Original).where(col(Cloud115Original.status).in_(list(only)))
@@ -424,10 +430,19 @@ class Cloud115OriginalsRepoMixin(RepositoryMixinBase):
                 for row in (await session.exec(stmt)).all():
                     if accept is not None and accept not in row.accepted:
                         row.accepted = [*row.accepted, accept.value]
+                    previous.append(f"{row.id}:{row.status}:{row.problem}")
                     row.sqlmodel_update({**_resumed(row), "updated_at": datetime.now(UTC)})
                     session.add(row)
                     changed += 1
             await session.commit()
+        if changed:  # Q491: 打包重试改了哪些原档、改前状态
+            logger.info(
+                "cloud115 originals reset",
+                count=changed,
+                accept=accept,
+                previous=previous[:_LOGGED_IDS],
+                not_listed=max(0, len(previous) - _LOGGED_IDS),
+            )
         return changed
 
     async def cloud115_problem_original_ids(self, problem: Cloud115OriginalProblem) -> list[int]:

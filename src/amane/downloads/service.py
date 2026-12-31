@@ -288,6 +288,15 @@ class DownloadService:
             if row.jl_state in {JL_FAILED, JL_NOT_ON_SITE}:
                 changes.update(jl_state=JL_PENDING_ADD, jl_intent=None, jl_attempts=0, jl_error=None, jl_next_at=None)
             await self._repo.download_update(key, now, **changes)
+            logger.info(
+                "download research requested",
+                number=key,
+                previous_search_mode=row.search_mode,
+                previous_jl_state=row.jl_state,
+                previous_jl_attempts=row.jl_attempts,
+                previous_jl_error=row.jl_error,
+                jl_reset="jl_state" in changes,
+            )
             out.append(ActionResult(key, MODE_LISTED))
         return out
 

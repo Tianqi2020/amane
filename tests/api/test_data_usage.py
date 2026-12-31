@@ -1528,7 +1528,7 @@ async def test_log_retention_forgets_removed_and_half_removed_task_logs(
         original(path)
 
     monkeypatch.setattr(log_retention, "shutil", SimpleNamespace(rmtree=rmtree))
-    limits = SimpleNamespace(retention_days=0, keep_below_bytes=0, max_total_bytes=0)
+    limits = SimpleNamespace(retention_days=0, app_log_keep_days=0, keep_below_bytes=0, max_total_bytes=0)
     config = SimpleNamespace(cold=SimpleNamespace(log_dir=tmp_path), hot=SimpleNamespace(logging=limits))
     forgotten: list[int] = []
     janitor = TrashJanitor(

@@ -125,3 +125,5 @@
 ## 测试
 
 `tests/transcode/` 用真实的 ffmpeg 与处理器编码器运行整个流程, 找不到合适的 ffmpeg 时这部分跳过; 显卡编码只核对命令行. 浏览器测试的数据在 `scripts/e2e/seed_transcode.py`.
+
+(fork) 删转好的那一份 (用户点删、传 115 后自动整理、从头重转) 每次记 `transcoded copy removed` (任务号、文件、大小、原因); 删临时文件夹记 `transcode work folder removed`.

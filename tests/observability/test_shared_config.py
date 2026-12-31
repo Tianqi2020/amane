@@ -16,6 +16,7 @@ from amane.config import HotSettings
 from amane.db.models import Task, TaskStatus, TaskType
 from amane.observability import shared_config
 from amane.observability.export import build_record_zip
+from amane.observability.export_redact import Redactor
 from amane.observability.recorder import Recorder, task_dir_for
 
 _OLD = 1_767_225_600
@@ -89,7 +90,7 @@ def test_begin_falls_back_to_own_copy(tmp_path: Path):
 def test_export_puts_shared_copy_back(tmp_path: Path):
     root = _record(tmp_path, 1)
     with zipfile.ZipFile(BytesIO(build_record_zip(tmp_path, 1))) as zf:
-        assert zf.read("task-1/config.hot.json").decode() == shared_config.read(root)
+        assert zf.read("task-1/config.hot.json").decode() == Redactor()(shared_config.read(root))
     for path in _copies(tmp_path / "tasks"):
         path.unlink()
     with zipfile.ZipFile(BytesIO(build_record_zip(tmp_path, 1))) as zf:
@@ -183,7 +184,7 @@ async def test_janitor_converts_then_sweeps(tmp_path: Path):
     root = _legacy(tasks, 1)
     shared_config.store(tasks, b"unused")
     _age(tasks)
-    limits = SimpleNamespace(retention_days=30, keep_below_bytes=1 << 30, max_total_bytes=1 << 30)
+    limits = SimpleNamespace(retention_days=30, app_log_keep_days=0, keep_below_bytes=1 << 30, max_total_bytes=1 << 30)
     config = SimpleNamespace(cold=SimpleNamespace(log_dir=tmp_path), hot=SimpleNamespace(logging=limits))
     forgotten: list[int] = []
     janitor = TrashJanitor(
