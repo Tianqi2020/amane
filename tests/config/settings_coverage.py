@@ -884,6 +884,9 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     ),
     "llm.timeout": (f"{_TRANSLATOR}::test_build_translator_uses_configured_timeout_and_concurrency",),
     "llm.english_model": (f"{_TRANSLATOR}::test_build_translator_english_model_routes_romanized_text",),
+    "llm.fallback_model": (
+        "tests/llm/test_translator_fallback.py::test_hot_translator_gets_the_backup_and_logs_calls",
+    ),
     "llm.local_service.enabled": ("tests/llm/test_local_service.py::test_disabled_and_remote_are_rejected",),
     "llm.local_service.command": (
         "tests/llm/test_local_service.py::test_start_missing_command_is_config_error",
@@ -1167,7 +1170,6 @@ EXEMPT: dict[str, str] = {
     "library_defaults.nfo_template": "只预填新建库表单, 后端不读; 行为由 library.nfo_template 承担.",
     "library_defaults.trailer_template": "只预填新建库表单, 后端不读; 行为由 library.trailer_template 承担.",
     "library_defaults.subtitle_template": "只预填新建库表单, 后端不读; 行为由 library.subtitle_template 承担.",
-    "llm.fallback_model": "(fork, Q352) 翻译器读它的路径还没做 (E 包), 做完改登记到 BEHAVIOR.",
 }
 
 PENDING: dict[str, str] = {

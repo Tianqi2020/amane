@@ -243,6 +243,31 @@ def echoes_source(result: str, source: str) -> bool:
     return KANA.search(source) is not None and _squash(result) == _squash(source)
 
 
+_BRACKETED = re.compile(r"\[[^\[\]]*\]|【[^【】]*】|［[^［］]*］")
+_OWN_NAMES: ContextVar[tuple[str, ...] | None] = ContextVar("translation_own_names", default=None)
+
+
+def only_names_have_kana(source: str, names: Sequence[str]) -> bool:
+    """(fork, Q480) 原文有假名, 但去掉 ``names`` 与方括号、【】里的内容 (事务所名) 后一个假名都不剩: 原样返回就是对的."""
+    if KANA.search(source) is None:
+        return False
+    left = "".join(_BRACKETED.sub(" ", source).split())
+    for name in sorted(("".join(n.split()) for n in names), key=len, reverse=True):
+        if name:
+            left = left.replace(name, " ")
+    return KANA.search(left) is None
+
+
+@contextmanager
+def keeping_names(names: Sequence[str]) -> Generator[None]:
+    """(fork, Q480) 演员简介专用: 这段时间里, 只有本人名字与事务所名带假名的原文原样返回不算没译."""
+    token = _OWN_NAMES.set(tuple(names))
+    try:
+        yield
+    finally:
+        _OWN_NAMES.reset(token)
+
+
 def invalid_translation_reason(
     result: str, source: str, system_prompt: str, target: Language | None = None
 ) -> str | None:
@@ -291,6 +316,7 @@ def rejection_reason(
         and field in (MetadataField.TITLE, MetadataField.PLOT)
         and target not in (None, Language.JP)
         and echoes_source(result, source)
+        and ((names := _OWN_NAMES.get()) is None or not only_names_have_kana(source, names))
     ):
         reason = "untranslated"
     if reason is None and field is MetadataField.PLOT and target is not None:

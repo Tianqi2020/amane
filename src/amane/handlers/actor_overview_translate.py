@@ -47,6 +47,8 @@ from ..llm.translator import (
     answering_models,
     asking_backup,
     asking_from,
+    keeping_names,
+    only_names_have_kana,
     translating_for,
 )
 from ..parsing.bio_text import intro_tagline
@@ -421,6 +423,7 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
                     actor_name=actor.name,
                     result=result,
                     terms=terms,
+                    own_names=[actor.name, *await self._repo.get_actor_aliases(actor_id)],
                 )
             # (fork) 重试用尽读音还是被改写: 程序换回原文读音
             last = retried >= MAX_QUALITY_RETRIES
@@ -615,6 +618,7 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
         actor_name: str,
         result: ActorOverviewTranslateResult,
         terms: tuple[Sequence[str], Sequence[str], Sequence[str]] = ((), (), ()),
+        own_names: Sequence[str] = (),  # (fork) 本人的名字与别名
     ) -> None:
         record.attempts = 1
         record.model = translator.model_name
@@ -625,7 +629,14 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
         required, aliases, glossary = terms
         guarded = protect(source.text, required, aliases, droppable=opening_readings(source.text))
         roles = assign_roles(guarded.terms, (*required, *aliases))
-        with collect_failures() as recorder, answering_models() as backups, translating_for(actor_name):
+        # (fork, Q480) 只有本人名字与事务所名带假名的原文 (经历串之类), 原样返回就是对的
+        echo_ok = only_names_have_kana(source.text, own_names)
+        with (
+            collect_failures() as recorder,
+            answering_models() as backups,
+            translating_for(actor_name),
+            keeping_names(own_names),
+        ):
             for attempt in (1, 2):
                 # 第二次跳过缓存: 第一次的坏译文已按相同键写进缓存. 原因以最后一次为准.
                 error_kind = None
@@ -642,7 +653,8 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
                 if not raw:
                     break
                 cleaned = chinese_variant(raw.strip(), target) if target in _ZH_LOCALE else raw.strip()
-                if cleaned == guarded.text or still_source_language(cleaned, lang):
+                unchanged = cleaned == guarded.text
+                if not (unchanged and echo_ok) and (unchanged or still_source_language(cleaned, lang)):
                     error_kind = str(TranslationFailureKind.INVALID_OUTPUT)
                     continue
                 restored = guarded.restore(cleaned)

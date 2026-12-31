@@ -1144,3 +1144,34 @@ async def test_names_still_altered_after_retry_are_asked_of_the_backup(repo: Rep
     row = await _row(repo, actor_id)
     assert row is not None and row.model == "spare"
     assert res.result.note == "改用备用型号 1 次（成功 1 次）"
+
+
+class EchoTranslator(FakeTranslator):
+    """送什么回什么."""
+
+    async def translate_overview(
+        self, text: str, target: Language, *, use_cache: bool = True, glossary: list[str] | None = None
+    ) -> str | None:
+        self.calls.append((text, use_cache))
+        return text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("overview", "accepted"),
+    [
+        ("広瀬えりかは(L-Promotion)から広瀬えりかとして(GIRFY)へ。", True),
+        ("広瀬えりかは(L-Promotion)からさくらももとして(GIRFY)へ。", False),
+    ],
+)
+async def test_unchanged_text_with_only_own_names_in_kana_is_not_a_failure(
+    repo: Repository, overview: str, accepted: bool
+) -> None:
+    """Q480 例外: 经历之类去掉本人名字后没有假名的原文, 原样返回不记失败."""
+    actor_id = await _actor(repo, "広瀬えりか", overview)
+    translator = EchoTranslator()
+
+    res = await _run(repo, translator, ActorOverviewTranslatePayload(actor_ids=[actor_id], force_lang="ja"))
+
+    assert translator.calls
+    assert res.result is not None and (res.result.translated, res.result.failed) == (int(accepted), int(not accepted))

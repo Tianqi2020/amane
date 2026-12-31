@@ -10,13 +10,16 @@ import pytest
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, SystemPromptPart, TextPart, UserPromptPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
+from amane.app.runtime import build_hot_translator
+from amane.config import HotSettings
 from amane.enums import ApiType, Language, MetadataField
 from amane.llm import TranslationCache, build_translator
 from amane.llm.failures import TranslationFailureKind as K
 from amane.llm.failures import collect_failures
 from amane.llm.fallback import FailureCause, FallbackEvent, collect_fallbacks
+from amane.llm.rulings import RulingStore
 from amane.llm.translation_log import translation_log
-from amane.llm.translator import Backup, LLMTranslator, answering_models, asking_backup
+from amane.llm.translator import Backup, LLMTranslator, answering_models, asking_backup, keeping_names
 
 T, F = Language.ZH_CN, MetadataField.TITLE
 TEXT = "Hello World, this is a rather long English title about nothing"
@@ -234,3 +237,53 @@ async def test_echo_without_kana_and_names_that_keep_kana_are_accepted() -> None
     assert await translator.translate("Tiny", T, F) == "Tiny"
     translator, _ = _translator("さくら")
     assert await translator.translate("さくら", T, MetadataField.SERIES) == "さくら"
+
+
+@pytest.mark.asyncio
+async def test_hot_translator_gets_the_backup_and_logs_calls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """接线: 设了 ``llm.fallback_model`` 时应用拼出的翻译器带备用, 换备用的调用记进 ``llm_calls``."""
+    calls: list[tuple[str, str, str]] = []
+    replies = {"model-a": REFUSAL, "model-b": GOOD}
+
+    def build(*_args: object, **kwargs: object) -> FunctionModel:
+        name = str(kwargs["model"])
+        return _model(name, replies[name], calls)
+
+    monkeypatch.setattr("amane.llm.translator.build_model", build)
+    llm = HotSettings().llm.model_copy(
+        update={
+            "enabled": True,
+            "api_key": "k",
+            "api_type": ApiType.CHAT,
+            "model": "model-a",
+            "fallback_model": "model-b",
+        }
+    )
+    store = RulingStore(tmp_path / "llm_rulings.db")
+    translator = build_hot_translator(HotSettings().model_copy(update={"llm": llm}), None, None, store)
+    assert translator is not None
+    assert await translator.translate(TEXT, T, F) == GOOD
+    assert _asked(calls) == ["model-a", "model-b"]
+    conn = sqlite3.connect(tmp_path / "llm_rulings.db")
+    rows = conn.execute("SELECT task, primary_model, backup_model FROM llm_calls").fetchall()
+    conn.close()
+    assert rows == [("translate:title", "model-a", "model-b")]
+    await store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("source", "accepted"),
+    [
+        ("深月めい(Mei Mitsuki)出生于n/a。出道日期: 2021年07月。", True),  # 中文句子里夹本人假名姓名
+        ("“深月めい”[ホリプロ]→“深月めい”【ワンズ】", True),  # 经历串, 事务所名在括号里
+        ("“紺野まこ”[LINX]→“深月めい”[GIRFY]", False),  # 去掉本人名字和事务所后还有假名
+    ],
+)
+async def test_actor_overview_keeps_own_names(source: str, accepted: bool) -> None:
+    """Q480 例外, 只给演员简介: 只有本人名字与事务所名带假名的原文原样返回不算没译."""
+    translator, _ = _translator(source, source)
+    with keeping_names(["深月めい"]):
+        assert await translator.translate_overview(source, T) == (source if accepted else None)
+    translator, _ = _translator(source, source)
+    assert await translator.translate_overview(source, T) is None  # 别处照常判没译

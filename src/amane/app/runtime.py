@@ -104,6 +104,7 @@ from ..llm.adjudicator import ClaudeCliAdjudicator, LLMAdjudicator, build_adjudi
 from ..llm.availability import translation_gate
 from ..llm.claude_cli import build_cli_client
 from ..llm.facet_dedup import build_facet_grouper
+from ..llm.fallback import FallbackEvent  # (fork)
 from ..llm.genre_judge import build_genre_judge
 from ..llm.router import ModelRouter, uses_cli
 from ..llm.rulings import RulingStore
@@ -132,6 +133,7 @@ from ..net.proxy_pool import ExitHealth  # (fork) 代理池
 from ..net.rate_headers import RATE_HEADERS_KEY, RateHeaderTracker, apply_rate_settings  # (fork) 按响应头限速
 from ..net.site_session import SessionStore, SettingsChanged
 from ..net.surfshark_exits import build_exit_router  # (fork) 代理池与 Surfshark 节点
+from ..observability import get_task_id  # (fork)
 from ..observability.logging import apply_debug_modules
 from ..playback import PlaybackFactory, PlaybackState
 from ..plugins.manager import PluginManager
@@ -482,7 +484,9 @@ class LiveHotSource:
         translation_cache: TranslationCache | None = None,
         translation_coalescer: TranslationCoalescer | None = None,
         web_client: WebClient | None = None,
+        ruling_store: RulingStore | None = None,  # (fork) 翻译换备用时记进 ``llm_calls``
     ) -> None:
+        self._ruling_store = ruling_store
         self._config = config
         self._cache = translation_cache
         self._coalescer = translation_coalescer
@@ -498,7 +502,7 @@ class LiveHotSource:
         # translate_fields 只决定翻哪些字段 (处理器每次现读), 不参与翻译器构造.
         key = f"{hot.llm.model_dump_json(exclude={'translate_fields'})}|{hot.network.proxy}"
         if key != self._translator_key:
-            self._translator = build_hot_translator(hot, self._cache, self._coalescer)
+            self._translator = build_hot_translator(hot, self._cache, self._coalescer, self._ruling_store)
             self._translator_key = key
         return self._translator
 
@@ -510,9 +514,20 @@ class LiveHotSource:
 
 
 def build_hot_translator(
-    hot: HotSettings, cache: TranslationCache | None, coalescer: TranslationCoalescer | None
+    hot: HotSettings,
+    cache: TranslationCache | None,
+    coalescer: TranslationCoalescer | None,
+    ruling_store: RulingStore | None = None,
 ) -> Translator | None:
-    """未启用 / 缺密钥时为 None; 代理沿用 network.proxy; 缓存与并发合并状态是会话级, 由调用方传入同一实例."""
+    """未启用 / 缺密钥时为 None; 代理沿用 network.proxy; 缓存与并发合并状态是会话级, 由调用方传入同一实例.
+
+    (fork) 换过备用型号的调用记进 ``ruling_store`` 的 ``llm_calls``."""
+
+    async def log_fallback(event: FallbackEvent) -> None:
+        if ruling_store is not None:
+            with failures.watch("llm_call_log", "型号记录没写下"):
+                await ruling_store.log_call(event, get_task_id())
+
     return build_translator(
         enabled=hot.llm.enabled,
         api_type=hot.llm.api_type,
@@ -528,6 +543,8 @@ def build_hot_translator(
         cache=cache,
         coalescer=coalescer,
         english_model=hot.llm.english_model,  # (fork)
+        fallback_model=hot.llm.fallback_model,  # (fork)
+        on_fallback=log_fallback,  # (fork)
     )
 
 
@@ -690,6 +707,7 @@ class AppRuntime:
                 translation_cache=self.translation_cache,
                 translation_coalescer=self.translation_coalescer,
                 web_client=self.web_client,
+                ruling_store=self.ruling_store,  # (fork)
             )
         if self._r18_config is None:
             self._r18_config = self.config.hot.r18.model_copy(deep=True)
@@ -1326,7 +1344,7 @@ def build_handlers(
     translator = (
         hot_source.translator()
         if hot_source is not None
-        else build_hot_translator(hot, translation_cache, translation_coalescer)
+        else build_hot_translator(hot, translation_cache, translation_coalescer, ruling_store)
     )
     if library_locks is None:
         library_locks = LibraryTaskLocks()

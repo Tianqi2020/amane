@@ -9,7 +9,9 @@ from pydantic_ai.direct import model_request
 from pydantic_ai.messages import ModelRequest, ModelResponse, SystemPromptPart, TextPart, UserPromptPart
 from pydantic_ai.models import Model
 
+from amane import task_issues
 from amane.enums import ApiType
+from amane.handlers.protocol import TaskHandler, TaskResult
 from amane.llm import build_model
 from amane.llm.claude_cli import ClaudeCliClient
 from amane.llm.fallback import (
@@ -389,3 +391,19 @@ def test_collector_counts_switched_and_rescued_calls() -> None:
     assert recorder.summary() == "改用备用型号 2 次（成功 1 次）"
     record_call(FallbackEvent("fields", "ABC-3", "a", failure=refused, backup="b"))
     assert len(recorder.events) == 3
+
+
+@pytest.mark.asyncio
+async def test_task_level_count_includes_calls_collected_by_the_handler() -> None:
+    """处理器里自己再套一层收集器时, 任务级的计数照样数得到."""
+    refused = Failure.of(FailureCause.REFUSAL)
+
+    class Handler(TaskHandler[dict, dict]):
+        async def handle(self, payload: dict) -> TaskResult[dict]:
+            with collect_fallbacks() as own:
+                record_call(FallbackEvent("translate:title", "ABC-1", "a", failure=refused, backup="b"))
+            assert own.switched == 1
+            return TaskResult(success=True)
+
+    result = await task_issues.run_collecting(Handler(dict, dict), {})
+    assert result.llm_fallbacks == "改用备用型号 1 次（成功 1 次）"

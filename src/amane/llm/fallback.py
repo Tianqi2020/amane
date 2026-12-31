@@ -454,6 +454,8 @@ class FallbackEvent:
 @dataclass
 class FallbackRecorder:
     events: list[FallbackEvent] = field(default_factory=list)
+    outer: FallbackRecorder | None = None
+    """套在外面的收集器: 里层收到的同时记给外层 (任务级计数不被处理器自己的收集器截走)."""
 
     @property
     def switched(self) -> int:
@@ -473,8 +475,8 @@ _collector: ContextVar[FallbackRecorder | None] = ContextVar("llm_fallbacks", de
 
 @contextmanager
 def collect_fallbacks() -> Generator[FallbackRecorder]:
-    """开一个收集器; 块内 (含其派生的并发任务) 的 ``record_call`` 都进这个对象."""
-    recorder = FallbackRecorder()
+    """开一个收集器; 块内 (含其派生的并发任务) 的 ``record_call`` 都进这个对象, 也进套在外面的收集器."""
+    recorder = FallbackRecorder(outer=_collector.get())
     token = _collector.set(recorder)
     try:
         yield recorder
@@ -493,5 +495,7 @@ def record_call(event: FallbackEvent) -> None:
             reason=event.failure.label if event.failure else None,
             ok=event.rescued,
         )
-    if (recorder := _collector.get()) is not None:
+    recorder = _collector.get()
+    while recorder is not None:
         recorder.events.append(event)
+        recorder = recorder.outer
