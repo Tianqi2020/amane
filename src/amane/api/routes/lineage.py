@@ -119,8 +119,9 @@ async def lineage_rescrape(req: LineageRescrapeRequest, repo: RepoDep) -> Lineag
     """对选中的片重刮: 点名的站不复用库里快照, 其余站照常用缓存. 只刮削, 不落盘、不整理 (整理只由用户本人发起)."""
     payloads: list[ScrapePayload] = []
     missing = 0
+    found = await repo.list_metadata_by_numbers(list(req.suspects))  # (fork) 一次查完
     for number, sites in req.suspects.items():
-        entries = await repo.list_metadata_by_number(number)
+        entries = found.get(number)
         if not entries:
             missing += 1
             continue
@@ -174,7 +175,7 @@ async def lineage_site_gaps(
     runtime: RuntimeDep,
     config: ConfigDep,
     states: Annotated[list[GapState] | None, Query()] = None,
-    limit: int = 5000,
+    limit: Annotated[int, Query(ge=1, le=100_000)] = 5000,
 ) -> SiteGapsResponse:
     """列出「这个站这次没拿到新数据」的影片 (请求失败过 / 没有快照); 只读. 依据见 ``lineage.site_gaps``.
 

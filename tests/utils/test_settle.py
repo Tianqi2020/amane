@@ -8,6 +8,7 @@ import pytest
 from structlog.testing import capture_logs
 
 from amane.utils import settle as settle_module
+from tests.helpers import wait_until
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -48,8 +49,7 @@ async def test_a_nested_write_sees_the_outer_cancel() -> None:
         await settle_module.write_in_thread(work)()
 
     waiting = asyncio.create_task(settle_module.settle_before_cancel(outer()))
-    while not started.is_set():
-        await asyncio.sleep(0.01)
+    await wait_until(started.is_set)
     waiting.cancel()
     with pytest.raises(asyncio.CancelledError):
         await waiting

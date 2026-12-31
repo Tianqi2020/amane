@@ -66,10 +66,6 @@ async def fetch_pinned(
     return await crawler.fetch(query, options)
 
 
-def is_pinned(site: str) -> bool:
-    return pinned_url(site) is not None
-
-
 def snapshot_is_pinned_page(snapshot: Mapping[str, Any], url: str) -> bool:
     """快照取的就是指定的那一页 (``source_url`` 与指定网址规范化后相同)."""
     stored = snapshot.get("source_url")

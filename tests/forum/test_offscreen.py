@@ -29,7 +29,7 @@ from amane.forum.offscreen import (
     guard_wanted,
     guarded,
 )
-from tests.helpers import LOAD_TOLERANT_TIMEOUT
+from tests.helpers import LOAD_TOLERANT_TIMEOUT, wait_for, wait_until
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -416,10 +416,7 @@ async def test_guard_starts_before_browser_and_stops_after_close() -> None:
     @asynccontextmanager
     async def slow_browser() -> AsyncIterator[str]:
         # 浏览器启动期间 (还没进入 with 体) 守护就该已经在扫: 窗口在启动期间已被挪走
-        for _ in range(400):
-            if ops.moved:
-                break
-            await asyncio.sleep(0.005)
+        await wait_until(lambda: ops.moved)
         seen_at_open.extend(ops.moved)
         events.append("open")
         try:
@@ -513,10 +510,7 @@ def test_guard_thread_survives_errors_and_stops_on_event() -> None:
     ops = Flaky()
     thread = GuardThread(ops, PROFILE, scale=0.05)
     thread.start()
-    for _ in range(300):
-        if ops.pid_calls >= 3:
-            break
-        time.sleep(0.005)
+    wait_for(lambda: ops.pid_calls >= 3, interval=0.005)
     thread.stop()
     assert ops.pid_calls >= 3
     assert not thread._thread.is_alive()
@@ -596,14 +590,10 @@ async def test_guarded_holds_until_gate_is_released() -> None:
         scale=0.05,
         gate=gate,
     ):
-        await asyncio.sleep(0.3)
+        await wait_until(lambda: ops.window_calls >= 3)  # 扫过几轮了
         assert ops.moved == []  # 保持期间守护在扫但不挪
-        assert ops.window_calls > 0
         gate.release()
-        for _ in range(400):
-            if ops.moved:
-                break
-            await asyncio.sleep(0.005)
+        await wait_until(lambda: ops.moved)
         assert ops.moved == [101]
 
 

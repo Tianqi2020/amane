@@ -176,7 +176,8 @@ async def test_gate_does_not_reopen_review_resolved_while_checking(
         return [other]
 
     monkeypatch.setattr(duplicates, "find_duplicates", found_then_user_resolves)
-    assert await duplicates.duplicate_gate(repo, media, meta) is not None
+    with pytest.raises(DuplicateAlreadyResolved):
+        await duplicates.duplicate_gate(repo, media, meta)
     after = await repo.get_duplicate_review(held.id)
     assert after is not None
     assert (after.status, after.resolution) == (DuplicateReviewStatus.RESOLVED, DuplicateResolution.REPLACE)

@@ -1,12 +1,14 @@
 import os
 import sys
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
+from ...concurrency.detached import Stalled, within
 from ...utils.path import is_any_descendant, is_descendant
 from ...utils.threads import in_thread
 from ..deps import RuntimeDep
@@ -168,10 +170,15 @@ async def list_files(
     show_hidden: Annotated[bool, Query(description="Whether to include hidden files (dotfiles).")] = False,
 ) -> FileListResponse:
     """仅允许安全目录内的路径; ``safe_dirs is None`` 时不限制."""
-    return await _list_files_sync(path, base, show_hidden, runtime.safe_dirs)
+    # (fork) 网络盘没有响应时放下不等, 不占线程池
+    safe_dirs = runtime.safe_dirs
+    probe = Path(base or (safe_dirs[0] if safe_dirs else "")) / path
+    try:
+        return await within(partial(_list_files_sync, path, base, show_hidden, safe_dirs), path=probe)
+    except Stalled as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
 
 
-@in_thread
 def _list_files_sync(path: str, base: str | None, show_hidden: bool, safe_dirs: list[Path] | None) -> FileListResponse:
     if safe_dirs is not None and not safe_dirs:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="尚未配置安全目录")

@@ -16,7 +16,7 @@ from sqlmodel import col, select
 from ...enums import NameKind
 from ...localized_names.rules import source_key
 from ...undo import recording  # (fork)
-from ..localized_name_models import LocalizedName, LocalizedNameStatus, NameOrigin
+from ..localized_name_models import ORIGIN_RANK, LocalizedName, LocalizedNameStatus, NameOrigin
 from ..models import Actor, ActorAlias, FacetKind, Metadata, MetadataActor, Publisher, Series, Studio
 from ..search_pattern import LIKE_ESCAPE  # (fork)
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
@@ -76,7 +76,11 @@ class LocalizedNamesRepoMixin(RepositoryMixinBase):
             return list((await session.exec(stmt)).all())
 
     async def save_localized_names(self, drafts: Sequence[LocalizedName]) -> list[LocalizedName]:
-        """按 ``(种类, 原名, 目标)`` 写入, 返回真有变化 (值 / 来历 / 状态 / 依据) 的行; 没变化的不动 ``updated_at``."""
+        """按 ``(种类, 原名, 目标)`` 写入, 返回真有变化 (值 / 来历 / 状态 / 依据) 的行; 没变化的不动 ``updated_at``.
+
+        来历等级 (``ORIGIN_RANK``) 低于现值的草稿整条丢掉: 草稿是按早先读到的现值算的, 这期间用户可能已手动填写.
+        在写锁内与现值比.
+        """
         changed: list[LocalizedName] = []
         if not drafts:
             return changed
@@ -94,6 +98,8 @@ class LocalizedNamesRepoMixin(RepositoryMixinBase):
                         )
                     )
                 ).first()
+                if row is not None and ORIGIN_RANK[draft.origin] < ORIGIN_RANK[row.origin]:
+                    continue
                 if row is not None and _same(row, draft):
                     if row.attempts != draft.attempts:
                         row.attempts = draft.attempts
