@@ -205,6 +205,9 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 | `nfo_import.fallback_skip_minutes` | 30 | 0 ~ 1440. 主用型号不存在 / 下线后, 这么多分钟内直接用备用 |
 | `nfo_import.task_models` | 空 | 按任务覆盖, 键只许 `config/manager.py::LlmTask` (`fields` / `unmask` / `review_suggest` / `facet_dedup` / `genre` / `series_kind`), 未知键 PATCH 422、从磁盘读时剔除. 值为 `TaskModel`: `provider` (缺省 = 跟随统一)、`model` (空 = 跟随统一)、`fallback_model` (缺省 = 跟随统一, 空串 = 这项不用备用, 其余同上). API 地址与密钥只有统一那一份. PATCH 按任务键合并, 删掉一项给 `null` |
 | `llm.fallback_model` | `auto` | 翻译的备用型号, 与 `llm.model` 同一服务地址与密钥, `english_model` 出问题时也按它; 取值同 `nfo_import.fallback_model` |
+| `llm.check_min_lost_number` | 3 | (fork) 原文里不小于它的数 (年份除外) 在译文里没了: 译文照用, 排队重译 |
+| `llm.check_min_invented_number` | 10 | (fork) 译文里不小于它、原文推不出的阿拉伯数字: 译文不采用 |
+| `llm.check_min_hiragana_alias` | 4 | (fork) 演员的全平假名别名至少这么长才要求译文原样保留 |
 
 这些字段都不进刮削来历的指纹 (`observability/provenance.py`), 改了不会让片子显示「设置已更改」. 旧配置文件没有这些键时取默认值; 默认值不写盘, 用户已存的值 (含固定型号) 不被默认值覆盖.
 

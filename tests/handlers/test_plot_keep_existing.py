@@ -595,3 +595,48 @@ async def test_offline_without_a_new_translation_reports_needs_model(
     # 不沿用作废的旧译: 这一步留原文、记「需要模型」, 库里的中文由 ``handle`` 保住 (见 test_offline_adopt_fixes)
     assert meta.plot == PLOT and failed == [str(MetadataField.PLOT)]
     assert f"translate:{MetadataField.PLOT}" in gate.needs_model
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("existing", "recorded", "kept"),
+    [
+        (STORED, PLOT, True),
+        ("与她『さり』一起出门。在车站前碰头, 一直待到 25 点。", PLOT, False),  # 译后检查不过: 照旧重译
+        (STORED, "別の原文。", False),  # 记录是另一份原文的 (原文变了): 照旧重译
+    ],
+)
+async def test_term_table_growth_does_not_retranslate(
+    repo: Repository,
+    resource_store: ResourceStore,
+    cache: TranslationCache,
+    existing: str,
+    recorded: str,
+    kept: bool,
+) -> None:
+    """(fork, A-04) 术语表多了名字, 送翻译的写法变了、缓存查不到: 原文没变、旧译文过得了检查就保留."""
+    model = CountingModel("与她『⟦T1⟧』一起出门, 在车站前碰头, 一直待到傍晚。")
+    translator = LLMTranslator(model.model(), cache, rate_limit=1000)
+    key = hashlib.sha256(recorded.encode("utf-8")).hexdigest()  # 旧术语表没换占位符时的写法
+    record = PriorTranslation(output=CACHED_RESTORED, model="m", basis=BASIS_OBSERVED, translated_at=None)
+
+    meta, _ = await _run(repo, resource_store, translator, existing_plot=existing, plot_records={key: record})
+
+    assert (model.calls == 0 and meta.plot == existing) is kept
+
+
+@pytest.mark.asyncio
+async def test_translation_missing_an_angle_word_is_not_kept(
+    repo: Repository, resource_store: ResourceStore, cache: TranslationCache
+) -> None:
+    """(fork, Q528) 记录里有 <Das>、库里那份缺了: 按缓存重新取."""
+    model = CountingModel("不应调用")
+    translator = LLMTranslator(model.model(), cache, rate_limit=1000)
+    output = CACHED + "<Das>"
+    await _seed(cache, _sent(), output, BASIS_OBSERVED)
+    key = hashlib.sha256(_sent().strip().encode("utf-8")).hexdigest()
+    record = PriorTranslation(output=output, model="m", basis=BASIS_OBSERVED, translated_at=None)
+
+    meta, _ = await _run(repo, resource_store, translator, existing_plot=CACHED_RESTORED, plot_records={key: record})
+
+    assert meta.plot == CACHED_RESTORED + "<Das>" and model.calls == 0

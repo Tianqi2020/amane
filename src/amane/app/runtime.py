@@ -88,6 +88,7 @@ from ..handlers import (
     UpscaleHandler,
     VideoInfoBackfillHandler,
     backfill_run,  # (fork)
+    translate_terms,  # (fork)
 )
 from ..handlers.duration_review import check_durations
 from ..handlers.facet_rule_rerun import FacetRuleRerun  # (fork)
@@ -99,7 +100,7 @@ from ..library import InventoryStore
 from ..library.journal import get_journal
 from ..lineage.cast_backfill import CastBackfill  # (fork)
 from ..lineage.store import LineageStore
-from ..llm import TranslationCache, TranslationCoalescer, build_translator
+from ..llm import TranslationCache, TranslationCoalescer, build_translator, translation_check  # (fork)
 from ..llm.adjudicator import ClaudeCliAdjudicator, LLMAdjudicator, build_adjudicator
 from ..llm.availability import translation_gate
 from ..llm.claude_cli import build_cli_client
@@ -872,6 +873,10 @@ class AppRuntime:
         apply_debug_modules(hot.logging.debug_modules)
         anon_walls().configure(hot.scraping.anon_wall_threshold, hot.scraping.anon_wall_cooldown_minutes)
         get_journal().set_active(hot.test_mode.enabled)
+        translation_check.configure(
+            min_lost=hot.llm.check_min_lost_number, min_invented=hot.llm.check_min_invented_number
+        )
+        translate_terms.configure(min_hiragana_alias=hot.llm.check_min_hiragana_alias)
 
     def _rebuild(self) -> None:
         """重建依赖热配置的对象. 调用方必须持有 ``_rebuild_lock`` (见 ``apply_rebuild``).

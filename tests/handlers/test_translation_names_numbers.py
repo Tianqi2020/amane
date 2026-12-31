@@ -5,7 +5,9 @@ from __future__ import annotations
 import pytest
 
 from amane.enums import Language
+from amane.handlers import translate_terms
 from amane.handlers.translate_terms import actor_terms, film_terms, source_credits
+from amane.llm import translation_check
 from amane.llm.term_guard import protect
 from amane.llm.translation_check import check_translation, japanese_sentences
 from amane.utils.text import normalize_long_text
@@ -116,6 +118,8 @@ def test_brand_annotation_is_not_a_person_reading() -> None:
         ("100%纯真，24小时待命。", "１００％ピュア、２４時間対応。"),
         ("特价￥12980。", "今だけ￥12.980！"),
         ("初体验对象是35岁左右的男性。", "相手は30代半ばの男性。"),
+        ("对象大约35左右。", "相手は30代半ばの男性。"),
+        ("整个人来了个180大转弯。", "180度変わる。"),
         ("69的时候也很美。", "シックスナインの時も。"),
         ("“TsunaGu（连接）”出道。", "「TsunaGu（つなぐ）」としてデビュー。"),
     ],
@@ -140,3 +144,24 @@ def test_alias_with_honorific_is_not_required() -> None:
     """「松本いちかちゃん」译成「松本いちか」不算改了名."""
     required = film_terms(["松本いちか"], [], ["いちかちゃん"], [], "彼女の松本いちかちゃん。")[0]
     assert "いちかちゃん" not in required
+
+
+def test_check_thresholds_follow_settings() -> None:
+    """(fork, E-21) 三个阈值改设置后行为随之不同."""
+    lost = ("一起出门。", "友達3人と出かける。")
+    invented = ("来了25个人。", "友達と出かける。")
+    alias = "はるかは駅で待つ。"
+
+    def required() -> list[str]:
+        return film_terms(["架空花子"], [], ["はるか"], [], alias)[0]
+
+    assert "number_lost" in _codes(*lost) and "number_invented" in _codes(*invented)
+    assert "はるか" not in required()
+    try:
+        translation_check.configure(min_lost=4, min_invented=26)
+        translate_terms.configure(min_hiragana_alias=3)
+        assert "number_lost" not in _codes(*lost) and "number_invented" not in _codes(*invented)
+        assert "はるか" in required()
+    finally:
+        translation_check.configure(min_lost=3, min_invented=10)
+        translate_terms.configure(min_hiragana_alias=4)

@@ -235,7 +235,7 @@ _UNCOUNTED = re.compile(
     rf"24\s*(?:時間|時|小时|小時|[hH])|(?:180|360)\s*度|69(?=\s*(?:式|体位|姿势|の|的))|100\s*(?:点|分|發|%)|[①-⑳]"
     rf"|\d+\s*(?:歳|才|岁|代)?\s*(?:前半|半ば|中頃|後半)|(?:{'|'.join(_ERAS)})\s*\d{{1,2}}\s*年?"
 )
-_HALF_AGE = re.compile(r"(\d0)\s*(?:歳|才|代)\s*(前半|半ば|中頃|後半)")
+_HALF_AGE = re.compile(r"(\d0)\s*(?:歳|才)\s*(前半|半ば|中頃|後半)")
 _CLOCK = re.compile(r"(1[3-9]|2[0-4])\s*(?:時|时|:00)")
 _DOT_GROUPED = re.compile(r"(?<=[￥¥]\d{2})\.(?=\d{3}(?!\d))|(?<=[￥¥]\d)\.(?=\d{3}(?!\d))")
 _MIN_LOST = 3
@@ -276,6 +276,12 @@ def _folded(text: str) -> str:
 def _plain(text: str) -> str:
     """``_normalize`` 之前先去掉惯用写法与价格里的点分位."""
     return _normalize(_UNCOUNTED.sub(" ", _DOT_GROUPED.sub("", _folded(text))))
+
+
+def configure(*, min_lost: int, min_invented: int) -> None:
+    """(fork, E-21) 按设置 ``llm.check_min_lost_number`` / ``llm.check_min_invented_number``."""
+    global _MIN_LOST, _MIN_INVENTED
+    _MIN_LOST, _MIN_INVENTED = min_lost, min_invented
 
 
 def _other_number_issues(translated: str, source: str) -> list[Issue]:

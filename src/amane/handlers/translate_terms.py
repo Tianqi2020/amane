@@ -70,6 +70,12 @@ _MIN_HIRAGANA_ALIAS = 4
 """(fork) 全平假名的别名要这么长才必须保留: 短的多半和普通词同形 (「ひかり」「なつ」)."""
 
 
+def configure(*, min_hiragana_alias: int) -> None:
+    """(fork, E-21) 按设置 ``llm.check_min_hiragana_alias``."""
+    global _MIN_HIRAGANA_ALIAS
+    _MIN_HIRAGANA_ALIAS = min_hiragana_alias
+
+
 def _bare_forms(names: Iterable[str]) -> list[str]:
     """(fork) 名字加上去掉称呼后的写法 (资料站把「実澪さん」整个记成别名, 简介里写的是「実澪」)."""
     found: list[str] = []
@@ -80,7 +86,7 @@ def _bare_forms(names: Iterable[str]) -> list[str]:
     return [*dict.fromkeys(found)]
 
 
-def _must_keep(name: str, *, hiragana: int = _MIN_HIRAGANA_ALIAS) -> bool:
+def _must_keep(name: str, *, hiragana: int | None = None) -> bool:
     """(fork) 本片 / 本人的别名、署名写在原文里时必须原样保留的写法. 范围限于这几个人, 所以比全库匹配的口径宽
     (3 字以内的片假名名「サリー」「マリカ」、罗马字名「Riko」都算); 普通词、片商名、类别词与常见外来语不算."""
     name = name.strip()
@@ -91,7 +97,7 @@ def _must_keep(name: str, *, hiragana: int = _MIN_HIRAGANA_ALIAS) -> bool:
     if has_han(name) or _HAS_KATAKANA.search(name):
         return True
     if _ALL_HIRAGANA.fullmatch(name):
-        return len(name) >= hiragana
+        return len(name) >= (hiragana or _MIN_HIRAGANA_ALIAS)
     return _LATIN_NAME.fullmatch(name) is not None
 
 

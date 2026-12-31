@@ -873,6 +873,15 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/api/test_file_marks.py::test_targets_remove_thumb_watermark",
     ),
     # --- 大模型翻译 ---
+    "llm.check_min_lost_number": (
+        "tests/handlers/test_translation_names_numbers.py::test_check_thresholds_follow_settings",
+    ),
+    "llm.check_min_invented_number": (
+        "tests/handlers/test_translation_names_numbers.py::test_check_thresholds_follow_settings",
+    ),
+    "llm.check_min_hiragana_alias": (
+        "tests/handlers/test_translation_names_numbers.py::test_check_thresholds_follow_settings",
+    ),
     "llm.enabled": (f"{_TRANSLATOR}::test_build_translator_gating",),
     "llm.api_key": (f"{_TRANSLATOR}::test_build_translator_gating",),
     "llm.translate_fields": (f"{_BEHAVIOR_NEW}::test_translate_fields_selects_translated_fields",),
