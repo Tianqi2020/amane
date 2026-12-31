@@ -77,7 +77,6 @@ class StashBoxClient:
         except SourceError as exc:
             note_key_failure(self._site, exc)
             raise
-        connection_log().observe(self._site, TRIGGER_REQUEST, KEY_OK)  # 状态页: 密钥被接受
         return payload
 
     async def query_scenes(self, scene_input: dict[str, object]) -> ScenesPage:
@@ -90,6 +89,7 @@ class StashBoxClient:
             raise SourceError(FailureReason.PARSE_ERROR, detail="scenes response unreadable") from None
         if envelope.errors or envelope.data is None:
             raise self._graphql_failure("queryScenes", envelope.errors)
+        connection_log().observe(self._site, TRIGGER_REQUEST, KEY_OK)  # 状态页: 密钥被接受
         return envelope.data.queryScenes
 
     async def query_performers(self, performer_input: dict[str, object]) -> PerformersPage:
@@ -101,6 +101,7 @@ class StashBoxClient:
             raise SourceError(FailureReason.PARSE_ERROR, detail="performers response unreadable") from None
         if envelope.errors or envelope.data is None:
             raise self._graphql_failure("queryPerformers", envelope.errors)
+        connection_log().observe(self._site, TRIGGER_REQUEST, KEY_OK)  # 状态页: 密钥被接受
         return envelope.data.queryPerformers
 
     def _graphql_failure(self, root: str, errors: list[GraphQLError]) -> SourceError:

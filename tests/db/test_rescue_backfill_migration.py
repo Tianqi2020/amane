@@ -26,7 +26,8 @@ def conn():
         c.execute(sa.text("CREATE TABLE metadata (id INTEGER PRIMARY KEY)"))
         c.execute(
             sa.text(
-                "CREATE TABLE tasks (id INTEGER PRIMARY KEY, type TEXT, status TEXT, finished_at TEXT, result JSON)"
+                "CREATE TABLE tasks (id INTEGER PRIMARY KEY, type TEXT, status TEXT, created_at TEXT, finished_at TEXT, "
+                "result JSON)"
             )
         )
         RescueFailure.__table__.create(c)  # type: ignore[attr-defined]
@@ -38,7 +39,7 @@ def conn():
 
 def _task(c: sa.Connection, task_id: int, result: str) -> None:
     c.execute(
-        sa.text("INSERT INTO tasks VALUES (:i, 'SCRAPE', 'DONE', '2026-12-01 00:00:00', :r)"),
+        sa.text("INSERT INTO tasks VALUES (:i, 'SCRAPE', 'DONE', '2026-11-30 00:00:00', '2026-12-01 00:00:00', :r)"),
         {"i": task_id, "r": result},
     )
 
@@ -73,3 +74,14 @@ def test_backfill_keeps_real_failures_drops_misses_and_is_revertable(conn: sa.Co
     _run(conn, "downgrade")
     assert conn.execute(sa.text("SELECT count(*) FROM rescue_failures")).scalar() == 0
     assert conn.execute(sa.text("SELECT count(*) FROM rescue_site_health")).scalar() == 0
+
+
+def test_backfill_uses_the_creation_time_when_finished_at_is_missing(conn: sa.Connection) -> None:
+    """(fork, Q453) ``finished_at`` 为空的任务行: 时间取 ``created_at``, 不写成字符串 "None"."""
+    _task(conn, 1, _report({"site": "javdatabase", "status": "failed", "reason": "timeout"}))
+    conn.execute(sa.text("UPDATE tasks SET finished_at = NULL"))
+    _run(conn, "upgrade")
+    failures = conn.execute(sa.text("SELECT first_failed_at, last_failed_at FROM rescue_failures")).all()
+    health = conn.execute(sa.text("SELECT last_failure_at FROM rescue_site_health")).all()
+    assert [tuple(r) for r in failures] == [("2026-11-30 00:00:00", "2026-11-30 00:00:00")]
+    assert [tuple(r) for r in health] == [("2026-11-30 00:00:00",)]

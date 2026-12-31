@@ -175,6 +175,7 @@ mgstage 的 `459TEN-019` (DIEGO) 与 DMM 配信 `h_859ten00019` 不是同一部�
 - cid 与检索串: 由番号推 DMM / r18dev 的 cid 一律用 `crawlers/work_number.py::split_cid_number` 拆前缀与数字 (分隔符前的整段是前缀, 数字也算, 开头的纯数字门店码丢掉), 不要各写正则; 单用 `[a-z]+` 会把带数字的前缀截断.
 - 确认不了的结果视为该来源无此番号 / 无此演员, 不允许回退首条. 检索列表命中不构成确认: 重定向对爬虫不可见, 站点可能把入参转到相近番号的另一部, 因此跳转后的详情页须再按页面自报的番号 (`canonical`) 确认一次. 站点特例见 [content-routes.md](content-routes.md).
 - 未命中的记法: 站点明确回答「没有这个番号」(404 / 空结果) 是未命中, 返回 `None`; 只有取不到答复 (超时 / 5xx / 拦截页) 才是来源失败并冒泡 `SourceError`. 多候选逐个尝试时, 全部候选「不存在」不构成失败, 不得把最后一个 `RequestError` 当作来源结果抛出.
+- (fork) 认不出的 200 页 (维护页 / 改版页) 不算「没有」: av_league、sougouwiki、avwiki_perfect 的演员来源按 `empty_response` 失败, 会再试. javdatabase 演员页按 slug 直取命中后再查一次站内检索, 另有同名的别的 slug 时不采用.
 - 站点私有形态: 站内番号特有的前后缀只在来源内剥离, 不进入 `parsing.py` 的跨来源判等与 `number_variants`; 还原成番号后再交给 `number_match` / `select_number_index` 核对. 同一来源的检索与详情共用同一套还原与取舍规则, 否则详情产出的 `number` 与检索用的键会分叉.
 
 ## 来源自建索引
@@ -288,7 +289,7 @@ JAVStash (`javstash`) 与 StashDB (`stashdb`) 各有一个影片来源 (`crawler
 
 - **站点规则** (违反会被封号): User-Agent 必须是 `amane/<版本> (user: <站点用户名>)`, 用户名取 `site_config.<站>.api_user`, 凭据放 `ApiKey` 头 (`api_token`); 缺 `api_token` 或 `api_user` 一律不发请求 (演员来源经 `not_configured_reason` 跳过, 连通性探测报 `MISSING_CREDENTIAL`). 每分钟不超过 60 次: 两站默认 `rate_limit = 40/60`、`max_concurrency = 1` (`config/manager.py::_SITE_CONFIG_DEFAULTS`), 两个来源共用同一主机限速; 两站算账号站 (`config/proxy_exits.py::SITES_WITHOUT_EXIT_SCOPE`), 不许按出口各限一份, 见 [proxy-pool.md](proxy-pool.md).
 - **只允许 `queryScenes` 与 `queryPerformers`**: `crawlers/stashbox/guard.py::validate_query` 在 `StashBoxClient.execute` 里先于请求执行, `search*`、变更、订阅、内省、片段与非白名单根字段一律抛 `StashBoxQueryRejected`. 新查询只能经 `StashBoxClient`, 不允许绕过它直接 `post_json`.
-- **接口行为**: `queryScenes(code: EQUALS)` 精确查番号 (JAVStash 的 code 带短横线大写, 入参无短横线时先试带横线写法). `queryPerformers` 的 `name` 加引号精确查一律 0 条、`alias` 过滤被忽略, 只能用 `names` (名字加消歧义的模糊检索) 取回再本地精确比对; 取回按名字升序每页 25 条, 没命中且总数超过一页时再取第 2 页, 最多 2 页. 应答含 GraphQL `errors` 或结构不符时记 warning 并按来源失败处理 (不当「站内没有」; theporndb 演员相同). 请求字段名须与站上 schema 一致 (未知字段使整条查询失败).
+- **接口行为**: `queryScenes(code: EQUALS)` 精确查番号 (JAVStash 的 code 带短横线大写, 入参无短横线时先试带横线写法). `queryPerformers` 的 `name` 加引号精确查一律 0 条、`alias` 过滤被忽略, 只能用 `names` (名字加消歧义的模糊检索) 取回再本地精确比对; 取回按名字升序每页 25 条, 没命中且总数超过一页时再取第 2 页, 最多 2 页. 应答含 GraphQL `errors` 或结构不符时记 warning 并按来源失败处理 (不当「站内没有」; theporndb 演员相同). 只有正常应答才把密钥记为被接受. 请求字段名须与站上 schema 一致 (未知字段使整条查询失败).
 - **影片来源取什么**: 标题、发行日 (`release_date`, 缺则 `date`)、片长、片商 (`studio.name`)、导演、标签 (丢弃 `※` 开头的编辑标记)、出演者. 不取简介与任何图片 / 预告 (这两站不当简介与图片来源). 出演者名取该片署名 (`as`), 与档案名不同时档案名写入 `FilmActor.current_name`, 档案 ID 写入 `source_person_id` (两字段为空时不进快照). 性别只映射 `FEMALE` / `TRANSGENDER_FEMALE` → 女、`MALE` → 男, 其余为 unknown.
 - **同号多部**: 只按 `query.file_duration` 选: 场景时长或其任一指纹时长落在容差内的恰好一部才算, 选不出唯一一部返回 `None` 并记日志, 不猜. 已删除条目与 `is_same_number` 不符的条目不参与.
 - **StashDB 指纹与欧美日期号**: 声明 `uses_file_hash`; 有 `file_hash` (oshash, 与站上 `OSHASH` 同算法) 时先 `queryScenes(fingerprints INCLUDES)`, 唯一命中即用. 欧美日期号 (`parse_western_number`) 按 `date EQUALS` 检索 (每页 100 条), 再按 `fold_studio` 比对片商名或上级片商名, 只认唯一命中, 多条时复用 `sites/theporndb.py::narrow_by_title` 用文件名消歧. JAVStash 不按指纹查.

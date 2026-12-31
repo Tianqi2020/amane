@@ -12,6 +12,7 @@ import sqlalchemy as sa
 from sqlalchemy import case, delete, func
 from sqlmodel import col, select
 
+from ...forum.plan import RESULT_EXPIRED
 from ...javlibrary_sync.codes import number_key
 from ...undo import recording  # (fork)
 from ..forum_models import ForumLink, ForumResource, ForumTracking
@@ -19,7 +20,7 @@ from ..javlibrary_sync_models import JavlibraryWantedEntry
 from ..models import MediaFile, MediaFileStatus, Metadata, SortOrder
 from ..review_sort import ForumTrackingSortField, order_clauses
 from ..search_pattern import LIKE_ESCAPE, contains_pattern  # (fork)
-from .base import RepositoryMixinBase, chunks
+from .base import RepositoryMixinBase, acquire_write_lock, chunks
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterable, Sequence
@@ -280,6 +281,40 @@ class ForumRepoMixin(RepositoryMixinBase):
                 row.last_searched_at = item.last_searched_at
                 row.stop_after = item.stop_after
                 row.found = item.found
+                row.last_result = item.last_result
+                session.add(row)
+            await session.commit()
+
+    async def forum_tracking_add_manual(self, rows: Iterable[TrackingRow]) -> None:
+        """(fork) 手动添加: 没有的行按给的建; 已有的行不动来源 / 加入时间 / 搜索记录, 只让它立即到期. 写锁内读改."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            for item in rows:
+                row = await session.get(ForumTracking, item.number)
+                if row is None:
+                    row = ForumTracking(number=item.number, origin=item.origin)
+                    row.added_at = item.added_at or row.added_at
+                row.release_date = row.release_date or item.release_date
+                if row.last_result == RESULT_EXPIRED:  # 重新排上了, 「已过期」不再成立
+                    row.last_result = None
+                row.found = False
+                row.next_search_at = item.next_search_at
+                row.stop_after = item.stop_after
+                session.add(row)
+            await session.commit()
+
+    async def forum_tracking_add_missing(self, rows: Iterable[TrackingRow]) -> None:
+        """(fork) 只建还没有的行: 读清单之后别处刚加上的行不被盖掉."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            for item in rows:
+                if await session.get(ForumTracking, item.number) is not None:
+                    continue
+                row = ForumTracking(number=item.number, origin=item.origin)
+                row.release_date = item.release_date
+                row.added_at = item.added_at or row.added_at
+                row.next_search_at = item.next_search_at
+                row.stop_after = item.stop_after
                 row.last_result = item.last_result
                 session.add(row)
             await session.commit()

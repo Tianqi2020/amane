@@ -1027,3 +1027,33 @@ class TestExtraPaths:
         inner = await client.patch(f"libraries/{lib_id}", json={"extra_paths": [str(main / "inner")]})
         assert inner.status_code == 422 and "嵌套" in inner.json()["detail"]
         assert (await client.get(f"libraries/{lib_id}")).json()["extra_paths"] == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_delete_refused_while_organize_is_pending(
+    client: AsyncClient, repo: Repository, safe_path: Path, stop_worker: None, monkeypatch: pytest.MonkeyPatch
+):
+    """(fork) 本库或以它为去向的库有整理任务时不删; 预查之后才排上的也由删除事务挡住."""
+    ids = []
+    for name in ("target", "source"):
+        (safe_path / name).mkdir()
+        created = await client.post("libraries", json={"path": str(safe_path / name), "scan": False})
+        ids.append(created.json()["id"])
+    target, source = ids
+    changed = await client.patch(f"libraries/{source}", json={"organize_target_id": target})
+    assert changed.status_code == 200, changed.text
+
+    queued = await repo.create_task(TaskType.ORGANIZE, {"library_id": target})
+    assert (await client.delete(f"libraries/{target}")).status_code == 409
+    assert queued.id is not None and await repo.delete_task(queued.id)
+
+    original = repo.library_delete_blockers
+
+    async def late(library_id: int):
+        found = await original(library_id)
+        await repo.create_task(TaskType.ORGANIZE, {"library_id": source})
+        return found
+
+    monkeypatch.setattr(repo, "library_delete_blockers", late)
+    assert (await client.delete(f"libraries/{target}")).status_code == 409
+    assert await repo.get_library(target) is not None
