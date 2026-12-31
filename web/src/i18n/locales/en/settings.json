@@ -3679,6 +3679,10 @@
         "label": "Use NHpedia",
         "description": "Fetch actor list, aliases and works from NHpedia (one page per actor, in batches)"
       },
+      "av_somurie_min_kept_ratio": {
+        "label": "av-somurie shrink threshold",
+        "description": "If a sync gets fewer actor categories, or a full pass sees fewer known work sources, than this share of what is stored, it is treated as a site fault and nothing is marked removed; 0 = only block empty results. Lower it if the site really removed a lot"
+      },
       "auto_sync": {
         "label": "Scheduled sync",
         "description": "Sync the list sources every sync interval; when off, only the manual Sync now button syncs"
@@ -5359,6 +5363,7 @@
       "groupCount_other": "{{count}} records",
       "error": {
         "already": "The account already matches; nothing to write",
+        "cancel_too_late": "Already sent when you cleared it; written to the account",
         "local_changed": "The library changed after approval; not written",
         "no_request": "The download request is gone or being written; nothing done",
         "not_found": "Not found on the site",

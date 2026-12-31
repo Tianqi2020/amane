@@ -38,10 +38,10 @@
    (``巨尻女子プロレスラー茉実耶``). 「素人」开头接名字的 (``素人みお``) 是别的站照署名列的, 不动. 名字后连着 MGS 素人厂牌名的
    (``羽田莉子ラグジュTV``) 分界明确, 只去掉厂牌名.
 
+11. (fork) 带下划线的字母数字串 (``shibuya_akari_``) 是社交账号名, 不是艺名, 丢弃: 资料站把账号填进了别名栏. 不带下划线的 (``@LISA``、``remon.``) 不动.
+
 12. (fork) 整条是「出所不明」一类说明、写着年龄 (``20years old``)、夹着番号 (``START-315``)、韩文混着假名汉字的丢弃; 末尾括号里是带年份的出处
     (``（S1・2006年）``; 只有年份的是同名区分, 保留)、职业说明或黑话 (``(炉利)``) 时去掉括号.
-
-11. (fork) 带下划线的字母数字串 (``shibuya_akari_``) 是社交账号名, 不是艺名, 丢弃: 资料站把账号填进了别名栏. 不带下划线的 (``@LISA``、``remon.``) 不动.
 
 保留: 单字艺名、``@LISA`` 这类带符号的名字、
 ``〜2世`` ``〜2代目`` 这类名字里的数字、同名区分的结尾年份 (``高瀬りな2020``, 见 ``handlers/scrape.py::_record_year_namesakes``);
@@ -156,6 +156,7 @@ def has_section_label(value: str) -> bool:
     return text in _SECTION_EXACT or text.startswith(_IMAGE_LABEL) or any(label in text for label in SECTION_LABELS)
 
 
+#: 规则名: 写进 ``actor_corrections`` 的依据 (``handlers/actor_alias_clean.py``), 与模块说明里的编号一致.
 RULE_FOOTNOTE = "1 脚注号"
 RULE_BRACKETS = "2 括号不成对"
 RULE_SECTION = "3 分区标题"
@@ -171,7 +172,6 @@ RULE_ACCOUNT = "11 网络账号名"
 RULE_NOTE_JUNK = "12 说明 / 番号 / 混入别的文字"
 #: (fork) 只改写、不丢名字的规则: 哪个站都没列过的别名行也按它们改写 (``handlers/actor_alias_clean.py::plan_alias_cleaning``).
 REWRITE_RULES = frozenset({RULE_FOOTNOTE, RULE_BRACKETS, RULE_BRACKET_NOTE, RULE_JOINED})
-#: 规则名: 写进 ``actor_corrections`` 的依据 (``handlers/actor_alias_clean.py``), 与模块说明里的编号一致.
 
 
 def clean_actor_alias(value: str) -> str | None:

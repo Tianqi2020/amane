@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import inspect
 import subprocess
 import tempfile
 import threading
@@ -155,6 +156,22 @@ class AsyncTaskRunner:
 
 class WaitTimeout(AssertionError):
     """轮询超时仍未满足条件."""
+
+
+async def wait_until(
+    check: Callable[[], object], *, timeout: float = LOAD_TOLERANT_TIMEOUT, interval: float = 0.01
+) -> None:
+    """协程里等 ``check()`` 成立 (返回可等待对象时先等它); 超时抛 ``WaitTimeout``, 不会一直转下去."""
+    deadline = time.monotonic() + timeout
+    while True:
+        value = check()
+        if inspect.isawaitable(value):
+            value = await value
+        if value:
+            return
+        if time.monotonic() > deadline:
+            raise WaitTimeout(f"{timeout} 秒内条件没有成立")
+        await asyncio.sleep(interval)
 
 
 def wait_for[T](

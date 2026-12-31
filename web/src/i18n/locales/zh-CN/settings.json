@@ -3679,6 +3679,10 @@
         "label": "使用 NHpedia",
         "description": "取 NHpedia 的演员名单、别名与作品 (逐个演员页, 分批取)"
       },
+      "av_somurie_min_kept_ratio": {
+        "label": "av-somurie 缩水门槛",
+        "description": "这次拿到的演员分类数、全量对账重新见到的作品出处数低于库里现有的这个比例时, 当作接口异常, 不标移除; 0 = 只挡一个都没拿到. 站点确实删了很多时调低"
+      },
       "auto_sync": {
         "label": "定时同步",
         "description": "按「同步间隔」自动同步名单来源; 关闭后只在手动点「立即同步」时同步"
@@ -5329,6 +5333,7 @@
       "cleared": "已清除 {{count}} 条",
       "error": {
         "already": "账号上已经是这样, 不用写",
+        "cancel_too_late": "清掉时写请求已经发出, 已写到账号",
         "local_changed": "批准后本地情况变了, 没有写",
         "no_request": "下载请求已不在或正在写账号, 没有执行",
         "not_found": "站点上没找到这部",
