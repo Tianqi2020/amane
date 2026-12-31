@@ -69,6 +69,8 @@ async def test_startup_does_not_requeue_an_old_cloud115_apply(repo: Repository, 
         (TaskType.ACTOR_DUP_MERGE, {"sync_nfo": True}),
         (TaskType.REVIEW_REJUDGE, {"sync_nfo": True}),
         (TaskType.REFRESH, {"library_id": 1}),
+        (TaskType.FILE_MARKS, {"media_file_ids": [1]}),
+        (TaskType.POSTER_UPSCALE, {}),
     ],
 )
 @pytest.mark.asyncio

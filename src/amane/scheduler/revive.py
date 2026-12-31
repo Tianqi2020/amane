@@ -30,6 +30,8 @@ ALWAYS_WRITES = frozenset(
         TaskType.NFO_TAG_REPAIR,  # 排 NFO_FIELD_SYNC
         TaskType.DISCARD_MOVIE_NFO,  # 在弃置文件夹里写 movie.nfo
         TaskType.DISCARD_DATA_PACK,  # 在压缩包旁写 .data 包
+        TaskType.FILE_MARKS,  # 就地改片库的 NFO 与带角标的海报
+        TaskType.POSTER_UPSCALE,  # 换掉库内海报
     }
 )
 SYNCS_NFO = frozenset({TaskType.ACTOR_SCRAPE, TaskType.FACET_DEDUP, TaskType.ACTOR_DUP_MERGE, TaskType.REVIEW_REJUDGE})
