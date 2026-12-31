@@ -108,6 +108,8 @@ class RejectionLedger:
         """盘上有记录但还没读进来: 读进来 (或另存) 之前不覆盖它."""
         self._forgotten: set[str] = set()
         self._load()
+        if self._dirty:  # 原文件另存过: 尽快改写, 免得每次启动再留一份
+            self._changed()
 
     def _load(self) -> None:
         """把盘上的记录并进内存 (内存里较新的不动). 内容坏了的原文件另存一份 ``.bad``; 一时读不到的留着, 落盘前再读."""
@@ -138,6 +140,8 @@ class RejectionLedger:
         if bad:
             logger.warning("bad image rejection entries skipped", count=bad)
             self._set_aside()
+        else:
+            self._forgotten.clear()  # 已经照它并完
 
     def _set_aside(self) -> None:
         """坏文件复制一份留底; 复制不成就不覆盖原文件."""
@@ -148,6 +152,8 @@ class RejectionLedger:
             logger.warning("cannot keep a copy of image rejections", error=f"{type(e).__name__}: {e}")
             self._unread = True
             return
+        self._dirty = True  # 留底了, 原文件要改写
+        self._forgotten.clear()
         logger.warning("image rejections copied aside", backup=str(backup))
 
     def lookup(self, url: str) -> Rejection | None:
@@ -170,6 +176,7 @@ class RejectionLedger:
         sha256: str | None = None,
         placeholder: bool = False,
     ) -> None:
+        self._forgotten.discard(url)
         self._items[url] = Rejection(check, reason, stamped, sha256, RULE_VERSION, time.time(), placeholder)
         self._changed()
 
