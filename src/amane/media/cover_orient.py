@@ -458,7 +458,10 @@ async def settled_hd_covers(
             continue
         if (tier in normal and max(size) <= normal[tier]) or (tier not in normal and all_normal_known):
             settled.add(url)
-    if current is not None and hd_cover_group([current, *candidates], {u for u, s in sizes.items() if s}) is None:
+    cached = {
+        url for url in sizes if await store.resolve(url) is not None
+    }  # 与挑重做对象同一口径: 缓存里有文件就算下过
+    if current is not None and hd_cover_group([current, *candidates], cached) is None:
         settled |= {url for url in candidates if is_hd_host(url)}  # 挑重做对象时不挑的, 这里同样不算没取舍过
     if current is not None:
         settled |= await _kept_over(store, current, candidates, sizes, front_ratio=front_ratio, tolerance=tolerance)

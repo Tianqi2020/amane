@@ -469,3 +469,29 @@ def test_hd_cover_on_screen_with_uncached_hd_alternatives_is_left_alone() -> Non
     assert cover_orient.hd_cover_group([MONO_HD, second, normal], {MONO_HD}) is None
     assert cover_orient.hd_cover_group([MONO_HD, second, normal], {MONO_HD, second}) == "offline"
     assert cover_orient.hd_cover_group([normal, MONO_HD], set()) == "download"
+
+
+@pytest.mark.asyncio
+async def test_downloaded_but_unreadable_hd_counts_as_cached_like_the_redo_picker(
+    resource_store: ResourceStore,
+) -> None:
+    """(fork, Q543) 判「已取舍」与挑重做对象同一口径: 缓存里有文件就算下过, 读不出尺寸的不因此被当成没下过而放过."""
+    normal = f"{_PICS}/digital/video/abc00001/abc00001pl.jpg"
+    broken = f"{_AWS}/digital/video/abc00001/broken.jpg"
+    await _store_image(resource_store, normal, JACKET)
+    await _store_image(resource_store, MONO_HD, JACKET)
+    await _store_image(resource_store, broken, JACKET)
+    path = await resource_store.resolve(broken)
+    assert path is not None
+    path.write_bytes(b"not an image")
+    hot = HotSettings().scraping
+
+    settled = await settled_hd_covers(
+        resource_store,
+        MONO_HD,
+        [MONO_HD, normal, broken],
+        front_ratio=hot.poster_ratio,
+        tolerance=hot.cover_ratio_tolerance,
+    )
+
+    assert broken not in settled
