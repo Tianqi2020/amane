@@ -404,6 +404,19 @@ function AlertActions({
       </Button>
     );
   }
+  if (alert.code === "cloud115_apply_stale") {
+    // (fork, R-94)
+    return (
+      <Button
+        size="xs"
+        variant="outline"
+        color="white"
+        renderRoot={(props) => <Link to="/cloud115" search={{ tab: "plan" }} {...props} />}
+      >
+        {t("systemAlerts.repackStopped.open")}
+      </Button>
+    );
+  }
   if (alert.code === "transcode_stopped") {
     // (fork)
     return (
