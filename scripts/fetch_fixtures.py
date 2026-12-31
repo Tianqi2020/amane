@@ -4,7 +4,8 @@
 纯 Python 实现 (原为 fetch_fixtures.sh): 便于在 Linux / macOS / Windows 三平台跑 `just fixtures`,
 不依赖 Windows 上不一定可用的 bash.
 
-无权限时警告并成功退出, 爬虫 TOML 用例 skip、不阻断 just setup/check.
+没给密钥而取不到时警告并成功退出, 爬虫 TOML 用例 skip、不阻断 just setup/check (CI 另由 report_fixtures.py 写明).
+(fork) 给了密钥还取不到是配置错了, 报错退出.
 
 Env:
   AMANE_FIXTURES_URL     覆盖仓库 URL
@@ -77,7 +78,8 @@ def main() -> int:
         # OpenSSH/CRT 要求私钥文件权限收紧; POSIX 上 chmod 生效, Windows 上尽力而为
         with contextlib.suppress(OSError):
             key_path.chmod(0o600)
-        env["GIT_SSH_COMMAND"] = f"ssh -i {key_path} -o StrictHostKeyChecking=accept-new"
+        # (fork) git 用 sh 执行这条命令, Windows 路径里的反斜杠会被吃掉
+        env["GIT_SSH_COMMAND"] = f'ssh -i "{key_path.as_posix()}" -o StrictHostKeyChecking=accept-new'
         repo = os.environ.get("AMANE_FIXTURES_URL", SSH_REPO)
 
     try:
@@ -87,7 +89,8 @@ def main() -> int:
                 ok = _run(["git", "-C", str(TARGET), "checkout", "--quiet", "--force", rev], env)
         else:
             shutil.rmtree(TARGET, ignore_errors=True)
-            ok = _run(["git", "clone", "--quiet", repo, str(TARGET)], env)
+            # (fork) 夹具按原样检出: Windows 上默认换行转换会改掉响应文件的内容
+            ok = _run(["git", "clone", "--quiet", "-c", "core.autocrlf=false", repo, str(TARGET)], env)
             if ok:
                 ok = _run(["git", "-C", str(TARGET), "checkout", "--quiet", "--force", rev], env)
     finally:
@@ -97,6 +100,7 @@ def main() -> int:
 
     if not ok:
         sys.stderr.write("warning: could not fetch fixtures, crawler cases will be skipped\n")
+        return 1 if deploy_key else 0
     return 0
 
 

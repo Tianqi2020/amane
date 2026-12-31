@@ -154,6 +154,10 @@ jobs:
           FIXTURES_DEPLOY_KEY: ${{ secrets.FIXTURES_DEPLOY_KEY }}
         run: just ci-test-shard ${{ matrix.shard }}/${{ strategy.job-total }}
 
+      - name: Report crawler cases skipped for lack of fixtures
+        if: always()
+        run: uv run --no-project python scripts/report_fixtures.py junit.xml
+
       - name: Keep coverage data
         if: always()
         run: |
@@ -264,7 +268,12 @@ jobs:
         env:
           # SMB 回环用例 (tests/library/test_test_mode_smb.py): 本机的 C$ 管理共享, runner 账号是管理员, 不要凭据.
           AMANE_SMB_TEST_ROOT: \\localhost\C$\amane-smb-test
+          FIXTURES_DEPLOY_KEY: ${{ secrets.FIXTURES_DEPLOY_KEY }}
         run: just ci-windows-shard ${{ matrix.shard }}/${{ strategy.job-total }}
+
+      - name: Report crawler cases skipped for lack of fixtures
+        if: always()
+        run: uv run --no-project python scripts/report_fixtures.py junit.xml
 
       - name: Upload junit
         if: always()

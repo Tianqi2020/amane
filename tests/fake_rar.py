@@ -111,6 +111,8 @@ def _add(archive: Path, files: list[str], switches: list[str], mode: str) -> int
         _out("refusing to append\r\n")
         return 255
     if mode == "slow":
+        if started := os.environ.get("FAKE_RAR_STARTED"):
+            Path(started).touch()  # 让用例知道已经打包到这里
         time.sleep(12)
     if mode == "mutate_source":
         with open(files[0], "ab") as handle:
