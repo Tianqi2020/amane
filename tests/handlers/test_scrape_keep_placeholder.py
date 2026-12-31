@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 import pytest_asyncio
@@ -28,13 +28,13 @@ from amane.sources.store import SourcesStore
 from tests.aggregate.test_engine import MockCrawler
 from tests.handlers.test_scrape_cover import GONE, JPTT, NUMBER, _CoverWeb, _Factory, _scrape
 from tests.handlers.test_scrape_cover import _film as _media
-from tests.media.test_archive_still import web_of
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
     from pathlib import Path
 
     from amane.db.repository import Repository
+    from amane.net.http import WebClient
 
 OLD = "https://img.example.test/cover/old.jpg"
 NO_IMAGE = "https://img.example.test/cover/noimage.jpg"
@@ -154,7 +154,7 @@ async def _two_sites(repo: Repository, store: ResourceStore, dmm: str, other: li
         resource_store=store,
         pipeline_config=hot,
         adjudicator=None,
-        web_client=web_of(web),
+        web_client=cast("WebClient", web),
     )
     payload = {"number": NUMBER, "content_type": ContentType.CENSORED, "media_file_id": None, "use_cache": set()}
     assert (await handler.handle(ScrapePayload.model_validate(payload))).success
@@ -205,7 +205,7 @@ async def test_swapped_poster_is_restored_unless_locked(
         resource_store=resource_store,
         pipeline_config=HotSettings(scraping=ScrapingConfig(download_resources=list(_KINDS))),
         adjudicator=None,
-        web_client=web_of(_CoverWeb()),
+        web_client=cast("WebClient", _CoverWeb()),
     )
     candidate = AggregatedMetadata(number=NUMBER, thumb_urls=[GONE], poster_urls=[GONE])
     assert set(await handler.restorable_images(await _film(repo), {}, candidate)) == {"thumb_urls", "poster_urls"}
@@ -264,7 +264,7 @@ async def test_offline_recompute_queues_the_image_redo_that_restores_the_cover(
             resource_store=resource_store,
             pipeline_config=HotSettings(scraping=ScrapingConfig(download_resources=list(_KINDS))),
             adjudicator=None,
-            web_client=web_of(_CoverWeb()),
+            web_client=cast("WebClient", _CoverWeb()),
         )
         recompute = RecomputeHandler(repo, scrape, lambda: HotSettings().rating)
         pending = (
@@ -297,7 +297,7 @@ async def test_only_a_trailer_of_this_film_is_kept(
 ) -> None:
     """(fork, Q572) 聚合丢掉的别片预告, 不因快照还列着、本机有文件就留下."""
     url = f"https://cc3001.example.test/litevideo/freepv/{code[0]}/{code[:3]}/{code}/{code}_mhb_w.mp4"
-    assert await resource_store.resolve_source(url, web_of(_CoverWeb())) is not None
+    assert await resource_store.resolve_source(url, cast("WebClient", _CoverWeb())) is not None
     prior = Metadata(number=NUMBER, trailer_urls=[url])
     raw = {"javbus": {"trailer_urls": [url]}}
 
