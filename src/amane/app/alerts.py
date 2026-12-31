@@ -48,6 +48,14 @@ CODE_BACKUP_DISK = "database_backup_disk"  # (fork)
 """(fork) 数据库备份清理没做成或有提醒: ``params = {"reason": 整轮没做的原因 (可为空), "count": 涉及个数, "detail": 文件名或报错}``."""
 
 
+CODE_DAILY_BACKUP = "database_backup_daily"
+"""(fork) 数据库每日备份失败: ``params = {"detail": 报错}``; 登记与清除的键是 ``daily_backup``, 与备份清理的告警分开."""
+
+
+CODE_TRASH_CLEAR_STUCK = "library_trash_clear_stuck"
+"""(fork) 清空库回收目录卡在网络盘上, 库锁还没交还: ``params = {"library": 库名}``; 删除线程结束时撤掉."""
+
+
 CODE_SURFSHARK_UNAVAILABLE = "surfshark_unavailable"
 """(fork) 启用了 Surfshark 节点但连接不上: ``params = {"reason": 原因}``; 期间请求照走原线路."""
 
@@ -80,10 +88,6 @@ class AlertBoard:
             return False
         self._changed()
         return True
-
-    def clear_prefix(self, prefix: str) -> None:
-        for key in [k for k in self._alerts if k.startswith(prefix)]:
-            self.clear(key)
 
     def items(self) -> list[SystemAlert]:
         return sorted(self._alerts.values(), key=lambda a: (a.severity != "error", a.since, a.key))

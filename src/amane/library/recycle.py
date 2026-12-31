@@ -228,7 +228,7 @@ def store_refusal(path: Path, library_root: Path) -> str | None:
     return None
 
 
-def tree_size(path: Path) -> int:
+def tree_size(path: Path, on_entry: Callable[[], None] | None = None) -> int:
     """文件大小, 或目录下全部普通文件之和; 不跟随链接, 读不到的子项按 0 算 (只用于记账与统计)."""
     try:
         st = path.lstat()
@@ -246,6 +246,8 @@ def tree_size(path: Path) -> int:
         except OSError:
             continue
         for child in children:
+            if on_entry is not None:  # (fork)
+                on_entry()
             try:
                 child_stat = child.stat(follow_symlinks=False)
             except OSError:

@@ -2461,6 +2461,18 @@ class TrashConfig(SettingsModel):
         le=1_000_000,
         description="每个媒体库的回收目录里删除内容的容量上限 (GB), 超过时从最旧的开始永久清理. 0 表示不按容量清理",
     )
+    clear_list_timeout_seconds: int = Field(  # (fork)
+        default=30,
+        ge=1,
+        le=600,
+        description="在数据页清空媒体库回收目录时, 先列一遍目录最多等几秒; 超过就当网络盘没有响应, 这次不清",
+    )
+    clear_entry_timeout_seconds: int = Field(  # (fork)
+        default=600,
+        ge=1,
+        le=86_400,
+        description="在数据页清空媒体库回收目录时, 多少秒没有任何进展 (一个文件都没数完、删完) 就当网络盘没有响应, 停下不再删",
+    )
 
 
 class UndoConfig(SettingsModel):

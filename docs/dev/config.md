@@ -67,7 +67,7 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 所有配置子模型继承 `SettingsModel` (`extra="forbid"`): PATCH 里任意层级的未知键、`llm.field_prompts` 的非翻译字段键、`llm.translate_fields` 的非翻译字段取值都以 422 拒绝, 不允许静默忽略. 新增子模型必须继承它, 不得直接继承 `BaseModel`.
 
-磁盘上的配置 (`config.toml`、任务记录的 `config.hot.json`) 经 `HotSettings.load_lenient` 加载: 校验严格度与 PATCH 相同, 只把「未知键」「不在枚举内的字典键」与 `_LENIENT_LIST_PATHS` 登记的列表项这三类错误改为剔除后重试, 每项记一条 warning (`config key removed on load`); 其它校验错误照常抛出. 删除或改名字段时不必保留兼容字段, 旧文件里的键在加载时被剔除, 下次保存后从文件消失. 迁移改写键名的 `model_validator(mode="before")` 照常保留, 它先于剔除生效.
+磁盘上的配置 (`config.toml`、任务记录的 `config.hot.json`) 经 `HotSettings.load_lenient` 加载: 校验严格度与 PATCH 相同, 只把「未知键」「不在枚举内的字典键」与 `_LENIENT_LIST_PATHS` 登记的列表项这三类错误改为剔除后重试, 每项记一条 warning (`config key removed on load`); (fork) 另剔除 `ui.cover_marks` 的非法取值 (`id` 不对的整项删), 把不存在的 `transcode.profile` 换成第一个档位 (记 `unknown transcode profile replaced on load`); 其它校验错误照常抛出. 删除或改名字段时不必保留兼容字段, 旧文件里的键在加载时被剔除, 下次保存后从文件消失. 迁移改写键名的 `model_validator(mode="before")` 照常保留, 它先于剔除生效.
 
 `PATCH /api/config` 的顺序: `preview` 校验, 插件与路径校验, `ConfigManager.snapshot`, `update` 落盘, `apply_rebuild`. 重建抛错时 `restore` 按原字节写回文件并恢复内存配置, 再以回退后的配置重建一次, 响应 422. 重建失败不得留下已落盘的新配置, 否则下次启动同样失败.
 
@@ -165,6 +165,10 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 `probe_concurrency` (默认 2, 1 到 8, 「补读视频信息」同时读的文件数)、`duration_tolerance_percent` (默认 10, 0 到 100, 占标称片长的百分比)、`duration_tolerance_minutes` (默认 5, 0 到 600). 片长容差取两者算出的较大值; 保存后后台按新值重判已有的「片长不符」审核. 口径与触发时机见 [task-system.md](task-system.md) 片长核对.
 
+## `trash` (Hot)
+
+`retention_days` 与 `max_gb` 决定库回收目录里删除内容的保留期和容量. (fork) 数据页手动清空另有两个时限, 执行时现读: `clear_list_timeout_seconds` (默认 30, 1 ~ 600; 先列一遍目录超过就不清) 与 `clear_entry_timeout_seconds` (默认 600, 1 ~ 86400; 这么久没有任何进展就停下, 请求返回; 库锁等删除线程真正结束才放开).
+
 ## `sources` (Hot)
 
 第一层来源库 (`sources.db` + `raw-pages.db`) 的保留期清理 (规则与回收包格式见 `sources/purge.py` 模块说明). 三项设置 (设置页「来源库」一节, 用户 2026-12-12 定): `retention_days` (默认 183 (旧默认 6 个月的换算), 范围 1 ~ 3650 天; 旧键 `retention_months` 加载时由 `SourcesConfig` 的 before 校验器换算成天, 一个月按 30.4375 天四舍五入, 新旧键同时在时以新键为准); `purge_scope` (单选, 默认 `superseded_only` 只清被新版本取代、取代时间超过保留期的旧快照; `all` 连超期没再出现 (最后一次观测早于保留期) 的当前快照也清, 预览与确认框有明显警告; 两种范围下 `superseded_by = 0` 的行 (回填来的、该站该片仅有的最新一份) 与第二层还在引用的快照都永不清; 当前快照只在 `all` 范围下才可能被清, `resource_fetches` 同理按网址: 每个网址最新一条永不清, 其余被取代且过了保留期的旧行进回收包); `auto_purge` (默认关; 与范围 `all` 同时开着时每天会自动清掉超期的当前版本, 不经预览和确认, 设置说明里写明了, 设置页没有按字段的警告机制所以没加警告) 开了每天最多自动清一次 (复用 `TrashJanitor` 循环), 关着只在「数据」页手动清, 自动与手动用同一份范围和天数. 预览返回 `retention_days`, 真清必须带回它, `purge_log` 新行记 `retention_days` (表结构 v7 补列; 旧行的 `retention_months` 原样保留, 还原 / 到期写的 `restore` / `expire` 行把两列都从原行抄过去; 回收包的 manifest 不记保留期, 所以旧包不受影响). 无论哪种范围: 第二层 (`lineage.db`) 当前行引用的快照不清, lineage 读不到整次中止, 测试模式开着不清. 被清的内容先打进数据目录 `archive/` 的回收包, `trash.retention_days` 天内可还原, 到期由 janitor 删包. 改动即时生效 (不重建 worker).
@@ -193,7 +197,7 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 ## `backup` (Hot, fork)
 
-数据库备份的保留规则: `enabled` (每日备份与自动清理的开关, 默认开; 不管手动清理)、`keep_last` (默认 3)、`keep_days` (4)、`keep_weeks` (3)、`max_total_gb` (20, 0 = 不限; 不含回收文件夹)、`daily_other_max_gb` (默认 0 = 关; 大于 0 时主库以外不超过这么大的库也每天备份, 每天新增约等于这些库大小之和, 设 2 时大约 1~4 GB)、`daily_other_keep` (默认 0 = 不删; 设 N 时每个库只留最近 N 份每日备份, 更早的直接删, 不碰主库与升级前备份; 自动清理开着时不由它删). 升级结构前的备份不受这两项影响, 一直做. 各项含义与取值范围见 `config/manager.py::BackupConfig`, 规则见 [database.md](database.md). 执行时现读, 改设置不需要 rebuild.
+数据库备份: (fork) 现在只增不删 (`auto_cleanup` 默认关且不在界面上, 手动清理也不做; 打开它之后下面的保留项才起作用, 它们同样不在界面上). `enabled` (每日备份的开关, 默认开; 关着时自动清理也跳过)、`keep_last` (默认 3)、`keep_days` (4)、`keep_weeks` (3)、`max_total_gb` (20, 0 = 不限; 不含回收文件夹). 主库以外的库另有两项 (界面可改): `daily_other_max_gb` (默认 0 = 关; 大于 0 时主库以外不超过这么大的库也每天备份, 每天新增约等于这些库大小之和, 设 2 时大约 1~4 GB)、`daily_other_keep` (默认 0 = 不删; 设 N 时每个库只留最近 N 份每日备份, 更早的直接删, 不碰主库与升级前备份; 自动清理开着时不由它删). 升级结构前的备份不受这两项影响, 一直做. 各项含义与取值范围见 `config/manager.py::BackupConfig`, 规则见 [database.md](database.md). 执行时现读, 改设置不需要 rebuild.
 
 ## 大模型备用型号与按任务覆盖 (Hot, fork)
 

@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, fields
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
@@ -283,12 +283,12 @@ async def run_image_upkeep(
     repo: Repository,
     store: ResourceStore,
     client: WebClient | None,
-    config: HotSettings,
+    config: Callable[[], HotSettings],
     data_dir: Path,
     *,
     delay: float = START_DELAY_SECONDS,
 ) -> None:
-    """做完还没做的几步; 中途被取消下次启动接着做. 没有网络栈时只体检, 不重取也不排任务. (fork) 出错进告警栏, 不往外抛."""
+    """做完还没做的几步; 中途被取消下次启动接着做. 没有网络栈时只体检, 不重取也不排任务. (fork) 出错进告警栏, 不往外抛. ``config`` 每轮现取当前设置."""
     try:
         with failures.watch("image_upkeep", "图片体检停了", threshold=1, hint=failures.NEXT_START):
             await _upkeep(repo, store, client, config, data_dir, delay=delay)
@@ -300,7 +300,7 @@ async def _upkeep(
     repo: Repository,
     store: ResourceStore,
     client: WebClient | None,
-    config: HotSettings,
+    config: Callable[[], HotSettings],
     data_dir: Path,
     *,
     delay: float,
@@ -316,7 +316,7 @@ async def _upkeep(
     if client is None:
         return
     while not state.queued:
-        counts = await queue_batch(repo, store, config, ids, state, path)
+        counts = await queue_batch(repo, store, config(), ids, state, path)
         if counts["films"]:
             logger.info("image redo queued", **counts)
         if not state.queued:

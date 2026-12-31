@@ -228,8 +228,23 @@ async def _fill_output_numbers(store: OutputsStore, db_path: Path) -> None:
     try:
         if filled := await asyncio.to_thread(store.fill_missing_numbers, db_path):
             logger.info("outputs rows filled with film numbers", rows=filled)
-    except Exception:
+    except Exception as exc:
         logger.warning("outputs number backfill failed", exc_info=True)
+        failures.note("startup:outputs_numbers", "成果清单补番号没做成", exc, threshold=1, hint=failures.NEXT_START)
+
+
+def _report_crash(task: asyncio.Task[Any]) -> None:
+    """(fork) 后台任务中途崩了当场进告警栏; 以前要到关停时才记一条日志."""
+    if task.cancelled() or (error := task.exception()) is None:
+        return
+    logger.error("background task crashed", exc_info=error)
+    failures.note(
+        f"background_task:{task.get_name()}",
+        "一个后台任务出错停了",
+        error,
+        threshold=1,
+        hint="重启程序后恢复; 一直出现请看日志",
+    )
 
 
 async def _finish(task: asyncio.Task[Any]) -> None:
@@ -373,8 +388,9 @@ async def _backfill_reparsed_raw(repo: Repository) -> None:
     try:
         if changed := await sync_all_reparsed(repo, sources, lineage):
             logger.info("reparsed snapshots backfilled into library", films=changed)
-    except Exception:
+    except Exception as exc:
         logger.warning("reparsed snapshot backfill failed", exc_info=True)
+        failures.note("startup:reparsed_backfill", "重新解析的结果没补进库", exc, threshold=1, hint=failures.NEXT_START)
 
 
 async def _rebuild_scan_alerts(repo: Repository, alerts: AlertBoard) -> None:
@@ -785,9 +801,16 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
             if policy == "restart":
                 try:
                     await restart_unfinished(repo, resume_scope)
-                except Exception:
+                except Exception as exc:
                     # 重新开始出错不能让程序起不来: 退回询问, 旧任务原样留在队列里等用户决定.
                     logger.error("resume restart failed, falling back to ask", exc_info=True)
+                    failures.note(  # (fork)
+                        "startup:resume_restart",
+                        "上次没做完的任务没能重新开始",
+                        exc,
+                        threshold=1,
+                        hint="旧任务还在队列里, 请到任务页决定继续还是重新开始",
+                    )
                     policy = "ask"
             if policy == "ask":
                 # 决定之前不认领: 暂停是 worker 自带的, 手动 "恢复" 等同「继续」(见 resume_task_worker).
@@ -895,7 +918,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     name_localize_task = asyncio.create_task(NameLocalizeAuto(repo, config).run_forever())  # (fork)
     loop_watch_task = asyncio.create_task(watch_event_loop())  # (fork) 事件循环停住时记下停在哪
     image_upkeep_task = asyncio.create_task(  # (fork) 图片存量体检与补齐 (后台分批)
-        run_image_upkeep(repo, resource_store, web_client, config.hot, cold.data_dir)
+        run_image_upkeep(repo, resource_store, web_client, lambda: config.hot, cold.data_dir)
     )
     backup_cleanup_task = asyncio.create_task(
         run_backup_cleanup_daily(
@@ -919,9 +942,17 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
             manifest_dir=cold.data_dir / "watch_manifest",
         )
         await watcher_service.start()
-    except Exception:
+    except Exception as exc:
         watcher_service = None
         logger.warning("watcher service not started", exc_info=True)
+        # (fork)
+        failures.note(
+            "startup:watcher_service",
+            "监视服务没起来, 新放进库的文件不会自动登记",
+            exc,
+            threshold=1,
+            hint=failures.NEXT_START,
+        )
 
     playback_state = PlaybackState()
     runtime = AppRuntime(
@@ -1031,7 +1062,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     )
 
     logger.info("amane service ready")
-    return AppSession(
+    session = AppSession(
         runtime=runtime,
         _engine=engine,
         _cron_scheduler=cron_scheduler,
@@ -1058,3 +1089,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         _loop_watch_task=loop_watch_task,  # (fork)
         _image_upkeep_task=image_upkeep_task,  # (fork)
     )
+    for value in vars(session).values():  # (fork) 各后台任务中途崩掉时进告警栏
+        if isinstance(value, asyncio.Task):
+            value.add_done_callback(_report_crash)
+    return session

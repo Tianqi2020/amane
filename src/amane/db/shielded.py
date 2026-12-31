@@ -136,6 +136,10 @@ class _ShieldedConnection:
 PRE_COMMIT_KEY = "pre_commit_hook"
 
 
+#: (fork) 写会话 ``info`` 里的提交后回调键 (``() -> None``): 每次真提交成功后调, 写入代数用它.
+POST_COMMIT_KEY = "post_commit_hook"
+
+
 class ShieldedSession(AsyncSession):
     """语句与事务操作不被取消打断的会话, 取消改在操作之间生效 (见 ``run_uncancellable``)."""
 
@@ -149,6 +153,9 @@ class ShieldedSession(AsyncSession):
                 await AsyncSession.flush(self)
                 await hook(self)
             await AsyncSession.commit(self)
+            done = self.info.get(POST_COMMIT_KEY)
+            if done is not None:  # (fork)
+                done()
 
         await run_uncancellable(run())
 

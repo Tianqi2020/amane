@@ -187,7 +187,7 @@ async def test_janitor_converts_then_sweeps(tmp_path: Path):
     config = SimpleNamespace(cold=SimpleNamespace(log_dir=tmp_path), hot=SimpleNamespace(logging=limits))
     forgotten: list[int] = []
     janitor = TrashJanitor(
-        cast("Any", SimpleNamespace(list_tasks=AsyncMock(return_value=[]))),
+        cast("Any", SimpleNamespace(list_task_ids=AsyncMock(return_value=set()))),
         cast("Any", config),
         cast("Any", None),
         forget_task_logs=forgotten.extend,

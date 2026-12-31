@@ -321,14 +321,18 @@ def _restore_url(value: str, old: object) -> str:
     if not isinstance(old, str) or not old:
         raise SecretConfigError("地址里的凭据是占位, 但原来没有可沿用的值, 请重新填写")
     try:
+        new_port = new.port  # (fork) 端口不是数字或超范围时抛 ValueError
+    except ValueError:
+        raise SecretConfigError("地址的端口写错了, 请重新填写地址和密码或密钥") from None
+    try:
         old_parts = urlsplit(old)
-        old_host = old_parts.hostname
+        old_host, old_port = old_parts.hostname, old_parts.port
     except ValueError:
         raise SecretConfigError("原地址无法解析, 请重新填写") from None
-    if (new.scheme.lower(), new_host.lower(), new.port) != (
+    if (new.scheme.lower(), new_host.lower(), new_port) != (
         old_parts.scheme.lower(),
         (old_host or "").lower(),
-        old_parts.port,
+        old_port,
     ):
         raise SecretConfigError("地址改了 (协议 / 主机 / 端口), 请重新填写密码或密钥")
     masked_old = urlsplit(redact_url(old))

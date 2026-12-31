@@ -392,20 +392,6 @@ QUOTA_FAILURE_REASONS: tuple[str, str] = (
 )
 """大模型裁决因额度 (冷却中 / 刚撞上限额) 失败时写进待审记录的完整理由; 冷却结束后据此挑出来重新裁决 (``handlers/cooldown_retry.py``)."""
 
-
-def is_quota_failure_reason(reason: str) -> bool:
-    """理由是否以额度失败开头 (理由常带 `` [...]`` 后缀, 身份审核的理由还会用换行拼接别的说明)."""
-    return reason.startswith(QUOTA_FAILURE_REASONS)
-
-
-def swap_quota_failure_reason(reason: str, new_reason: str) -> str:
-    """把理由开头的额度失败换成 ``new_reason``, 后缀原样保留 (``reason`` 不以额度失败开头时原样返回)."""
-    for prefix in QUOTA_FAILURE_REASONS:
-        if reason.startswith(prefix):
-            return new_reason + reason[len(prefix) :]
-    return reason
-
-
 LIBRARY_SITE = "库内"
 """演员字段计票里库里已有值的「站名」(见 ``aggregate/actor_identity.py::vote_fields(library=)``); 待审候选里只有它给出的取值不进指纹."""
 
@@ -448,9 +434,9 @@ class ForumPostOrder(StrEnum):
     """(fork) 同一番号的几个帖子怎么排."""
 
     SUBTITLE_FIRST = "subtitle_first"
-    """有外挂字幕的帖子在前, 再按清晰度 (默认)."""
+    """有外挂字幕的帖子在前, 再按清晰度."""
     QUALITY_FIRST = "quality_first"
-    """清晰度高的在前, 同清晰度有外挂字幕的在前."""
+    """清晰度高的在前, 同清晰度有外挂字幕的在前 (默认)."""
 
 
 class CornerAnchor(StrEnum):
