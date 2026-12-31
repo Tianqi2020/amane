@@ -76,6 +76,13 @@ class TestAssessFilmOverlap:
         meta = ActorMetadata(name="X", film_numbers=["aaa001"])
         assert assess_film_overlap(meta, LIBRARY).evidence is Evidence.CONFIRMED
 
+    def test_title_hits_are_recorded(self):
+        """(fork, Q530④) 按片名对上的作品写进判定记录."""
+        title = "夫の目の前で…。NTR依存症夫婦の日常性活"
+        refs = _refs(["AAA-001"], titles={"AAA-001": title})
+        assessment = assess_film_overlap(ActorMetadata(name="X", film_titles=[title]), refs)
+        assert assessment.detail["matched_titles"]
+
     def test_titles_match_when_page_has_no_numbers(self):
         refs = _refs(["AAA-001"], titles={"AAA-001": "夫の目の前で…。NTR依存症夫婦の日常性活"})
         meta = ActorMetadata(name="X", film_titles=["夫の目の前で...。ＮＴＲ依存症夫婦の日常性活"])

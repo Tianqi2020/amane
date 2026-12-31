@@ -540,7 +540,7 @@ class Assessment:
     library_empty: bool = False
     """(fork) 页面有作品列表, 但库里这位演员没有任何影片 (没有可对照的作品): 通用名页面也可采用 (``judge_unsettled_source``)."""
     detail: Mapping[str, object] = field(default_factory=dict)
-    """判定依据 (存进 ``actor_identity_records.detail``): 页面是否列全、最早日期、窗口内库里影片数、排除的实体、命中的番号 (前 20 个)."""
+    """判定依据 (存进 ``actor_identity_records.detail``): 页面是否列全、最早日期、窗口内库里影片数、排除的实体、命中的番号与按片名对上的作品 (各前 20 个)."""
 
 
 def assess_film_overlap(meta: ActorMetadata, refs: FilmRefs, rules: IdentityRules | None = None) -> Assessment:
@@ -582,6 +582,8 @@ def assess_film_overlap(meta: ActorMetadata, refs: FilmRefs, rules: IdentityRule
         common = len(dated)
         detail["matched_titles_by_date"] = dated[:_MATCHED_SAMPLE]
     detail["matched_numbers"] = matched[:_MATCHED_SAMPLE]
+    if by_title := sorted(titles & refs.title_keys):  # (fork, Q530④) 按片名对上的也写进判定记录, 否则核不了
+        detail["matched_titles"] = by_title[:_MATCHED_SAMPLE]
     if common >= MIN_COMMON_FILMS:
         rules_ = rules or IdentityRules()
         checked, conflicts = refs.official_checkable, len(refs.official_conflicts)
