@@ -94,7 +94,7 @@ from ..aggregate.unmask import (
     load_lexicon,
     new_rules_touch,
 )
-from ..aggregate.unmask_llm import askable
+from ..aggregate.unmask_llm import askable, keeps_open
 from ..config import HotSettings
 from ..crawlers.actor import ActorMetadata
 from ..crawlers.actor.avbase_credits import label_alias
@@ -582,6 +582,22 @@ async def _unmask_reference_films(repo: Repository, lineage: LineageStore, sourc
     """(Q406) 现行打码还原记录里有按词表唯一 / 上下文 / 规则 / 同片证据直接填的处的片 (现在只作参考交大模型判)."""
     rows = await repo.list_unmask_originals()
     return await asyncio.to_thread(_reference_filled, rows)
+
+
+def _keep_open_films(rows: Sequence[tuple[int, str, Sequence[Mapping[str, object]]]]) -> set[int]:
+    found: set[int] = set()
+    for metadata_id, _original, spans in rows:
+        parsed = (UnmaskSpan.model_validate(span) for span in spans)
+        if any(keeps_open(span) and askable(span) for span in parsed):
+            found.add(metadata_id)
+    return found
+
+
+async def _unmask_keep_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(Q568) 现行打码还原记录里有没有可用候选的待审处的片: 没有任何候选、词表只给出盖不住紧挨汉字的一个候选、模型已把候选都否掉
+    (现在交大模型问是不是审查打码)."""
+    rows = await repo.list_unmask_originals()
+    return await asyncio.to_thread(_keep_open_films, rows)
 
 
 def _single_archive_tags(rows: Sequence[Mapping[str, object]]) -> bool:
@@ -1858,6 +1874,7 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "cast-romaji-credit": _romaji_credit_films,
     "rescue-reissue-page": _rescue_reissue_films,
     "translate-echo": _echoed_translation_films,
+    "unmask-keep-exit": _unmask_keep_films,
 }
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
     "actor-films-cap-rest": _truncated_sougouwiki,

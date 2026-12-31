@@ -1,0 +1,194 @@
+"""(Q568) 没有可用候选的打码处也交大模型, 只问「是不是审查打码」: 判出是专名、不是审查打码的原样保留 (清单 A-32).
+
+- 没有任何候选 (词表里没有能填的词、也没有来源给明文): 题目只给「保留原样」一个选项.
+- 词表只给出一个、紧挨的汉字又不在词里的候选 (多半是别的词, 以前不问): 题目给这个候选加「保留原样」.
+- 模型已给每个候选都打了低于下限的分 (说候选都不对): 同一轮接着再问一次, 候选加「保留原样」.
+- 「保留原样」达到门槛 → 判为保留 (``method=llm``, 值不动); 达不到 → 仍待审, 分数与理由留在记录里. 模型不写新字.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping, Sequence
+
+import pytest
+
+from amane.aggregate.unmask import FieldUnmask, UnmaskMethod, UnmaskOptions, UnmaskStatus, unmask_text
+from amane.aggregate.unmask_llm import (
+    KEEP_OPTION,
+    SYSTEM_PROMPT,
+    UnmaskQuestion,
+    UnmaskRuling,
+    apply_rulings,
+    askable,
+    build_questions,
+    cached_rulings,
+    count_askable,
+    parse_rulings,
+    resolve_with_llm,
+)
+from amane.aggregate.unmask_word import keep_filled
+from amane.enums import MetadataField
+from amane.lineage.recompute import _unmask_changes
+
+
+def _record(value: str, field: MetadataField = MetadataField.PLOT) -> FieldUnmask:
+    restored, spans = unmask_text(value, {}, UnmaskOptions())
+    return FieldUnmask(field=field, original=value, restored=restored, spans=spans)
+
+
+Scorer = Callable[[UnmaskQuestion], Mapping[str, float]]
+
+
+class _Asker:
+    def __init__(self, scorer: Scorer, *, fail: bool = False) -> None:
+        self.scorer, self.fail = scorer, fail
+        self.calls: list[Sequence[UnmaskQuestion]] = []
+
+    async def adjudicate_unmask(
+        self, number: str, title: str, questions: Sequence[UnmaskQuestion]
+    ) -> dict[int, UnmaskRuling] | None:
+        self.calls.append(questions)
+        if self.fail:
+            return None
+        return {q.id: UnmaskRuling(id=q.id, scores=dict(self.scorer(q)), reason="人名", model="m1") for q in questions}
+
+
+def _keep(score: float) -> Scorer:
+    return lambda q: {option: (score if option == KEEP_OPTION else 0.0) for option in q.options}
+
+
+def test_zero_candidate_span_is_asked_with_keep_only() -> None:
+    record = _record("菅野●穂似の美少女")
+    [span] = record.spans
+    assert span.status is UnmaskStatus.REVIEW and span.options == []
+    assert askable(span) and count_askable([record]) == 1
+    [question] = build_questions([record])
+    assert question.options == (KEEP_OPTION,) and question.window == "菅野●穂似の美少女"
+
+
+def test_keep_needs_a_score_for_the_keep_option() -> None:
+    [question] = build_questions([_record("菅野●穂似の美少女")])
+    assert parse_rulings('{"rulings": [{"id": 1, "scores": {}}]}', [question]) == {}
+    got = parse_rulings('{"rulings": [{"id": 1, "scores": {"保留原样": 0.9}, "reason": "人名"}]}', [question])
+    assert got is not None and got[1].scores == {KEEP_OPTION: 0.9}
+
+
+@pytest.mark.parametrize(("keep", "status"), [(0.9, UnmaskStatus.KEPT), (0.5, UnmaskStatus.REVIEW)])
+def test_keep_reaching_the_threshold_keeps_the_mask(keep: float, status: UnmaskStatus) -> None:
+    record = _record("菅野●穂似の美少女")
+    questions = build_questions([record])
+    ruling = UnmaskRuling(id=1, scores={KEEP_OPTION: keep}, reason="女优名「菅野美穂」的伏字", model="m1")
+    [done] = apply_rulings([record], questions, {1: ruling}, 0.8, contexts={1: questions[0].window})
+    [span] = done.spans
+    assert done.restored == "菅野●穂似の美少女"  # 模型不写新字, 值不动
+    assert span.status is status and span.scores == {KEEP_OPTION: keep} and span.fill is None
+    assert span.model_reason == "女优名「菅野美穂」的伏字" and span.model == "m1"
+    assert span.asked_context == "菅野●穂似の美少女"
+    if status is UnmaskStatus.KEPT:
+        assert span.method is UnmaskMethod.LLM and span.confidence == keep and "原样保留" in span.reason
+    else:
+        assert span.method is None and done.pending == 1
+
+
+def test_orphan_single_candidate_is_asked_with_keep() -> None:
+    """词表唯一的候选盖不住紧挨的汉字 (「業●スーパー」: 犯ス), 以前单一候选不问, 一直停在待审."""
+    record = _record("東京都練●区在住、業●スーパー勤務")
+    orphan = record.spans[1]
+    assert orphan.status is UnmaskStatus.REVIEW and orphan.options == ["犯"]
+    [question] = build_questions([record])
+    assert question.options == ("犯", KEEP_OPTION)
+    [kept] = apply_rulings([record], [question], {1: UnmaskRuling(id=1, scores={"犯": 0.0, KEEP_OPTION: 0.95})}, 0.8)
+    assert kept.spans[1].status is UnmaskStatus.KEPT and kept.restored == record.original
+    # 候选达到门槛照填 (只填候选里的字); 「保留原样」与候选都高 → 待审
+    [filled] = apply_rulings([record], [question], {1: UnmaskRuling(id=1, scores={"犯": 0.9, KEEP_OPTION: 0.1})}, 0.8)
+    assert filled.spans[1].status is UnmaskStatus.APPLIED and filled.spans[1].fill == "犯"
+    [both] = apply_rulings([record], [question], {1: UnmaskRuling(id=1, scores={"犯": 0.9, KEEP_OPTION: 0.9})}, 0.8)
+    assert both.spans[1].status is UnmaskStatus.REVIEW
+    # 「保留原样」虽是最高分但没到门槛: 不当成候选去填, 也不保留, 仍待审
+    [low] = apply_rulings([record], [question], {1: UnmaskRuling(id=1, scores={"犯": 0.3, KEEP_OPTION: 0.5})}, 0.8)
+    assert low.spans[1].status is UnmaskStatus.REVIEW and low.restored == record.original
+
+
+def test_spans_with_a_usable_candidate_get_no_keep_option() -> None:
+    record = _record("女子●生と")
+    [question] = build_questions([record])
+    assert question.options == ("中", "校", "高")
+    sourced = record.spans[0].model_copy(update={"sources": {"dmm": "校"}, "options": []})
+    assert not askable(sourced)
+
+
+@pytest.mark.asyncio
+async def test_rejected_candidates_get_a_keep_question_in_the_same_run() -> None:
+    """模型给每个候选都打低于下限的分 (WANZ-585「石◯さ◯◯」: 避讳的人名): 同一轮接着问「保留原样」."""
+    record = _record("石◯さ◯◯激似の有名レイヤー")
+
+    def scorer(q: UnmaskQuestion) -> dict[str, float]:
+        return {option: (0.95 if option == KEEP_OPTION else 0.02) for option in q.options}
+
+    asker = _Asker(scorer)
+    [done], stats = await resolve_with_llm(asker, "N-1", "片名", [record], 0.8)
+    assert [q.options for q in asker.calls[0]] == [("幼", "犯")]
+    assert [q.options for q in asker.calls[1]] == [("幼", "犯", KEEP_OPTION)]
+    span = done.spans[0]
+    assert span.status is UnmaskStatus.KEPT and span.method is UnmaskMethod.LLM
+    assert span.scores == {"幼": 0.02, "犯": 0.02, KEEP_OPTION: 0.95} and done.restored == record.original
+    assert (stats.asked, stats.adopted, stats.failed) == (2, 1, 0)
+    # 候选里有填得上的 (分数不低于下限), 不另问
+    one = _Asker(lambda q: dict.fromkeys(q.options, 0.3))
+    await resolve_with_llm(one, "N-1", "片名", [_record("女子●生と")], 0.8)
+    assert len(one.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_keep_answer_is_reused_and_sustained() -> None:
+    fresh = _record("菅野●穂似の美少女")
+    asker = _Asker(_keep(0.9))
+    [kept], _ = await resolve_with_llm(asker, "N-1", "片名", [fresh], 0.8)
+    assert kept.spans[0].status is UnmaskStatus.KEPT
+    # 再刮: 规则又判成待审, 库里记录是模型定的保留 → 沿用, 不再问
+    again = _Asker(_keep(0.1))
+    records = keep_filled([fresh], [kept], {})
+    assert records[0].spans[0].status is UnmaskStatus.KEPT  # 没配模型时也保住
+    [same], stats = await resolve_with_llm(again, "N-1", "片名", records, 0.8, prior=[kept], fresh=[fresh])
+    assert again.calls == [] and stats.cached == 1 and same.spans[0].status is UnmaskStatus.KEPT
+    [question] = build_questions([fresh])
+    assert cached_rulings([fresh], [question], [kept])[question.id].scores == {KEEP_OPTION: 0.9}
+    # 请求失败也不退回待审
+    [held], _ = await resolve_with_llm(
+        _Asker(_keep(0.1), fail=True), "N-1", "片名", records, 0.8, prior=[kept], fresh=[fresh], reask=True
+    )
+    assert held.spans[0].status is UnmaskStatus.KEPT
+    # 强制重新裁决: 按新答案
+    [reopened], _ = await resolve_with_llm(again, "N-1", "片名", records, 0.8, prior=[kept], fresh=[fresh], reask=True)
+    assert reopened.spans[0].status is UnmaskStatus.REVIEW
+
+
+@pytest.mark.asyncio
+async def test_rejected_then_kept_is_reused_without_asking() -> None:
+    fresh = _record("石◯さ◯◯激似の有名レイヤー")
+    first = _Asker(lambda q: {option: (0.95 if option == KEEP_OPTION else 0.02) for option in q.options})
+    [kept], _ = await resolve_with_llm(first, "N-1", "片名", [fresh], 0.8)
+    again = _Asker(_keep(0.1))
+    records = keep_filled([fresh], [kept], {})
+    [same], _ = await resolve_with_llm(again, "N-1", "片名", records, 0.8, prior=[kept], fresh=[fresh])
+    assert again.calls == [] and same.spans[0].status is UnmaskStatus.KEPT
+
+
+def test_prompt_explains_the_keep_option() -> None:
+    assert f"「{KEEP_OPTION}」" in SYSTEM_PROMPT and "不是被盖住的字" in SYSTEM_PROMPT
+
+
+def test_offline_review_against_a_model_kept_span_is_not_a_change() -> None:
+    """离线重算不问模型: 库里模型判为保留、这次待审的处不算差异 (与模型填的字同样处理)."""
+    stored = [{"start": 2, "masked": "●", "status": "kept", "method": "llm"}]
+    now = [{"start": 2, "masked": "●", "status": "review"}]
+    assert _unmask_changes(now, stored) == set()
+    assert _unmask_changes(now, [{"start": 2, "masked": "●", "status": "kept", "method": None}]) == {(2, "●", "review")}
+
+
+def test_prompt_only_adds_the_keep_rule() -> None:
+    """除了 Q568 这一条, 提示词现有的写法一字不改 (去掉这一行与改前的提示词逐字相同)."""
+    import hashlib
+
+    without = "".join(line for line in SYSTEM_PROMPT.splitlines(keepends=True) if KEEP_OPTION not in line)
+    assert hashlib.sha256(without.encode("utf-8")).hexdigest().startswith("e4829ff024cd")

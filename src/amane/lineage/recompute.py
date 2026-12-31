@@ -401,13 +401,13 @@ def _compare_withdrawn(result: Comparison, stored: Metadata, outcome: SandboxOut
 def _unmask_changes(
     spans: Sequence[Mapping[str, Any]], stored: Sequence[Mapping[str, Any]]
 ) -> set[tuple[int, str, str]]:
-    """(fork) 这次的打码判定里库里记录没有的 ``(起点, 打码写法, 状态)``. 库里是大模型填的、这次待审的不算: 离线重算不问模型,
-    待审只说明这次没有沿用上答复, 采用了反而把填好的变回待审."""
+    """(fork) 这次的打码判定里库里记录没有的 ``(起点, 打码写法, 状态)``. 库里是大模型填的 (或判为保留原样的, Q568)、这次待审的不算:
+    离线重算不问模型, 待审只说明这次没有沿用上答复, 采用了反而把定好的变回待审."""
     have = {(item.get("start"), item.get("masked"), item.get("status")) for item in stored}
     by_model = {
         (item.get("start"), item.get("masked"))
         for item in stored
-        if item.get("method") == UnmaskMethod.LLM and item.get("status") == UnmaskStatus.APPLIED
+        if item.get("method") == UnmaskMethod.LLM and item.get("status") in (UnmaskStatus.APPLIED, UnmaskStatus.KEPT)
     }
     return {
         (item["start"], item["masked"], item["status"])

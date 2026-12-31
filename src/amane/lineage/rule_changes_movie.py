@@ -193,6 +193,7 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
     ("costar-hmv-corroborate", "2026-12-30T21:00:00Z", "", "出演名单: HMV 的出演者只作佐证 (清单 A-39), 只有它列的人不进名单、记待审; 标签兜底来源各执一词时记分歧"),
     ("edition-file-conflict", "2026-12-30T23:00:00Z", "", "版次: 旧 NFO 的片长不参与; 引擎没能按文件定版次、文件片长与网上每个来源又都超出版次容差的, 记版次待审写明片长"),
     ("translate-echo", "2026-12-31T04:00:00Z", "", "模型把带假名的标题、简介原样吐回不再当译文 (多短都算): 库里这样的值按没翻译重做 (缓存与记录里的原样译文不再命中)"),
+    ("unmask-keep-exit", "2026-12-31T15:00:00Z", "", "打码还原 (Q568, 清单 A-32): 没有可用候选的待审处 (没有任何候选、词表只给出盖不住紧挨汉字的一个候选、模型已把候选都否掉) 也交大模型, 只问是不是审查打码; 判出是专有名词、人名、地名、品牌伏字的原样保留, 是被盖住的字仍进待审"),
 )
 # fmt: on
 
@@ -313,6 +314,7 @@ MOVIE_RULES_AFFECTED_ONLY: frozenset[str] = frozenset(
         "unmask-ask-reference",
         "tag-single-archive",
         "translate-echo",
+        "unmask-keep-exit",
     }
 )
 """只算受影响的片的影片登记 (用户 12-25 定), 各自的范围见 ``handlers/rule_targets.py``. 这一轮待跑的登记全带它才缩小, 有一条不带照旧整库.

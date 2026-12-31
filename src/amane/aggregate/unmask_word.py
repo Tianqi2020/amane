@@ -146,12 +146,18 @@ def _keep_scores(records: Sequence[FieldUnmask], prior: Sequence[FieldUnmask]) -
     return out
 
 
+def _model_kept(span: UnmaskSpan) -> bool:
+    """(Q568) 大模型判为不是审查打码、原样保留的处 (``unmask_llm.is_model_kept``)."""
+    return span.status is UnmaskStatus.KEPT and span.method is UnmaskMethod.LLM
+
+
 def keep_filled(
     records: Sequence[FieldUnmask], prior: Sequence[FieldUnmask], decisions: WordDecisions
 ) -> list[FieldUnmask]:
     """(fork) 库里已经自动填好的处, 规则改了也不退回打码或待审: 沿用 ``prior`` (这部当前有效的记录) 里的判定.
     例外: 模型填的处重新问模型、两个以上候选达到门槛时退回待审 (``unmask_llm.apply_rulings``).
     以前由词表 / 上下文 / 规则 / 同片证据直接填的 (``REFERENCE_METHODS``) 同样沿用旧字, 但算「待模型复核」(用户 12-30, Q406): 出题时重新问, 模型答了按模型, 没答 / 请求失败 / 没配模型就保留旧字.
+    (Q568) 模型判为不是审查打码、原样保留的处, 这次规则判成待审时也沿用 (只换待审的处); 有模型时同样按现在的选项再判、沿用上次的答案.
 
     只看同一字段、同一份原文、同一处. 这次判出了字的 (依据更好、换了写法) 按这次的; 这次由人定的按人的;
     原来是人工填的不沿用 (人撤回了判定就该回到自动判定); 旧处的键已有全库人工判定 (``decisions``) 的也不沿用, 不能盖过人定的.
@@ -163,12 +169,19 @@ def keep_filled(
         for record in prior
         for span in record.spans
         if (
-            span.status is UnmaskStatus.APPLIED
-            or (span.status is UnmaskStatus.REVIEW and span.method in REFERENCE_METHODS)  # 复核后待审、值里仍是旧字
+            (
+                (
+                    span.status is UnmaskStatus.APPLIED
+                    or (
+                        span.status is UnmaskStatus.REVIEW and span.method in REFERENCE_METHODS
+                    )  # 复核后待审、值里仍是旧字
+                )
+                and span.fill is not None
+                and span.method is not UnmaskMethod.MANUAL
+                and span.end - span.start == len(span.fill)
+            )
+            or _model_kept(span)  # (Q568) 模型判为保留原样的处: 规则又判成待审时照旧保留 (没配模型也保住)
         )
-        and span.fill is not None
-        and span.method is not UnmaskMethod.MANUAL
-        and span.end - span.start == len(span.fill)
         and word_key(span) not in decisions
     }
     if not filled:
@@ -180,7 +193,7 @@ def keep_filled(
             if span.status is UnmaskStatus.APPLIED or span.method is UnmaskMethod.MANUAL:
                 continue
             old = filled.get((record.field, record.original, span.start, span.masked))
-            if old is not None and old.end == span.end:
+            if old is not None and old.end == span.end and (span.status is UnmaskStatus.REVIEW or not _model_kept(old)):
                 choose[i] = old
         out.append(_decide(record, choose))
     return out

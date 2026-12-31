@@ -588,7 +588,9 @@ def _seen(lexicon: Lexicon, cand: _Candidate, s: int, e: int) -> int:
     return lexicon.attested.get(masked_form(cand.word, s - cand.start, e - cand.start), 0)
 
 
-_ORPHAN_REASON = "打码紧挨的汉字不在词里, 可能是别的词"
+ORPHAN_REASON = "打码紧挨的汉字不在词里, 可能是别的词"
+"""(Q568) 只有一个这样的候选时, 问大模型也给「保留原样」(见 ``unmask_llm.keeps_open``)."""
+_ORPHAN_REASON = ORPHAN_REASON
 UNSEEN_REASON = "词表里的词在 r18dev 全库标题里没见过这样打码"
 """(fork) 只有一个候选时也问大模型 (见 ``unmask_llm.askable``)."""
 

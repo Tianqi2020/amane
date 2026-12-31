@@ -144,7 +144,7 @@ class UnmaskRejudger:
             [record] = keep_filled([record], [stored], self._words)
             left = record.pending
             resolved = row.pending - left
-            asking = count_askable([record])
+            asking = count_askable([record], self._hot.unmask.min_fill_confidence)
             if resolved > 0:
                 tail = f", 还剩 {left} 处" + (f" (其中需大模型 {asking} 处)" if asking else "")
                 reason = f"按新规则离线判出 {resolved} 处{tail}"
@@ -162,7 +162,7 @@ class UnmaskRejudger:
             if asking:
                 return verdict(
                     RejudgeOutcome.NEEDS_MODEL,
-                    f"需大模型 {asking} 处 (候选不止一个, 或规则 / 词表 / 证据选出的字只作参考; 大模型在刮削 / 重刮时才调)",
+                    f"需大模型 {asking} 处 (候选不止一个, 或规则 / 词表 / 证据选出的字只作参考, 或没有可用候选、要问是不是审查打码; 大模型在刮削 / 重刮时才调)",
                     needs_model=asking,
                 )
             return verdict(RejudgeOutcome.KEEP, "仍需人工: 规则、证据与大模型都定不了的打码处")

@@ -13,6 +13,9 @@ import pytest
 
 from amane.aggregate.birthday_precision import PlaceholderEntry
 from amane.aggregate.unmask import (
+    ORPHAN_REASON,
+    UNRECOGNIZED_GENERIC,
+    UNRECOGNIZED_PENDING,
     UNRECOGNIZED_UNKNOWN,
     UNSEEN_REASON,
     FieldUnmask,
@@ -760,6 +763,39 @@ async def test_films_whose_masks_the_new_unmask_rules_judge_differently(
     assert await movie_targets(["unmask-review"], repo, lineage, sources) == set(ids[:6])
     # 只挑有要问模型的待审处的片.
     assert await movie_targets(["unmask-option-scores"], repo, lineage, sources) == {ids[9]}
+
+
+@pytest.mark.asyncio
+async def test_films_with_masks_that_have_no_usable_candidate(
+    repo: Repository, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """(Q568) 没有任何候选、词表只给出盖不住紧挨汉字的一个候选、模型已把候选都否掉的待审处: 现在问模型是不是审查打码; 别的不挑."""
+    lineage, sources = layers
+    review = UnmaskStatus.REVIEW
+
+    def span(status: UnmaskStatus, reason: str, options: Sequence[str] = (), **extra: Any) -> UnmaskSpan:
+        return UnmaskSpan(
+            start=1, end=2, masked="●", context="", status=status, reason=reason, options=list(options), **extra
+        )
+
+    cases = [
+        ("菅●穂", span(review, UNRECOGNIZED_PENDING)),
+        ("業●ス", span(review, ORPHAN_REASON, ["犯"])),
+        ("石●さ", span(review, "词表里不止一个词能填", ["幼", "犯"], scores={"幼": 0.02, "犯": 0.0})),
+        ("女●生", span(review, "词表里不止一个词能填", ["中", "校"])),
+        ("女●生", span(review, "词表里不止一个词能填", ["中", "校"], scores={"中": 0.3, "校": 0.1})),
+        ("取●い", span(UnmaskStatus.KEPT, UNRECOGNIZED_GENERIC)),
+        ("菅●穂", span(review, UNRECOGNIZED_PENDING, sources={"dmm": "美"})),
+    ]
+    ids: list[int] = []
+    for i, (original, item) in enumerate(cases):
+        meta = await repo.upsert_metadata(number=f"ZZK-56{i}")
+        assert meta.id is not None
+        record = FieldUnmask(field=MetadataField.PLOT, original=original, restored=original, spans=[item])
+        await repo.record_unmask(meta.id, [record])
+        ids.append(meta.id)
+
+    assert await movie_targets(["unmask-keep-exit"], repo, lineage, sources) == set(ids[:3])
 
 
 async def _discard(repo: Repository, metadata_id: int) -> None:
