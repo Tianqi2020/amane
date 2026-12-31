@@ -18,7 +18,7 @@ from ..raw_archive import payload_sha256
 from ..repo_types import _utcnow
 from ..review_sort import UnmaskSortField, order_clauses
 from ..unmask_word_models import UnmaskWordDecision
-from .base import RepositoryMixinBase, acquire_write_lock
+from .base import RepositoryMixinBase, acquire_write_lock, chunks
 
 REVOKED = 0
 """``superseded_by`` 为 0: 这一处被撤销, 没有新判定 (与只追加底座 ``lineage.append_only`` 同一约定)."""
@@ -195,6 +195,20 @@ class UnmaskRepoMixin(RepositoryMixinBase):
                 .order_by(col(UnmaskRecord.field))
             )
             return list(rows.all())
+
+    async def list_unmask_records_map(self, metadata_ids: Sequence[int]) -> dict[int, list[UnmaskRecord]]:
+        """(fork) ``list_unmask_records`` 的批量版: 条目 id -> 当前有效的还原记录; 没有记录的不出现."""
+        out: dict[int, list[UnmaskRecord]] = {}
+        async with self._session() as session:
+            for chunk in chunks(list(metadata_ids)):
+                rows = await session.exec(
+                    current_unmask_records()
+                    .where(col(UnmaskRecord.metadata_id).in_(chunk))
+                    .order_by(col(UnmaskRecord.field))
+                )
+                for row in rows.all():
+                    out.setdefault(row.metadata_id, []).append(row)
+        return out
 
     async def list_voided_unmask(self, field: MetadataField, metadata_id: int | None = None) -> dict[int, list[str]]:
         """(fork) 已被取代的还原记录里的还原结果: 条目 id -> 还原后的文本 (旧的在前)."""
