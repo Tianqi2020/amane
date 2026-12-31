@@ -283,3 +283,41 @@ async def test_refusing_an_ordinary_question_does_not_lead_to_a_keep_question() 
         [record], [question], {1: UnmaskRuling(id=1, scores={"幼": 0.0, "犯": 0.0}, reason=_DECLINED)}, 0.8
     )
     assert direct[0].spans[0].scores == {}
+
+
+@pytest.mark.asyncio
+async def test_kept_from_the_follow_up_question_survives_the_next_scrape() -> None:
+    """第一次: 候选都否掉 → 补问, 「保留原样」高分判为保留. 第二次刮 (规则不变): 仍是保留, 模型不调用; 离线也无差异."""
+    fresh = _record("石◯さ◯◯激似の有名レイヤー")
+
+    def scorer(q: UnmaskQuestion) -> dict[str, float]:
+        if KEEP_OPTION in q.options:
+            return {
+                option: (0.85 if option == KEEP_OPTION else 0.3 if option == "幼" else 0.02) for option in q.options
+            }
+        return dict.fromkeys(q.options, 0.02)
+
+    [kept], _ = await resolve_with_llm(_Asker(scorer), "N-1", "片名", [fresh], 0.8)
+    assert kept.spans[0].status is UnmaskStatus.KEPT
+    again = _Asker(_keep(0.0))
+    records = keep_filled([fresh], [kept], {})
+    [same], stats = await resolve_with_llm(again, "N-1", "片名", records, 0.8, prior=[kept], fresh=[fresh])
+    assert again.calls == [] and same.spans[0].status is UnmaskStatus.KEPT and stats.asked == 0
+
+
+@pytest.mark.asyncio
+async def test_pending_keep_answer_does_not_flip_to_a_fill_on_the_next_scrape() -> None:
+    """补问时「保留原样」分最高但没到门槛 (仍待审): 下次重刮沿用同一题, 不会改拿候选的低分去填字."""
+    fresh = _record("石◯さ◯◯激似の有名レイヤー")
+
+    def scorer(q: UnmaskQuestion) -> dict[str, float]:
+        if KEEP_OPTION in q.options:
+            return {option: (0.6 if option == KEEP_OPTION else 0.3 if option == "幼" else 0.02) for option in q.options}
+        return dict.fromkeys(q.options, 0.02)
+
+    [pending], _ = await resolve_with_llm(_Asker(scorer), "N-1", "片名", [fresh], 0.8)
+    assert pending.spans[0].status is UnmaskStatus.REVIEW
+    again = _Asker(_keep(0.0))
+    records = keep_filled([fresh], [pending], {})
+    [same], _ = await resolve_with_llm(again, "N-1", "片名", records, 0.8, prior=[pending], fresh=[fresh])
+    assert again.calls == [] and same.spans[0].status is UnmaskStatus.REVIEW and same.restored == fresh.original

@@ -188,12 +188,16 @@ def _rejected_all(span: UnmaskSpan, min_fill: float) -> bool:
 def keeps_open(span: UnmaskSpan, min_fill: float = DEFAULT_MIN_FILL) -> bool:
     """(Q568) 问模型时另给「保留原样」(``KEEP_OPTION``) 的待审处 (没有来源写法、值里没留着旧字):
 
+    - 分数里已经有「保留原样」(问过: 库里判为保留、重开再判的处, 或达不到门槛仍待审的处): 照样带上, 两次出的题一致;
+
     - 没有任何候选 (``UNRECOGNIZED_PENDING``: 词表里没有能填的词、也没有来源给明文);
     - 词表只给出一个、紧挨的汉字又不在词里的候选 (``ORPHAN_REASON``, 多半是别的词; 以前单一候选不问, 一直停在待审);
     - 模型已给每个候选都打了低于下限的分 (说候选都不对): 再问一次, 候选加「保留原样」.
     """
     if span.status is not UnmaskStatus.REVIEW or span.sources or span.fill is not None:
         return False
+    if KEEP_OPTION in span.scores:
+        return True
     if not span.options:
         return span.reason == UNRECOGNIZED_PENDING
     if span.reason == ORPHAN_REASON and len(span.options) == 1:
@@ -455,7 +459,8 @@ def _held(records: Sequence[FieldUnmask]) -> dict[SpanRef, UnmaskSpan]:
 def reopen_held(records: Sequence[FieldUnmask], fresh: Sequence[FieldUnmask]) -> list[FieldUnmask]:
     """沿用库里填字 (``unmask_word.keep_filled``) 之后, 把按模型答案填的处换回这次按规则判出的样子 (``fresh``), 好按现在的候选再判;
     这次不该问的 (来源给了写法等) 保持填着. 填着字的处这次规则给不出可用候选 (``keeps_open``, Q568) 时也保持填着: 「保留原样」只问
-    没填的处, 库里已填的不因规则改了退回打码. 返回新记录, 不改入参."""
+    没填的处, 库里已填的不因规则改了退回打码. 模型判为保留原样的处重开时带上存下的分数 (含「保留原样」), 出的题仍带这个选项,
+    沿用得上当时的答复, 下次重刮不会退回待审. 返回新记录, 不改入参."""
     held = _held(records)
     now = {(r.field, r.original, s.start, s.masked): s for r in fresh for s in r.spans}
     out: list[FieldUnmask] = []
@@ -465,6 +470,18 @@ def reopen_held(records: Sequence[FieldUnmask], fresh: Sequence[FieldUnmask]) ->
         for span in record.spans:
             ref = (record.field, record.original, span.start, span.masked)
             new = now.get(ref)
+            old = held.get(ref)
+            if (
+                new is not None
+                and old is not None
+                and is_model_kept(old)
+                and new.status is UnmaskStatus.REVIEW
+                and tuple(new.options) == tuple(old.options)
+                and not new.sources
+            ):
+                new = new.model_copy(
+                    update={"scores": dict(old.scores), "model_reason": old.model_reason, "model": old.model}
+                )
             if (
                 ref not in held
                 or new is None
