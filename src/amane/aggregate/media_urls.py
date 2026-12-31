@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from ..crawlers.models import MediaMetadata
     from .models import AggregatedMetadata
 
-__all__ = ["cid_parts", "drop_unusable_media", "is_bare_host", "known_ids", "trailer_matches"]
+__all__ = ["cid_parts", "drop_unusable_media", "image_matches", "is_bare_host", "known_ids", "trailer_matches"]
 
 _PREVIEW_DIRS = frozenset({"freepv", "pv"})
 _CODED_MAKER_SITES = frozenset({"nagae"})
@@ -56,7 +56,16 @@ def trailer_matches(url: str, known: Iterable[str]) -> bool:
     """预告片网址里的编号对得上本片任一已知编号 (``known``); 网址里认不出编号、或没有可比的已知编号时算对得上.
 
     同一字母段下, 序号相同或网址的序号以本片序号结尾 (前面多拼了年份等数字) 算同一个."""
-    cid = _trailer_cid(url)
+    return _cid_known(_trailer_cid(url), known)
+
+
+def image_matches(url: str, known: Iterable[str]) -> bool:
+    """(fork, Q573) DMM 样式图片网址目录里的编号对得上本片任一已知编号; 认不出编号的网址算对得上."""
+    match = _IMAGE_CID.search(url.lower())
+    return _cid_known(match.group(1) if match else None, known)
+
+
+def _cid_known(cid: str | None, known: Iterable[str]) -> bool:
     if cid is None or (found := cid_parts(cid)) is None:
         return True
     ids = [parts for text in known if (parts := cid_parts(text)) is not None]

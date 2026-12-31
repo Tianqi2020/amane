@@ -743,7 +743,10 @@ class ResourceStore:
         if _is_placeholder_url(url):
             return True
         if (record := await self.get_by_url(url)) is not None:
-            return self._row_is_placeholder(record) or META_PLACEHOLDER in (record.meta or {})
+            flagged = META_PLACEHOLDER in (record.meta or {})
+            # 用户把这个哈希反判成正常图之后, 行上残留的标记不再作数
+            flagged = flagged and record.content_hash not in self._ledger.confirmed_normal()
+            return self._row_is_placeholder(record) or flagged
         return url in self._upstream_placeholders or self._rejections.was_placeholder(url)
 
     def _note_problem(

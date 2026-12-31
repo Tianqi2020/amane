@@ -11,8 +11,11 @@ import json
 from collections.abc import Collection, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
+from ..aggregate.barred import barred_urls
+from ..aggregate.media_urls import image_matches, trailer_matches
 from ..enums import DownloadableResource, MetadataField
 from ..media.cover_orient import Orientation, cached_sizes, is_promo_banner, orientation_of, placeholder_urls
+from ..media.image_upkeep import known_numbers
 from ..media.resource_store import internal_url_hash
 
 if TYPE_CHECKING:
@@ -56,15 +59,19 @@ async def _placeholders_only(
     raw: Mapping[str, Any],
     keys: tuple[str, ...],
 ) -> list[str]:
-    """这次给这个字段的地址全是占位图时返回它们, 否则返回空. ``value`` 为空时 (看网址认出的占位图不进候选) 看快照列的那些."""
+    """这次给这个字段的地址除占位图外没有一张本机有图时, 返回其中的占位图网址; 否则返回空. 下不到的真图不算「有图」, 不然
+    它会让占位图顶掉现用好图. ``value`` 为空时 (看网址认出的占位图不进候选) 看快照列的那些."""
     groups = value.values() if isinstance(value, Mapping) else [value or []]
     urls = [url for group in groups for url in group]
     if not urls:
         urls = [u for snap in raw.values() if isinstance(snap, Mapping) for key in keys for u in snap.get(key) or ()]
+    placeholders: list[str] = []
     for url in urls:
-        if not await store.is_placeholder_address(url):
+        if await store.is_placeholder_address(url):
+            placeholders.append(url)
+        elif await _have(store, url) is not None:
             return []
-    return urls
+    return placeholders
 
 
 async def _stands(store: ResourceStore, field: MetadataField, url: str) -> bool:
@@ -86,7 +93,8 @@ async def restored_images(
     new: Mapping[MetadataField, Sequence[str]],
     kinds: Collection[DownloadableResource],
 ) -> dict[MetadataField, list[str]]:
-    """(Q573) 库里现用的封面 / 海报网址已经是占位图、这次又只给占位图时, 换回第二层记过的、本机还有图的上一个首选网址."""
+    """(Q573) 库里现用的封面 / 海报网址已经是占位图、这次又给不出别的图时, 换回紧挨在占位图之前的那一个首选网址.
+    只认这一个 (更早的可能是因身份不对或规则改动撤下的), 它还要本机有图、没被排除的站独占、编号对得上本片; 否则不换."""
     out: dict[MetadataField, list[str]] = {}
     if lineage is None:
         return out
@@ -104,14 +112,16 @@ async def restored_images(
             (prior.number, prior.variant or "", str(field)),
         ) as cursor:
             earlier = [json.loads(row[0]) for row in await cursor.fetchall() if row[0]]
-        for url in dict.fromkeys(earlier):
+        for url in earlier:
+            if not isinstance(url, str) or await store.is_placeholder_address(url):
+                continue
             if (
-                isinstance(url, str)
-                and not await store.is_placeholder_address(url)
+                url not in barred_urls(raw)
+                and image_matches(url, known_numbers(prior, raw, images_too=False))
                 and await _stands(store, field, url)
             ):
                 out[field] = [url]
-                break
+            break
     return out
 
 
@@ -125,8 +135,8 @@ async def fields_left_without_images(
     """``new`` 是这次要写的图片字段, ``raw`` 是库里与这次合起来的快照. 返回应保持库里现值的字段.
 
     现用那张要仍然站得住 (``_stands``); 是远端网址的还要有快照仍在列它 (规则改了、重新解析后不再给的地址不留),
-    来源换成占位图的除外: 这次只给得出占位图, 且其中有库里这个字段原来没列过的 (原来就并列着的占位图不说明地址换过,
-    那是规则改了、重新解析后不再给现用那张).
+    来源换成占位图的除外: 这次除占位图外给不出一张有图的, 且占位图里有库里这个字段原来没列过的 (原来就并列着的占位图不说明地址换过,
+    那是规则改了、重新解析后不再给现用那张). 预告片另要编号对得上本片: 聚合丢掉的别片预告不因快照还列着而留下.
     """
     kept: set[MetadataField] = set()
     for field, value in new.items():
@@ -138,6 +148,8 @@ async def fields_left_without_images(
         if fresh == current or (fresh is not None and await _have(store, fresh) is not None):
             continue
         if not await _stands(store, field, current):
+            continue
+        if field is MetadataField.TRAILER_URLS and not trailer_matches(current, known_numbers(prior, raw)):
             continue
         if internal_url_hash(current) is None and not _listed(raw, keys, current):
             listed_before = getattr(prior, str(field) if field is not MetadataField.EXTRAFANART else "extrafanart_urls")
