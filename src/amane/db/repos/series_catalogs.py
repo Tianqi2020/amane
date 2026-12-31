@@ -1331,10 +1331,14 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                 row = await session.get(SeriesCatalogWork, fact.work_id)
                 if row is None:
                     continue
+                if fact.runtime_only:  # (fork, Q534)
+                    row.runtime_mins = fact.runtime_over(row.runtime_mins)
+                    session.add(row)
+                    continue
                 row.release = row.release or fact.release
                 row.official_release = fact.official_release
                 row.actors = row.actors or fact.actors
-                row.runtime_mins = fact.runtime_mins or row.runtime_mins
+                row.runtime_mins = fact.runtime_over(row.runtime_mins)
                 session.add(row)
             await session.commit()
 

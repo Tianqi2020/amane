@@ -497,6 +497,22 @@ async def test_official_facts_override_runtime_and_fill_blanks(repo: Repository)
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_stored_runtime_borrowed_from_the_original_is_cleared(repo: Repository) -> None:
+    """(fork, Q534) 再贩条目以前借原片片长存下的值: 重判时清掉并落库."""
+    catalog_id = await _catalog(repo, [SeriesWork(number="FCT-002", content_id="1fct00002rejo01", title="例の作品")])
+    work = await _work(repo, catalog_id, "FCT-002")
+    assert work.id is not None
+    source = _source({"1fct00002rejo01": R18WorkTraits(runtime_mins=177)})
+    source.work_facts.return_value = []
+    await SeriesKindClassifier(repo).classify([catalog_id], source, use_llm=False)
+    assert (await _work(repo, catalog_id, "FCT-002")).runtime_mins == 177
+
+    source.work_facts.return_value = [WorkFact(work.id, None, None, [], None, borrowed_mins=177, runtime_only=True)]
+    await SeriesKindClassifier(repo).classify([catalog_id], source, use_llm=False)
+    assert (await _work(repo, catalog_id, "FCT-002")).runtime_mins is None
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_failed_trait_query_leaves_the_catalog_untouched(repo: Repository) -> None:
     """(fork) 片长与分类查失败: 这个清单不按只有标题的规则落结论, 报出来下次再判."""
     await repo.upsert_metadata("A-1", series="系列甲")

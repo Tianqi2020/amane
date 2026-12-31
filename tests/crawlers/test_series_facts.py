@@ -128,3 +128,25 @@ def test_version_entry_does_not_borrow_the_original_runtime() -> None:
     rows = [_row("1abc00001", "2015-02-01", dvd="ABC-001", runtime=177)]
     [fact] = work_facts([WorkKey(1, "1abc00001re", "ABC-001", None)], rows)
     assert fact.runtime_mins is None
+
+
+@pytest.mark.parametrize(
+    ("cid", "stored", "expected"),
+    [
+        pytest.param("1abc00001rejo01", 177, None, id="序号再贩-借来的原片片长-清掉"),
+        pytest.param("1abc00001rejo01", 118, 118, id="别处得来的值-保留"),
+        pytest.param("1abc00001rejo01", None, None, id="本来就空"),
+        pytest.param("1abc00001re", 177, None, id="再贩-借来的原片片长-清掉"),
+    ],
+)
+def test_stored_borrowed_runtime_is_cleared(cid: str, stored: int | None, expected: int | None) -> None:
+    """(fork, Q534) 再贩条目在镜像里没有自己的行: 以前借到原片片长并存下的, 这次清掉."""
+    rows = [_row("1abc00001", "2015-02-01", runtime=177)]
+    [fact] = work_facts([WorkKey(1, cid, "ABC-001", None)], rows)
+    assert (fact.runtime_mins, fact.borrowed_mins) == (None, 177)
+    assert fact.runtime_over(stored) == expected
+
+
+def test_entry_with_its_own_row_never_reports_a_borrowed_runtime() -> None:
+    [fact] = work_facts([WorkKey(1, "1abc00001", "ABC-001", None)], [_row("1abc00001", "2015-02-01", runtime=137)])
+    assert (fact.runtime_over(177), fact.borrowed_mins) == (137, None)

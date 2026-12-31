@@ -205,9 +205,9 @@ class SeriesKindClassifier:
                 continue
             new = (
                 row.release or fact.release,
-                fact.official_release,
+                row.official_release if fact.runtime_only else fact.official_release,
                 row.actors or fact.actors,
-                fact.runtime_mins or row.runtime_mins,
+                fact.runtime_over(row.runtime_mins),
             )
             if new != (row.release, row.official_release, row.actors, row.runtime_mins):
                 row.release, row.official_release, row.actors, row.runtime_mins = new

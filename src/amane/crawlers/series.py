@@ -12,7 +12,7 @@ from .models import MediaMetadata, SeriesRef, SeriesWork
 from .r18dev import R18Database, R18Repository
 from .r18dev.mapper import gallery_urls
 from .r18dev.models import R18SeriesWork, R18WorkTraits
-from .series_facts import WorkFact, WorkKey, work_facts
+from .series_facts import WorkFact, WorkKey, original_cid, work_facts
 from .series_kinds import RELEVANT_CATEGORY_IDS
 from .series_numbers import fill_gaps as _fill_gaps
 from .series_numbers import listed_number, normalize_works
@@ -140,7 +140,8 @@ class SeriesCatalogSource:
         try:
             async with self._r18_db.session() as session:
                 rows = await R18Repository(session).work_products(
-                    [k.content_id for k in keys if k.content_id], [k.number for k in keys]
+                    [c for k in keys for c in (k.content_id, original_cid(k.content_id or "")) if c],
+                    [k.number for k in keys],
                 )
         except Exception as e:
             logger.warning("r18 work facts failed", exc_info=True)
