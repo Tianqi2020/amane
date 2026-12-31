@@ -1470,6 +1470,7 @@ async def execute_graph(
     title_chain = graph.field_chains.get(MetadataField.TITLE, [])
     _complete_truncated_title(title_chain, state, snapshots)  # (fork) 各段都取完了才比
     _freeze_unrequested_on_demand(state, snapshots)
+    _add_archived_mgs_score(state, snapshots)  # (fork)
     _keep_stored_refs(state, snapshots)  # (fork)
     _fill_actor_genders(state.result, _gender_sources(state))
     state.disagreements = find_field_disagreements(
@@ -5671,6 +5672,27 @@ def _merge_on_demand_scores(state: ExecutionState) -> None:
             # 旧快照的评分已随字段链进了评分表: 这次取回的新评分取代它.
             state.result.scores = [item for item in state.result.scores if item.site != cand.key]
             _add_score(state, cand.key, cand.data)
+
+
+def _add_archived_mgs_score(state: ExecutionState, snapshots: Mapping[SourceKey, dict]) -> None:
+    """(fork) MGStage 现页没给评分时用网页存档旧页的评分 (各站评分加权, 清单 A-27): 存档站只补片长与简介, 评分单独并入.
+    本次取回且身份核对通过的优先, 否则用库里没被排除的旧快照."""
+    if any(item.site.split(":", 1)[0] in ("mgstage", "wayback_mgstage") for item in state.result.scores):
+        return
+    for cand in state.rescue_candidates:
+        if cand.node.site == "wayback_mgstage":
+            _add_score(state, cand.key, cand.data)
+            return
+    snap = _find_snapshot(snapshots, "wayback_mgstage", None) or _find_snapshot(
+        _FROZEN_RAW.get(), "wayback_mgstage", None
+    )
+    if not isinstance(snap, Mapping) or retry_decision(snap) in ("skip", "refetch"):
+        return
+    try:
+        data = MediaMetadata(**snap)
+    except TypeError:
+        return
+    _add_score(state, "wayback_mgstage", data)
 
 
 def _restore_ambiguous_year_names(state: ExecutionState) -> None:
