@@ -6,6 +6,7 @@
 """
 
 import hashlib
+import os
 import re
 from collections.abc import Callable
 from contextlib import suppress
@@ -230,11 +231,23 @@ def nfo_backup_times(video_path: Path) -> dict[NfoVersion, float] | None:
         return None
 
 
+def _put_back(moved: Path, original: Path, library_root: Path | None) -> None:
+    """(fork) 还原失败时把挪走的放回原处; 原处已有东西就不覆盖."""
+    if not os.path.lexists(moved) or os.path.lexists(original):
+        return
+    try:
+        fsops.move(moved, original, library_root=library_root, mover=fsops.rename)
+    except OSError as exc:
+        logger.error("nfo restore rollback failed", left_at=str(moved), original=str(original), error=str(exc))
+
+
 @write_in_thread
 def restore_nfo_backup(
     video_path: Path, *, library_root: Path | None = None, version: NfoVersion = NfoVersion.PREVIOUS
 ) -> RestoreOutcome:
-    """把视频旁的备份改回 NFO, 先删去 Amane 写出的同名 NFO.
+    """把视频旁的备份改回 NFO, 现有的同名 NFO 挪进回收目录.
+
+    (fork) 备份挪不过来时把刚挪走的现有 NFO 放回原处. 不先经暂存名: 多一跳会让成果清单的来源链每还原一次长一截.
 
     同名备份 (``{视频名}.nfo.bak``) 优先; 没有时取目录中唯一的备份, 覆盖 ``movie.nfo`` 一类非同名原件.
     (fork) 改写过多次时默认回到上一版, ``version`` 选 ``original`` 回到最早那份.
@@ -243,11 +256,14 @@ def restore_nfo_backup(
     if isinstance(choices, RestoreOutcome):
         return choices
     found, target = choices.pick(version), choices.target
+    gone: Path | None = None
     try:
-        fsops.remove(target, library_root=library_root, missing_ok=True)
+        gone = fsops.remove(target, library_root=library_root, missing_ok=True)
         fsops.move(found, target, library_root=library_root, mover=fsops.rename)
     except OSError as exc:
         logger.warning("nfo restore failed", backup=str(found), error=str(exc))
+        if gone is not None:
+            _put_back(gone, target, library_root)
         return RestoreOutcome.FAILED
     logger.info("nfo restored", path=str(target), backup=found.name)
     return RestoreOutcome.RESTORED
