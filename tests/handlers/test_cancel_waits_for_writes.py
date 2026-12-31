@@ -191,7 +191,7 @@ def _worklog_progress(root: Path) -> Awaitable[object]:
         pytest.param(trash_janitor, "store_refusal", _trash_purge, id="回收站手动清理"),
         pytest.param(delete, "_refuse_reason", _delete_target, id="删除一项"),
         pytest.param(delete, "_depth", _prune_dirs, id="删空目录"),
-        pytest.param(movie_nfo, "_scan", _movie_nfo_copy, id="补写 movie.nfo"),
+        pytest.param(movie_nfo, "_locate_source", _movie_nfo_copy, id="补写 movie.nfo"),
         pytest.param(movie_nfo, "_scan", _movie_nfo_remove, id="删 movie.nfo 副本"),
         pytest.param(worklog, "_writable", _worklog_row, id="整理工作文件记一行"),
         pytest.param(worklog, "_writable", _worklog_progress, id="整理进度文件"),

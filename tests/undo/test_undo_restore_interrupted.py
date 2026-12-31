@@ -576,7 +576,8 @@ async def test_a_scan_between_the_move_and_the_write(
     wanted = other.id if bound_elsewhere else film.id
     assert await _sql(repo, "select metadata_id from media_files") == [(wanted,)]
     assert bool(result.skipped) is bound_elsewhere
-    assert ((await _records(repo))[0].restored_at is None) is bound_elsewhere
+    original = next(r for r in await _records(repo) if r.id == record.id)  # 放回会另记一条, 新的排在前
+    assert (original.restored_at is None) is bound_elsewhere
 
 
 async def test_two_clicks_at_once_move_the_file_once(repo: Repository, tmp_path) -> None:

@@ -1143,7 +1143,7 @@ class _FieldClipCase(NamedTuple):
 FIELD_CLIP_CASES: tuple[_FieldClipCase, ...] = (
     # (fork) 系列 / 片商 / 厂牌同样按字节截
     # (fork) 三个字段: 文件夹段放得下就原样, 超过 255 字节才截; 文件名里与标题相同.
-    _FieldClipCase("studio-not-clipped", "{studio}", {"studio": "S" * 250}, "S" * 250),
+    _FieldClipCase("studio-folder-not-clipped", "{studio}/x", {"studio": "S" * 250}, "S" * 250 + "/x"),
     _FieldClipCase("series-folder-kept", "{series}/x", {"series": "S" * 255}, "S" * 255 + "/x"),
     _FieldClipCase("series-folder-clips", "{series}/x", {"series": _JP_90}, "あ" * 84 + PATH_FIELD_ELLIPSIS + "/x"),
     _FieldClipCase("publisher-folder-clips", "{publisher}/x", {"publisher": "P" * 300}, "P" * 252 + "…/x"),
