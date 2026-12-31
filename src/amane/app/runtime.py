@@ -1529,7 +1529,7 @@ def build_handlers(
                 repo, lambda: (hot_source.hot() if hot_source is not None else hot).forum
             ).reconcile,
         ),
-        TaskType.TAG_TRANSLATION_REPAIR: TagTranslationRepairHandler(repo, hot),
+        TaskType.TAG_TRANSLATION_REPAIR: TagTranslationRepairHandler(repo, hot, data_dir=state_dir),
         TaskType.NFO_TAG_REPAIR: NfoTagRepairHandler(repo, hot),
         TaskType.GENRE_CANONICALIZE: GenreCanonicalizeHandler(
             repo,

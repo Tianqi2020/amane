@@ -15,6 +15,7 @@ from structlog.dev import ConsoleRenderer
 from structlog.testing import capture_logs
 
 from amane.observability.loop_watch import watch_event_loop
+from tests.helpers import wait_until
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -95,8 +96,7 @@ async def test_other_busy_thread_is_listed() -> None:
 @pytest.mark.asyncio
 async def test_quiet_when_nothing_blocks_and_thread_ends() -> None:
     assert await _watched(lambda: None) == []
-    await asyncio.sleep(0.1)
-    assert "loop-watch" not in {thread.name for thread in threading.enumerate()}
+    await wait_until(lambda: "loop-watch" not in {thread.name for thread in threading.enumerate()})
 
 
 @pytest.mark.asyncio

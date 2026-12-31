@@ -177,6 +177,43 @@ async def test_link_only_relink_is_recorded(repo: Repository, store: LineageStor
     assert change.anchor.startswith("relink@")
 
 
+async def test_after_commit_relink_inside_a_scrape_scope_is_recorded(repo: Repository, store: LineageStore) -> None:
+    """刮削范围里建出演员, 提交钩子给别的片补挂: 那些片各有自己的记录."""
+    await repo.upsert_metadata(
+        "B-2",
+        actors=["丙", "旧名"],
+        raw={
+            "javdb": {"actors": [{"name": "丙", "gender": "female"}]},
+            "local_nfo": {"actors": [{"name": n, "gender": "female"} for n in ("丙", "旧名")]},
+        },
+    )
+    async with repo._write_session() as session:  # 「甲」还没有实体
+        film = Metadata(number="B-1", actors=["甲"])
+        session.add(film)
+        await session.commit()
+        first = film.id
+    second = await repo.get_metadata_by_number("B-2")
+    assert first is not None and second is not None and second.id is not None
+
+    async with lineage_write("scrape", manual_record=True):
+        await repo.upsert_metadata("N-1", actors=["甲"])
+        await repo.upsert_metadata("N-2", actors=["新名"])
+        [owner] = await repo.get_actors_by_names(["新名"])
+        assert owner.id is not None and await repo.add_actor_alias(owner.id, "旧名")
+
+    [linked] = await _rows(store, first)  # 名单没变, 只挂上了连接
+    assert (linked.change, linked.person, linked.reason) == (ChangeKind.RELINKED, "甲", Reason.RELINK)
+    assert linked.actor_id is not None and linked.source == "actor_relink"
+    renamed = (await _rows(store, second.id))[-1]  # 别名换成展示名
+    assert (renamed.person, renamed.person_before, renamed.reason) == ("新名", "旧名", Reason.RELINK)
+    conn = await store.connection()
+    cursor = await conn.execute(
+        "SELECT value, source FROM field_values WHERE number = 'B-2' AND field = 'actors' AND superseded_by IS NULL"
+    )
+    values = [tuple(row) for row in await cursor.fetchall()]  # 一人一行
+    assert ('"新名"', "actor_relink") in values and ('"旧名"', "upsert") not in values
+
+
 async def test_upsert_without_actors_records_nothing(repo: Repository, store: LineageStore) -> None:
     """查重审核「分别录入」新建的空条目: 没有演员, 不产生演员表改动."""
     meta = await repo.upsert_metadata("D-1", variant="2020")
@@ -227,3 +264,50 @@ async def test_trigger_for_task_reads_the_task_and_its_run(repo: Repository, sto
     assert trigger.task_type == "scrape" and trigger.operator == f"task:{task.id}"
     plain = await trigger_for_task(repo, store, 999999)
     assert (plain.kind, plain.task_id, plain.run_id) == (TriggerKind.SCRAPE, 999999, None)
+
+
+async def _restore_latest(repo: Repository) -> None:
+    records, _ = await repo.list_undo_records()
+    assert records[0].id is not None
+    result = await repo.restore_undo(records[0].id)
+    assert result is not None and result.restored
+
+
+async def test_undo_of_a_rename_is_recorded(repo: Repository, store: LineageStore) -> None:
+    film, ids = await _film(repo, "A-1", "旧名", "别人")
+    await repo.rename_facet(FacetKind.ACTOR, ids["旧名"], "新名")
+    with operator_context.as_operator("api:tester", None):
+        await _restore_latest(repo)
+    _renamed, back = await _rows(store, film)
+    assert (back.change, back.person, back.person_before) == (ChangeKind.RENAMED, "旧名", "新名")
+    assert (back.actor_id_before, back.actor_id, back.reason) == (ids["旧名"], ids["旧名"], Reason.MANUAL)
+    trigger = back.triggered_by
+    assert trigger is not None and trigger.kind is TriggerKind.MANUAL and trigger.operator == "api:tester"
+    assert trigger.refs["origin"] == "undo_restore" and trigger.refs["undo_record_id"]
+    current = await store.rows("field_values", {"number": "A-1", "field": "actors", "superseded_by": None})
+    assert {(r["value"], r["source"]) for r in current} == {('"旧名"', "undo_restore"), ('"别人"', "undo_restore")}
+
+
+async def test_undo_of_an_actor_delete_records_her_coming_back(repo: Repository, store: LineageStore) -> None:
+    film, ids = await _film(repo, "A-1", "甲", "乙")
+    await repo.batch_delete_facets(FacetKind.ACTOR, [ids["乙"]])
+    await _restore_latest(repo)
+    _removed, back = await _rows(store, film)
+    assert (back.change, back.person, back.reason) == (ChangeKind.ADDED, "乙", Reason.MANUAL)
+    assert back.actor_id == ids["乙"]
+
+
+async def test_undo_of_an_actor_merge_is_recorded(repo: Repository, store: LineageStore) -> None:
+    """合并记录的放回走查重合并的撤销 (仓库函数), 不经 ``undo/restore.py`` 的逐行改回."""
+    film, ids = await _film(repo, "A-1", "源")
+    _other, more = await _film(repo, "A-2", "目标")
+    await repo.merge_facets(FacetKind.ACTOR, more["目标"], [ids["源"]])
+    await _restore_latest_any(repo)
+    back = (await _rows(store, film))[-1]
+    assert (back.person, back.person_before) == ("源", "目标")
+
+
+async def _restore_latest_any(repo: Repository) -> None:
+    records, _ = await repo.list_undo_records()
+    assert records[0].id is not None
+    assert await repo.restore_undo(records[0].id) is not None

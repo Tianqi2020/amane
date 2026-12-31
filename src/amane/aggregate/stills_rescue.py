@@ -243,7 +243,7 @@ async def rescue_stills(
 
     for site, why in (skipped or {}).items():
         out.reports.append(_report(site, site, RescueStatus.SKIPPED, why, triggered=False))
-    ctx: StillsContext | None = getattr(result, "stills_context", None)
+    ctx: StillsContext | None = result.stills_context
     if sites and (ctx is None or not _comparable(ctx.references)):
         for site in sites:
             out.reports.append(_report(site, site, RescueStatus.SKIPPED, "no_reference", triggered=False))

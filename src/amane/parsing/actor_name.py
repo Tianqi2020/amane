@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from ..utils.language import LETTER
 
 _TRAILING_ALIAS_GROUP = re.compile(r"^(?P<name>.+?)\s*[（(]\s*(?P<aliases>[^（）()]*?)\s*[）)]$")
-_YEAR_GROUP = re.compile(r"^(?:19|20)\d{2}$")
+_YEAR_GROUP = re.compile(r"^(?:19|20)\d{2}$")  # (fork)
 _ALIAS_SEPARATOR = re.compile(r"[,，、・]")
 _WHITESPACE = re.compile(r"\s")
 
@@ -125,7 +125,7 @@ def split_actor_aliases(name: str) -> tuple[str, list[str]]:
 
     - 支持全角 ``（）`` / 半角 ``()`` 括号与 ``,`` ``，`` ``、`` ``・`` 分隔.
     - 多组括号从外向内逐个拆分 (``A（B）（C）`` → ``A`` + ``[B, C]``), 别名保源顺序.
-    - 整个括号组是年份 (19xx / 20xx, ``佐々木玲奈(2013)``) → 不拆, 整个写法留作名字; 其余纯数字 (年龄 ``みゆ（20）``) 拆掉规范名、不当别名.
+    - (fork) 整个括号组是年份 (19xx / 20xx, ``佐々木玲奈(2013)``) → 不拆, 整个写法留作名字; 其余纯数字 (年龄 ``みゆ（20）``) 拆掉规范名、不当别名.
     - 括号组为空、拆分后规范名为空、别名与最终规范名相同 → 丢弃; 括号不在尾部
       (如 ``A (B) C``) 不拆分.
     - 无括号时原样返回空别名.

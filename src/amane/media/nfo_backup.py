@@ -8,6 +8,7 @@
 import hashlib
 import re
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -181,6 +182,15 @@ class _Choices:
         return self.original if version is NfoVersion.ORIGINAL else self.previous
 
 
+def _write_times(paths: list[Path]) -> dict[Path, float]:
+    """(fork) 各备份的写出时间; 列出之后已被删掉的不算."""
+    times: dict[Path, float] = {}
+    for path in paths:
+        with suppress(FileNotFoundError):
+            times[path] = path.stat().st_mtime
+    return times
+
+
 def _choices(video_path: Path) -> _Choices | RestoreOutcome:
     found = _find_backup(video_path)
     if isinstance(found, RestoreOutcome) and found is not RestoreOutcome.NO_BACKUP:
@@ -190,18 +200,21 @@ def _choices(video_path: Path) -> _Choices | RestoreOutcome:
     extra_name = re.compile(re.escape(target.name) + r"\.(?:[0-9a-f]{12}|[0-9a-f]{16}|[0-9a-f]{64})\.bak")
     try:
         extras = [p for p in video_path.parent.iterdir() if extra_name.fullmatch(p.name) and p.is_file()]
-        backups = sorted(extras, key=lambda p: (p.stat().st_mtime, p.name))
+        listed = extras if first is None else [first, *extras]
+        current = _sha256(target)
+        same = {p for p in listed if current is not None and _sha256(p) == current}
+        times = _write_times(listed)  # 算完哈希再读时间: 这中间被删掉的不会被选中
     except FileNotFoundError, NotADirectoryError:
         return RestoreOutcome.NO_BACKUP
     except OSError:
         return RestoreOutcome.FAILED
-    if first is not None:
+    backups = sorted((p for p in extras if p in times), key=lambda p: (times[p], p.name))
+    if first is not None and first in times:
         backups.insert(0, first)
     if not backups:
         return RestoreOutcome.NO_BACKUP
-    current = _sha256(target)
-    different = [p for p in backups if current is None or _sha256(p) != current] or backups
-    previous = max(reversed(different), key=lambda p: p.stat().st_mtime)
+    different = [p for p in backups if p not in same] or backups
+    previous = max(reversed(different), key=times.__getitem__)
     return _Choices(target=target, previous=previous, original=backups[0])
 
 

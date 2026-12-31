@@ -15,6 +15,7 @@ from ..config import DownloadableResource
 from ..crawlers.sites.dmm_cdn import is_pics_preview_thumb, same_image_key
 from ..parsing import ContentType
 from ..sr import get_preset_meta
+from ..utils.settle import write_in_thread  # (fork)
 from .cover_check import JACKET_RATIO_MAX, CoverKind, assess_cover, is_front_shape
 from .cover_orient import (  # (fork) 封面横竖
     HD_BEATS_DVD_TIER,
@@ -1080,9 +1081,12 @@ async def _materialize_images(
             local_thumb = thumb_local
 
             async def crop_producer(dest: Path) -> bool:
+                # (fork) 整张解码再编码, 放线程做; 取消时等线程写完, 临时文件才不会删在它前面
                 if force_crop is None:
-                    return crop_poster(local_thumb, dest, poster_ratio=ratio, jpeg_quality=config.scraping.jpeg_quality)
-                return crop_from_cover(
+                    return await write_in_thread(crop_poster)(
+                        local_thumb, dest, poster_ratio=ratio, jpeg_quality=config.scraping.jpeg_quality
+                    )
+                return await write_in_thread(crop_from_cover)(
                     local_thumb, dest, padded=padded, poster_ratio=ratio, jpeg_quality=config.scraping.jpeg_quality
                 )
 
@@ -1274,7 +1278,9 @@ async def manual_crop_image(
     jpeg_quality = config.scraping.jpeg_quality
 
     async def producer(dest: Path) -> bool:
-        return crop_box(source.path, dest, box, rotation=rotation, jpeg_quality=jpeg_quality)
+        return await write_in_thread(crop_box)(  # (fork)
+            source.path, dest, box, rotation=rotation, jpeg_quality=jpeg_quality
+        )
 
     crop_res = await store.acquire_derived(source.locator, "crop", args, producer)
     if crop_res is None:
@@ -1303,7 +1309,7 @@ async def crop_poster_from_cover(
         return None
 
     async def producer(dest: Path) -> bool:
-        return crop_poster(source.path, dest, poster_ratio=ratio, jpeg_quality=quality)
+        return await write_in_thread(crop_poster)(source.path, dest, poster_ratio=ratio, jpeg_quality=quality)  # (fork)
 
     crop_res = await store.acquire_derived(source.locator, "crop", f"{ratio:.4f}", producer)
     return _internal_url(store, crop_res.url) if crop_res else None

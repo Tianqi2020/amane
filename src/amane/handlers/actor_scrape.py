@@ -1152,7 +1152,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             actor.name,
             by_site,
             profile_sites,
-            known_names=known_name_origins(await self._repo.get_actor_aliases(payload.actor_id), stored),
+            known_names=await self._known_names(actor, payload.actor_id, stored),
             blind_sites={str(site) for site in released_blind},
             library=with_kept_birthday(
                 library_values(
@@ -1646,6 +1646,18 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         return replace(
             claim, confirmed=evidence is Evidence.CONFIRMED, profile_match=_same_profile(meta, other, aliases)
         )
+
+    async def _known_names(
+        self, actor: Actor, actor_id: int, stored: Mapping[str, ActorMetadata]
+    ) -> dict[str, frozenset[str]]:
+        """(fork) 身份判定用的已有别名及其出处. 只有旧 NFO 写过的别名不算 (清单 A-16); 别名字段锁着的 (用户手改过) 全算."""
+        aliases = await self._repo.get_actor_aliases(actor_id)
+        origins = known_name_origins(aliases, stored)
+        unlisted = [name for name, origin in origins.items() if not origin]
+        if not unlisted or ActorField.ALIASES in locked_fields_of(actor):
+            return origins
+        nfo_only = await self._repo.get_actor_nfo_only_names(actor_id, unlisted)
+        return known_name_origins(aliases, stored, nfo_only=nfo_only)
 
     async def _resolve_identity(
         self,

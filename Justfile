@@ -142,14 +142,16 @@ test-changed *args:
 ci-ui: ci-sync _web-playwright e2e
 
 # Windows CI: 仅 Python 测试. generate / 前端 / lint / typecheck / coverage
-# 与 OS 无关, 由 Ubuntu `just ci` 覆盖. 不获取 crawler fixture (采集用例不依赖盘符).
+# 与 OS 无关, 由 Ubuntu `just ci` 覆盖. (fork) 爬虫夹具与 Linux 一样取.
 ci-windows:
     uv sync --frozen --all-extras --dev
+    uv run python scripts/fetch_fixtures.py
     uv run pytest tests/ -n logical --dist worksteal --durations=20
 
 # (fork) Windows CI 分片, shard 写成 I/N
 ci-windows-shard shard:
     uv sync --frozen --all-extras --dev
+    uv run python scripts/fetch_fixtures.py
     uv run pytest tests/ -n logical --dist worksteal --shard={{ shard }} --durations=20 -rs --junitxml=junit.xml
 
 deps: _deps-python _web-deps

@@ -80,6 +80,8 @@ def confirm_missing[K](paths: Mapping[K, str], root: str) -> PresenceReport[K]:
 
     「不在」须满足: 查询前后库根都可读, 且两次查询都不在. 库根中途不可达时停止查询 (断网时每次查询都可能等到超时),
     除已确认存在的以外一律记为 ``unknown``.
+
+    空库根 (``root`` 为 ``EMPTY``) 也算可读, 但挂载点没挂上时同样是空的: 要据 ``absent`` 删记录的调用方须同时看 ``root``.
     """
     present: list[K] = []
     absent: list[K] = []

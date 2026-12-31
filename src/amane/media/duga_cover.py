@@ -429,14 +429,17 @@ async def larger_cover(
             notes.append(f"{note}:rejected:different_shape:{text}")
             continue
         result = await asyncio.to_thread(compare_covers, current_local, local)
-        if result is None or not result.same:
+        if result is None:  # 读不出 (原因已记日志): 没比成, 不能记成不是同一张
+            notes.append(f"{note}:rejected:unreadable:{text}")
+            continue
+        if not result.same:
             notes.append(f"{note}:rejected:different_picture:{text}")
             logger.info(
                 "larger cover differs from the current one",
                 url=url,
                 current=current_url,
-                diff=result.diff if result else None,
-                rewritten_windows=result.rewritten if result else None,
+                diff=result.diff,
+                rewritten_windows=result.rewritten,
             )
             continue
         notes.append(f"{note}:used:{text}")

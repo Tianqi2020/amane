@@ -253,3 +253,14 @@ async def test_the_same_person_id_is_not_counter_evidence(repo: Repository) -> N
     ids = await _ids(repo)
     refs = await repo.get_actor_film_refs(ids["甲野花子"])
     assert refs.together_names == frozenset()
+
+
+async def test_names_only_the_old_nfo_wrote(repo: Repository) -> None:
+    """(fork) 只在旧 NFO 名单里出现过的名字; 网上名单写过的、哪份名单都没有的 (手填) 不算."""
+    await repo.upsert_metadata(
+        "AAA-001", actors=["甲"], raw={"local_nfo": _cast("甲", "旧名", "两边"), "dmm": _cast("甲", "两边")}
+    )
+    ids = await _ids(repo)
+
+    found = await repo.get_actor_nfo_only_names(ids["甲"], ["旧名", "两边", "手填"])
+    assert found == {"旧名"}

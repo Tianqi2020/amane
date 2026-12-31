@@ -20,7 +20,7 @@ from amane.library import TRASH_DIRNAME
 from amane.library.journal import ChangeJournal
 from amane.media.watermarks import user_watermark_dir
 from tests.api.test_file_marks import NFO, OLD, POSTER_URL, THUMB_URL, ZH_SRT, FakeClient, _expected
-from tests.helpers import tree_snapshot
+from tests.helpers import tree_snapshot, wait_until
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -559,7 +559,7 @@ async def test_task_rereads_library_after_getting_lock(
         running = asyncio.create_task(
             _handler(runtime, seed_library).handle(FileMarksPayload(media_file_id=case.media_id))
         )
-        await asyncio.sleep(0.3)
+        await wait_until(lambda: lock._waiters)  # 处理器读过一次库, 排在锁上了
         await seed_library.update_library(case.library_id, link_template=str(tmp_path / "links" / "{number}.strm"))
     done = await asyncio.wait_for(running, 30)
     assert done.result is not None and "链接模板" in (done.result.skipped or "")

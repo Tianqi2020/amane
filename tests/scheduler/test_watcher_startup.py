@@ -62,12 +62,8 @@ async def test_start_does_not_wait_for_slow_watch(service, repo, tmp_path: Path,
     await asyncio.wait_for(service.start(), timeout=5)  # watch 仍被卡住, start 必须已返回
     assert service.is_running
     await _wait_entered(slow)
-    # 事件循环没被占住
-    ticks = 0
-    for _ in range(5):
-        await asyncio.sleep(0.01)
-        ticks += 1
-    assert ticks == 5
+    # 事件循环没被占住: 走到这里时那次 watch 还卡着没返回 (在本线程里跑的话, 要等它超时返回才轮得到这里)
+    assert slow.calls == []
     assert service._debounce_task is None  # observer 还没起
 
     slow.release.set()
