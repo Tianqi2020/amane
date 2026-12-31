@@ -3,6 +3,7 @@
 import asyncio
 import io
 import json
+import threading
 import zipfile
 from pathlib import Path
 from typing import TYPE_CHECKING, get_args
@@ -11,6 +12,7 @@ import pytest
 from pydantic import BaseModel
 
 from amane.api.models.tasks import TaskResultPayload
+from amane.api.routes import tasks as tasks_route
 from amane.db.models import TaskType
 from amane.enums import DownloadableResource
 from amane.handlers import models as handler_models
@@ -1019,3 +1021,31 @@ class TestRetranslate:
         empty = await client.post("tasks/retranslate", json={"metadata_ids": []})
         assert empty.status_code == 200
         assert empty.json()["matched"] == 0
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_record_zip_is_built_off_the_event_loop(
+    client: AsyncClient, repo: Repository, stop_worker: None, monkeypatch: pytest.MonkeyPatch
+):
+    threads: list[threading.Thread] = []
+
+    def build(*_: object, **__: object) -> bytes:
+        threads.append(threading.current_thread())
+        return b"zip"
+
+    monkeypatch.setattr(tasks_route, "build_record_zip", build)
+    task = await repo.create_task(task_type=TaskType.SCRAPE, payload={"number": "SSIS-497"})
+    assert task.id is not None
+    await finish_task(repo, task.id)
+    assert (await client.get(f"tasks/{task.id}/record")).status_code == 200
+    assert threads and threads[0] is not threading.current_thread()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_pause_by_script_is_recorded_as_system(client: AsyncClient):
+    """(fork) 没写 ``by`` 时按请求来源认: 带操作者名的脚本记 system."""
+    paused = await client.post("tasks/worker/pause", headers={"X-Amane-Operator": "sync-script"})
+    assert paused.json()["paused_by"] == "system"
+    await client.post("tasks/worker/resume")  # 暂停中再按保留最早那次的人
+    assert (await client.post("tasks/worker/pause")).json()["paused_by"] == "user"
+    await client.post("tasks/worker/resume")

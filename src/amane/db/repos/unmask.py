@@ -333,6 +333,20 @@ class UnmaskRepoMixin(RepositoryMixinBase):
             )
             return list(rows.all())
 
+    async def list_unmask_decisions_many(self, metadata_ids: Sequence[int]) -> dict[int, list[UnmaskDecision]]:
+        """(fork) ``list_unmask_decisions`` 的批量版; 没有判定的片不在返回里."""
+        found: dict[int, list[UnmaskDecision]] = {}
+        async with self._session() as session:
+            for part in chunks(sorted(set(metadata_ids))):
+                rows = await session.exec(
+                    current_unmask_decisions()
+                    .where(col(UnmaskDecision.metadata_id).in_(part))
+                    .order_by(col(UnmaskDecision.field), col(UnmaskDecision.start), col(UnmaskDecision.id))
+                )
+                for row in rows:
+                    found.setdefault(row.metadata_id, []).append(row)
+        return found
+
     async def record_unmask_decisions(
         self, metadata_id: int, items: Sequence[UnmaskDecisionInput], *, decided_by: str = "user"
     ) -> tuple[list[UnmaskDecision], int]:
