@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import TYPE_CHECKING
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, cast
 
 import pytest
 import pytest_asyncio
@@ -29,6 +30,7 @@ if TYPE_CHECKING:
 
     from amane.cloud115.apply import ApplyReport
     from amane.db.cloud115_models import Cloud115Original
+    from amane.db.repos.cloud115 import FileRow
     from amane.db.repository import Repository
 
 OLD = "/片/ABC-001/ABC-001.rar"
@@ -219,3 +221,17 @@ async def test_confirmation_is_void_once_the_content_changes(bench: Bench) -> No
     async with bench.repo._session() as session:
         [record] = (await session.exec(select(Cloud115KeyHold))).all()
     assert (record.confirmed_at, record.size) == (None, changed.size)
+
+
+@pytest.mark.asyncio
+async def test_unknown_key_is_never_released_by_export(repo: Repository) -> None:
+    """查不到新包用的是哪把钥匙: 导出钥匙不算数, 只能由用户确认."""
+    file = SimpleNamespace(id="f1", size=3, sha1="AA", name="a.rar", path="/片/a.rar", effective_number="ABC-001")
+    await repo.note_keys_exported([KEY.id])
+
+    assert not await repo.cloud115_key_cleared(cast("FileRow", file), "no-such-pack")
+    [(hold, _)] = await repo.cloud115_key_holds()
+    assert hold.key_id == ""
+
+    assert await repo.cloud115_confirm_holds([(hold.file_id, "")], by="ui", statement="确认") == 1
+    assert await repo.cloud115_key_cleared(cast("FileRow", file), "no-such-pack")
