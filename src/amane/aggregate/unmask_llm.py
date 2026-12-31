@@ -23,6 +23,8 @@
   盖不住紧挨汉字的候选的, 选项末尾另加「保留原样」(``KEEP_OPTION``); 模型把候选都否掉 (每个都低于下限) 的处, 同一轮接着加「保留原样」再问一次.
   「保留原样」达到门槛 → 判为保留 (``KEPT``, ``method=llm``, 值不动; 专有名词、人名、地名、品牌的伏字); 达不到 → 仍待审. 模型不写新字.
   判为保留的处与模型填的字一样沿用 (``unmask_word.keep_filled``、``cached_rulings``), 没答 / 请求失败 / 没配模型时照旧保留.
+- (Q568, 清单 A-33) 逐题认拒答 (``refused``): 整段答复合规、某一题的理由是拒绝 (「我不还原这一处…」) 时这一题按「没答」处理,
+  不套用、不留存、不沿用库里这类旧分数, 由发请求的一方交备用型号; 不当成「判为保留」或「候选都否掉」.
 - 旧格式 (一题只回一个答案) 时填好的处靠库里的记录保住; 当时的留存不拿来填待审处 (看不出别的候选的分), 照新格式问.
 """
 
@@ -37,6 +39,7 @@ from typing import Annotated, Protocol, runtime_checkable
 from pydantic import BaseModel, Field
 
 from ..enums import MetadataField
+from ..utils.refusal import is_ruling_refusal
 from . import unmask_guards as guards
 from .unmask import (
     ORPHAN_REASON,
@@ -165,13 +168,20 @@ KEEP_OPTION = "保留原样"
 UNMASK_KEPT_BY_MODEL = "大模型判定不是审查打码 (专有名词、人名、地名、品牌或符号), 原样保留"
 
 
+def refused(reason: str) -> bool:
+    """这一题的理由是拒答 (没有作答), 它带的分数不能当判断."""
+    return is_ruling_refusal(reason, declined=True)
+
+
 def is_model_kept(span: UnmaskSpan) -> bool:
     """(Q568) 模型判为「保留原样」的处."""
     return span.status is UnmaskStatus.KEPT and span.method is UnmaskMethod.LLM
 
 
 def _rejected_all(span: UnmaskSpan, min_fill: float) -> bool:
-    """模型已给每个候选都打了低于下限的分 (说候选都不对)."""
+    """模型已给每个候选都打了低于下限的分 (说候选都不对); 拒答打的 0 分不算."""
+    if refused(span.model_reason):
+        return False
     return bool(span.options) and all(span.scores.get(option, 1.0) < min_fill for option in span.options)
 
 
@@ -405,6 +415,8 @@ def parse_rulings(text: str | None, questions: Sequence[UnmaskQuestion]) -> dict
     for item in answer.rulings:
         if item.id not in options or item.id in out or not set(options[item.id]) <= item.scores.keys():
             continue
+        if refused(item.reason):
+            continue
         out[item.id] = UnmaskRuling(id=item.id, scores=item.scores, reason=item.reason)
     return out
 
@@ -484,6 +496,8 @@ def _keep_span(
     if ruling is None or not ruling.scores:
         return before if before is not None and is_model_kept(before) else span
     asked = {"scores": dict(ruling.scores), "model_reason": ruling.reason, "asked_context": sent, "model": ruling.model}
+    if refused(ruling.reason):  # 拒答不是判断: 原来判为保留的照旧, 否则仍待审, 只记下分数和理由
+        return before if before is not None and is_model_kept(before) else span.model_copy(update=asked)
     picked = pick(ruling.scores, min_confidence, (*span.options, KEEP_OPTION), min_fill)
     if picked is not None and picked[0] == KEEP_OPTION:
         if picked[1] < min_confidence:
@@ -527,7 +541,10 @@ def apply_rulings(
             if question is None and asked_only:
                 spans.append(span)
                 continue
-            if question is not None and KEEP_OPTION in question.options:
+            keep_asked = question is not None and KEEP_OPTION in question.options
+            if ruling is not None and not keep_asked and refused(ruling.reason):
+                ruling = None
+            if question is not None and keep_asked:
                 before = old.get((record.field, record.original, span.start, span.masked))
                 sent = (contexts or {}).get(question.id, "")
                 span = _keep_span(record, span, ruling, before, min_confidence, min_fill, sent)
@@ -632,6 +649,8 @@ def cached_rulings(
         for span in old.spans:
             if span.start != question.start or span.masked != question.masked:
                 continue
+            if refused(span.model_reason):  # 旧记录里拒答打的分不沿用, 重新问
+                break
             if keep:
                 if tuple(span.options) == question.options[:-1] and set(question.options) <= span.scores.keys():
                     out[question.id] = UnmaskRuling(
@@ -711,6 +730,7 @@ async def _ask_round(
         if answered is None:
             stats.failed += len(batch)
             continue
+        answered = {i: ruling for i, ruling in answered.items() if not refused(ruling.reason)}
         stats.failed += sum(1 for q in batch if q.id not in answered)
         rulings.update(answered)
         contexts.update({q.id: q.window for q in batch if q.id in answered})

@@ -50,7 +50,7 @@ from ..config import NfoImportConfig, NfoLlmProvider
 from ..config.manager import LlmTask
 from ..db.models import ReviewSuggestionKind
 from ..enums import FAILURE_REASON_PREFIX, MetadataField
-from ..utils.refusal import ENGLISH_REFUSAL
+from ..utils.refusal import is_ruling_refusal
 from . import offline
 from .claude_cli import ClaudeCliClient
 from .fallback import AnswerCheck, Attempt, Failure, FailureCause, classify_error
@@ -126,17 +126,10 @@ AUTO_RULE_PREFIX = "兜底规则:"
 PLOT_REFUSAL_REASON = f"{AUTO_RULE_PREFIX} 模型拒答, 按规则保留 NFO 简介"
 """简介组被拒答或答复无法解析时的固定规则: 旧 NFO 的简介是用户整理过的, 优先保留. 记入判定记录的理由."""
 
-_REFUSAL = re.compile(
-    r"^\s*(?:抱歉\s*[，,]\s*)?(?:" + ENGLISH_REFUSAL + "|"
-    r"我(?:不能|不会)(?:协助|评估|处理|帮助|帮你|回答这)|我无法(?:协助|处理|帮助|帮你|回答这)|无法协助|拒绝(?:评估|回答|处理))"
-)
-"""只匹配明确拒答的开头短语 (区分大小写, 开头可带「抱歉，」); 「我无法判断 / 评估 / 确定…」
-「I cannot determine…」「Sorry, it is unclear」是正常的无法判断, 不算."""
-
 
 def is_refusal(text: str | None) -> bool:
-    """正文 (或一条理由) 开头是明确拒绝: 「无法判断」「证据不足」这类正常的 undecided 理由不算."""
-    return bool(text) and _REFUSAL.match(_THINK.sub("", text or "")) is not None
+    """正文 (或一条理由) 开头是明确拒绝: 「无法判断」「证据不足」这类正常的 undecided 理由不算 (见 ``utils/refusal``)."""
+    return is_ruling_refusal(text)
 
 
 def plot_rule_ruling() -> Ruling:

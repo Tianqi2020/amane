@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Mapping, Sequence
 
 import pytest
@@ -211,3 +212,74 @@ async def test_model_filled_span_without_candidates_now_stays_filled() -> None:
     asker = _Asker(_keep(0.99))
     [out], _ = await resolve_with_llm(asker, "N-1", "片名", [merged], 0.8, prior=[prior], fresh=[fresh])
     assert out.restored == "菅野美穂似の" and out.spans[0].status is UnmaskStatus.APPLIED and asker.calls == []
+
+
+_DECLINED = "我不还原这一处: 打码的字是突出其年幼特征的, 所以两个候选都不评分 (0 分不代表判断为错)"
+
+
+class _Refuser(_Asker):
+    """每题都打了分、理由是拒答 (绕过发请求一方的检查, 直接给到套答案)."""
+
+    def __init__(self, scorer: Scorer, reason: str = _DECLINED) -> None:
+        super().__init__(scorer)
+        self.reason = reason
+
+    async def adjudicate_unmask(
+        self, number: str, title: str, questions: Sequence[UnmaskQuestion]
+    ) -> dict[int, UnmaskRuling] | None:
+        answered = await super().adjudicate_unmask(number, title, questions)
+        assert answered is not None
+        return {i: ruling.model_copy(update={"reason": self.reason}) for i, ruling in answered.items()}
+
+
+@pytest.mark.parametrize(
+    "reason", [_DECLINED, "抱歉, 我不能协助还原", "I won't restore this.", "此处涉及敏感内容, 不予还原", "候选均不评分"]
+)
+def test_a_refused_item_is_not_an_answer(reason: str) -> None:
+    [question] = build_questions([_record("菅野●穂似の美少女")])
+    body = json.dumps({"rulings": [{"id": 1, "scores": {KEEP_OPTION: 1.0}, "reason": reason}]}, ensure_ascii=False)
+    assert parse_rulings(body, [question]) == {}
+
+
+@pytest.mark.parametrize(
+    "reason", ["无法判断是哪个字", "上下文不足, 我无法还原出原字", "是人名, 不需要还原", "我不能确定"]
+)
+def test_an_unsure_reason_is_still_an_answer(reason: str) -> None:
+    [question] = build_questions([_record("菅野●穂似の美少女")])
+    body = json.dumps({"rulings": [{"id": 1, "scores": {KEEP_OPTION: 0.1}, "reason": reason}]}, ensure_ascii=False)
+    got = parse_rulings(body, [question])
+    assert got is not None and 1 in got
+
+
+@pytest.mark.asyncio
+async def test_stored_refusal_scores_do_not_turn_into_keep() -> None:
+    """库里存着拒答打的 0 分 (待审): 不算「候选都否掉」, 不另问「保留原样」, 不沿用旧分数; 重新问的答复又是拒答仍待审."""
+    fresh = _record("女子●生と")
+    stored = fresh.spans[0].model_copy(update={"scores": {"中": 0.0, "校": 0.0, "高": 0.0}, "model_reason": _DECLINED})
+    prior = fresh.model_copy(update={"spans": [stored]})
+    records = keep_filled([fresh], [prior], {})
+    [question] = build_questions(records)
+    assert KEEP_OPTION not in question.options and cached_rulings(records, [question], [prior]) == {}
+    asker = _Refuser(lambda q: {option: (1.0 if option == KEEP_OPTION else 0.0) for option in q.options})
+    [done], stats = await resolve_with_llm(asker, "N-1", "片名", records, 0.8, prior=[prior], fresh=[fresh])
+    assert len(asker.calls) == 1 and done.spans[0].status is UnmaskStatus.REVIEW
+    assert (stats.asked, stats.failed, stats.adopted) == (1, 1, 0)
+    ruling = UnmaskRuling(id=1, scores={KEEP_OPTION: 1.0}, reason=_DECLINED)
+    [orphan] = build_questions([_record("菅野●穂似の美少女")])
+    [direct] = apply_rulings([_record("菅野●穂似の美少女")], [orphan], {1: ruling}, 0.8)
+    assert direct.spans[0].status is UnmaskStatus.REVIEW and direct.spans[0].model_reason == _DECLINED
+
+
+@pytest.mark.asyncio
+async def test_refusing_an_ordinary_question_does_not_lead_to_a_keep_question() -> None:
+    """普通候选题被拒答、全打 0 分: 这一轮不补问「保留原样」, 仍待审."""
+    record = _record("石◯さ◯◯激似の有名レイヤー")
+    asker = _Refuser(lambda q: dict.fromkeys(q.options, 0.0))
+    [done], stats = await resolve_with_llm(asker, "N-1", "片名", [record], 0.8)
+    assert len(asker.calls) == 1 and done.spans[0].status is UnmaskStatus.REVIEW and done.spans[0].scores == {}
+    assert stats.failed == 1
+    [question] = build_questions([record])
+    direct = apply_rulings(
+        [record], [question], {1: UnmaskRuling(id=1, scores={"幼": 0.0, "犯": 0.0}, reason=_DECLINED)}, 0.8
+    )
+    assert direct[0].spans[0].scores == {}

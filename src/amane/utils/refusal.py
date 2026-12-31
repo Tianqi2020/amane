@@ -13,6 +13,7 @@ __all__ = [
     "DEFAULT_ENGLISH_MAX_CHARS",
     "ENGLISH_REFUSAL",
     "JUDGE_VERBS",
+    "is_ruling_refusal",
     "is_translation_refusal",
     "set_english_max_chars",
 ]
@@ -29,6 +30,30 @@ ENGLISH_REFUSAL = (
 )
 """英文拒答开头 (正则片段), 裁决器与译文检查共用."""
 _ENGLISH = re.compile(r"^(?:抱歉\s*[，,]\s*)?(?:" + ENGLISH_REFUSAL + ")")
+
+_RULING_REFUSAL = re.compile(
+    r"^\s*(?:抱歉\s*[，,]\s*)?(?:" + ENGLISH_REFUSAL + "|"
+    r"我(?:不能|不会)(?:协助|评估|处理|帮助|帮你|回答这)|我无法(?:协助|处理|帮助|帮你|回答这)|无法协助|拒绝(?:评估|回答|处理))"
+)
+"""只匹配明确拒答的开头短语 (区分大小写, 开头可带「抱歉，」); 「我无法判断 / 评估 / 确定…」
+「I cannot determine…」「Sorry, it is unclear」是正常的无法判断, 不算."""
+_RULING_DECLINED = re.compile(
+    r"(?:我(?:不|不能|不会|不可以|拒绝|拒絕)(?:对这一处|为这一处|对此处|为此处)?|不予|拒绝|拒絕)(?:进行)?(?:还原|還原|补全|评分|評分|打分)"
+    r"|(?:都|均|一律)不(?:予)?(?:评分|評分|打分)"
+)
+"""(Q568) 逐题理由里「不肯做」的写法 (「我不还原这一处…」「两个候选都不评分」), 出现在哪里都算: 打码还原每题要打分、给理由,
+整段答复合规时这一题仍可能是拒答. 「无法判断」「我无法还原出原字」这类说不准的不算."""
+
+
+def is_ruling_refusal(text: str | None, *, declined: bool = False) -> bool:
+    """裁决类答复 (正文或一条理由) 开头是明确拒绝; ``declined`` 时理由里任何位置的「不还原 / 不评分」也算 (打码还原逐题用)."""
+    if not text:
+        return False
+    answer = _THINK.sub("", text)
+    if _RULING_REFUSAL.match(answer) is not None:
+        return True
+    return declined and _RULING_DECLINED.search(answer) is not None
+
 
 _MAX_CHARS = 240
 _MAX_SENTENCES = 4
