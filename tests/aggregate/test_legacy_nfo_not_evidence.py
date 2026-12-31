@@ -153,3 +153,10 @@ def test_file_that_matches_no_web_runtime(seconds: int, gap: int | None) -> None
     assert conflicting_minutes(snaps, EditionFacts(seconds=seconds * 60)) == gap
     # 引擎传进来的 ``state.usable`` 里没取到的站是 None
     assert conflicting_minutes({**snaps, "javbus": None}, EditionFacts(seconds=seconds * 60)) == gap  # type: ignore[dict-item]
+
+
+def test_a_short_other_product_does_not_turn_the_matching_standard_film_special() -> None:
+    """NHDTB-720 的形状: 文件与普通版对得上, 另有一份短得多的普通版快照和一份同样片长的豪华版."""
+    snaps = {"dmm": _snap(runtime=240), "javbus": _snap(runtime=59), "r18dev": _snap(title="作品 豪華版", runtime=240)}
+    decision = decide(snaps, EditionFacts(seconds=241 * 60))
+    assert decision.target is EditionKind.STANDARD

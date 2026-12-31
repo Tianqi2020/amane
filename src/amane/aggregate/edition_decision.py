@@ -262,7 +262,8 @@ def file_kind(
         return EditionKind.SPECIAL, "filename_marker"
     standards = [d.runtime for k, d in snapshots.items() if kinds.get(k) is EditionKind.STANDARD and d.runtime]
     available = set(kinds.values())
-    if facts.seconds and standards:
+    if facts.seconds and standards and not any(_matches(facts.seconds / 60, runtime) for runtime in standards):
+        # (fork) 有普通版快照与文件对得上时不按中位数猜版次: 另一件短商品的快照 (分段版、身份降级的) 会把中位数拉偏, 普通版被认成特典版.
         minutes = facts.seconds / 60
         reference = median(standards)
         gap = minutes - reference
@@ -330,6 +331,11 @@ MATCH_MINUTES = 2
 MATCH_RATIO = 0.02
 
 
+def _matches(minutes: float, runtime: int) -> bool:
+    """(fork) 片长与文件对得上: 相差 ≤ 2 分钟或 2%."""
+    return abs(minutes - runtime) <= max(MATCH_MINUTES, runtime * MATCH_RATIO)
+
+
 def _kinds_matching_file(
     facts: EditionFacts | None, kinds: Mapping[str, EditionKind], snapshots: Mapping[str, MediaMetadata]
 ) -> set[EditionKind]:
@@ -340,7 +346,7 @@ def _kinds_matching_file(
     return {
         kinds[k]
         for k, d in evidence_snapshots(snapshots).items()
-        if k in kinds and d.runtime and abs(minutes - d.runtime) <= max(MATCH_MINUTES, d.runtime * MATCH_RATIO)
+        if k in kinds and d.runtime and _matches(minutes, d.runtime)
     }
 
 
