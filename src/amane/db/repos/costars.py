@@ -825,6 +825,12 @@ class CostarsRepoMixin(RepositoryMixinBase):
         """用户撤回过的补入共演 (重刮不再补)."""
         return await self._costar_names(metadata_id, CostarStatus.REVOKED)
 
+    async def costar_films_basis_contains(self, text: str) -> set[int]:
+        """(fork) 有一条共演记录的依据里含 ``text`` 的影片."""
+        async with self._session() as session:
+            rows = await session.exec(select(col(CostarRecord.metadata_id)).where(col(CostarRecord.basis).contains(text)))
+            return set(rows.all())
+
     async def approved_costar_names(self, metadata_id: int) -> list[str]:
         """用户在待审里采纳的共演 (重刮时来源里有他就补进名单)."""
         async with self._session() as session:

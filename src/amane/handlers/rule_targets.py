@@ -2186,3 +2186,11 @@ async def _q566_films(repo: Repository, lineage: LineageStore, sources: SourcesS
 
 
 MOVIE_TARGETS["film-q566-editions"] = _q566_films
+
+
+async def _q517_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork, Q517) 共演记录写明「已在名单里」而照旧保留的片 (零交集反证或认不出是本片)."""
+    return await repo.costar_films_basis_contains("已在名单里")
+
+
+MOVIE_TARGETS["cast-q517-strangers"] = _q517_films

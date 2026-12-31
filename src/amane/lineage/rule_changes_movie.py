@@ -195,6 +195,7 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
     ("translate-echo", "2026-12-31T04:00:00Z", "", "模型把带假名的标题、简介原样吐回不再当译文 (多短都算): 库里这样的值按没翻译重做 (缓存与记录里的原样译文不再命中)"),
     ("cast-q535-stand-in", "2026-12-31T23:00:00Z", "", "出演名单: 官方署名是占位 / 只写名 / 角色名而别的站写着真人时记待审; 判只在旧 NFO 的人先拆开连写名"),
     ("film-q566-editions", "2026-12-31T23:00:00Z", "", "同号条目只差版次附注的, 取片长最接近的"),
+    ("cast-q517-strangers", "2026-12-31T23:00:00Z", "", "出演名单: 名单上已有的人, 资料页条目的共演者与现名单零交集或认不出是本片时撤下记待审"),
 )
 # fmt: on
 
@@ -318,6 +319,7 @@ MOVIE_RULES_AFFECTED_ONLY: frozenset[str] = frozenset(
         "translate-echo",
         "cast-q535-stand-in",
         "film-q566-editions",
+        "cast-q517-strangers",
     }
 )
 """只算受影响的片的影片登记 (用户 12-25 定), 各自的范围见 ``handlers/rule_targets.py``. 这一轮待跑的登记全带它才缩小, 有一条不带照旧整库.
