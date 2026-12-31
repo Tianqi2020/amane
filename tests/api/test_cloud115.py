@@ -11,7 +11,6 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from amane.handlers.cloud115_stale import STALE_APPLY_ALERT
 from amane.api.routes import cloud115 as routes
 from amane.cloud115.api import (
     Cloud115Error,
@@ -29,6 +28,7 @@ from amane.cloud115.scope import Scope
 from amane.config.manager import Cloud115Config
 from amane.db.cloud115_models import Cloud115Op, Cloud115OpKind, Cloud115OpReason
 from amane.db.models import TaskStatus, TaskType
+from amane.handlers.cloud115_stale import STALE_APPLY_ALERT
 
 from ..cloud115.fake import FakeCloud115
 
