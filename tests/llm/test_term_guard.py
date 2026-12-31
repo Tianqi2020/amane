@@ -8,6 +8,7 @@ from amane.handlers.translate_terms import known_names_in
 from amane.llm.term_guard import (
     PLACEHOLDER_NOTE,
     GuardedText,
+    fewer_term_guards,
     glossary_note,
     has_placeholders,
     lost_glossary,
@@ -297,3 +298,10 @@ def test_short_hiragana_name_after_kanji_and_particle() -> None:
     for text, name in [("強がりな性格", "りな"), ("怖がるな", "るな"), ("嫌がるか", "るか")]:
         assert protect(text, [name]).terms == (), text
     assert protect("町田がりんを襲い", ["りん"]).terms == ("りん",)
+
+
+def test_fewer_term_guards_include_the_earlier_matching() -> None:
+    """(fork, A-04) 汉字加助词后的位置以前不换占位符: 按那时写法记的记录、缓存还要认得出."""
+    text = "町田がりんを襲い、りんは泣いた。"
+    assert protect(text, ["りん"]).text == "町田が⟦T1⟧を襲い、⟦T1⟧は泣いた。"
+    assert "町田がりんを襲い、⟦T1⟧は泣いた。" in [g.text for g in fewer_term_guards(text, ["りん"], [])]

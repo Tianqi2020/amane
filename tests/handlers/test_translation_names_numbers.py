@@ -277,7 +277,9 @@ async def test_old_plot_cache_row_keyed_before_the_term_table_grew(tmp_path: Pat
         await cache.put("⟦T1⟧と架空月子は駅へ。旧。", Language.ZH_CN, MetadataField.PLOT, "prompt", "旧译文", "m")
         translator = LLMTranslator(AsyncMock(), cache, rate_limit=1000)
         terms = (["架空花子", "架空月子"], [], [])
-        assert await ScrapeHandler._old_plot_cached(translator, ["架空花子と架空月子は駅へ。旧。"], Language.ZH_CN, terms)
+        assert await ScrapeHandler._old_plot_cached(
+            translator, ["架空花子と架空月子は駅へ。旧。"], Language.ZH_CN, terms
+        )
     finally:
         await cache.close()
 
