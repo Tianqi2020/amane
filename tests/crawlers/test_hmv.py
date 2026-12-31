@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -258,3 +259,22 @@ async def test_brand_name_is_not_a_performer_unless_the_item_hangs_under_that_ar
 
     assert same is not None and [a.name for a in same.actors] == ["木下ひまり"]
     assert result is not None and result.actors == [] and result.number == "MXGS-1151"
+
+
+@pytest.mark.asyncio
+async def test_runtime_from_the_extra_information_row() -> None:
+    """(fork) 简介没写片长时取「追加情報 : 収録時間」."""
+    page = _page("item_mxgs1151.html")
+    row = (
+        '<div class="listShort"><div class="left">追加情報</div><span class="separate">:</span>'
+        '<div class="right">収録時間: 110分</div></div>'
+    )
+    at = page.index('<div class="listShort')
+    page = re.sub(r"収録時間\s*[:：]\s*\d+\s*分", "", page)
+    page = page[:at] + row + page[at:]
+    crawler, _ = _crawler({MXGS_SEARCH: _page("search_mxgs1151.html"), MXGS_ITEM: page})
+
+    result = await crawler.fetch(SearchQuery(number="MXGS-1151"))
+
+    assert result is not None
+    assert result.runtime == 110
