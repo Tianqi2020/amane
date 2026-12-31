@@ -636,6 +636,11 @@ def _edition_review(review: NfoFieldReview) -> bool:
 _ANGLE_WORD = re.compile(r"<[A-Za-z][^<>]{0,30}>")  # (fork, Q528)
 
 
+NFO_UNREADABLE = "旧 NFO 读不出"
+"""(fork) ``_import_legacy_nfo`` 返回的失败原因开头: 读文件出错 / 解析不了."""
+NFO_UNPARSABLE = "旧 NFO 无法解析"
+
+
 class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
     """不移动库内文件; 库目录落盘由 ORGANIZE 负责."""
 
@@ -1200,6 +1205,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 if isinstance(imported, str):
                     # 自动读取只是顺带: 没有 / 读不了旧 NFO 时按普通刮削处理, 失败原因不进错误信息.
                     legacy_failure = imported if payload.legacy_nfo else None
+                    # (fork, Q580) 用户点名要导入而 NFO 读不出: 刮削成功时任务上也要说出来.
+                    if legacy_failure is not None and imported.startswith((NFO_UNREADABLE, NFO_UNPARSABLE)):
+                        result.warnings.append(f"旧 NFO 读不出, 已按普通刮削 ({imported})")
                 else:
                     legacy = imported
             if legacy is None and not ambiguous and result.raw and NFO_SOURCE not in result.raw and scope.reads_text:
@@ -3591,7 +3599,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     FetchAttempt(key=NFO_SOURCE, outcome="error", fetched_at=read_at, reason="nfo_unreadable")
                 )
             failures.note("legacy_nfo_read", "旧 NFO 读不出, 相关影片这次没导入", exc, hint="重刮时会再读")
-            return f"旧 NFO 读不出: {failures.reason_of(exc)}"
+            return f"{NFO_UNREADABLE}: {failures.reason_of(exc)}"
         failures.ok("legacy_nfo_read")
         if found is None:
             rec.info("legacy nfo not found", video=video_path)
@@ -3621,7 +3629,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         pages=[nfo_source_page(found, fetched_at=read_at)],
                     )
                 )
-            return f"旧 NFO 无法解析: {nfo_path}"
+            return f"{NFO_UNPARSABLE}: {nfo_path}"
         nfo_payload = nfo.model_dump()
         if collector is not None:
             collector.add_observation(
@@ -3650,7 +3658,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         summary = LegacyNfoSummary(
             nfo_path=str(nfo_path),
             online_found=online_found,
-            filled_from_nfo=[str(c.field) for c in comparisons if c.verdict is Verdict.NFO_ONLY],
+            filled_from_nfo=[str(f) for f in outcome.filled],  # (fork, Q580) 只列真写进去的
         )
         rec.info(
             "legacy nfo imported",
