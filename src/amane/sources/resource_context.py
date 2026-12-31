@@ -197,7 +197,8 @@ async def fetch_history(url: str) -> list[dict[str, Any]]:
         return []
     try:
         return await store.resource_fetch_history(url)
-    except Exception:
+    except Exception as exc:
+        failures.note("sources_read", "来源库一直读不出", exc)  # (fork)
         logger.warning("resource fetch history lookup failed", url=url, exc_info=True)
         return []
 

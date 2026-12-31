@@ -254,7 +254,7 @@ async def test_worker_start_interval_triggers_rebuild(
     """改 worker.start_interval 会重建 worker, 新值传入新 worker."""
     _client, _blocker, runtime = swap_client
     old = runtime.worker
-    assert old._start_interval == 0
+    assert old._start_interval == 2
     runtime.config.update({"worker": {"start_interval": 3}})
     await runtime.apply_rebuild()
     assert runtime.worker is not old

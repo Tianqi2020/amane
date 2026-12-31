@@ -2233,7 +2233,7 @@
           },
           "egress_group": {
             "label": "Exit group",
-            "description": "Exits with the same public IP share a group name; their rate limits and cooldowns are counted together. Empty = independent"
+            "description": "Exits with the same public IP share a group name; their rate limits and cooldowns are counted together. Empty = grouped by proxy address (scheme, host, port)"
           }
         }
       },
@@ -2337,7 +2337,7 @@
       },
       "start_interval": {
         "label": "Start interval",
-        "description": "Seconds to wait after starting one task before claiming the next; 0 means no wait; offline scrapes are exempt"
+        "description": "Seconds to wait after starting one task before claiming the next; 2 by default, 0 means no wait; offline scrapes are exempt"
       },
       "held_types": {
         "label": "Held task types",

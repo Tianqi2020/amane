@@ -20,6 +20,7 @@ from pathlib import Path
 from types import TracebackType
 from typing import Any, Self
 
+from ..sources.safeopen import sqlite_uri
 from ..sources.store import SOURCES_DB_NAME, decode_payload
 from .recompute import unpack_detail
 
@@ -63,7 +64,7 @@ def _json(value: object, default: Any = None) -> Any:
 
 
 def _connect(path: Path, *, immutable: bool) -> sqlite3.Connection:
-    uri = f"{path.resolve().as_uri()}?mode=ro" + ("&immutable=1" if immutable else "")
+    uri = sqlite_uri(path, "ro") + ("&immutable=1" if immutable else "")
     conn = sqlite3.connect(uri, uri=True)
     conn.row_factory = sqlite3.Row
     return conn

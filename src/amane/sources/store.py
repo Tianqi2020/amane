@@ -610,9 +610,11 @@ class SourcesStore:
             rows = await ao.current_rows(conn, RESOURCE_FETCHES, {"url": url, "method": "GET"}, limit=1)
         except DatabaseUnavailable:
             return None
-        except Exception:
+        except Exception as exc:
+            failures.note("sources_read", "来源库一直读不出", exc)  # (fork)
             logger.error("sources resource kind lookup failed", url=url, exc_info=True)
             return None
+        failures.ok("sources_read")  # (fork)
         return (rows[0]["kind"] or None) if rows else None
 
     async def resource_fetch_history(self, url: str) -> list[dict[str, Any]]:
@@ -760,9 +762,11 @@ class SourcesStore:
                 if body is not None:
                     observed = max(datetime.fromisoformat(t) for t in (fetched_at, seen_at) if t)
                     return body, observed
+            failures.ok("sources_read")  # (fork)
         except DatabaseUnavailable:
             return None
-        except Exception:
+        except Exception as exc:
+            failures.note("sources_read", "来源库一直读不出", exc)  # (fork)
             logger.error("sources stored page lookup failed", subject_key=subject_key, site=site_key, exc_info=True)
         return None
 
@@ -780,7 +784,11 @@ class SourcesStore:
                 (subject_kind, site_key, after),
             ) as cur:
                 return [(int(r[0]), str(r[1]), str(r[2])) for r in await cur.fetchall()]
-        except DatabaseUnavailable, sqlite3.Error:
+        except DatabaseUnavailable:
+            return None
+        except sqlite3.Error as exc:  # (fork) Q413
+            failures.note("sources_read", "来源库一直读不出", exc)
+            logger.error("sources pages-after lookup failed", site=site_key, exc_info=True)
             return None
 
     async def subjects_with_stored_page(self, *, subject_kind: str, site_key: str) -> set[str] | None:

@@ -21,6 +21,7 @@ from sqlalchemy.sql.elements import ColumnElement
 from sqlmodel import col
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from ..sources.safeopen import sqlite_uri
 from .models import Task, TaskIdCounter
 
 logger = structlog.get_logger()
@@ -120,7 +121,7 @@ def max_task_id_in_side_databases(data_dir: Path, scanned: set[str]) -> tuple[in
         if path.name == _MAIN_DB:
             continue
         try:
-            uri = f"{path.resolve().as_uri()}?mode=ro"
+            uri = sqlite_uri(path, "ro")
             with closing(sqlite3.connect(uri, uri=True, timeout=_LOCK_WAIT_S)) as conn:
                 tables = [row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
                 for table in tables:

@@ -27,6 +27,7 @@ from curl_cffi.requests import AsyncSession
 from curl_cffi.requests.exceptions import RequestException
 from pydantic import BaseModel, ValidationError
 
+from ..utils.replace import write_via_unique_tmp  # (fork)
 from .mihomo_exits import MihomoExits, mihomo_exits
 from .mihomo_line import LineError, WireGuardNode
 from .nodes_in_use import nodes_in_use
@@ -129,10 +130,7 @@ def read_memory(path: Path) -> NodeMemory:
 
 def write_memory(path: Path, memory: NodeMemory) -> None:
     """(同步) 先写临时文件再替换."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    partial = path.with_suffix(".tmp")
-    partial.write_text(memory.model_dump_json(), encoding="utf-8")
-    partial.replace(path)
+    write_via_unique_tmp(path, memory.model_dump_json().encode("utf-8"))
 
 
 class OpenExits(Protocol):
@@ -341,7 +339,8 @@ class NodeLine:
 
     async def _remember(self) -> None:
         """记录有变化时保存. 保存单独作为一个任务: 本协程被取消时线程仍在写文件, 下一次保存与断开都要等它写完."""
-        if self._saving is not None:
+        # (fork) Q412: 循环等到没有在跑的保存; 同时醒来的另一个协程可能刚又开了一个
+        while self._saving is not None and not self._saving.done():
             await asyncio.wait({self._saving})
         if self._saved is None:
             return

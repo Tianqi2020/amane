@@ -45,6 +45,7 @@ from typing import Any
 
 import structlog
 
+from ..sources.safeopen import sqlite_uri
 from ..utils.path import is_name_surrogate_dir
 from ..utils.replace import replace_with_retry
 from . import backup_trash
@@ -662,7 +663,7 @@ def _removals(data_dir: Path) -> Removals:
     """有据可查的删除; 在用库读不到时弃置包当没有 (结果是多钉)."""
     packed: dict[str, str] = {}
     try:
-        uri = f"{(data_dir / _MAIN_DB).resolve().as_uri()}?mode=ro"
+        uri = sqlite_uri(data_dir / _MAIN_DB, "ro")
         with closing(sqlite3.connect(uri, uri=True)) as conn:
             columns = {row[1] for row in conn.execute("PRAGMA table_info(discard_packs)")}
             variant = "variant" if "variant" in columns else "''"

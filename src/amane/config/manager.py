@@ -89,7 +89,9 @@ from .cover_marks import CoverMarkStyle, merge_duplicate_marks  # (fork) 封面�
 from .proxy_exits import (  # (fork) 代理池
     EXIT_VISIBLE_WHEN,
     PROXY_EXITS_PATH,
+    SCOPE_VISIBLE_WHEN,
     SITES_WITH_EXIT_SCOPE,
+    SITES_WITH_SCOPE_CHOICE,
     SITES_WITHOUT_EXIT_SCOPE,
     NodeSite,
     apply_site_field_omission,
@@ -710,7 +712,7 @@ class ProxyExit(SettingsModel):
     egress_group: str = Field(
         default="",
         max_length=32,
-        description="出口分组: 公网 IP 相同的出口填同一个组名, 它们的限速与冷却合并计算; 留空 = 各自独立",
+        description="出口分组: 公网 IP 相同的出口填同一个组名, 它们的限速与冷却合并计算; 留空 = 按代理地址 (协议、主机、端口) 归组",
     )
 
     @field_validator("url")
@@ -1017,9 +1019,9 @@ class SiteConfig(SettingsModel):
         description="该站点直连 HTTP 请求用的出口 (有序): 出口名、direct (直连)、global (全局代理)、@pool (池里全部可用出口). 留空 = 沿用「使用代理 / 专用代理」, 无账号站另看「默认出口」. 填了之后「使用代理 / 专用代理」对直连 HTTP 不再生效; 浏览器渲染与 solver 不走出口池. javdb / javlibrary / javstash / stashdb 一个账号固定一个出口, 只能选一个",
     )
     rate_limit_scope: Literal["site", "exit"] = Field(
-        default="site",
-        json_schema_extra={"x-visible-keys": SITES_WITH_EXIT_SCOPE, "x-visible-when": EXIT_VISIBLE_WHEN},
-        description="限速按谁算: site = 整站共用一个限速; exit = 每个出口 (公网 IP) 各按站点限速算一份. 只在配了出口时有效",
+        default="exit",
+        json_schema_extra={"x-visible-keys": SITES_WITH_SCOPE_CHOICE, "x-visible-when": SCOPE_VISIBLE_WHEN},
+        description="限速按谁算: site = 整站共用一个限速; exit = 每个出口 (公网 IP) 各按站点限速算一份. 只在配了出口时有效; 账号站、要过盾的站、配了 cookie 或 API 密钥的站固定整站一份",
     )
     sticky_exit: bool = Field(
         default=True,
@@ -1047,6 +1049,8 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
     # seesaawiki.jp 对抓取很敏感. (fork) 实际发出间隔由主机门定: 每个 IP 5 秒.
     SiteName.SOUGOUWIKI: {"rate_limit": 0.33},
     # (fork) xslist 只经过盾服务 (solver) 取页, 不退回本机浏览器 (与 javlibrary 一样连同一个服务): 同时一个请求、约每 3 秒一次 (用户 12-27 定).
+    # (fork, Q391) waap 现行值 (与类默认相同); 没有站点、账号或 IP 限速的依据要降 (未核实), 用户 12-31 定保持.
+    SiteName.WAAP: {"rate_limit": 2.0},
     SiteName.XSLIST: {"rate_limit": 0.34, "max_concurrency": 1, "browser_backend": [BrowserBackendName.SOLVER]},
     # 网页存档直连 (不走日本出口) 且每 4 秒一次 (``archive.org`` 对批量访问敏感).
     # (fork) 代理池里有可用出口时改走池, 每个出口 (公网 IP) 各按 0.25 req/s 算一份 (见 ``config/proxy_exits.py::SITE_FIELD_FILL_MISSING``); 池为空则仍直连.
@@ -1114,17 +1118,20 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
     # (fork) stash-box 站点规则: 每分钟不超过 60 次; 取 40 次 / 分钟 (约每 1.5 秒一次), 同时只发 1 个请求.
     SiteName.JAVSTASH: {"rate_limit": 40 / 60, "max_concurrency": 1},
     SiteName.STASHDB: {"rate_limit": 40 / 60, "max_concurrency": 1},
+    # (fork, Q486) 站点层的读取间隔: 每次 5 到 7 秒 (用户 12-30: 「JavLibrary 的读取间隔就按照现行的来。」, 现行值即这两项).
     SiteName.JAVLIBRARY: {
-        "rate_limit": 0.1,
-        "jitter_seconds": 10,
+        "rate_limit": 0.2,
+        "jitter_seconds": 2,
         "max_concurrency": 1,
         "hourly_limit": 0,  # 用户 2026-12-18 要求取消每小时与每天上限
         "daily_limit": 0,
         "on_demand": True,
     },
     # (fork) javten 整站过盾取页, 连接方式与节奏照 javlibrary (用户 12-27); 不设站点代理 (过盾服务不在本机).
-    # 限速依据: 站点层没核实 (照 javlibrary 定); 账号层不适用 (不登录); IP 层 Cloudflare 门槛没核实. 说明见 ``crawlers/sites/javten.py``.
-    SiteName.JAVTEN: {"rate_limit": 0.1, "jitter_seconds": 10, "max_concurrency": 1},
+    # 节奏: 每次 5 到 7 秒, 同 javlibrary 现行值 (用户 12-30: 「JavLibrary 的读取间隔就按照现行的来。」).
+    # 归属 (用户 12-30: 「如果要过盾或者是有账号的，那就是按照统一计算。」): javten 要过盾, 全部请求整站一份 (``enums.CLEARANCE_SITES``).
+    # 依据分三层: 站点层照 javlibrary 定 (本站自己的限制没核实); 账号层不适用 (不登录); IP 层 Cloudflare 门槛没核实.
+    SiteName.JAVTEN: {"rate_limit": 0.2, "jitter_seconds": 2, "max_concurrency": 1},
 }
 """个别站点的默认站点配置, 其余站点用 ``SiteConfig`` 的默认值."""
 
@@ -2079,7 +2086,7 @@ class WorkerConfig(SettingsModel):
 
     concurrency: int = Field(default=10, ge=1, le=64)
     poll_interval: float = Field(default=2.0, ge=0.1, le=10, json_schema_extra={"x-hidden": True})
-    start_interval: float = Field(default=0, ge=0, le=60)
+    start_interval: float = Field(default=2, ge=0, le=60)  # (fork, Q486) 用户 12-17 定 2 秒
     """认领并启动一个任务后, 等待此秒数再认领下一个; 0 表示不等. 用于错开同时起跑的任务, 避免瞬时峰值.
     离线刮削除外 (不联网, 不等也不计时)."""
 

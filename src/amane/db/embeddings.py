@@ -24,6 +24,8 @@ import aiosqlite
 import numpy as np
 import structlog
 
+from ..sources.safeopen import sqlite_uri
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Sequence
 
@@ -437,7 +439,7 @@ class EmbeddingStore:
         if not self.exists:
             return _empty_index(model_id, dim, generation)
         try:
-            conn = sqlite3.connect(f"{self._db_path.resolve().as_uri()}?mode=ro", uri=True, isolation_level=None)
+            conn = sqlite3.connect(sqlite_uri(self._db_path, "ro"), uri=True, isolation_level=None)
         except sqlite3.Error as exc:
             logger.warning("embedding snapshot open failed", path=str(self._db_path), exc_info=True)
             raise EmbeddingSnapshotError(f"向量库快照打开失败: {self._db_path}") from exc

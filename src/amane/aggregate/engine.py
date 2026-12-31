@@ -88,6 +88,7 @@ from ..net.errors import (
     BROWSER_PAUSED_DETAIL,  # (fork, Q229)
     FailureReason,
     SourceError,
+    attempt_marks,
 )
 from ..net.recording import clear_exit, last_exit  # (fork)
 from ..net.urls import normalize_detail_url, redact_stored_url
@@ -4731,7 +4732,12 @@ async def _fetch_one(
     started_at = time.monotonic()
     clear_exit()  # (fork) 之后 ``last_exit`` 只认这次取回发出的请求
 
-    def _attempt(outcome: str, reason: str | None = None, http_status: int | None = None) -> None:
+    def _attempt(
+        outcome: str,
+        reason: str | None = None,
+        http_status: int | None = None,
+        mark: str | None = None,  # (fork, Q487) 见 ``attempt_marks``
+    ) -> None:
         # (fork) 有一个直接开页的候选没请求成: 不能记成「没有这部片」 (否则有效期内不再去问)
         missed = outcome == "miss"
         if missed and probe_errors:
@@ -4748,7 +4754,7 @@ async def _fetch_one(
                     pages=[*searched, *captured] if missed else list(captured),
                     duration_ms=round((time.monotonic() - started_at) * 1000),
                     http_status=http_status,
-                    note="; ".join(notes) or None,  # (fork)
+                    note="; ".join([*([mark] if mark else []), *notes]) or None,  # (fork)
                     exit=last_exit(),  # (fork)
                 )
             )
@@ -4795,12 +4801,14 @@ async def _fetch_one(
                 if skip_reasons is not None and exc.detail is not None:
                     skip_reasons[site] = exc.detail
                 raise
+            status, mark = attempt_marks(exc.detail, exc.http_status)  # (fork, Q487)
             _attempt(
                 "miss" if exc.reason is FailureReason.NOT_FOUND else "error",
                 REUSED_MISS_DETAIL
                 if exc.detail == REUSED_MISS_DETAIL
                 else str(exc.reason),  # (fork) 靠留存页判的未命中
-                exc.http_status,
+                status,
+                mark,
             )
             raise
         except Exception as exc:

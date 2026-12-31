@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Awaitable, Callable, Collection, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -18,6 +19,8 @@ from curl_cffi.requests import AsyncSession
 from curl_cffi.requests.exceptions import RequestException
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
+from ..utils.replace import write_via_unique_tmp  # (fork)
+
 if TYPE_CHECKING:
     from .proxy_pool import ExitHealth
 
@@ -28,6 +31,8 @@ WIREGUARD_PORT = 51820
 LIST_MAX_AGE = timedelta(days=1)
 """缓存在这个时限内直接使用, 不再请求."""
 _LIST_TIMEOUT = 20.0
+LIST_RETRY_S = 600.0
+"""(fork) 有旧缓存时, 下载失败后这么久内直接用旧缓存, 不再每次调用都重下."""
 
 
 class ServerListError(Exception):
@@ -102,16 +107,21 @@ def read_cache(path: Path) -> CachedList | None:
 
 def write_cache(path: Path, content: bytes) -> None:
     """(同步) 先写临时文件再替换, 中断时不留下半份."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    partial = path.with_suffix(".tmp")
-    partial.write_bytes(content)
-    partial.replace(path)
+    write_via_unique_tmp(path, content)
 
 
 class NodeCatalog:
     """带缓存的服务器列表. 一个进程共用一份 (``node_catalog``)."""
 
-    def __init__(self, path: Path, download: Callable[[], Awaitable[bytes]] = download_server_list) -> None:
+    def __init__(
+        self,
+        path: Path,
+        download: Callable[[], Awaitable[bytes]] = download_server_list,
+        *,
+        clock: Callable[[], float] = time.monotonic,  # (fork)
+    ) -> None:
+        self._clock = clock
+        self._failed_at: float | None = None
         self._path = path
         self._download = download
         self._lock = asyncio.Lock()
@@ -124,17 +134,22 @@ class NodeCatalog:
             cached = await asyncio.to_thread(read_cache, self._path)
             if cached is not None and datetime.now(UTC) - cached.fetched_at < LIST_MAX_AGE:
                 return cached.nodes
+            # (fork) Q413: 刚失败过就先用旧缓存; 没有缓存时照旧每次都试
+            if cached is not None and self._failed_at is not None and self._clock() - self._failed_at < LIST_RETRY_S:
+                return cached.nodes
             try:
                 content = await self._download()
                 nodes = parse_server_list(content)
             except ServerListError as exc:
                 self.problem = str(exc)
+                self._failed_at = self._clock()
                 if cached is None:
                     raise
                 logger.warning("surfshark server list not refreshed", problem=str(exc), kept=cached.fetched_at)
                 return cached.nodes
             await asyncio.to_thread(write_cache, self._path, content)
             self.problem = None
+            self._failed_at = None
             return nodes
 
     async def find(self, code: str) -> SurfsharkNode:

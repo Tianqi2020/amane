@@ -259,6 +259,8 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 | `scraping.rescue_retry_max` | 2 | 每行自动补抓上限 |
 | `scraping.rescue_retry_batch` | 200 | 每次恢复最多补抓部数 |
 
+**启动间隔** (`worker.start_interval`, (fork) 默认 2 秒, 0 关闭, 0~60): 认领并启动一个任务后等这么久再认领下一个, 离线刮削除外. 只错开任务启动, 不代替各站的请求限速. xslist 的站点默认间隔为 `rate_limit=0.34` (约 3 秒一次).
+
 **质询记忆重探** (`network.browser.challenge_reprobe_minutes`, 默认 10, 0 关闭): `use_browser=auto` 的来源被 Cloudflare 质询挡住后记 12 小时改走 solver; 一时的质询 (限速 / 出口 / 指纹) 会让整段时间每个请求都白走 solver. 开着时记忆期间每隔这么多分钟放一个请求直连试探, 通了 (或 404 这类站点正常应答) 忘掉记忆, 又被拦照常转 solver 并续记; solver 手里有可复用的 clearance 时 (`BrowserPool.has_clearance`) 不探. Cloudflare 凭证复用本身是 `network.browser.solver_reuse_clearance` (默认开, 直连复用 solver 的 cf_clearance + UA, 被拦才回退); 出口须与 solver 一致, 12-16 实测这个服务和本机直连是同一个公网 IP, 按直连复用 (`solver_reuse_proxy` 留空).
 
 **坏图换候选的重试间隔** (`scraping.image_fallback_retry_days`, 默认 30, 1~3650): 在用的图坏了、排过「只重做图片」的任务后, 同一组网址在这么多天内不重排; 过期还没换成就再排 (见 [task-system.md](task-system.md)「刮削期资源物化」).

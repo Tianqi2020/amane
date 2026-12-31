@@ -258,6 +258,7 @@ async def _run(path: str, args: Sequence[str], timeout_s: float = 30.0) -> dict[
         raise BskError(f"无法启动 bsk: {exc}", code="spawn_failed") from exc
     try:
         stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
+    # (fork)
     except TimeoutError, asyncio.CancelledError:
         # 超时或任务被取消 (Q23): 都要杀掉子进程再往上抛.
         await kill_and_reap(proc)
@@ -417,8 +418,10 @@ class BskBackend:
         wait_for: str | None = None,
         timeout: float | None = None,
         network_idle_timeout: float | None = None,
+        # (fork)
         proxy: str | None = None,
     ) -> BrowserPageResult:
+        # (fork)
         if proxy:
             # 驱动的是用户自己的浏览器, 出口由该浏览器自身决定, 无法逐请求指定代理.
             logger.warning("bsk backend ignores site proxy", scope=scope)
@@ -485,6 +488,7 @@ class BskBackend:
             await self._navigate(session_id, tab_id, url, deadline)
             html = await self._settle(session_id, tab_id, deadline)
             if wait_for is not None:
+                # (fork)
                 try:
                     await self._wait_for(session_id, tab_id, wait_for, deadline)
                 except TimeoutError:

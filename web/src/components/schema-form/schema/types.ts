@@ -17,6 +17,8 @@ export interface AmaneVisibleWhen {
   in: string[];
   /** (fork) 代理池: 为 true 时改为「兄弟字段是非空数组才显示」, 忽略 `in`. */
   non_empty?: boolean;
+  /** (fork) 另外要求这些兄弟字段都没填 (空串、空对象、没有值), 否则不显示. */
+  unset?: string[];
 }
 
 export interface AmaneBaseExtensions {

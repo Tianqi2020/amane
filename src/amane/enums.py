@@ -87,6 +87,18 @@ class SiteName(StrEnum):
     XSLIST = "xslist"  # (fork) XsList (xslist.org): 演员资料来源, 经浏览器后端取页
 
 
+SITES_WITHOUT_EXIT_SCOPE: tuple[SiteName, ...] = (
+    SiteName.JAVDB,
+    SiteName.JAVLIBRARY,
+    SiteName.JAVSTASH,
+    SiteName.STASHDB,
+)
+"""(fork) 账号站 (请求预算与停用按账号算): 只能整站一个限速, 不允许按出口各限一份. stash-box 两站按 API key 限每分钟 60 次, 分到多个出口会超."""
+
+CLEARANCE_SITES: tuple[SiteName, ...] = (SiteName.JAVLIBRARY, SiteName.JAVTEN, SiteName.SURUGAYA, SiteName.XSLIST)
+"""(fork) 要过盾的站 (爬虫声明了 ``needs_browser``, 由测试核对一致): 限速整站一个, 不按出口分、不走默认出口."""
+
+
 class Language(StrEnum):
     ZH_CN = "zh_cn"
     ZH_TW = "zh_tw"

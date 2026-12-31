@@ -14,7 +14,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
@@ -29,6 +28,7 @@ import structlog
 
 from ..library import TrashBatch, ancestor_dirs, fsops, move_to_trash
 from ..library.rules import PART_SUFFIX, RESERVED_DIRNAMES, TRASH_DIRNAME, is_work_file
+from ..utils.hashing import file_sha256
 from ..utils.path import is_name_surrogate, path_is_under, path_key, resolved_path
 from .legacy_assets import (
     EXTRAFANART_DIRNAME,
@@ -502,14 +502,6 @@ class FilmOutcome:
         return sum(item.size for item in self.moved)
 
 
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for block in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
-
-
 def retain_nfo(
     path: Path,
     retain_dir: Path,
@@ -524,7 +516,7 @@ def retain_nfo(
     任何一步失败抛 ``OSError`` (调用方据此不挪这个 NFO). 复制后回读校验, 校验不过删掉半成品再抛.
     """
     st = path.stat()
-    digest = _sha256(path)
+    digest = file_sha256(path)
     store = retain_dir / LEGACY_NFO_DIRNAME
     store.mkdir(parents=True, exist_ok=True)
     final = store / f"{digest}.nfo"
@@ -536,7 +528,7 @@ def retain_nfo(
                     target.write(block)
                 target.flush()
                 os.fsync(target.fileno())
-            if _sha256(staging) != digest:
+            if file_sha256(staging) != digest:
                 raise OSError(f"留底校验不一致: {path}")
             staging.replace(final)
         finally:
