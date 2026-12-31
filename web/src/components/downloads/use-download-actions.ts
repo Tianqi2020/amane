@@ -46,11 +46,17 @@ export function useDownloadActions(source: AddSource = "list") {
   // 加入 / 取消会写 JavLibrary 账号的「我想要」(真实账号, 测试模式也一样, 且不进记账、无法一键还原): 都先确认
   const { data: config } = useConfig();
   const confirmExternalWrite = async (): Promise<boolean> => {
-    const key = config?.test_mode?.enabled ? "testModeConfirm" : "accountConfirm";
+    const testMode = config?.test_mode?.enabled;
     return confirm({
-      title: t(`forum:download.${key}.title`),
-      message: t(`forum:download.${key}.body`),
-      confirmLabel: t(`forum:download.${key}.confirm`),
+      title: testMode
+        ? t("forum:download.testModeConfirm.title")
+        : t("forum:download.accountConfirm.title"),
+      message: testMode
+        ? t("forum:download.testModeConfirm.body")
+        : t("forum:download.accountConfirm.body"),
+      confirmLabel: testMode
+        ? t("forum:download.testModeConfirm.confirm")
+        : t("forum:download.accountConfirm.confirm"),
       danger: false,
     });
   };

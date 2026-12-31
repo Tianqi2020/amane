@@ -169,6 +169,11 @@
       "redownload": "Download again",
       "cancel": "Cancel download"
     },
+    "accountConfirm": {
+      "title": "Write to your JavLibrary account",
+      "body": "This changes the Wanted list of your real JavLibrary account. Continue?",
+      "confirm": "Continue"
+    },
     "testModeConfirm": {
       "title": "Test mode does not cover the JavLibrary account",
       "body": "Test mode is on: writes to the JavLibrary Wanted list are not journaled, so one-click undo will not revert them. Continue?",

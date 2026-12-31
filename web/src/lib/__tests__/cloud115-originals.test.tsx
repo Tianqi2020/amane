@@ -158,7 +158,11 @@ describe("「原版核实」页", () => {
     await click(within(dialog).getByRole("button", { name: /repack\.holds\.confirm$/ }));
     await waitFor(() =>
       expect(posts()).toEqual([
-        { method: "POST", path: "/holds/confirm", body: { holds: [{ file_id: "b", key_id: "key-1" }] } },
+        {
+          method: "POST",
+          path: "/holds/confirm",
+          body: { holds: [{ file_id: "b", key_id: "key-1" }] },
+        },
       ]),
     );
   });

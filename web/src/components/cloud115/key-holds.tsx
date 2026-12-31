@@ -103,11 +103,7 @@ export function KeyHolds({ running }: { running: boolean }) {
                     checked={picked.length === items.length}
                     indeterminate={picked.length > 0 && picked.length < items.length}
                     onChange={(event) =>
-                      setChosen(
-                        new Set(
-                          event.currentTarget.checked ? items.map(rowKey) : [],
-                        ),
-                      )
+                      setChosen(new Set(event.currentTarget.checked ? items.map(rowKey) : []))
                     }
                   />
                 </Table.Th>
