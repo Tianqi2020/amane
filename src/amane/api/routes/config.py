@@ -26,6 +26,7 @@ from ...config.secrets import (
     scrub_with,
 )
 from ...db import Repository
+from ...enums import TaskType  # (fork)
 from ...events import Event, EventType
 from ...handlers.cloud115 import ensure_rules  # (fork)
 from ...library.discard import DiscardError, ensure_outside_libraries
@@ -34,6 +35,7 @@ from ...llm.service_detect import detect_local_service
 from ...secret_scrub import collect_secret_values
 from ..config_errors import validation_error_items
 from ..deps import ConfigDep, PluginManagerDep, RepoDep, RuntimeDep
+from ..human_only import require_ui  # (fork)
 from ..support.config_history import (  # (fork)
     config_lock,
     keep_holds,
@@ -306,8 +308,24 @@ async def _save_config_patch(
 async def update_config(
     req: dict[str, Any], request: Request, config: ConfigDep, runtime: RuntimeDep, repo: RepoDep
 ) -> dict[str, Any]:
+    # (fork, Q501) 从「挡住的任务类型」里拿掉整理只认界面: 整理只由用户本人发起
+    if TaskType.ORGANIZE in config.hot.worker.held_types and _releases_organize(req):
+        require_ui(request)
     await save_config_patch(req, config, runtime, repo, origin=request_origin(request))  # (fork) origin
     return public_config(config)
+
+
+def _releases_organize(patch: dict[str, Any]) -> bool:
+    """(fork) 这次补丁应用后整理还在不在 ``worker.held_types`` 里. ``worker`` 或该字段置空 = 回到默认 (不挡)."""
+    if "worker" not in patch:
+        return False
+    worker = patch["worker"]
+    if not isinstance(worker, dict):
+        return True
+    if "held_types" not in worker:
+        return False
+    held = worker["held_types"]
+    return not isinstance(held, list) or TaskType.ORGANIZE not in held
 
 
 class ConfigRevertResponse(BaseModel):

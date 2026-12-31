@@ -156,6 +156,8 @@ if TYPE_CHECKING:
 
     from ..agent import AgentService
     from ..api.models.cloud115 import Cloud115Status  # (fork)
+    from ..api.ui_session import UiSessionService  # (fork)
+    from ..api.unattended import UnattendedService  # (fork)
     from ..compilation.sound.service import SoundService
     from ..config import BrowserConfig, ConfigManager, HotSettings, SiteConfig
     from ..config.manager import SiteAccount  # (fork)
@@ -618,6 +620,10 @@ class AppRuntime:
     playback_state: PlaybackState = field(default_factory=PlaybackState)
     library_locks: LibraryTaskLocks = field(default_factory=LibraryTaskLocks)
     replace_board: ReplaceBoard = field(default_factory=ReplaceBoard)
+    ui_sessions: UiSessionService = field(kw_only=True)
+    """(fork, Q501) 界面专属凭据; 会话级."""
+    unattended: UnattendedService = field(kw_only=True)
+    """(fork, Q505) 无人模式; 会话级."""
     """(fork) 视频转码: 换文件时还没停下的读写, 处理器重建也不丢."""
     inventory_store: InventoryStore = field(default_factory=InventoryStore)
     data_usage_scans: dict[tuple[bool, DataUsagePart | None], SharedScan] = field(default_factory=dict, repr=False)

@@ -15,6 +15,8 @@ import structlog
 from .. import failures  # (fork)
 from ..agent import AgentService, ResultCache
 from ..api.support.inline_task import cancel_inline_tasks  # (fork)
+from ..api.ui_session import UiSessionService  # (fork)
+from ..api.unattended import UnattendedService  # (fork)
 from ..build_info import code_version
 from ..cloud115.connection import ConnectionHub  # (fork)
 from ..cloud115.jobs.service import JobService  # (fork)
@@ -754,8 +756,6 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
 
     # (fork) 系列门槛: 补算存量系列的激活状态; 须先于 worker
     await steps.run("series_activation", "启动时系列激活状态没补算成", partial(backfill_series_state, repo), None)
-    # (Q114) 12-19 前批量写进去的填字判定撤销 (清单 A-32); 只标取代, 不排重新还原
-    await steps.run("unmask_bulk_fill", "启动时批量填字判定没撤销成", repo.revoke_bulk_fill_decisions, 0)
 
     # 片长不符的审核是派生记录: 配置在关机期间改过 (手改 TOML) 时, 按当前容差对一遍.
     try:
@@ -975,8 +975,16 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
             hint=failures.NEXT_START,
         )
 
+    # (fork, Q501 / Q505) 界面会话与无人模式: 启动时从库里载入
+    ui_sessions = UiSessionService(repo, lambda: config.hot.access, cold.data_dir)
+    await ui_sessions.load()
+    unattended = UnattendedService(repo, event_bus)
+    await unattended.load()
+
     playback_state = PlaybackState()
     runtime = AppRuntime(
+        ui_sessions=ui_sessions,  # (fork)
+        unattended=unattended,  # (fork)
         data_usage_scans=data_usage_scans,  # (fork)
         task_log_usage=task_log_usage,  # (fork)
         repo=repo,

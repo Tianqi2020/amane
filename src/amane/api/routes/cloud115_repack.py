@@ -21,7 +21,7 @@ from ...db.cloud115_sort import Cloud115OriginalSortField
 from ...db.models import SortOrder, TaskType
 from ...db.repos.cloud115_originals import OriginalQuery
 from ...handlers import Cloud115ApplyPayload
-from ...operator_context import approval_text, classify
+from ...operator_context import current_approval
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models.cloud115 import Cloud115TaskSubmitted
 from ..models.cloud115_repack import (
@@ -42,6 +42,7 @@ from ..models.cloud115_repack import (
     Cloud115TransferCheck,
 )
 from ..support.seen import digest, require_seen
+from ..ui_session import request_operator  # (fork)
 from .cloud115 import require_idle, submit
 
 if TYPE_CHECKING:
@@ -318,8 +319,8 @@ async def cloud115_repack_confirm_holds(
     """确认不导出钥匙也删这些旧文件 (进 115 回收站). 记下谁、何时、按的按钮或同意原话."""
     changed = await repo.cloud115_confirm_holds(
         [(ref.file_id, ref.key_id) for ref in req.holds],
-        by=classify(request.headers),
-        statement=approval_text(request.headers) or _CONFIRM_BUTTON,
+        by=request_operator(request),
+        statement=current_approval() or _CONFIRM_BUTTON,
     )
     service.touch()
     return Cloud115OriginalsChanged(changed=changed)

@@ -19,6 +19,7 @@ from ...db.review_sort import FilmRuleSortField  # (fork)
 from ...handlers.facet_names_sync import NAME_KINDS, excludes, orders, unmapped_report
 from ...handlers.nfo_field_sync import nfo_sync_payload  # (fork)
 from ...handlers.tag_translation import follow_tag_translations
+from ...operator_context import refuse_unattended_organize  # (fork)
 from ...undo import new_batch
 from ...utils.model import to_resp
 from ..deps import ConfigDep, RepoDep, RuntimeDep
@@ -366,6 +367,8 @@ async def merge_facets(kind: FacetKind, req: FacetMergeRequest, repo: RepoDep, c
 
     片商 / 发行商 / 系列 / 演员合并后, 开了 NFO 同步时提交同步任务, 把受影响影片 NFO 里的旧名改成新名.
     """
+    if req.reorganize:  # (fork, Q505)
+        refuse_unattended_organize()
     try:
         change = await repo.merge_facets_change(kind, req.target_id, req.source_ids)
     except ValueError as e:
@@ -383,6 +386,8 @@ async def rename_facet(
     kind: FacetKind, facet_id: int, req: FacetRenameRequest, repo: RepoDep, config: ConfigDep
 ) -> FacetResponse:
     """新名称与另一实体冲突时返回 409 (应使用合并). 片商 / 发行商 / 系列 / 演员改名后同样同步 NFO."""
+    if req.reorganize:  # (fork, Q505)
+        refuse_unattended_organize()
     name = req.name.strip()
     if not name:
         raise HTTPException(status_code=400, detail="名称不能为空")

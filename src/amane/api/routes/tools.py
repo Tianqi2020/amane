@@ -28,6 +28,7 @@ from ...agent.tools import (
     AgentDeps,
     nfo_sync_enabled,  # (fork)
 )
+from ...enums import TaskType  # (fork)
 from ...version import get_version
 from ..deps import AgentDep, ConfigDep
 from ..human_only import (  # (fork)
@@ -167,7 +168,8 @@ async def _check_approval(name: str, args: dict[str, Any], deps: AgentDeps, requ
                 str(submission.get("type")) in GUARDED_TASK_TYPES
                 or (nfo_sync_enabled(deps) and await submission_syncs_nfo(submission, deps.repo))
             ):
-                require_approval(request)
+                organize = isinstance(submission, dict) and str(submission.get("type")) == TaskType.ORGANIZE
+                require_approval(request, organize=organize)
         case "enqueue_actor_scrape":
             if nfo_sync_enabled(deps):
                 require_approval(request)
@@ -177,20 +179,20 @@ async def _check_approval(name: str, args: dict[str, Any], deps: AgentDeps, requ
             if task is not None and (
                 task.type in GUARDED_TASK_TYPES or (nfo_sync_enabled(deps) and syncs_nfo(task.type, task.payload))
             ):
-                require_approval(request)
+                require_approval(request, organize=task.type == TaskType.ORGANIZE)
         case "create_schedule":
             submission = args.get("submission")
             if isinstance(submission, dict) and str(submission.get("type")) in GUARDED_TASK_TYPES:
-                require_approval(request)
+                require_approval(request, organize=str(submission.get("type")) == TaskType.ORGANIZE)
         case "update_schedule" | "trigger_schedule":
             schedule_id = args.get("schedule_id")
             schedule = await deps.repo.get_schedule(schedule_id) if isinstance(schedule_id, int) else None
             if schedule is not None and str(schedule.task_type) in GUARDED_TASK_TYPES:
-                require_approval(request)
+                require_approval(request, organize=str(schedule.task_type) == TaskType.ORGANIZE)
         case "update_library":
             patch = args.get("patch")
             if isinstance(patch, dict) and touches_library_guard(patch):
-                require_approval(request)
+                require_approval(request, organize=True)
 
 
 def _format_validation_error(exc: ValidationError) -> str:

@@ -29,7 +29,7 @@ from ...handlers import DISABLED_MESSAGE, ActorScrapePayload, RefreshPayload, Sc
 from ...handlers.models import CacheKind, ScrapePart
 from ...handlers.rescue_backoff import next_auto_retry_at  # (fork)
 from ...observability import TaskLogPage, build_record_zip, network_hosts, read_task_log
-from ...operator_context import UI, classify, current_operator  # (fork)
+from ...operator_context import UI, current_operator  # (fork)
 from ...rescue_permanent import is_permanent_row  # (fork)
 from ...scheduler import pause_state  # (fork)
 from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
@@ -42,6 +42,7 @@ from ..human_only import (  # (fork)
     NFO_SYNC_TASK_TYPES,
     require_approval,
     require_nfo_approval,
+    require_ui,
     syncs_nfo,
 )
 from ..models import (
@@ -79,6 +80,7 @@ from ..support.config_history import config_lock  # (fork)
 from ..support.site_dedupe import recent_ok_indexes
 from ..support.task_batch import execute_task_batch, task_batch_scope
 from ..support.task_resolve import resolve_submission, submission_priority
+from ..ui_session import request_operator  # (fork)
 
 logger = structlog.get_logger()
 
@@ -348,7 +350,7 @@ async def submit_task(
     request: Request, req: Annotated[TaskSubmission, Body(...)], repo: RepoDep, config: ConfigDep
 ) -> TaskResponse:
     if req.type in GUARDED_TASK_TYPES:  # (fork) 挪动或删除片库文件的任务只认本人
-        require_approval(request)
+        require_approval(request, organize=req.type == TaskType.ORGANIZE)
     if isinstance(req, LegacyCleanupSubmission) and not config.hot.legacy_cleanup.enabled:
         raise HTTPException(status_code=409, detail=DISABLED_MESSAGE)
     task_type, payload = await resolve_submission(req, repo)
@@ -475,9 +477,11 @@ async def hold_task_types(
 
 @router.post("/worker/release")
 async def release_task_types(
-    req: Annotated[TaskWorkerHoldRequest, Body(...)], runtime: RuntimeDep, config: ConfigDep
+    request: Request, req: Annotated[TaskWorkerHoldRequest, Body(...)], runtime: RuntimeDep, config: ConfigDep
 ) -> TaskWorkerResponse:
-    """放行这些类型."""
+    """放行这些类型. 放行整理只认界面 (Q501): 整理只由用户本人发起."""
+    if TaskType.ORGANIZE in req.types:
+        require_ui(request)
     await _set_held_types(config, req.types, hold=False)
     return _worker_state(runtime, config)
 
@@ -533,7 +537,7 @@ async def decide_task_resume(
         if req.action == "restart" and await repo.list_tasks(
             statuses=unfinished, task_types=(TaskType.ORGANIZE,), limit=1
         ):
-            require_approval(request)
+            require_approval(request, organize=True)
         if req.action == "restart":
             outcome = await restart_unfinished(repo, runtime.resume_scope)
         elif req.action == "discard":
@@ -566,7 +570,7 @@ async def batch_tasks(
 ) -> TaskBatchResponse:
     """``task_ids`` 与 status/type 互斥."""
     # (fork) 重试受限类型的任务就是再排一次; 界面请求本来放行, 不必查
-    if req.action == TaskBatchAction.RETRY and classify(request.headers) != UI:
+    if req.action == TaskBatchAction.RETRY and request_operator(request) != UI:
         by_ids = req.task_ids is not None
         enabled = config.hot.facet_dedup.sync_nfo
         watched = GUARDED_TASK_TYPES | (NFO_SYNC_TASK_TYPES if enabled else frozenset())
@@ -582,10 +586,10 @@ async def batch_tasks(
             else []
         )
         if any(t.type in GUARDED_TASK_TYPES or syncs_nfo(t.type, t.payload) for t in found):
-            require_approval(request)
+            require_approval(request, organize=any(t.type == TaskType.ORGANIZE for t in found))
     if req.task_ids is None and req.group_id is None and req.seen_ids is None:  # (fork) 放在放行检查之后
         raise HTTPException(status_code=422, detail="按筛选批量要带上看到的任务 (seen_ids)")
-    by = req.by or (TaskCancelBy.USER if classify(request.headers) == UI else TaskCancelBy.SYSTEM)  # (fork)
+    by = req.by or (TaskCancelBy.USER if request_operator(request) == UI else TaskCancelBy.SYSTEM)  # (fork)
     result = await execute_task_batch(
         action=req.action,
         repo=repo,
@@ -687,7 +691,7 @@ async def batch_submit_tasks(
     """
     submissions = req.submissions
     if any(s.type in GUARDED_TASK_TYPES for s in submissions):  # (fork) 同单条提交
-        require_approval(request)
+        require_approval(request, organize=any(s.type == TaskType.ORGANIZE for s in submissions))
     media_ids = {s.media_id for s in submissions if isinstance(s, ScrapeSubmission) and s.media_id is not None}
     files_by_id = (
         {f.id: f for f in await repo.list_media_files(limit=None, ids=sorted(media_ids)) if f.id is not None}
@@ -811,7 +815,7 @@ async def redo_failed_items(request: Request, task_id: int, repo: RepoDep, confi
     if task.status is not TaskStatus.DONE or not isinstance(payload, dict) or task_retried_by(task) is not None:
         raise HTTPException(status_code=409, detail="这个任务没有可重做的失败项, 或已经重做过")
     if task.type in GUARDED_TASK_TYPES:  # (fork)
-        require_approval(request)
+        require_approval(request, organize=task.type == TaskType.ORGANIZE)
     # 重做不带整理 (第一次跑时该整理的已经排过); 是用户按的, 不留记号、不告警.
     payload = without_organize(task.type, payload, mark=False) or payload
     require_nfo_approval(request, config.hot.facet_dedup.sync_nfo, task.type, payload)  # (fork)

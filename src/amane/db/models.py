@@ -2270,5 +2270,6 @@ from . import rescue_failure_models as _rescue_failure_models  # noqa: E402, F40
 from . import review_rejudge_models as _review_rejudge_models  # noqa: E402, F401
 from . import source_gap_models as _source_gap_models  # noqa: E402, F401  (fork)
 from . import transcode_models as _transcode_models  # noqa: E402, F401  (fork) 视频转码
+from . import ui_session_models as _ui_session_models  # noqa: E402, F401  (fork)
 from . import undo_models as _undo_models  # noqa: E402, F401  (fork) 撤销记录
 from . import unmask_word_models as _unmask_word_models  # noqa: E402, F401  (fork)
