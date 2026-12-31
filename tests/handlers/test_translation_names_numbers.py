@@ -165,3 +165,10 @@ def test_check_thresholds_follow_settings() -> None:
     finally:
         translation_check.configure(min_lost=3, min_invented=10)
         translate_terms.configure(min_hiragana_alias=4)
+
+
+def test_short_alias_tail_is_not_a_given_name() -> None:
+    """三个字的别名「奏自由」的末两个字是普通词, 不当名; 展示名照认."""
+    plot = "麻縄での拘束が体の自由を奪う。"
+    assert "自由" not in film_terms(["架空花子"], [], ["奏自由"], [], plot)[0]
+    assert "愛菜" in film_terms(["森愛菜"], [], [], [], "ある日の愛菜。")[0]

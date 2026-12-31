@@ -105,9 +105,10 @@ _KANJI_NAME = re.compile("[一-鿿々]{3,}")
 _KANJI = "一-鿿々㐀-䶿"
 
 
-def kanji_given_names(names: Iterable[str], text: str) -> list[str]:
+def kanji_given_names(names: Iterable[str], text: str, display: Iterable[str] = ()) -> list[str]:
     """(fork) 全汉字姓名单独写出的名 (「東条実澪」的「実澪」): 姓名末尾 2～3 个字, 在原文里两边都不挨别的汉字.
-    和名挨着别的汉字的 (「社内一美人」) 认不出是不是名, 不算."""
+    和名挨着别的汉字的 (「社内一美人」) 认不出是不是名, 不算. 3 个字的姓名只认展示名 ``display``: 别名里的多有「奏自由」这种, 末两个字是普通词."""
+    shown = {n.replace(" ", "").replace("　", "") for n in display}
     text = re.sub(f"(?<=[{_KANJI}])[ 　](?=[{_KANJI}])", "", text)  # 「伊藤 菜桜」里的名不算单独写出
     found: list[str] = []
     for full in (n.replace(" ", "").replace("　", "") for n in names if n):
@@ -115,7 +116,9 @@ def kanji_given_names(names: Iterable[str], text: str) -> list[str]:
             continue
         for size in (3, 2):
             tail = full[-size:]
-            if size < len(full) and re.search(f"(?<![{_KANJI}]){tail}(?![{_KANJI}])", text):
+            if (size <= len(full) - 2 or (size < len(full) and full in shown)) and re.search(
+                f"(?<![{_KANJI}]){tail}(?![{_KANJI}])", text
+            ):  # 别名要姓至少两个字
                 found.append(tail)
                 break
     return [*dict.fromkeys(found)]
@@ -240,7 +243,7 @@ def actor_terms(
     # (fork) 正文里 (括号之外) 写到的本人别名, 带汉字或片假名的不能省也不能改写
     outside = _PARENTHESES.sub(" ", text)
     required += [n for n in kept if _in_text(n, outside)]
-    required += kanji_given_names(own_names, outside)
+    required += kanji_given_names(own_names, outside, [name])
     # (fork) 引号或行首写着「名字（读音）」的另一个名字 (旧艺名、别人): 名字要原样保留, 读音可省、保留就要原样
     optional: list[str] = []
     for other, reading in named_readings(text):
@@ -459,7 +462,7 @@ def film_terms(
     outside = _PARENTHESES.sub(" ", text)
     required += [n for n in aliases if _must_keep(n) and not _CALLED.search(n) and _in_text(n, outside)]
     required += [n for n in signed if _must_keep(n, hiragana=3) and _in_text(n, outside)]
-    required += kanji_given_names(own_names, outside)
+    required += kanji_given_names(own_names, outside, [split_parenthetical(a)[0] for a in actors])
     optional += [a.strip() for a in aliases if _usable_alias(a)]
     required = [*dict.fromkeys(required)]
     glossary = [o.strip() for o in dict.fromkeys(orgs) if o and o.strip() and _in_text(o.strip(), text)]

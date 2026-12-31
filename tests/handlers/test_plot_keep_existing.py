@@ -626,6 +626,33 @@ async def test_term_table_growth_does_not_retranslate(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("existing", "source_plot", "kept"),
+    [
+        (STORED, PLOT, True),
+        ("与她『さり』一起出门。在车站前碰头, 一直待到 25 点。", PLOT, False),  # 译后检查不过
+        (STORED, None, False),  # 说不清原文变没变: 缓存行不分片, 不认
+    ],
+)
+async def test_term_table_growth_with_only_a_cache_row(
+    repo: Repository,
+    resource_store: ResourceStore,
+    cache: TranslationCache,
+    existing: str,
+    source_plot: str | None,
+    kept: bool,
+) -> None:
+    """(fork, A-04) 第二层没有记录、缓存里只有旧写法那一行: 同样保留."""
+    model = CountingModel("与她『⟦T1⟧』一起出门, 在车站前碰头, 一直待到傍晚。")
+    translator = LLMTranslator(model.model(), cache, rate_limit=1000)
+    await _seed(cache, PLOT, CACHED_RESTORED, BASIS_OBSERVED)
+
+    meta, _ = await _run(repo, resource_store, translator, existing_plot=existing, source_plot=source_plot)
+
+    assert (model.calls == 0 and meta.plot == existing) is kept
+
+
+@pytest.mark.asyncio
 async def test_translation_missing_an_angle_word_is_not_kept(
     repo: Repository, resource_store: ResourceStore, cache: TranslationCache
 ) -> None:

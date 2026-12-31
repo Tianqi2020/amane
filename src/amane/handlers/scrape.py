@@ -631,21 +631,17 @@ _MAX_TERM_SUBSETS = 10
 """(fork) 原文里出现的术语多于这么多个时不再逐个组合去认旧写法 (组合数翻倍增长; 简介里通常 1～5 个)."""
 
 
-def _recorded_with_fewer_terms(
-    plot: str, required: Sequence[str], aliases: Sequence[str], records: Mapping[str, PriorTranslation]
-) -> bool:
-    """(fork, A-04) 记录里有没有这份原文按更少的术语换占位符时的写法 (术语表后来才加了名字)."""
-    if not records:
-        return False
+def _fewer_term_texts(plot: str, required: Sequence[str], aliases: Sequence[str]) -> list[str]:
+    """(fork, A-04) 这份原文按更少的术语换占位符时送翻译的各种写法 (术语表后来才加了名字时, 旧记录、旧缓存的键)."""
     names = [n for n in dict.fromkeys([*required, *aliases]) if n in plot]
     if len(names) > _MAX_TERM_SUBSETS:
         names = []
+    texts: dict[str, None] = {}
     for size in range(len(names), -1, -1):
         for subset in map(set, combinations(names, size)):
-            text = protect(plot, [n for n in required if n in subset], [n for n in aliases if n in subset]).text
-            if hashlib.sha256(text.strip().encode("utf-8")).hexdigest() in records:
-                return True
-    return False
+            guarded = protect(plot, [n for n in required if n in subset], [n for n in aliases if n in subset])
+            texts[guarded.text.strip()] = None
+    return list(texts)
 
 
 class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
@@ -4445,11 +4441,14 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             return False
         known = await translator.known_translation_rank(guarded.text, target, MetadataField.PLOT, glossary=glossary)
         if known is None:
-            # (fork, A-04) 术语表多了名字, 送翻译的写法就变了, 缓存查不到: 第二层记着这份原文 (少换几个名字时的写法) 译过、
-            # 库里译文又过得了译后检查的, 保留, 不重译
-            return _recorded_with_fewer_terms(plot, required, aliases, plot_records) and not check_translation(
-                existing_plot, plot, target, required
-            )
+            # (fork, A-04) 术语表多了名字, 送翻译的写法就变了, 按现在的写法查不到: 第二层记着、或译文缓存里有这份原文按旧写法
+            # (少换几个名字) 译过的, 库里译文又过得了译后检查, 保留, 不重译. 缓存行不分是哪部片的, 只在原文没变时认
+            older = _fewer_term_texts(plot, required, aliases)
+            unchanged = source_plot is not None and plot == source_plot.strip()
+            translated_before = any(
+                hashlib.sha256(text.encode("utf-8")).hexdigest() in plot_records for text in older
+            ) or (unchanged and await translator.has_cached_rows(older, target, MetadataField.PLOT))
+            return translated_before and not check_translation(existing_plot, plot, target, required)
         existing_rank = _existing_plot_rank(plot_records, existing_plot, input_hash, guarded.restore)
         # 同级时缓存里的不覆盖库里的; 第二层记着同一份原文译过 (系统自己的记录) 同级时照旧采用它.
         # (fork) 同级的缓存译文比库里译文的记录新 (这份原文在库里译文之后又译过, 如调模型的离线重算写回的那份) 也照旧采用:
