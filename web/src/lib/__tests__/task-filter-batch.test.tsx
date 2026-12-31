@@ -55,7 +55,7 @@ async function open() {
   page.update({ id: "/tasks", path: "/tasks", getParentRoute: () => root } as never);
   const router = createRouter({
     routeTree: root.addChildren([page]),
-    history: createMemoryHistory({ initialEntries: ["/tasks"] }),
+    history: createMemoryHistory({ initialEntries: ["/tasks?view=tasks"] }),
   });
   await act(async () => {
     render(
