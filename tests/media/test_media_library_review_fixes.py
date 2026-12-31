@@ -829,3 +829,47 @@ def test_volume_mount_is_told_by_the_link_target(
     monkeypatch.setattr(os, "readlink", readlink)
 
     assert is_volume_mount(tmp_path / "j") is expected
+
+
+# --- 删目录树: 名称代理目录只删入口 ---
+
+
+def test_removing_a_tree_does_not_enter_a_name_surrogate_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """既不是挂载点也不是符号链接的名称代理目录 (WCI 等) 本机造不出来, 打桩: ``rmdir`` 只摘掉入口, 内容还在目标处."""
+    tree = tmp_path / "tree"
+    surrogate = tree / "a" / "surrogate"
+    surrogate.mkdir(parents=True)
+    (surrogate / "keep.bin").write_bytes(b"x")
+    target = tmp_path / "target"
+    real_rmdir = Path.rmdir
+
+    def rmdir(path: Path) -> None:
+        if path.name == "surrogate":
+            path.rename(target)
+        else:
+            real_rmdir(path)
+
+    def readlink(path: object, **kwargs: object) -> str:
+        raise ValueError("not a symbolic link")
+
+    monkeypatch.setattr(fsops, "is_name_surrogate_dir", lambda path: Path(path).name == "surrogate")
+    monkeypatch.setattr(os, "readlink", readlink)
+    monkeypatch.setattr(Path, "rmdir", rmdir)
+
+    fsops.rmtree_nofollow(tree)
+
+    assert not tree.exists()
+    assert (target / "keep.bin").read_bytes() == b"x"
+
+
+def test_removing_a_plain_nested_tree_leaves_nothing(tmp_path: Path) -> None:
+    tree = tmp_path / "tree"
+    (tree / "a" / "b" / "empty").mkdir(parents=True)
+    (tree / "a" / "b" / "f.bin").write_bytes(b"x")
+    (tree / "top.txt").write_bytes(b"y")
+
+    fsops.rmtree_nofollow(tree)
+
+    assert not tree.exists()

@@ -28,6 +28,7 @@ import errno
 import hashlib
 import os
 import shutil
+import stat
 import sys
 import uuid
 from collections.abc import Callable
@@ -671,7 +672,7 @@ def _relative_to_store(path: Path, root: Path | None) -> str:
 
 
 def rmtree_nofollow(path: Path) -> None:
-    """删除文件、链接或目录树; 链接只删链接自身 (``shutil.rmtree`` 不跟随符号链接与 junction).
+    """删除文件、链接或目录树; 链接只删链接自身, 树里的任何链接与名称代理目录都不进去.
 
     (fork) 目标本身或树里有卷挂载点时抛 ``OSError``, 一个也不删 (不悄悄撤掉挂载)."""
     if path.is_symlink():
@@ -681,9 +682,28 @@ def rmtree_nofollow(path: Path) -> None:
         path.rmdir()
     elif path.is_dir():
         _refuse_nested_mounts(path)
-        shutil.rmtree(path)
+        _remove_tree_nofollow(path)
     else:
         path.unlink()
+
+
+def _remove_tree_nofollow(directory: Path) -> None:
+    """(fork) 删一个真目录. 不用 ``shutil.rmtree``: 它只认符号链接与 junction, 别的名称代理目录 (WCI、全局重解析等)
+    会被当成普通目录钻进去, 删掉链接目标里的内容."""
+    with os.scandir(directory) as entries:
+        children = [Path(entry.path) for entry in entries]
+    for child in children:
+        st = child.lstat()
+        if stat.S_ISLNK(st.st_mode):
+            child.unlink()
+        elif is_name_surrogate_dir(child):
+            refuse_volume_mount(child)
+            child.rmdir()
+        elif stat.S_ISDIR(st.st_mode):
+            _remove_tree_nofollow(child)
+        else:
+            child.unlink()
+    directory.rmdir()
 
 
 def refuse_volume_mount(path: Path) -> None:
