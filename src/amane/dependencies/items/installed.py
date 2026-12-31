@@ -57,7 +57,8 @@ class ClaudeCli(Dependency):
 
     def wanted(self) -> bool:
         settings = self.hot.nfo_import
-        return settings.llm_enabled and settings.provider is NfoLlmProvider.CLAUDE_CLI
+        overrides = (task.provider for task in settings.task_models.values())  # (fork) 单项任务可另选方式
+        return settings.llm_enabled and NfoLlmProvider.CLAUDE_CLI in (settings.provider, *overrides)
 
     def _path(self) -> str | None:
         return shutil.which(self.hot.nfo_import.cli_path or "claude")

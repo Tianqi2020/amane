@@ -20,11 +20,13 @@ from typing import TYPE_CHECKING, NamedTuple
 import structlog
 
 from .. import failures  # (fork)
-from ..config import HotSettings, NfoLlmProvider
+from ..config import HotSettings
+from ..config.manager import LlmTask
 from ..db.models import TaskGroupKind, TaskStatus, TaskType
 from ..handlers.models import RecomputePayload
 from ..lineage import recompute as store_api
 from ..llm.availability import translation_gate
+from ..llm.router import usable
 from .auto_retranslate import plot_translation_configured
 from .retry_counts import RetryCounts, RetryState
 
@@ -80,9 +82,7 @@ class AutoModelRerun:
     def unmask_ready(self) -> bool:
         """打码还原开着, 裁决模型配好 (与 ``llm.adjudicator.build_adjudicator`` 同一口径)."""
         hot = self._get_hot()
-        model = hot.nfo_import
-        keyed = model.provider is NfoLlmProvider.CLAUDE_CLI or bool(model.api_key)
-        return hot.unmask.enabled and model.llm_enabled and keyed
+        return hot.unmask.enabled and usable(hot.nfo_import, LlmTask.UNMASK)
 
     async def _hint_english_model(self, pending: set[int]) -> None:
         """没设英译模型、而待译的片里有原文是罗马字的: 提示一次 (这类简介会交给日译模型, 译不好)."""
