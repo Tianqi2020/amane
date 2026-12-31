@@ -2081,3 +2081,17 @@ async def _hmv_cast_films(repo: Repository, lineage: LineageStore, sources: Sour
 
 
 MOVIE_TARGETS["costar-hmv-corroborate"] = _hmv_cast_films
+
+
+async def _sougou_work_entry_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork, Q522) sougouwiki 演员页快照记了作品条目里其他出演者的演员: 只有这些页要用存着的原文重读 (漏掉的「?」新建链接名字)."""
+    return {
+        actor.id
+        for actor in await repo.get_actors(actor_ids)
+        if actor.id is not None
+        and isinstance(page := (actor.raw or {}).get(SiteName.SOUGOUWIKI), Mapping)
+        and page.get("film_costars")
+    }
+
+
+ACTOR_TARGETS["actor-q522-sougou-add-links"] = _sougou_work_entry_pages

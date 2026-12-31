@@ -848,6 +848,16 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         rerun_task=TaskType.ACTOR_SCRAPE,
         affected_only=True,
     ),
+    RuleChange(
+        id="actor-q522-sougou-add-links",
+        title="sougouwiki 演员页: 还没有页面的人 (「?」新建链接) 也列进作品条目的出演者 (用存着的原文重读, 不联网)",
+        effective_at=datetime(2026, 12, 31, 23, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+        reparse=("sougouwiki",),
+    ),
 )
 
 

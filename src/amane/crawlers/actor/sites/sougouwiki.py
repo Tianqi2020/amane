@@ -157,8 +157,13 @@ def _body_lines(html: Selector) -> list[list[str]]:
     for body in html.xpath('//div[contains(@class,"wiki-section-body")]'):
         lines: list[str] = []
         buffer: list[str] = []
-        for node in body.xpath("./text() | ./br | ./a | ./ul | ./ol"):
-            if node.xpath("self::ul | self::ol"):
+        # (fork, Q522) 还没有页面的人写成 ``<span>名字</span><small><a …/e/add?…>?</a></small>``: 名字取 span 里的字, 不能丢
+        for node in body.xpath(
+            "./text() | ./br | ./a | ./ul | ./ol | ./span[following-sibling::*[1][self::small]/a[contains(@href,'/e/add?')]]"
+        ):
+            if node.xpath("self::span"):
+                buffer.append(node.xpath("string(.)").get(""))
+            elif node.xpath("self::ul | self::ol"):
                 lines.append("".join(buffer).strip())
                 buffer = []
                 lines.extend(item.xpath("normalize-space(.)").get("") for item in node.xpath("./li"))
