@@ -108,5 +108,5 @@ async def test_cancelled_japanese_releases_the_english_behind_it() -> None:
     with pytest.raises(asyncio.CancelledError):
         await japanese
     await asyncio.wait_for(second, timeout=LOAD_TOLERANT_TIMEOUT)
-    assert log.index("+E2") < log.index("-E1")
+    assert "+E2" in log and "-E1" not in log  # E1 还在跑时 E2 就做完了
     await first
