@@ -5,11 +5,12 @@ import sqlite3
 import subprocess
 import sys
 from contextlib import AbstractContextManager, closing
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 
 from amane.db import script_writes
+from amane.sources.safeopen import _uri_of
 
 from ..schema_template import copy_schema
 
@@ -216,3 +217,21 @@ def test_long_parameters_do_not_push_the_result_out_of_the_record(tmp_path: Path
     [row] = _log(db)
     assert len(row[2]) == 500
     assert row[2].endswith(f"[完成; 备份 {log.backup.name}; 改 3 行]")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="网络路径是 Windows 的写法")
+def test_a_database_on_a_network_share_gets_a_uri_sqlite_accepts(monkeypatch: pytest.MonkeyPatch) -> None:
+    opened: list[str] = []
+
+    def refuse(address: str, **_kwargs: object) -> None:
+        opened.append(address)
+        raise sqlite3.OperationalError("没有这台机器")
+
+    monkeypatch.setattr(script_writes.sqlite3, "connect", refuse)
+    share = PureWindowsPath(r"\\server\share\amane.db")
+    monkeypatch.setattr("amane.sources.safeopen._uri", lambda path, mode: _uri_of(share, mode))
+
+    with pytest.raises(SystemExit):
+        script_writes._hold(Path("amane.db"))
+
+    assert opened == ["file:////server/share/amane.db?mode=rw"]

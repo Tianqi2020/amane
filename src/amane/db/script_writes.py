@@ -34,6 +34,7 @@ from ..operator_context import (
     classify,
     declared_name,
 )
+from ..sources.safeopen import sqlite_uri
 from .backup_new import BACKUP_DIRNAME
 from .engine import BUSY_TIMEOUT_MS
 from .operation_log_models import OperationLog
@@ -110,7 +111,7 @@ def _hold(db: Path) -> _HeldConnection:
     con: _HeldConnection | None = None
     try:
         con = sqlite3.connect(
-            f"{db.resolve().as_uri()}?mode=rw",
+            sqlite_uri(db.resolve(), "rw"),  # 映射盘解析成网络路径时 ``as_uri()`` 的写法 SQLite 不认
             uri=True,
             timeout=_PROBE_SECONDS,
             check_same_thread=False,  # 引擎在自己的线程里用它
