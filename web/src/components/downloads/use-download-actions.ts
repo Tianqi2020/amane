@@ -99,12 +99,13 @@ export function useDownloadActions(source: AddSource = "list") {
   });
   const start = useMutation({
     ...startDownloadsMutation(),
-    onSuccess: (_res, vars) => {
+    onSuccess: (res: DownloadActionResponse, vars) => {
+      // (fork) 已有论坛任务时接口不另排 (task_id 为空), 不能说「马上」.
+      const waiting = res.task_id == null && res.results.some((r) => r.result === "scheduled");
+      let key: "startedNow" | "startedWaiting" | "scheduled" = "scheduled";
+      if (vars.body.mode === "now") key = waiting ? "startedWaiting" : "startedNow";
       notifications.show({
-        message:
-          vars.body.mode === "now"
-            ? t("forum:download.toast.startedNow")
-            : t("forum:download.toast.scheduled"),
+        message: t(`forum:download.toast.${key}`),
         color: notificationColor("submitted"),
       });
       refresh();

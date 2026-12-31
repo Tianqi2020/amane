@@ -86,7 +86,13 @@ class PerformerFlagSyncHandler(TaskHandler[PerformerFlagSyncPayload, PerformerFl
         try:
             if not payload.recompute_only:
                 await self._sync(
-                    cfg.av_somurie, cfg.nhpedia, cfg.nhpedia_pages_per_run, cfg.nhpedia_refresh_days, store, report
+                    cfg.av_somurie,
+                    cfg.nhpedia,
+                    cfg.nhpedia_pages_per_run,
+                    cfg.nhpedia_refresh_days,
+                    store,
+                    report,
+                    somurie_min_kept_ratio=cfg.av_somurie_min_kept_ratio,
                 )
         finally:
             await store.close()
@@ -120,6 +126,8 @@ class PerformerFlagSyncHandler(TaskHandler[PerformerFlagSyncPayload, PerformerFl
         refresh_days: int,
         store: ListStore,
         report: SyncReport,
+        *,
+        somurie_min_kept_ratio: float,
     ) -> None:
         web = (self._hot_source.web_client() if self._hot_source is not None else None) or self._web_client
         if web is None:
@@ -131,7 +139,7 @@ class PerformerFlagSyncHandler(TaskHandler[PerformerFlagSyncPayload, PerformerFl
             if use_somurie:
                 fetcher = HostFetcher(client, SOMURIE_HOST, interval=MIN_INTERVAL)
                 try:
-                    await sync_av_somurie(fetcher, store, report)
+                    await sync_av_somurie(fetcher, store, report, min_kept_ratio=somurie_min_kept_ratio)
                 finally:
                     report.requests += fetcher.requests
             if use_nhpedia:

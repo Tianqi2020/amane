@@ -368,6 +368,10 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
             session.add(row)
             await session.commit()
 
+    async def get_actor_field_review(self, review_id: int) -> ActorFieldReview | None:
+        async with self._session() as session:
+            return await session.get(ActorFieldReview, review_id)
+
     async def list_actor_field_reviews(
         self, *, status: ActorFieldReviewStatus | None = None, actor_id: int | None = None
     ) -> list[ActorFieldReview]:

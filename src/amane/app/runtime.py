@@ -20,7 +20,7 @@ from ..aggregate.reconcile import FieldValue
 from ..cloud115.jobs.service import JobService  # (fork)
 from ..cloud115.repack.service import RepackService  # (fork)
 from ..concurrency.single_run import SingleRun  # (fork)
-from ..config import NfoConfig, NfoLlmProvider, R18Config, RatingConfig, VideoInfoConfig
+from ..config import NfoConfig, R18Config, RatingConfig, VideoInfoConfig
 from ..crawlers import actor_registry, registry
 from ..crawlers.base import CrawlerProfile
 from ..crawlers.factory import CrawlerFactory
@@ -94,16 +94,18 @@ from ..handlers.facet_rule_rerun import FacetRuleRerun  # (fork)
 from ..handlers.performer_flag_sync import PENDING_FILENAME  # (fork)
 from ..handlers.recompute_pool import WorkerEntry  # (fork)
 from ..handlers.series_cover_rescue import SeriesCoverRescue  # (fork)
+from ..javlibrary_sync.evidence import DeletedArchive  # (fork)
 from ..library import InventoryStore
 from ..library.journal import get_journal
 from ..lineage.cast_backfill import CastBackfill  # (fork)
 from ..lineage.store import LineageStore
 from ..llm import TranslationCache, TranslationCoalescer, build_translator
-from ..llm.adjudicator import ClaudeCliAdjudicator, build_adjudicator
+from ..llm.adjudicator import ClaudeCliAdjudicator, LLMAdjudicator, build_adjudicator
 from ..llm.availability import translation_gate
 from ..llm.claude_cli import build_cli_client
 from ..llm.facet_dedup import build_facet_grouper
 from ..llm.genre_judge import build_genre_judge
+from ..llm.router import ModelRouter, uses_cli
 from ..llm.rulings import RulingStore
 from ..llm.series_kind import build_series_kind_judge
 from ..media.series_catalog_cache import SERIES_CATALOG_DIRNAME, SeriesCatalogImageCache
@@ -606,6 +608,8 @@ class AppRuntime:
     """(fork) 数据占用页资源那一块的上一次结果."""
     task_log_usage: TaskLogUsageCache = field(default_factory=TaskLogUsageCache, repr=False)
     """(fork) 数据管理页记住的已结束任务日志大小."""
+    deleted_archive: DeletedArchive = field(default_factory=DeletedArchive)
+    """(fork) JavLibrary 差异页读删除归档的缓存 (``javlibrary_sync/evidence.py``)."""
     legacy_cleanup_store: LegacyCleanupStore = field(default_factory=LegacyCleanupStore)
     """清除旧文件的预览存放 (进程内存): 接口产出预览, 任务按标识取用."""
     semantic: SemanticService | None = None
@@ -733,6 +737,7 @@ class AppRuntime:
             "type_concurrency": True,
             "offline_scrape_concurrency": True,  # (fork)
         }  # worker 每次认领时现读, 不必重建
+        exclude["discard"] = {"preset_reasons": True}  # (fork) 只是界面上的备选词
         return self.config.hot.model_dump_json(exclude=exclude)
 
     def current_adjudicator(self) -> ConflictAdjudicator | None:
@@ -743,7 +748,9 @@ class AppRuntime:
     def current_cooldown_until(self) -> datetime | None:
         """当前 Claude CLI 裁决器的额度冷却结束时刻 (没有 CLI 裁决器或没在冷却时为 None)."""
         adjudicator = self.current_adjudicator()
-        return adjudicator.client.cooldown_until if isinstance(adjudicator, ClaudeCliAdjudicator) else None
+        if isinstance(adjudicator, ClaudeCliAdjudicator | LLMAdjudicator):
+            return adjudicator.cooldown_until  # (fork) 统一走接口而单项任务走本机 CLI 时也要看冷却
+        return None
 
     def get_review_retry(self) -> ReviewRetryService:
         """审核页「重试」用的服务 (首次使用时创建, 之后复用同一个: 忙碌标记与进度按整个应用算)."""
@@ -939,7 +946,7 @@ class AppRuntime:
                 forum=self.forum,
                 recompute_worker=self.recompute_worker,  # (fork)
                 cloud115_repack=self.cloud115_repack,  # (fork)
-                rehold_data_pack=lambda: _hold_task_type(self.config, TaskType.DISCARD_DATA_PACK),  # (fork)
+                rehold_data_pack=data_pack_rehold(self.config),  # (fork)
             ),
             concurrency=hot.worker.concurrency,
             external_active=self._retiring_active_count,
@@ -951,10 +958,10 @@ class AppRuntime:
             log_dir=self.config.cold.log_dir,
             get_hot=lambda: self.config.hot,
             on_groups_settled=settled_hooks(  # (fork) 先后与启动时相同 (app/bootstrap.py)
-                facet_rule_rerun.on_groups,
-                post_batch_dedup.on_groups,
-                OutputsStaleAuto(self.repo, facet_rule_rerun.underway).on_groups,
-                request_on_groups,  # 空条目清理
+                ("规则重跑", facet_rule_rerun.on_groups),
+                ("自动查重", post_batch_dedup.on_groups),
+                ("NFO 过期检查", OutputsStaleAuto(self.repo, facet_rule_rerun.underway).on_groups),
+                ("空条目清理", request_on_groups),
             ),
             on_groups_closing=post_batch_dedup.defer,  # (fork)
             extra_held_types=translation_gate().held_task_types,  # (fork) 翻译后端在等条件时纯翻译任务留队
@@ -1287,6 +1294,11 @@ def _hold_task_type(config: ConfigManager, task_type: TaskType) -> None:
         config.update({"worker": {"held_types": [str(t) for t in [*held, task_type]]}})
 
 
+def data_pack_rehold(config: ConfigManager) -> Callable[[], None]:
+    """(fork) ``build_handlers`` 的 ``rehold_data_pack``: 启动与热重建都用它, 补写 .data 放行一次只管一个任务."""
+    return partial(_hold_task_type, config, TaskType.DISCARD_DATA_PACK)
+
+
 def build_handlers(
     repo: Repository,
     factory: CrawlerFactory,
@@ -1331,9 +1343,11 @@ def build_handlers(
         legacy_cleanup_store = LegacyCleanupStore()
     # 裁决与分类查重共用一个 CLI 客户端: 信号量 (cli_max_concurrency) 与限额冷却都按整个应用算.
     nfo = hot.nfo_import
-    cli_client = build_cli_client(nfo) if nfo.llm_enabled and nfo.provider is NfoLlmProvider.CLAUDE_CLI else None
+    cli_client = build_cli_client(nfo) if uses_cli(nfo) else None
+    # (fork) 各项大模型任务按自己的方式与型号发请求; 见过的型号、刚确认不可用的型号在路由里共用.
+    models = ModelRouter(store=ruling_store, cli_client=cli_client)
     series_kinds = SeriesKindClassifier(
-        repo, build_series_kind_judge(hot.nfo_import, proxy=hot.network.proxy, cli_client=cli_client)
+        repo, build_series_kind_judge(hot.nfo_import, proxy=hot.network.proxy, router=models)
     )  # (fork) 系列刷新与补日文标题共用
     handlers: dict[TaskType, TaskHandler[Any, Any]] = {
         TaskType.REFRESH: RefreshHandler(
@@ -1351,9 +1365,7 @@ def build_handlers(
             web_client,
             translator,
             plugin_manager.descriptors() if plugin_manager is not None else None,
-            adjudicator=build_adjudicator(
-                hot.nfo_import, proxy=hot.network.proxy, cli_client=cli_client, store=ruling_store
-            ),
+            adjudicator=build_adjudicator(hot.nfo_import, proxy=hot.network.proxy, store=ruling_store, router=models),
             hot_source=hot_source,
         ),
         TaskType.ACTOR_SCRAPE: ActorScrapeHandler(
@@ -1460,7 +1472,7 @@ def build_handlers(
         TaskType.FACET_DEDUP: FacetDedupHandler(
             repo,
             hot,
-            grouper=build_facet_grouper(hot.nfo_import, proxy=hot.network.proxy, cli_client=cli_client),
+            grouper=build_facet_grouper(hot.nfo_import, proxy=hot.network.proxy, router=models),
             actor_factory=factory,
             reading_source=R18ReadingSource(factory.r18_db),
         ),
@@ -1526,7 +1538,7 @@ def build_handlers(
                 repo, lambda: (hot_source.hot() if hot_source is not None else hot).forum
             ).reconcile,
         ),
-        TaskType.TAG_TRANSLATION_REPAIR: TagTranslationRepairHandler(repo, hot),
+        TaskType.TAG_TRANSLATION_REPAIR: TagTranslationRepairHandler(repo, hot, data_dir=state_dir),
         TaskType.NFO_TAG_REPAIR: NfoTagRepairHandler(repo, hot),
         TaskType.GENRE_CANONICALIZE: GenreCanonicalizeHandler(
             repo,
@@ -1536,7 +1548,7 @@ def build_handlers(
             state_dir=state_dir,
             # 每次任务按当时的设置现建判定器 (改设置立即生效), 用完关闭它的连接.
             judge_factory=lambda current: build_genre_judge(
-                current.nfo_import, proxy=current.network.proxy, cli_client=cli_client
+                current.nfo_import, proxy=current.network.proxy, router=models
             ),
         ),
         TaskType.TAG_TRANSLATE_LEFTOVER: TagTranslateLeftoverHandler(repo, hot, translator, data_dir=state_dir),

@@ -33,6 +33,7 @@ from amane.library.journal import ChangeJournal
 from amane.library.rar import password_matches_fingerprint
 from amane.library.rules import TRASH_DIRNAME
 from amane.library.undo import plan_undo, undo_fs_entry
+from tests.helpers import wait_until
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -344,8 +345,10 @@ async def test_discard_cancel_while_packing_leaves_originals(
 ) -> None:
     case = await _make(repo, tmp_path, fake_rar)
     monkeypatch.setenv("FAKE_RAR_MODE", "slow")
+    started = tmp_path / "rar-started"
+    monkeypatch.setenv("FAKE_RAR_STARTED", str(started))
     task = asyncio.create_task(case.discard().handle(case.payload()))
-    await asyncio.sleep(1.5)
+    await wait_until(started.exists)
     task.cancel()
 
     with pytest.raises(asyncio.CancelledError):

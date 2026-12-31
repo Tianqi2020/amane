@@ -132,7 +132,7 @@ async def test_access_skip_is_a_site_gap_and_not_a_failure(
     verdicts = [v for v in await store.rows("identity_site_verdicts", {"number": NUMBER}) if v["site_key"] == "javdb"]
     assert [(v["verdict"], v["basis"]) for v in verdicts] == [("skipped", detail)]
     gaps = await list_site_gaps(repo, store, "javdb", routes=ROUTES, states=DEFAULT_RESCRAPE_STATES)
-    assert [(g.number, g.state) for g in gaps] == [(NUMBER, "circuit_skipped")]
+    assert [(g.number, g.state, g.reason) for g in gaps] == [(NUMBER, "circuit_skipped", detail)]  # 原因按实际依据列
 
 
 @pytest.mark.asyncio(loop_scope="function")

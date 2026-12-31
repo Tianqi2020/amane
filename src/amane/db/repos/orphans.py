@@ -568,7 +568,7 @@ async def scan_orphans(
     keep_scraped_actors: bool = False,
     retry_sites: RetrySites | None = None,
 ) -> list[OrphanKindScan]:
-    """按 ``ORPHAN_KINDS`` 顺序返回所请求种类的扫描结果. ``only`` 给出时只判定这些名字的实体 (其余种类照常按 ``kinds``).
+    """按 ``ORPHAN_KINDS`` 顺序返回所请求种类的扫描结果. ``only`` 给出时只判定这些名字的实体 (``only`` 里没有的种类不扫).
     (fork) ``keep_scraped_actors``: 刮削写入的人物资料、别名行、只撞名的标记仍保护演员 (影片写入时的局部清理用: 那里不先备份).
 
     「被影片引用」= 关联表有行 (SQL ``NOT EXISTS``), 或名字出现在任一影片的真值列里 (演员的别名也算, (fork) 别名是另一位演员的展示名时不算: 影片挂的是那一位); 二者有一即保留.

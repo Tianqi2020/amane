@@ -1784,6 +1784,10 @@ class DmmCrawler(Crawler):
                 break
             if page.total is not None and len(items) >= page.total:
                 break
+        else:  # (fork) 到了翻页上限, 记下来没取全
+            limit = dmm_mono_series.MONO_SERIES_MAX_PAGES
+            self.logger.warning("mono series truncated", series_id=series_id, max_pages=limit, total=page.total)
+            task_issues.warn("取 DMM 通販系列一览", series_id, f"到了翻页上限 {limit} 页, 只取了前 {len(items)} 个商品")
         items.sort(key=lambda item: item.format_variant)
         return [
             SeriesWork(

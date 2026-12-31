@@ -34,11 +34,7 @@ ROW_MODELS: dict[str, Any] = {  # 值是各审核表的 SQLModel 类 (列 ``id``
     "costar_records": CostarRecord,
     "unmask_records": UnmaskRecord,
 }
-"""日志里 ``row_table`` -> 模型; 撤销按它找行 (其余类别在对应批次注册)."""
-
-
-def register_row_model(table: str, model: Any) -> None:
-    ROW_MODELS[table] = model
+"""日志里 ``row_table`` -> 模型; 撤销按它找行."""
 
 
 def capture(row: object, columns: Iterable[str]) -> dict[str, Any]:

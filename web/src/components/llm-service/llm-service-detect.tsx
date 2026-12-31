@@ -7,6 +7,7 @@ import { detectLlmServiceOptions } from "@/client/@tanstack/react-query.gen";
 import type { DetectResult } from "@/client/types.gen";
 import { useConfig, useUpdateConfig } from "@/hooks/use-config";
 import { extractErrorMessage } from "@/lib/api-error";
+import { toneColor } from "@/lib/ui-colors";
 
 /**
  * 启停管理还没启用时的入口: 点「自动检测」找本机翻译服务的可执行文件 (占端口的进程 / PATH / 常见安装位置),
@@ -70,7 +71,7 @@ export function LlmServiceDetect() {
                 {t(`llmService.detect.source.${c.source}`)}
               </Text>
               {c.confirmed ? null : (
-                <Text size="xs" c="orange" style={{ whiteSpace: "nowrap" }}>
+                <Text size="xs" c={toneColor("warning")} style={{ whiteSpace: "nowrap" }}>
                   {t("llmService.detect.unconfirmed")}
                 </Text>
               )}
@@ -85,7 +86,7 @@ export function LlmServiceDetect() {
             </Text>
           ))}
           {(result.notes ?? []).map((note) => (
-            <Text size="xs" c="orange" key={note}>
+            <Text size="xs" c={toneColor("warning")} key={note}>
               {note}
             </Text>
           ))}

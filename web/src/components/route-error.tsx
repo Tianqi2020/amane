@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next";
 import { ErrorFallback } from "@/components/error-boundary";
 import { useResettingState } from "@/hooks/use-resetting-state";
 import { invalidSearchKeys, repairSearch } from "@/lib/search-repair";
+import { toneColor } from "@/lib/ui-colors";
 
 interface Reopen {
   href: string;
@@ -38,7 +39,7 @@ export function RouteError({ error, reset }: ErrorComponentProps) {
     if (reopen.dropped !== "") {
       notifications.show({
         id: "invalid-search-params",
-        color: "yellow",
+        color: toneColor("warning"),
         message: t("errorBoundary.invalidParams", { params: reopen.dropped }),
       });
     }

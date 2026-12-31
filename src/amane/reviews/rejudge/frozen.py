@@ -30,11 +30,6 @@ SKIPPED_IDS_LIMIT = 2000
 """结果里最多列出多少个被跳过的行 id."""
 
 
-def freeze_rows(verdicts: Sequence[RejudgeVerdict]) -> list[list[Any]]:
-    """预估判过的行: ``[行 id, 行版本, 判定结果]``."""
-    return [[v.row_id, v.snapshot, v.outcome.value] for v in verdicts]
-
-
 def _same(frozen: tuple[str, str], verdict: RejudgeVerdict) -> bool:
     return frozen == (verdict.snapshot, verdict.outcome.value)
 

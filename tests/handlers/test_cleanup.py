@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import threading
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -19,6 +20,7 @@ from amane.handlers import CleanupHandler, CleanupPayload
 from amane.library import presence
 from amane.media import ResourceStore
 from amane.media.resource_store import RESOURCE_URL_PREFIX
+from tests.helpers import LOAD_TOLERANT_TIMEOUT, wait_until
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
@@ -91,28 +93,28 @@ async def test_missing_file_exists_does_not_block_event_loop(cleanup_env, monkey
     ghost = tmp_path / "gone.mp4"
     await repo.create_media_file(lib.id, path=str(ghost))
 
-    order: list[str] = []
     real_probe = presence.probe_path
 
+    started, release = threading.Event(), threading.Event()
+    released: list[bool] = []
+
     def slow_probe(path):
-        order.append("probe_start")
-        time.sleep(0.2)
-        order.append("probe_end")
+        started.set()
+        released.append(release.wait(LOAD_TOLERANT_TIMEOUT))  # 事件循环被占住时没人来放行
         return real_probe(path)
 
     monkeypatch.setattr(presence, "probe_path", slow_probe)
 
     async def marker() -> None:
-        await asyncio.sleep(0.05)
-        order.append("marker")
+        await wait_until(started.is_set)
+        release.set()
 
     handler = CleanupHandler(repo, store)
     result, _ = await asyncio.gather(
         handler.handle(CleanupPayload(remove_missing_files=True, remove_unreferenced_resources=False)), marker()
     )
     assert result.success
-    assert "marker" in order
-    assert order.index("marker") < order.index("probe_end")
+    assert released and all(released)  # 查磁盘期间事件循环照样转
 
 
 @pytest.mark.asyncio

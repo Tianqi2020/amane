@@ -31,6 +31,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlmodel.sql.expression import SelectOfScalar
 
 from ... import task_issues  # (fork)
+from ...lineage.guard import detached_scope  # (fork)
 from ...operator_context import current_operator  # (fork)
 from ...parsing.placeholder import is_placeholder
 from ...task_warnings import RESULT_KEY as WARNINGS_KEY  # (fork)
@@ -59,6 +60,7 @@ from ..models import (
 )
 from ..repo_types import _TASK_SORT_COLUMNS, _order_clause, _utcnow
 from ..series_state import SERIES_INHERITED_KEY, SERIES_TOUCHED_KEY, activate_due
+from ..sql_casefold import folded  # (fork)
 from ..task_group_context import current_group_id, system_origin
 from ..task_ids import (
     allocate_task_ids,
@@ -1126,7 +1128,8 @@ class TasksRepoMixin(RepositoryMixinBase):
                 return
             async with self._write_session() as session:
                 await acquire_write_lock(session)
-                relinked = await relink_unlinked_actor_films(session, candidates)
+                with detached_scope():  # (fork, Q336) 提交可能发生在刮削的范围里, 补挂到别的片要有自己的记录
+                    relinked = await relink_unlinked_actor_films(session, candidates)
                 session.info.pop(RELINK_NAMES_KEY, None)  # 补挂里新建的实体不再引出下一轮
                 await session.commit()
             if relinked:
@@ -1369,9 +1372,10 @@ class TasksRepoMixin(RepositoryMixinBase):
         if not wanted:
             return set()
         stamp = since.astimezone(UTC).replace(tzinfo=None) if since.tzinfo is not None else since
+        # type / status 写字面量、番号表达式与部分索引 ix_tasks_scrape_done_number 一字不差, 才用得上它 (绑定参数不行).
         stmt = text(
             "SELECT DISTINCT UPPER(json_extract(t.payload, '$.number')) FROM tasks t, json_each(t.result, '$.outcomes') o "
-            "WHERE t.type = :scrape AND t.status = :done AND t.finished_at > :since "
+            "WHERE t.type = 'SCRAPE' AND t.status = 'DONE' AND t.finished_at > :since "
             "AND UPPER(json_extract(t.payload, '$.number')) IN :numbers "
             "AND json_extract(o.value, '$.outcome') = 'ok' "
             "AND (json_extract(o.value, '$.site') = :site OR json_extract(o.value, '$.site') LIKE :site_prefix)"
@@ -1383,8 +1387,6 @@ class TasksRepoMixin(RepositoryMixinBase):
                 rows = await connection.execute(
                     stmt,
                     {
-                        "scrape": TaskType.SCRAPE.name,
-                        "done": TaskStatus.DONE.name,
                         "since": str(stamp),
                         "numbers": batch,
                         "site": site,
@@ -1417,6 +1419,32 @@ class TasksRepoMixin(RepositoryMixinBase):
             (task,) = await _insert_tasks(
                 session, [_PendingTask(task_type, _payload_dict(payload), priority, None, group)]
             )
+            await session.commit()
+        self._notify_groups([group])
+        return task
+
+    async def create_task_unless_same_active(
+        self,
+        task_type: TaskType,
+        payload: dict[str, object] | BaseModel,
+        *,
+        same: Collection[str],
+        priority: int = 0,
+    ) -> Task:
+        """(fork) 同类型任务里已有 ``same`` 这些载荷键的值都相同的排队 / 运行中任务就返回它, 否则新建. 查与建在同一个写事务里."""
+        data = _payload_dict(payload)
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            active = await session.exec(
+                select(Task)
+                .where(col(Task.type) == task_type, col(Task.status).in_(_ACTIVE_STATUSES))
+                .order_by(col(Task.id))
+            )
+            for existing in active:
+                if all(existing.payload.get(key) == data.get(key) for key in same):
+                    return existing
+            group = await _resolve_group_id(session, None)
+            (task,) = await _insert_tasks(session, [_PendingTask(task_type, data, priority, None, group)])
             await session.commit()
         self._notify_groups([group])
         return task
@@ -1630,6 +1658,7 @@ class TasksRepoMixin(RepositoryMixinBase):
         """撤销一次 ``submit_scrape_tasks``: 新建的任务删掉, 被覆盖的任务恢复原载荷; 只动仍在排队 (QUEUED) 的行,
         已被 worker 认领的不碰. 单个事务."""
         async with self._write_session() as session:
+            await acquire_write_lock(session)
             for task_id in created:
                 task = await session.get(Task, task_id)
                 if task is not None and task.status is TaskStatus.QUEUED:
@@ -1696,7 +1725,7 @@ class TasksRepoMixin(RepositoryMixinBase):
                     select(extracted, col(Task.payload)).where(
                         col(Task.type) == TaskType.SCRAPE,
                         col(Task.status).in_(_ACTIVE_STATUSES),
-                        func.lower(extracted).in_(chunk),
+                        folded(extracted, "".join(chunk)).in_(chunk),
                     )
                 )
                 found = [(str(number), payload or {}) for number, payload in rows.all()]
@@ -2442,31 +2471,27 @@ class TasksRepoMixin(RepositoryMixinBase):
         else:
             ids = None
         conditions = [col(Task.status) == TaskStatus.QUEUED]
-        if ids is not None:
-            conditions.append(col(Task.id).in_(ids))
         if task_types:
             conditions.append(col(Task.type).in_(list(task_types)))
-        if group_id is not None:  # (fork)
+        if group_id is not None:
             conditions.append(col(Task.group_id) == group_id)
+        parts = [conditions] if ids is None else [[*conditions, col(Task.id).in_(part)] for part in chunks(ids)]
+        values = {
+            col(Task.status): TaskStatus.FAILED,
+            col(Task.error): error,
+            col(Task.finished_at): _utcnow(),
+            col(Task.retries): col(Task.retries) + 1,
+        }
+        groups: list[int | None] = []
+        changed = 0
         async with self._write_session() as session:
-            # 先取受影响的组: 取消 / 失败标记不经 worker, 分组计数的推送要靠这里通知.
-            groups = (await session.exec(select(col(Task.group_id)).where(*conditions).distinct())).all()
-            stmt = (
-                update(Task)
-                .where(*conditions)
-                .values(
-                    {
-                        col(Task.status): TaskStatus.FAILED,
-                        col(Task.error): error,
-                        col(Task.finished_at): _utcnow(),
-                        col(Task.retries): col(Task.retries) + 1,
-                    }
-                )
-            )
-            result = await session.exec(stmt)
+            for part in parts:
+                # 先取受影响的组: 取消 / 失败标记不经 worker, 分组计数的推送要靠这里通知.
+                groups.extend((await session.exec(select(col(Task.group_id)).where(*part).distinct())).all())
+                changed += (await session.exec(update(Task).where(*part).values(values))).rowcount
             await session.commit()
-        self._notify_groups(groups)
-        return result.rowcount
+        self._notify_groups(list(dict.fromkeys(groups)))
+        return changed
 
     async def parent_scrape_tasks(self, child_task_ids: Iterable[int]) -> dict[int, Task]:
         """子任务 id -> 派生它的 SCRAPE 父任务 (经 TaskLink); 没有 SCRAPE 父任务的不在结果里."""

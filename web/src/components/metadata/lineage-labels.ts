@@ -1,7 +1,24 @@
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
+import { toneColor, type StatusTone } from "@/lib/ui-colors";
 
 export const BARRED_VERDICTS = new Set(["excluded", "held", "disputed"]);
+
+// (fork) 没采用的结论不能和「采用」同色.
+const VERDICT_TONES: Record<string, StatusTone> = {
+  excluded: "danger",
+  held: "danger",
+  disputed: "danger",
+  failed: "danger",
+  demoted: "warning",
+  stale: "warning",
+  skipped: "neutral",
+  missing: "neutral",
+};
+
+export function verdictColor(verdict: string): string {
+  return toneColor(VERDICT_TONES[verdict] ?? "success");
+}
 
 /** 来源站判定与值来源类别的文案 (后端取值见 ``lineage.recorder.site_state`` / ``origin``); 未知取值原样显示. */
 export function useLineageLabels() {
@@ -17,6 +34,8 @@ export function useLineageLabels() {
       released: t("verdict.released"),
       stale: t("verdict.stale"),
       failed: t("verdict.failed"),
+      skipped: t("verdict.skipped"),
+      missing: t("verdict.missing"),
     };
     const origins: Record<string, string> = {
       site: t("origin.site"),

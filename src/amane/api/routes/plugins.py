@@ -9,6 +9,7 @@ from ...plugins.manager import PluginManager
 from ...secret_scrub import collect_secret_values
 from ..deps import ConfigDep, PluginManagerDep, RuntimeDep
 from ..models.plugins import PluginConfigUpdate, PluginListResponse, PluginResponse
+from ..support.config_history import config_lock  # (fork)
 from ..support.path_validation import validate_plugin_install_path
 
 router = APIRouter(prefix="/plugins", tags=["plugins"])
@@ -88,22 +89,23 @@ async def update_plugin(
 ) -> PluginResponse:
     if manager.get(plugin_id) is None:
         raise HTTPException(status_code=404, detail="插件不存在")
-    current = config.hot.plugins.get(plugin_id, PluginConfig())
-    submitted = collect_by_key_secrets(req.config)
-    try:
-        # 前端原样带回的占位换回原值; 地址变了而密钥没重填会被拒 (SecretConfigError)
-        restored = restore_by_key(req.config, current.config)
-        merged = PluginConfig(
-            enabled=current.enabled if req.enabled is None else req.enabled,
-            config={**current.config, **restored},
-        )
-        patch = {"plugins": {plugin_id: merged.model_dump(mode="json")}}
-        preview = config.preview(patch)
-        submitted = [*submitted, *collect_secret_values(preview.model_dump(mode="json"))]
-        manager.validate_hot_settings(preview, require_available=False)
-        config.update(patch)
-    except (KeyError, ValidationError, ValueError) as exc:
-        raise HTTPException(status_code=422, detail=scrub_with(str(exc), submitted)) from exc
+    async with config_lock(config):  # (fork) 和保存设置排队, 锁内读当前值
+        current = config.hot.plugins.get(plugin_id, PluginConfig())
+        submitted = collect_by_key_secrets(req.config)
+        try:
+            # 前端原样带回的占位换回原值; 地址变了而密钥没重填会被拒 (SecretConfigError)
+            restored = restore_by_key(req.config, current.config)
+            merged = PluginConfig(
+                enabled=current.enabled if req.enabled is None else req.enabled,
+                config={**current.config, **restored},
+            )
+            patch = {"plugins": {plugin_id: merged.model_dump(mode="json")}}
+            preview = config.preview(patch)
+            submitted = [*submitted, *collect_secret_values(preview.model_dump(mode="json"))]
+            manager.validate_hot_settings(preview, require_available=False)
+            config.update(patch)
+        except (KeyError, ValidationError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=scrub_with(str(exc), submitted)) from exc
 
     await runtime.apply_rebuild()
     return _plugin_response(manager, config.hot.plugins[plugin_id], plugin_id)

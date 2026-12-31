@@ -338,8 +338,9 @@ async def resolve_filled_elsewhere(
                 if row.wanted and row.id is not None:
                     by_meta.setdefault(row.metadata_id, []).append(row.id)
             wanted_of = {row.id: row.wanted for row in rows}
+            metas = {m.id: m for m in await repo.get_metadata_by_ids(list(by_meta))}
             for metadata_id, ids in by_meta.items():
-                meta = await repo.get_metadata(metadata_id)
+                meta = metas.get(metadata_id)
                 if meta is None:
                     continue
                 done.extend(i for i in ids if not empty_wanted_fields(meta, list(wanted_of[i])))

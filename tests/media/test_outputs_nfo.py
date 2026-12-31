@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -10,11 +11,13 @@ import pytest
 
 from amane.config import NfoConfig
 from amane.db.models import Metadata
+from amane.library import fsops
 from amane.library.outputs import OutputQuery, OutputsStore, output_owner, set_outputs
 from amane.library.rules import DEFAULT_TRAILER_PATTERN
 from amane.media import write_nfo
 from amane.media.movie_nfo import MOVIE_NFO_NAME, MirrorOutcome, ensure_movie_nfo
 from amane.media.nfo_marks import _write_nfo_bytes, patch_nfo_rating
+from tests.helpers import LOAD_TOLERANT_TIMEOUT, wait_until
 
 NFO = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<movie>\n  <title>T</title>\n  <rating>7.00</rating>\n</movie>\n'
 
@@ -51,19 +54,28 @@ async def test_write_nfo_records_create_then_replace_with_owner(store: OutputsSt
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_write_nfo_record_survives_cancellation_of_the_awaiting_task(store: OutputsStore, tmp_path: Path) -> None:
+async def test_write_nfo_record_survives_cancellation_of_the_awaiting_task(
+    store: OutputsStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """判断「原来有没有」、写入、记录在同一个线程里: 等它的任务被取消, 线程仍把三步做完, 不会写了盘却漏记."""
     nfo = tmp_path / "ABC-123.nfo"
+    started, release = threading.Event(), threading.Event()
+    real_write = fsops.write_text_atomic
+
+    def held_write(path: Path, text: str) -> None:
+        started.set()
+        release.wait(LOAD_TOLERANT_TIMEOUT)
+        real_write(path, text)
+
+    monkeypatch.setattr(fsops, "write_text_atomic", held_write)
     task = asyncio.create_task(write_nfo(Metadata(number="ABC-123", title="A"), nfo))
-    await asyncio.sleep(0)
+    await wait_until(started.is_set)  # 写线程已经在干活, 取消不掉它了
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    for _ in range(100):
-        if nfo.exists() and "ABC-123.nfo" in rows_by_name(store):
-            break
-        await asyncio.sleep(0.02)
-    assert nfo.exists() == ("ABC-123.nfo" in rows_by_name(store))
+    release.set()
+    await wait_until(lambda: "ABC-123.nfo" in rows_by_name(store))
+    assert nfo.exists()
 
 
 @pytest.mark.asyncio(loop_scope="function")

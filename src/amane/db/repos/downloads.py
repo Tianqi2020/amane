@@ -114,6 +114,25 @@ _FIELDS = (
 )
 
 
+def _release_writing(row: DownloadRequest, *, adding: bool, ours: bool) -> None:
+    """没写成 (或不知道写没写成) 的 ``writing`` 退回哪个状态: 按请求**现在**的状态, 不只按进写入时的方向.
+
+    - 加, 请求仍在进行中 -> ``pending_add`` (``ours``: 写请求可能已发出, 标 ``add_resume``);
+    - 加, 请求已结束 (取消 / 入库) -> 写请求可能已发出的撤掉 (``pending_remove``), 没发出的作废 (``none``);
+    - 撤, 请求仍已结束 -> ``pending_remove``;
+    - 撤, 请求又加入了 -> ``pending_add`` 并标 ``add_resume`` (撤没发出时页面上仍是我们写的想要, 重写时算我们的).
+    """
+    active = row.status == STATUS_ACTIVE
+    if adding and active:
+        row.jl_state, row.jl_intent = JL_PENDING_ADD, INTENT_ADD_RESUME if ours else None
+    elif adding:
+        row.jl_state, row.jl_intent = (JL_PENDING_REMOVE if ours else JL_NONE), None
+    elif active:
+        row.jl_state, row.jl_intent = JL_PENDING_ADD, INTENT_ADD_RESUME
+    else:
+        row.jl_state, row.jl_intent = JL_PENDING_REMOVE, None
+
+
 class DownloadsRepoMixin(RepositoryMixinBase):
     async def download_get(self, number: str) -> DownloadRow | None:
         async with self._session() as session:
@@ -149,6 +168,45 @@ class DownloadsRepoMixin(RepositoryMixinBase):
             row.updated_at = now
             session.add(row)
             await session.commit()
+
+    async def download_replace(self, item: DownloadRow, now: datetime, old: DownloadRow | None) -> bool:
+        """``download_save`` 的条件版: 行仍是读到时的样子 (``old`` 为 ``None`` = 仍没有这一行) 才整行写入; 变了返回假, 调用方重读再算."""
+        async with self._write_session() as session:
+            row = await session.get(DownloadRequest, item.number)
+            if row is None:
+                if old is not None:
+                    return False
+                row = DownloadRequest(number=item.number, created_at=item.created_at or now)
+            elif old is None or (row.status, row.jl_state, row.jl_intent) != (old.status, old.jl_state, old.jl_intent):
+                return False
+            for name in _FIELDS:
+                setattr(row, name, getattr(item, name))
+            row.updated_at = now
+            session.add(row)
+            await session.commit()
+        return True
+
+    async def download_jl_release(
+        self, number: str, now: datetime, *, adding: bool, ours: bool, **fields: Any
+    ) -> DownloadRow | None:
+        """``writing`` 的行退回待办 (见 ``_release_writing``); 读请求状态与写回在同一个写事务里. 不在 ``writing`` 返回 ``None``."""
+        unknown = set(fields) - set(_FIELDS)
+        if unknown:
+            raise ValueError(f"unknown download fields: {sorted(unknown)}")
+        async with self._write_session() as session:
+            row = await session.get(DownloadRequest, number_key(number))
+            if row is None or row.jl_state != JL_WRITING:
+                return None
+            _release_writing(row, adding=adding, ours=ours)
+            for name, value in fields.items():
+                setattr(row, name, value)
+            if row.jl_state == JL_NONE:
+                row.jl_error, row.jl_next_at = None, None
+            row.updated_at = now
+            session.add(row)
+            await session.commit()
+            await session.refresh(row)
+            return _row(row)
 
     async def download_update(
         self,
@@ -188,6 +246,11 @@ class DownloadsRepoMixin(RepositoryMixinBase):
                     .where(
                         (
                             col(DownloadRequest.jl_state).in_(sorted(states))
+                            # 已结束的请求不写想要 (正常路径不会留下这种行, 这里兜底)
+                            & (
+                                (col(DownloadRequest.jl_state) != JL_PENDING_ADD)
+                                | (col(DownloadRequest.status) == STATUS_ACTIVE)
+                            )
                             & ((col(DownloadRequest.jl_next_at).is_(None)) | (col(DownloadRequest.jl_next_at) <= now))
                         )
                         # 「站上没有」隔一段时间 (``jl_next_at``) 再查: JavLibrary 后来上架的片, 想要才写得上; 请求还在进行中才查
@@ -205,19 +268,18 @@ class DownloadsRepoMixin(RepositoryMixinBase):
         return [_row(r) for r in rows]
 
     async def download_jl_reset_writing(self, now: datetime) -> int:
-        """启动时遗留在 ``writing`` (上次写到一半进程没了) 的按写入意图恢复: 撤 -> ``pending_remove``; 加且写请求已发出 -> ``pending_add`` 并标 ``add_resume``
-        (重写时页面已是想要算我们写的, 取消下载时要撤); 加但还没发出 (或老行没记意图) -> 普通 ``pending_add``."""
+        """启动时遗留在 ``writing`` (上次写到一半进程没了) 的按写入意图和请求现在的状态恢复 (见 ``_release_writing``);
+        没记意图的老行按加、写请求没发出处理."""
         async with self._write_session() as session:
             rows = (
                 await session.exec(select(DownloadRequest).where(col(DownloadRequest.jl_state) == JL_WRITING))
             ).all()
             for row in rows:
-                if row.jl_intent == INTENT_REMOVE:
-                    row.jl_state, row.jl_intent = JL_PENDING_REMOVE, None
-                elif row.jl_intent in {INTENT_ADD_SENT, INTENT_ADD_RESUME}:
-                    row.jl_state, row.jl_intent = JL_PENDING_ADD, INTENT_ADD_RESUME
-                else:
-                    row.jl_state, row.jl_intent = JL_PENDING_ADD, None
+                _release_writing(
+                    row,
+                    adding=row.jl_intent != INTENT_REMOVE,
+                    ours=row.jl_intent in {INTENT_ADD_SENT, INTENT_ADD_RESUME},
+                )
                 row.updated_at = now
                 session.add(row)
             await session.commit()
@@ -306,7 +368,7 @@ class DownloadsRepoMixin(RepositoryMixinBase):
                 metas = (
                     await session.exec(
                         select(Metadata.id, Metadata.number, Metadata.discarded_at).where(
-                            func.upper(col(Metadata.number)).in_(chunk)
+                            col(Metadata.number).collate("NOCASE").in_(chunk)
                         )
                     )
                 ).all()

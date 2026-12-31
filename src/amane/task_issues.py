@@ -60,15 +60,17 @@ async def run_collecting[P: BaseModel | dict, R: BaseModel | dict](
 ) -> TaskResult[R]:
     """跑一个处理器并收下它途中记的问题."""
     from .llm.failures import collect_failures  # 放函数里: ``net.http`` 引本模块, 模块级引 ``llm`` 会成环
+    from .llm.fallback import collect_fallbacks
 
     items: dict[tuple[str, str, str], TaskWarning] = {}
     token = _sink.set(items)
     try:
-        with collect_failures() as llm:
+        with collect_failures() as llm, collect_fallbacks() as fallbacks:
             result = await handler.handle(payload)
     finally:
         _sink.reset(token)
     result.warnings.extend(items.values())
+    result.llm_fallbacks = fallbacks.summary()
     if any(event.kind in _UNREACHABLE or (event.status_code or 0) in _BUSY for event in llm.failures):
         result.llm_unreachable = "翻译 / 模型服务连不上"
     return result

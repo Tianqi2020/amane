@@ -1,7 +1,7 @@
 import asyncio
 import copy
 import json
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path, PurePath
 from typing import Any, NamedTuple, Unpack, cast
@@ -932,6 +932,20 @@ class MetadataRepoMixin(RepositoryMixinBase):
             )
             return list((await session.exec(stmt)).all())
 
+    async def list_metadata_by_numbers(self, numbers: Sequence[str]) -> dict[str, list[Metadata]]:
+        """(fork) ``list_metadata_by_number`` 的批量版: 键是传入的番号写法, 查不到的不在返回里."""
+        rows: dict[str, list[Metadata]] = {}
+        async with self._session() as session:
+            for chunk in chunks(list(dict.fromkeys(numbers))):
+                stmt = (
+                    select(Metadata)
+                    .where(col(Metadata.number).collate("NOCASE").in_(chunk))
+                    .order_by(col(Metadata.variant) != "", col(Metadata.id))
+                )
+                for row in await session.exec(stmt):
+                    rows.setdefault(row.number.lower(), []).append(row)
+        return {number: rows[number.lower()] for number in numbers if number.lower() in rows}
+
     async def list_dmm_cover_urls_by_maker(self, letters: str, *, limit: int = 300) -> list[str]:  # (fork)
         """库里同厂牌 (番号字母前缀) 其他片的封面里用到的 DMM 图床地址 (去重): 按图床规则直取 DVD 封面时, 从中取商品编号的店铺前缀与补零宽度."""
         escaped = letters.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
@@ -1453,9 +1467,12 @@ class MetadataRepoMixin(RepositoryMixinBase):
         mode: WriteMode = WriteMode.AUTO,
         actor_genders: Mapping[str, ActorGender] | None = None,
         tag_glyph_target: Language | None = None,
+        derive: Callable[[Metadata], MetadataFields] | None = None,
         **updates: Unpack[MetadataFields],
     ) -> Metadata | None:
-        """不存在返回 None; 写入策略见 WriteMode. 个人评分越界抛 ``ValueError``. ``tag_glyph_target`` 同 ``upsert_metadata``."""
+        """不存在返回 None; 写入策略见 WriteMode. 个人评分越界抛 ``ValueError``. ``tag_glyph_target`` 同 ``upsert_metadata``.
+
+        (fork) ``derive``: 写锁内按读到的行算要写的字段, 代替 ``updates``; 它抛的异常原样传出, 什么都不写."""
         if "user_rating" in updates:
             check_user_rating(updates["user_rating"])
         updates = _normalize_text_fields(updates)
@@ -1467,6 +1484,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
             metadata = await session.get(Metadata, metadata_id)
             if metadata is None:
                 return None
+            if derive is not None:  # (fork)
+                updates = _normalize_text_fields(derive(metadata))
             # 手改字段留改前改后记录 (自动写入由各任务自己记).
             tracked = [key for key in updates if key not in _UNTRACKED_FIELDS] if mode is WriteMode.MANUAL else []
             old_values = {key: copy.deepcopy(getattr(metadata, key)) for key in tracked}
@@ -1884,13 +1903,18 @@ class MetadataRepoMixin(RepositoryMixinBase):
     async def sync_discard_packs(self) -> None:
         """(fork) 启动对账 (可重复跑): 按现有弃置记录把包登记补齐 (大小与 SHA-1 留空, 不读包); 打包中断留下、文件也不在的占位删掉.
         别的行从不删, 本机那份已移走 (上传后清掉) 的也留着."""
+        # 查盘放在写锁外 (文件可能在慢盘或网络盘上)
+        async with self._session() as session:
+            stmt = select(col(DiscardPack.id), col(DiscardPack.path)).where(col(DiscardPack.state) == "writing")
+            writing = list((await session.exec(stmt)).all())
+        missing = await asyncio.to_thread(lambda: {i for i, path in writing if not Path(path).is_file()})
         async with self._write_session() as session:
             await acquire_write_lock(session)
             for film in (await session.exec(select(Metadata).where(col(Metadata.discarded_at).is_not(None)))).all():
                 if record := _discard_record(film):
                     await _register_packs(session, film, record)
             for row in (await session.exec(select(DiscardPack).where(col(DiscardPack.state) == "writing"))).all():
-                if not await asyncio.to_thread(Path(row.path).is_file):
+                if row.id in missing:
                     await session.delete(row)
             await session.commit()
 
@@ -1930,13 +1954,16 @@ class MetadataRepoMixin(RepositoryMixinBase):
         """(fork) 用户确认这些包在 115 上已删除: 记退役时间, 不删行."""
         async with self._write_session() as session:
             await acquire_write_lock(session)
-            result = await session.exec(
-                update(DiscardPack)
-                .where(col(DiscardPack.id).in_(list(ids)), col(DiscardPack.retired_at).is_(None))
-                .values(retired_at=_utcnow())
-            )
+            now, retired = _utcnow(), 0
+            for part in chunks(list(ids)):
+                result = await session.exec(
+                    update(DiscardPack)
+                    .where(col(DiscardPack.id).in_(part), col(DiscardPack.retired_at).is_(None))
+                    .values(retired_at=now)
+                )
+                retired += result.rowcount
             await session.commit()
-            return result.rowcount
+            return retired
 
     async def record_discard_pack_upload(
         self,
@@ -2027,7 +2054,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             found: set[str] = set()
             for chunk in chunks(wanted):
-                stmt = select(Metadata.number).where(func.upper(col(Metadata.number)).in_(chunk))
+                # 走 ix_metadata_number
+                stmt = select(Metadata.number).where(col(Metadata.number).collate("NOCASE").in_(chunk))
                 found.update(n.upper() for n in (await session.exec(stmt)).all())
             return found
 

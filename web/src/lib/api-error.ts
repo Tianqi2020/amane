@@ -50,6 +50,13 @@ function isValidationArray(v: unknown): v is ValidationError[] {
   );
 }
 
+/** (fork) `detail.code` (如账号停用的 409 没有中文说明, 只有代号); 不是这种错误返回 undefined. */
+export function extractErrorCode(error: unknown): string | undefined {
+  if (!isRecord(error) || !isRecord(error.detail)) return undefined;
+  const { code } = error.detail;
+  return typeof code === "string" ? code : undefined;
+}
+
 /**
  * 从抛出的错误提取人类可读消息.
  * @param fallback 无法解析时的默认文案.

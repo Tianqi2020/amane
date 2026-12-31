@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from amane.aggregate.rescue import evidence_raw
+from amane.aggregate.rescue import evidence_raw, written_raw
 from amane.aggregate.unmask import field_sources_text
 from amane.aggregate.unmask_tags import source_tags
 from amane.crawlers.site_roles import RESCUE_SOURCE_IDS
@@ -91,3 +91,10 @@ def test_unmask_ignores_rescue_snapshots_as_comparison_text() -> None:
 def test_censored_tag_evidence_ignores_rescue_snapshots() -> None:
     raw = {"dmm": {"tags": ["a"]}, "javdb": {"tags": ["b"]}, WB: {"tags": ["c"]}}
     assert set(source_tags(raw, own="dmm")) == {"javdb"}
+
+
+def test_non_mapping_identity_mark_is_treated_as_excluded() -> None:
+    """``_identity`` 不是字典的坏快照: 按被排除处理, 不让整部片的处理出错."""
+    raw = {"dmm": {"number": "TST-123", "_identity": "excluded"}, "javbus": {"number": "TST-123"}}
+    assert set(written_raw(raw)) == {"javbus"}
+    assert set(evidence_raw(raw, {})) == {"javbus"}

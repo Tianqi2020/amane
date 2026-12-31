@@ -33,6 +33,7 @@ import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
 import { formatFileSize } from "@/lib/utils";
 import { LlmServiceDetect } from "./llm-service-detect";
+import { toneColor } from "@/lib/ui-colors";
 
 const CARD_POLL_MS = 5000;
 const LOG_POLL_MS = 3000;
@@ -53,7 +54,7 @@ export function LlmServiceCard() {
     queryClient.setQueryData(getLlmServiceStatusQueryKey(), result.status);
     setFailure(result.ok ? null : result);
     notifications.show({
-      color: result.ok ? "teal" : "red",
+      color: result.ok ? toneColor("success") : toneColor("danger"),
       message: result.message,
       autoClose: result.ok ? 4000 : 10000,
     });
@@ -90,7 +91,12 @@ export function LlmServiceCard() {
 
   if (!managed) {
     return (
-      <Alert variant="light" color="gray" mb="md" icon={<IconAlertCircle size={18} />}>
+      <Alert
+        variant="light"
+        color={toneColor("neutral")}
+        mb="md"
+        icon={<IconAlertCircle size={18} />}
+      >
         {t("llmService.notManaged")}
         <LlmServiceDetect />
       </Alert>
@@ -99,14 +105,24 @@ export function LlmServiceCard() {
   if (isLoading) return <Loader size="sm" />;
   if (error || !data) {
     return (
-      <Alert color="red" variant="light" mb="md" icon={<IconAlertCircle size={18} />}>
+      <Alert
+        color={toneColor("danger")}
+        variant="light"
+        mb="md"
+        icon={<IconAlertCircle size={18} />}
+      >
         {extractErrorMessage(error, t("llmService.loadError"))}
       </Alert>
     );
   }
   if (!data.local) {
     return (
-      <Alert color="yellow" variant="light" mb="md" icon={<IconAlertCircle size={18} />}>
+      <Alert
+        color={toneColor("warning")}
+        variant="light"
+        mb="md"
+        icon={<IconAlertCircle size={18} />}
+      >
         {t("llmService.notLocal")}
       </Alert>
     );
@@ -154,11 +170,11 @@ export function LlmServiceCard() {
       <Stack gap="sm">
         <Group gap="xs">
           <Text fw={600}>{t("llmService.title")}</Text>
-          <Badge color={running ? "teal" : "red"} variant="light">
+          <Badge color={running ? toneColor("success") : toneColor("danger")} variant="light">
             {running ? t("llmService.stateRunning") : t("llmService.stateStopped")}
           </Badge>
           {data.busy ? (
-            <Badge color="blue" variant="light" leftSection={<Loader size={10} />}>
+            <Badge color={toneColor("progress")} variant="light" leftSection={<Loader size={10} />}>
               {t(`llmService.busy.${data.busy}`)}
             </Badge>
           ) : null}
@@ -193,7 +209,7 @@ export function LlmServiceCard() {
             )
           ) : null}
           {last ? (
-            <Text size="sm" c={last.ok ? "dimmed" : "red"}>
+            <Text size="sm" c={last.ok ? "dimmed" : toneColor("danger")}>
               {t("llmService.lastAction", {
                 action: t(`llmService.busy.${last.action}`),
                 at: new Date(last.at).toLocaleString(),
@@ -205,7 +221,7 @@ export function LlmServiceCard() {
 
         {failure && failure.log_tail && failure.log_tail.length > 0 ? (
           <Alert
-            color="red"
+            color={toneColor("danger")}
             variant="light"
             title={failure.message}
             withCloseButton
@@ -225,7 +241,7 @@ export function LlmServiceCard() {
             {t("llmService.start")}
           </Button>
           <Button
-            color="red"
+            color={toneColor("danger")}
             variant="light"
             leftSection={<IconPlayerStop size={16} />}
             disabled={acting || !data.process}
@@ -274,7 +290,7 @@ export function LlmServiceCard() {
                 : ` · ${t("llmService.logMissing")}`}
             </Text>
             {logQuery.data.error ? (
-              <Text size="sm" c="red">
+              <Text size="sm" c={toneColor("danger")}>
                 {t("llmService.logUnreadable", { value: logQuery.data.error })}
               </Text>
             ) : null}
@@ -285,7 +301,7 @@ export function LlmServiceCard() {
             </ScrollArea>
           </>
         ) : logQuery.error ? (
-          <Text size="sm" c="red">
+          <Text size="sm" c={toneColor("danger")}>
             {extractErrorMessage(logQuery.error, t("llmService.logError"))}
           </Text>
         ) : (
