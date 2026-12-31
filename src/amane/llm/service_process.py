@@ -23,6 +23,8 @@ from pathlib import Path
 
 import structlog
 
+from . import log_relay
+
 logger = structlog.get_logger()
 
 _CREATE_NO_WINDOW = 0x08000000
@@ -375,9 +377,9 @@ def build_windows_command_line(
 
 
 def _log_relay() -> tuple[str, ...]:
-    """(fork) 日志转写进程的命令; 打包成单个可执行文件时没有解释器可用, 退回直接重定向."""
+    """(fork) 日志转写进程的命令; 打包版里没有单独的解释器, 由主程序自己带 ``--log-relay`` 运行 (``scripts/pyinstaller_entry.py``)."""
     if getattr(sys, "frozen", False):
-        return ()
+        return (sys.executable, log_relay.FLAG)
     return (sys.executable, "-I", str(Path(__file__).with_name("log_relay.py")))
 
 

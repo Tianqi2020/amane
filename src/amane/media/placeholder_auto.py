@@ -224,6 +224,7 @@ async def revert_marks(store: ResourceStore, rule: str, hashes: Collection[str] 
     """去掉资源行里 ``meta["placeholder"]`` 中 ``by == "auto:<规则>"`` 或哈希在 ``hashes`` (被撤销的自动裁决) 里的标记 (不动文件); 返回去掉的行数."""
     tag = f"auto:{rule}"
     count = 0
+    unmarked: list[str] = []
     for row in await store.list_all():
         mark = (row.meta or {}).get(META_PLACEHOLDER)
         if (
@@ -232,6 +233,9 @@ async def revert_marks(store: ResourceStore, rule: str, hashes: Collection[str] 
             and await store.patch_meta(row.url, remove=[META_PLACEHOLDER])
         ):
             count += 1
+            unmarked.append(row.url)
+    if unmarked:
+        logger.info("placeholder marks removed", rule=rule, count=count, urls=unmarked)
     return count
 
 
@@ -241,4 +245,8 @@ async def undo_rule(store: ResourceStore, rule: str) -> tuple[int, int]:
     reverted = store.ledger.revert_auto(rule)
     if rule == RULE_CALIBRATED:
         store.ledger.set_calibrated_hosts({})
-    return len(reverted), await revert_marks(store, rule, set(reverted))
+    unmarked = await revert_marks(store, rule, set(reverted))
+    logger.info(
+        "placeholder auto rule undone", rule=rule, reverted=len(reverted), sha256=reverted, unmarked_rows=unmarked
+    )
+    return len(reverted), unmarked

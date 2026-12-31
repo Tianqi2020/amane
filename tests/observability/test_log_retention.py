@@ -231,3 +231,20 @@ def test_validation(kwargs: dict[str, object], ok: bool) -> None:
     else:
         with pytest.raises(ValidationError):
             LoggingConfig.model_validate(kwargs)
+
+
+def test_rotated_logs_within_the_keep_days_are_not_expired() -> None:
+    """``app_log_keep_days`` 大于日志保留天数时, 轮转出来的旧日志按它留 (任务日志仍按保留天数删)."""
+    entries = [_entry("app.log.2", 40, 20), _entry("task-1", 40, 10), _entry("app.log.1", 40, 9)]
+    limits = {"retention_days": 7, "keep_below": 10, "max_total": 1000, "now": NOW}
+    assert [e.path.name for e in plan(entries, 200, **limits)] == ["app.log.2", "task-1", "app.log.1"]
+    assert [e.path.name for e in plan(entries, 200, app_keep_days=30, **limits)] == ["task-1"]
+
+
+def test_a_round_says_which_files_went_and_why(tmp_path: Path) -> None:
+    """清理日志自身记一行: 删了哪些、多大、按哪条规则 (Q489)."""
+    _tree(tmp_path)
+    outcome = log_retention.apply(tmp_path, _settings(max_total_kb=30), active_task_ids={2}, now=NOW)
+    assert any(line.startswith(f"app.log.1 {5 * KB}B ") and line.endswith(" expired") for line in outcome.details)
+    assert any(line.startswith("request.log.2 ") and line.endswith(" over_max_total") for line in outcome.details)
+    assert not any(line.startswith("task-") for line in outcome.details)

@@ -123,22 +123,48 @@ async def _look(path: Path) -> tuple[int, int] | None:
     return await within(partial(_stat, path), path=path)
 
 
-def _drop_same(path: Path, size: int | None) -> bool:
+class _Why(StrEnum):
+    """删转好的那一份的原因, 记进日志 (Q488)."""
+
+    USER_DROP = "user_drop_output"
+    """用户点「删掉输出文件夹里的那一份」."""
+    TIDY = "uploaded_to_115"
+    """换进片库的已传上 115, 自动整理."""
+    REDO = "retry_from_scratch"
+    """转好还没换进片库的从头重转."""
+
+
+def _drop_same(path: Path, size: int | None, job_id: int | None, why: _Why) -> bool:
     """(同步) 删掉 ``path`` 与因此空了的文件夹. 大小不同时不删, 返回假; 已经不在了算删掉."""
     now = _stat(path)
-    return now is None or (now[0] == size and _drop(path))
+    return now is None or (now[0] == size and _drop(path, job_id, why))
 
 
-def _drop(copy: Path) -> bool:
-    """(同步)"""
+def _drop(copy: Path, job_id: int | None, why: _Why) -> bool:
+    """(同步) 删掉转好的一份; 真删掉了的记一行 (Q488: 删的是整部影片, 事后要查得到)."""
+    found = _stat(copy)
     try:
         copy.unlink(missing_ok=True)
     except OSError as exc:
-        logger.warning("transcoded copy not removed", error=str(exc))
+        logger.warning("transcoded copy not removed", job=job_id, path=str(copy), reason=why.value, error=str(exc))
         return False
+    if found is not None:
+        logger.info("transcoded copy removed", job=job_id, path=str(copy), bytes=found[0], reason=why.value)
     with suppress(OSError):
         copy.parent.rmdir()
     return True
+
+
+def _clear_work(work: Path) -> None:
+    """(同步) 删掉一件的临时文件夹 (做了一半的分段、比较用的样片)."""
+    try:
+        files = [p.stat().st_size for p in work.rglob("*") if p.is_file()]
+    except OSError:
+        files = []
+    existed = work.is_dir()
+    shutil.rmtree(work, ignore_errors=True)
+    if existed:
+        logger.info("transcode work folder removed", path=str(work), files=len(files), bytes=sum(files))
 
 
 class TranscodeService:
@@ -256,6 +282,12 @@ class TranscodeService:
             return False
         await self._drop_turn(job_id)
         await self._repo.change_transcode_job(job_id, status=TranscodeStatus.PENDING, verdict=None, finished_at=None)
+        logger.info(
+            "transcode recompare requested",
+            job=job_id,
+            previous_verdict=row.verdict,
+            previous_finished_at=str(row.finished_at),
+        )
         self.wake()
         return True
 
@@ -278,7 +310,7 @@ class TranscodeService:
     async def drop_output(self, job_id: int) -> bool:
         """换进片库以后不传 115, 删掉输出文件夹里的那一份. 没删的返回假."""
         row = await self._repo.transcode_job(job_id)
-        return row is not None and await self._drop_output(row)
+        return row is not None and await self._drop_output(row, _Why.USER_DROP)
 
     async def retry(self, job_id: int, *, restart: bool = False) -> bool:
         """停着的、取消的重新做. ``restart``: 扔掉做了一半的, 从选参数开始.
@@ -411,9 +443,9 @@ class TranscodeService:
 
     async def _tidy(self) -> None:
         for job in await self._repo.transcodes_sent():
-            await self._drop_output(job)
+            await self._drop_output(job, _Why.TIDY)
 
-    async def _drop_output(self, job: TranscodeJob) -> bool:
+    async def _drop_output(self, job: TranscodeJob, why: _Why) -> bool:
         """换进片库的, 删掉输出文件夹里留着的那一份. 片库里的不在时不删; 测试模式里可能要撤回, 也不删."""
         if get_journal().active or job.replaced_at is None or job.output is None or job.media_file_id is None:
             return False
@@ -429,7 +461,7 @@ class TranscodeService:
             return False
         if now is None or now[0] != job.output_size or output == kept:
             return False
-        if not await asyncio.to_thread(_drop, output):
+        if not await asyncio.to_thread(_drop, output, job.id, why):
             return False
         await self._repo.change_transcode_job(job.id, output=None)
         return True
@@ -441,7 +473,7 @@ class TranscodeService:
             return False
         if original != (job.source_size, job.source_mtime_ns):
             return False
-        return await asyncio.to_thread(_drop_same, Path(job.output), job.output_size)
+        return await asyncio.to_thread(_drop_same, Path(job.output), job.output_size, job.id, _Why.REDO)
 
     async def _obstacle(self, *, starting: bool = False) -> TranscodePhase | None:
         """现在不能转码的原因. 内存在开始时按设定的检查, 做的途中少到一半才停, 免得反复."""
@@ -585,7 +617,7 @@ class TranscodeService:
             raise _Stop(TranscodeStop.NO_ENCODER, str(exc)[-500:]) from None
 
     async def _clear(self, work: Path) -> None:
-        await asyncio.to_thread(shutil.rmtree, work, ignore_errors=True)
+        await asyncio.to_thread(_clear_work, work)
 
     async def _drop_files(self, job_id: int) -> None:
         if chosen := self._hot().transcode.output_folder:

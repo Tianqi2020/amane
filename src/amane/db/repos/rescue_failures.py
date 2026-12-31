@@ -348,13 +348,16 @@ class RescueFailuresRepoMixin(RepositoryMixinBase):
     async def reopen_rescue_failures(self, resolved_by: str) -> int:
         """撤销: ``resolved_by`` 标的已解决行恢复成未解决; 返回行数."""
         async with self._write_session() as session:
+            matching = (col(RescueFailure.resolved_by) == resolved_by, col(RescueFailure.resolved_at).is_not(None))
+            # Q491: 撤销后这些行和从没结案的分不开, 改之前把行号记下来
+            ids = list((await session.exec(select(RescueFailure.id).where(*matching))).all())
             result = await session.exec(  # type: ignore[call-overload]
-                update(RescueFailure)
-                .where(col(RescueFailure.resolved_by) == resolved_by, col(RescueFailure.resolved_at).is_not(None))
-                .values(resolved_at=None, resolved_by="")
+                update(RescueFailure).where(*matching).values(resolved_at=None, resolved_by="")
             )
             await session.commit()
-            return result.rowcount
+        if ids:
+            logger.info("rescue failures reopened", resolved_by=resolved_by, count=len(ids), ids=ids)
+        return result.rowcount
 
     async def mark_rescue_retried(self, failure_ids: Collection[int], *, now: datetime | None = None) -> None:
         if not failure_ids:

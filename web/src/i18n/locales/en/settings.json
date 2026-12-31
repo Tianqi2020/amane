@@ -2750,6 +2750,10 @@
         "label": "Log retention (days)",
         "description": "When logs exceed the keep-all size, task logs and old logs older than this are deleted"
       },
+      "app_log_keep_days": {
+        "label": "Keep app.log / request.log for at least (days)",
+        "description": "Rotated log files written within this many days are kept even beyond the file count and are not expired by the retention days (the total size cap still applies). 0 = keep by file count only"
+      },
       "keep_below_value": {
         "label": "Keep everything below",
         "description": "While total log size stays below this, nothing is deleted regardless of age"

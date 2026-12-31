@@ -2201,6 +2201,15 @@ class LoggingConfig(SettingsModel):
         le=3650,
         description="日志保留天数: 日志总量超过「这个量以内全部保留」时, 删掉早于这么多天的任务日志与轮转出去的旧日志",
     )
+    app_log_keep_days: int = Field(
+        default=0,
+        ge=0,
+        le=3650,
+        description=(
+            "app.log / request.log 至少保留几天: 最后写入在这么多天以内的历史文件, 超过了保留个数 (AMANE_LOG_BACKUPS) 也不丢, "
+            "也不按上一项的天数清 (总量上限仍然有效). 0 = 只按个数"
+        ),
+    )
     keep_below_value: float = Field(
         default=1,
         gt=0,

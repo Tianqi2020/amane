@@ -316,6 +316,7 @@ class RepackService:
                     )
         except (Cloud115Error, LineError) as exc:
             progress.error = str(exc)
+            logger.warning("cloud115 transfer check stopped", error=str(exc), steps=len(progress.steps))
         except Exception as exc:
             logger.exception("cloud115 transfer check failed")
             progress.error = f"{type(exc).__name__}: {exc}"

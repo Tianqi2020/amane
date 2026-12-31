@@ -979,6 +979,10 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "logging.debug_capture_images": (f"{_RECORDER}::test_capture_binary_switches",),
     "logging.debug_capture_videos": (f"{_RECORDER}::test_capture_binary_switches",),
     "logging.retention_days": ("tests/observability/test_log_retention.py::test_apply_follows_settings",),
+    "logging.app_log_keep_days": (
+        "tests/observability/test_rotation.py::test_keeping_days_holds_more_files_than_the_count",
+        "tests/observability/test_log_retention.py::test_rotated_logs_within_the_keep_days_are_not_expired",
+    ),
     "logging.keep_below_value": ("tests/observability/test_log_retention.py::test_apply_follows_settings",),
     "logging.keep_below_unit": ("tests/observability/test_log_retention.py::test_size_bytes",),
     "logging.max_total_value": ("tests/observability/test_log_retention.py::test_apply_follows_settings",),

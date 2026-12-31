@@ -19,6 +19,8 @@ import threading
 from dataclasses import dataclass
 from logging.handlers import RotatingFileHandler
 
+from .rotation import KeepingRotatingFileHandler
+
 __all__ = ["LogQueue", "enable_log_queue", "stop_log_queue"]
 
 _LOGGERS = ("amane", "amane.request")
@@ -90,7 +92,11 @@ class LogQueue:
         """把 ``logger`` 上写流 / 文件的处理器换到队列后面, 次序不变; 已换过的不动."""
         handlers = list(logger.handlers)
         for index, handler in enumerate(handlers):
-            if type(handler) not in (logging.StreamHandler, RotatingFileHandler):  # 只换 ``setup_logging`` 装的两种
+            if type(handler) not in (
+                logging.StreamHandler,
+                RotatingFileHandler,
+                KeepingRotatingFileHandler,
+            ):  # 只换装过的几种
                 continue
             front = _Queued(self, handler)
             handler.setFormatter(self._plain)
