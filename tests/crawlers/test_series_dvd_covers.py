@@ -101,3 +101,17 @@ def test_own_goods_cover_when_the_source_gives_none(cid: str, expected: str | No
     urls = dvd_cover_candidates([_work("ABC-214", cid)], {})["ABC-214"]
     assert urls[0] == _mono("h_123abc214")
     assert (expected in urls) if expected is not None else (_mono(cid) not in urls)
+
+
+@pytest.mark.parametrize(
+    ("cid", "other"),
+    [
+        pytest.param("abcs00123", "abcs00001", id="123 号不是 001 号的分段"),
+        pytest.param("1abcs00938", "1abcs00009", id="938 号不是 009 号的分段"),
+    ],
+)
+def test_zero_padded_content_id_is_not_a_split(cid: str, other: str) -> None:
+    """(fork) 补零到 5 位的普通配信编号不当分割版."""
+    works = [_work("ABCS-123", cid), _work("ABCS-001", other)]
+    got = dvd_cover_candidates(works, {})["ABCS-123"]
+    assert got and _digital(other) not in got

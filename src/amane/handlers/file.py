@@ -24,6 +24,7 @@ from ..compilation.placement import ApartLibraries, apart_libraries  # (fork) �
 from ..config import HotSettings, NfoConfig, VideoInfoConfig
 from ..db.models import INTENT_SIDECARS_PENDING, Library, MediaFile, OrganizeIntent, TaskErrorKind
 from ..db.repo_types import RemovedMediaFiles
+from ..db.repos import DuplicateAlreadyResolved
 from ..db.siblings import folder_label
 from ..enum_text import enum_text  # (fork)
 from ..enums import ActorGender, DownloadableResource, LinkMode, WatermarkTarget
@@ -73,6 +74,7 @@ from ..media.video_probe import mediainfo_xml  # (fork)
 from ..net.http import WebClient
 from ..observability.models import OrganizeConflict, OrganizeConflictReason
 from ..observability.provenance import ProvenanceStage
+from ..observability.recorder import current as current_recorder
 from ..observability.recorder import get_task_id
 from ..organize import (
     EXTRAFANART_NAME_TEMPLATE_DEFAULT,
@@ -1531,6 +1533,7 @@ async def commit_organized_media_file(
         source_library = await repo.get_library(media.library_id)
         source_root = source_library.root_for(media.path) if source_library is not None else str(library_root)
         # (fork) 读不到不等于不在: 网络盘此刻断开时保留这一行.
+        # 只看 absent、不看 root 是否为空: 整理把最后一部片挪出收件库后, 源库根本来就是空的.
         if (await confirm_missing({media.id: media.path}, source_root)).absent:
             await repo.delete_media_file(media.id, record=False)
         return True
@@ -2734,9 +2737,28 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                         await self.report_progress(i, total, file_path.name)
                         continue
 
-                    if file_hot.nfo.duplicate_check and (
-                        existing := await duplicate_gate(self._repo, media_file, metadata)
-                    ):
+                    try:
+                        existing = (
+                            await duplicate_gate(self._repo, media_file, metadata)
+                            if file_hot.nfo.duplicate_check
+                            else None
+                        )
+                    except DuplicateAlreadyResolved:
+                        # (fork) 查重期间用户在审核页处理了 (或文件记录已删): 不整理, 也不记成重复冲突
+                        skipped += 1
+                        note = "重复审核已由用户处理 (或文件记录已删除), 本次不整理, 下次按最新状态重算"
+                        current_recorder().info(
+                            "duplicate review handled during the check, not organized; recomputed next time",
+                            media_file_id=media_file.id,
+                            number=metadata.number,
+                        )
+                        if worklog is not None:
+                            await worklog.record(
+                                WorkResult.REVIEW_HANDLED, number=metadata.number, source=path_str, note=note
+                            )
+                        await self.report_progress(i, total, file_path.name)
+                        continue
+                    if existing:
                         # 库里已有同番号同版本的文件: 不移动、不写 NFO、不动图片; 待人工在冲突审核里处理.
                         conflicted += _record_conflicts(
                             conflicts,

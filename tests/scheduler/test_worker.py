@@ -936,6 +936,38 @@ async def test_interrupt_count_resets_once_task_survives_grace(
     await stop_worker(worker)
 
 
+@pytest.mark.asyncio(loop_scope="function")
+async def test_interrupt_count_clear_is_retried_after_failure(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """清次数那一下库忙: 下一个宽限期再试, 不是这次运行就此放弃."""
+    monkeypatch.setattr(worker_module, "INTERRUPT_GRACE_SECONDS", 0.05)
+    real_clear = repo.clear_interrupt_count
+    calls: list[int] = []
+
+    async def flaky(task_id: int) -> bool:
+        calls.append(task_id)
+        if len(calls) == 1:
+            raise OSError("database is locked")
+        return await real_clear(task_id)
+
+    monkeypatch.setattr(repo, "clear_interrupt_count", flaky)
+    handler = BlockingHandler()
+    worker = AsyncWorker(repo=repo, handlers={TaskType.REFRESH: handler}, poll_interval=0.02, shutdown_timeout=0)
+    t = await repo.create_task(TaskType.REFRESH, payload={})
+    assert t.id is not None
+    await _set_retries(repo, t.id, 2)
+    worker.start()
+    await asyncio.wait_for(handler.started.wait(), timeout=5)
+    async with asyncio.timeout(LOAD_TOLERANT_TIMEOUT):
+        while (await repo.get_task(t.id)).retries != 0:  # type: ignore[union-attr]
+            await asyncio.sleep(0.05)
+    assert len(calls) == 2
+    handler.release.set()
+    await recv(worker, 1)
+    await stop_worker(worker)
+
+
 class ZeroProgressHandler(BlockingHandler):
     async def handle(self, payload: dict):
         self.started.set()

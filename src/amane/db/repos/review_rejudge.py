@@ -13,7 +13,7 @@ from ...undo import staged  # (fork)
 from ..repo_types import _utcnow
 from ..review_rejudge_models import ReviewRejudgeLog, ReviewRejudgePreview
 from ..task_ids import since_task
-from .base import RepositoryMixinBase, acquire_write_lock
+from .base import RepositoryMixinBase, acquire_write_lock, chunks
 
 
 def _as_utc(value: Any) -> Any:
@@ -98,17 +98,21 @@ class ReviewRejudgeRepoMixin(RepositoryMixinBase):
         """
         model = ROW_MODELS[table]
         conditions = list(where)
-        if ids is not None:
-            conditions.append(col(model.id).in_(list(ids)))
-        if metadata_ids is not None:
-            if not hasattr(model, "metadata_id"):
-                return []
-            conditions.append(col(model.metadata_id).in_(list(metadata_ids)))
+        if metadata_ids is not None and not hasattr(model, "metadata_id"):
+            return []
+        # 分批只按一种编号; 两种都给时另一种取回后再筛
+        key, wanted = ("id", ids) if ids is not None else ("metadata_id", metadata_ids)
+        keep = set(metadata_ids) if ids is not None and metadata_ids is not None else None
+        parts: list[list[Any]] = [conditions]
+        if wanted is not None:
+            parts = [[*conditions, col(getattr(model, key)).in_(part)] for part in chunks(sorted(set(wanted)))]
         out: list[Any] = []
         async with self._session() as session:
-            stmt = select(model).where(*conditions).order_by(col(model.id))
-            out.extend((await session.exec(stmt)).all())
-        return out
+            for part in parts:
+                out.extend((await session.exec(select(model).where(*part).order_by(col(model.id)))).all())
+        if keep is not None:
+            out = [row for row in out if row.metadata_id in keep]
+        return sorted(out, key=lambda row: row.id)
 
     async def rejudge_apply_row(
         self,
@@ -208,12 +212,23 @@ class ReviewRejudgeRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             return await session.get(ReviewRejudgeLog, log_id)
 
+    async def has_live_rejudge_log(self, kind: str, row_ids: Sequence[int]) -> bool:
+        """(fork) 这些审核行里有没有还没撤销的重审日志."""
+        async with self._session() as session:
+            stmt = select(ReviewRejudgeLog.id).where(
+                col(ReviewRejudgeLog.kind) == kind,
+                col(ReviewRejudgeLog.row_id).in_(row_ids),
+                col(ReviewRejudgeLog.undone_at).is_(None),
+            )
+            return (await session.exec(stmt.limit(1))).first() is not None
+
     async def list_rejudge_log(
         self,
         *,
         kind: str | None = None,
         task_id: int | None = None,
         row_id: int | None = None,
+        row_ids: list[int] | None = None,
         include_undone: bool = True,
         offset: int = 0,
         limit: int = 50,
@@ -226,6 +241,8 @@ class ReviewRejudgeRepoMixin(RepositoryMixinBase):
             conditions.append(since_task(col(ReviewRejudgeLog.created_at), task_id))
         if row_id is not None:
             conditions.append(col(ReviewRejudgeLog.row_id) == row_id)
+        if row_ids is not None:
+            conditions.append(col(ReviewRejudgeLog.row_id).in_(row_ids))
         if not include_undone:
             conditions.append(col(ReviewRejudgeLog.undone_at).is_(None))
         async with self._session() as session:

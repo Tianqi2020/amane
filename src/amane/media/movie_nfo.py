@@ -2,8 +2,10 @@
 ``<番号>-trailer.nfo`` 而读不到 ``<番号>.nfo``, 简介 / 标签 / 演员 / 评分全丢. 文件夹里再放一份内容相同的
 ``movie.nfo`` 后 Emby 就能读到完整元数据.
 
-副本的第一行 (XML 声明之后) 带一条注释记下它由 Amane 写出、来自哪个 NFO. 只有带这条注释、来源 NFO 还在同一
-文件夹、内容也与来源现在的内容一致的 ``movie.nfo`` 才会被改写或删除; 别人写的 (包括影片唯一的 NFO 就叫
+副本的第一行 (XML 声明之后) 带一条注释记下它由 Amane 写出、来自哪个 NFO. 改写只认这条注释: 注释里记的就是这次的
+来源 (或记的那个来源已不在同一文件夹) 就按这次的来源重写, 不拿副本与来源比内容 (来源刚改写完, 两边本来就不同).
+(fork) 现有副本不是成果清单里 Amane 写的那份 (被人改过, 或查不到记录) 时, 先挪进回收目录再写 (可还原; 写不成放回原处).
+删除还要求注释里记的来源仍在同一文件夹、副本内容与它现在的内容一致. 别人写的 (没有注释, 包括影片唯一的 NFO 就叫
 ``movie.nfo``) 一律不动, 也不收编. 之后 ``<番号>.nfo`` 被 Amane 改写时 (``nfo_marks._write_atomic`` /
 ``nfo.write_nfo`` 的出口) 按注释里记的来源名同步副本. 写盘一律走 ``fsops`` (测试模式可撤回), 删除挪进库里的回收目录.
 """
@@ -11,6 +13,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import os
 import re
 import uuid
@@ -26,8 +29,9 @@ from .. import task_issues  # (fork)
 from ..library import fsops, outputs
 from ..library.journal import get_journal
 from ..library.rules import is_skipped_media
-from ..library.trash import TrashBatch, move_to_trash
+from ..library.trash import TrashBatch, move_to_trash, undo_trash
 from ..parsing.nfo_files import MIRROR_MARK_RE, NFO_SUFFIX, mirror_source_name
+from ..sources.safeopen import DatabaseUnavailable
 from ..utils.path import path_key
 from ..utils.settle import write_in_thread
 from .stale_tmp import remove_stale_nfo_tmps  # (fork)
@@ -196,6 +200,14 @@ def _write_bytes(target: Path, data: bytes, library_root: Path | None) -> None:
     outputs.record_write(target, kind=outputs.OutputKind.NFO, library_root=library_root, existed=existed)
 
 
+def _written_by_us(target: Path, data: bytes) -> bool:
+    """(fork) 磁盘上这份是不是 Amane 上次写的那份. 清单打不开按不是算 (宁可多留一份)."""
+    try:
+        return outputs.is_recorded_file(target, hashlib.sha256(data).hexdigest())
+    except DatabaseUnavailable:
+        return False
+
+
 def _store(
     source: Path, source_data: bytes, files: list[Path], library_root: Path | None, emby: list[str], *, create: bool
 ) -> MirrorResult:
@@ -210,6 +222,7 @@ def _store(
             outcome=MirrorOutcome.SKIPPED_SOURCE, path=source, reason="NFO 不是 UTF-8 编码", emby_nfos=emby
         )
     existing_path = next((p for p in files if is_movie_nfo_name(p.name)), None)
+    keep_old = False  # (fork)
     if existing_path is not None:
         target = existing_path
         existing = _read(target)
@@ -236,11 +249,18 @@ def _store(
                 reason=f"movie.nfo 是 {owner} 的副本, 不改写成别的 NFO",
                 emby_nfos=emby,
             )
+        # (fork) 测试模式下 ``fsops.create`` 本来就把旧件存起来了.
+        keep_old = not get_journal().active and not _written_by_us(target, existing)
     elif not create:
         return MirrorResult(outcome=MirrorOutcome.NOT_FOUND, path=target, emby_nfos=emby)
+    kept: Path | None = None
     try:
+        if keep_old:  # (fork) 挪不走就不覆盖
+            kept = move_to_trash(target, TrashBatch.start(), library_root)
         _write_bytes(target, wanted, library_root)
     except OSError as exc:
+        if kept is not None:
+            undo_trash(kept, target, library_root=library_root)
         logger.warning("movie nfo write failed", path=str(target), error=str(exc))
         return MirrorResult(
             outcome=MirrorOutcome.FAILED, path=target, reason=f"写入 movie.nfo 失败: {exc}", emby_nfos=emby

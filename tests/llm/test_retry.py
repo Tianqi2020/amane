@@ -9,6 +9,7 @@ import pytest
 from pydantic_ai.retries import AsyncHTTPX2TenacityTransport
 
 from amane.llm.retry import build_retry_transport, retry_sink
+from tests.helpers import wait_until
 
 
 class _FlakyTransport(httpx2.AsyncBaseTransport):
@@ -70,8 +71,7 @@ async def test_retry_transport_does_not_retry_cancel() -> None:
             await client.post("http://example.test/v1/chat", content=b"{}")
 
     task = asyncio.create_task(run())
-    while transport.calls == 0:
-        await asyncio.sleep(0.001)
+    await wait_until(lambda: transport.calls or task.done(), interval=0.001)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task

@@ -14,18 +14,18 @@ import structlog
 from aiolimiter import AsyncLimiter
 from httpx2 import AsyncClient
 from pydantic import BaseModel, Field, ValidationError
-from pydantic_ai.direct import model_request
-from pydantic_ai.messages import ModelMessage, ModelRequest, SystemPromptPart, UserPromptPart
 from pydantic_ai.models import Model
 
 from .. import task_issues  # (fork)
 from ..config import NfoImportConfig, NfoLlmProvider
+from ..config.manager import LlmTask
 from ..enums import GenreMappingAction
 from ..parsing.genre_canon import Genre, GenreKind, load_genres
 from . import offline
-from .claude_cli import ClaudeCliClient, build_cli_client
-from .model import build_model
-from .transport import llm_http_client
+from .adjudicator import is_refusal
+from .claude_cli import ClaudeCliClient
+from .fallback import FailureCause
+from .router import CliSide, HttpSide, ModelRouter, TaskRoute, task_settings, usable
 
 logger = structlog.get_logger()
 
@@ -143,66 +143,77 @@ def parse_verdicts(text: str | None, allowed: Sequence[str]) -> list[GenreVerdic
     return out
 
 
-class LLMGenreJudge:
-    def __init__(self, model: Model, *, rate_limit: float = 2.0, http_client: AsyncClient | None = None) -> None:
-        self._model = model
-        self._limiter = AsyncLimiter(1, 1 / rate_limit)
-        self._http_client = http_client
+class _RoutedGenreJudge:
+    """按任务路由判定: 主用拒答或出错时用同样的提示词问备用型号; 每次调用都记型号."""
 
-    async def aclose(self) -> None:
-        if self._http_client is not None:
-            await self._http_client.aclose()
+    _route: TaskRoute
 
     async def judge(self, items: Sequence[JudgeItem], *, with_evidence: bool) -> list[GenreVerdict] | None:
-        messages: list[ModelMessage] = [
-            ModelRequest(
-                parts=[
-                    SystemPromptPart(content=system_prompt()),
-                    UserPromptPart(content=build_user_prompt(items, with_evidence=with_evidence)),
-                ]
-            )
-        ]
-        offline.check("genre_judge")
-        async with (
-            offline.shared_slot("llm", "genre_judge", self._limiter.time_period),
-            self._limiter,
-        ):  # (fork) shared_slot: 重算子进程共用名额与发起间隔
-            try:
-                response = await model_request(self._model, messages)
-            except Exception as e:
-                task_issues.warn("请模型判断类别", f"{len(items)} 个类别", e)
-                logger.warning("genre judge request failed", error=str(e))
+        system, user = system_prompt(), build_user_prompt(items, with_evidence=with_evidence)
+        names = [item.name for item in items]
+
+        def check(text: str) -> FailureCause | None:
+            if parse_verdicts(text, names) is not None:
                 return None
-        return parse_verdicts(response.text, [item.name for item in items])
+            return FailureCause.REFUSAL if is_refusal(text) else FailureCause.UNPARSABLE
+
+        offline.check("genre_judge")
+        routed = await self._route.ask("genre", system, user, check)
+        await self._route.log(routed, ", ".join(names), always=True)
+        if routed.error is not None:
+            task_issues.warn("请模型判断类别", f"{len(items)} 个类别", routed.error)
+            return None
+        return parse_verdicts(routed.answer.text, names)
 
 
-class ClaudeCliGenreJudge:
+class LLMGenreJudge(_RoutedGenreJudge):
+    def __init__(
+        self,
+        model: Model,
+        *,
+        rate_limit: float = 2.0,
+        http_client: AsyncClient | None = None,
+        route: TaskRoute | None = None,
+    ) -> None:
+        self._route = route or TaskRoute(
+            LlmTask.GENRE,
+            HttpSide(model, AsyncLimiter(1, 1 / rate_limit), stage="genre_judge"),
+            http_client=http_client,
+        )
+
+    async def aclose(self) -> None:
+        await self._route.aclose()
+
+    @classmethod
+    def of_route(cls, route: TaskRoute) -> LLMGenreJudge:
+        judge = cls.__new__(cls)
+        judge._route = route
+        return judge
+
+
+class ClaudeCliGenreJudge(_RoutedGenreJudge):
     """经本机 Claude Code (订阅登录) 判定; 并发上限与冷却由 ``ClaudeCliClient`` 负责, 失败或冷却中返回 ``None``."""
 
-    def __init__(self, client: ClaudeCliClient) -> None:
+    def __init__(self, client: ClaudeCliClient, *, route: TaskRoute | None = None) -> None:
         self._client = client
+        self._route = route or TaskRoute(LlmTask.GENRE, CliSide(client, stage="genre_judge"))
 
     async def aclose(self) -> None:
         """CLI 客户端由运行时共享, 不在这里关."""
 
-    async def judge(self, items: Sequence[JudgeItem], *, with_evidence: bool) -> list[GenreVerdict] | None:
-        offline.check("genre_judge")
-        text = await self._client.ask("genre", system_prompt(), build_user_prompt(items, with_evidence=with_evidence))
-        return parse_verdicts(text, [item.name for item in items])
-
 
 def build_genre_judge(
-    config: NfoImportConfig, *, proxy: str | None = None, cli_client: ClaudeCliClient | None = None
+    config: NfoImportConfig,
+    *,
+    proxy: str | None = None,
+    cli_client: ClaudeCliClient | None = None,
+    router: ModelRouter | None = None,
 ) -> LLMGenreJudge | ClaudeCliGenreJudge | None:
-    """未启用或 (api 方式) 缺密钥时返回 ``None``: 调用方跳过大模型判定. 请求方式沿用 ``nfo_import.provider``."""
-    if not config.llm_enabled:
+    """未启用或 (api 方式) 缺密钥时返回 ``None``: 调用方跳过大模型判定. 方式与型号按 ``genre`` 这项任务取."""
+    if not usable(config, LlmTask.GENRE):
         return None
-    if config.provider is NfoLlmProvider.CLAUDE_CLI:
-        return ClaudeCliGenreJudge(cli_client or build_cli_client(config))
-    if not config.api_key:
-        return None
-    http_client = llm_http_client(config.base_url, proxy=proxy, timeout=_TIMEOUT)  # (fork) 本机模型不走代理
-    model = build_model(
-        config.api_type, base_url=config.base_url, api_key=config.api_key, model=config.model, http_client=http_client
-    )
-    return LLMGenreJudge(model, rate_limit=config.rate_limit, http_client=http_client)
+    router = router or ModelRouter(cli_client=cli_client)
+    route = router.route(config, LlmTask.GENRE, stage="genre_judge", proxy=proxy, timeout=_TIMEOUT)
+    if task_settings(config, LlmTask.GENRE).provider is NfoLlmProvider.CLAUDE_CLI:
+        return ClaudeCliGenreJudge(router.client(config), route=route)
+    return LLMGenreJudge.of_route(route)

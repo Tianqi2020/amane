@@ -23,9 +23,11 @@ from typing import ClassVar, override
 
 from pydantic import Field, ValidationError
 
+from ... import task_issues  # (fork)
 from ...enums import SiteName
 from ...net.connectivity import ConnectivityOutcome
 from ...net.errors import FailureReason, RequestError, SourceError, parse_detail
+from .. import partial  # (fork)
 from ..base import Crawler, CrawlerProfile
 from ..http import capture_detail
 from ..models import FetchOptions, MediaMetadata, ResponseModel, SearchQuery, film_actors
@@ -141,10 +143,12 @@ class D2PassCrawler(Crawler):
             raise SourceError(FailureReason.PARSE_ERROR, detail=parse_detail(exc)) from exc
         if not movie.MovieID or movie.MovieID.casefold() != number.casefold():
             return None
-        extrafanart = (
-            await self._gallery(movie.MovieID, legacy=self._legacy_only(movie)) if self._has_gallery(movie) else []
-        )
-        return self._to_metadata(movie, url, extrafanart)
+        with partial.collecting() as gaps:  # (fork) 剧照没取到记在结果上, 不当「没有剧照」
+            extrafanart = (
+                await self._gallery(movie.MovieID, legacy=self._legacy_only(movie)) if self._has_gallery(movie) else []
+            )
+        result = self._to_metadata(movie, url, extrafanart)
+        return result.model_copy(update={"partial": sorted(gaps)}) if gaps else result
 
     @staticmethod
     def _has_gallery(movie: D2PassMovie) -> bool:
@@ -157,7 +161,7 @@ class D2PassCrawler(Crawler):
         return movie.HasGallery and not movie.Gallery
 
     async def _gallery(self, number: str, *, legacy: bool) -> list[str]:
-        """公开剧照. 剧照是附加资源: 取不到就按没有处理, 不让整条刮削失败.
+        """公开剧照. 剧照是附加资源: 取不到不让整条刮削失败 (超时、限流等另记在结果的 ``partial`` 上, 下次再取).
 
         两个标志都为 false 的条目没有该接口, 调用方已跳过; 其余失败同一口径.
         """
@@ -193,12 +197,17 @@ class D2PassCrawler(Crawler):
     async def _fetch_gallery[T: D2PassGallery | D2PassLegacyGallery](
         self, number: str, path: str, model: type[T]
     ) -> T | None:
-        """两代接口共用的取件与失败口径: 地址不存在、解析失败与番号不符都按没有剧照处理."""
+        """两代接口共用的取件与失败口径: 地址不存在、解析失败与番号不符都按没有剧照处理.
+
+        (fork) 超时、限流、5xx 等是没取到: 记 ``partial.STILLS``."""
         url = f"{self.base_url}{path}/{number}.json"
         try:
             payload = await self.client.get_json(url, cookies=self.cookies, headers=self.headers)
         except RequestError as exc:
             self.logger.debug("gallery unavailable", number=number, reason=exc.reason)
+            if not partial.is_absent(exc):  # (fork)
+                task_issues.warn("取剧照", url, exc)
+                partial.missed(partial.STILLS, exc)
             return None
         try:
             gallery = model.model_validate(payload)

@@ -6,8 +6,10 @@
 """
 
 import hashlib
+import os
 import re
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -181,6 +183,15 @@ class _Choices:
         return self.original if version is NfoVersion.ORIGINAL else self.previous
 
 
+def _write_times(paths: list[Path]) -> dict[Path, float]:
+    """(fork) 各备份的写出时间; 列出之后已被删掉的不算."""
+    times: dict[Path, float] = {}
+    for path in paths:
+        with suppress(FileNotFoundError):
+            times[path] = path.stat().st_mtime
+    return times
+
+
 def _choices(video_path: Path) -> _Choices | RestoreOutcome:
     found = _find_backup(video_path)
     if isinstance(found, RestoreOutcome) and found is not RestoreOutcome.NO_BACKUP:
@@ -190,18 +201,21 @@ def _choices(video_path: Path) -> _Choices | RestoreOutcome:
     extra_name = re.compile(re.escape(target.name) + r"\.(?:[0-9a-f]{12}|[0-9a-f]{16}|[0-9a-f]{64})\.bak")
     try:
         extras = [p for p in video_path.parent.iterdir() if extra_name.fullmatch(p.name) and p.is_file()]
-        backups = sorted(extras, key=lambda p: (p.stat().st_mtime, p.name))
+        listed = extras if first is None else [first, *extras]
+        current = _sha256(target)
+        same = {p for p in listed if current is not None and _sha256(p) == current}
+        times = _write_times(listed)  # 算完哈希再读时间: 这中间被删掉的不会被选中
     except FileNotFoundError, NotADirectoryError:
         return RestoreOutcome.NO_BACKUP
     except OSError:
         return RestoreOutcome.FAILED
-    if first is not None:
+    backups = sorted((p for p in extras if p in times), key=lambda p: (times[p], p.name))
+    if first is not None and first in times:
         backups.insert(0, first)
     if not backups:
         return RestoreOutcome.NO_BACKUP
-    current = _sha256(target)
-    different = [p for p in backups if current is None or _sha256(p) != current] or backups
-    previous = max(reversed(different), key=lambda p: p.stat().st_mtime)
+    different = [p for p in backups if p not in same] or backups
+    previous = max(reversed(different), key=times.__getitem__)
     return _Choices(target=target, previous=previous, original=backups[0])
 
 
@@ -217,11 +231,23 @@ def nfo_backup_times(video_path: Path) -> dict[NfoVersion, float] | None:
         return None
 
 
+def _put_back(moved: Path, original: Path, library_root: Path | None) -> None:
+    """(fork) 还原失败时把挪走的放回原处; 原处已有东西就不覆盖."""
+    if not os.path.lexists(moved) or os.path.lexists(original):
+        return
+    try:
+        fsops.move(moved, original, library_root=library_root, mover=fsops.rename)
+    except OSError as exc:
+        logger.error("nfo restore rollback failed", left_at=str(moved), original=str(original), error=str(exc))
+
+
 @write_in_thread
 def restore_nfo_backup(
     video_path: Path, *, library_root: Path | None = None, version: NfoVersion = NfoVersion.PREVIOUS
 ) -> RestoreOutcome:
-    """把视频旁的备份改回 NFO, 先删去 Amane 写出的同名 NFO.
+    """把视频旁的备份改回 NFO, 现有的同名 NFO 挪进回收目录.
+
+    (fork) 备份挪不过来时把刚挪走的现有 NFO 放回原处. 不先经暂存名: 多一跳会让成果清单的来源链每还原一次长一截.
 
     同名备份 (``{视频名}.nfo.bak``) 优先; 没有时取目录中唯一的备份, 覆盖 ``movie.nfo`` 一类非同名原件.
     (fork) 改写过多次时默认回到上一版, ``version`` 选 ``original`` 回到最早那份.
@@ -230,11 +256,14 @@ def restore_nfo_backup(
     if isinstance(choices, RestoreOutcome):
         return choices
     found, target = choices.pick(version), choices.target
+    gone: Path | None = None
     try:
-        fsops.remove(target, library_root=library_root, missing_ok=True)
+        gone = fsops.remove(target, library_root=library_root, missing_ok=True)
         fsops.move(found, target, library_root=library_root, mover=fsops.rename)
     except OSError as exc:
         logger.warning("nfo restore failed", backup=str(found), error=str(exc))
+        if gone is not None:
+            _put_back(gone, target, library_root)
         return RestoreOutcome.FAILED
     logger.info("nfo restored", path=str(target), backup=found.name)
     return RestoreOutcome.RESTORED

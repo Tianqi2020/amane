@@ -49,6 +49,7 @@ from .recycle import (
     append_purge_record,
     default_batch,
     in_store,
+    is_reparse,
     recycle,
     store_refusal,
     tree_size,
@@ -472,7 +473,10 @@ def remove(
     own_new_file: bool = False,
     name_as: Path | None = None,
 ) -> Path | None:
-    """删除文件或符号链接. 开启记账时挪进存放处, 关闭时挪进回收目录 (``batch`` 缺省取零散删除共用的批次)."""
+    """删除文件或符号链接. 开启记账时挪进存放处, 关闭时挪进回收目录 (``batch`` 缺省取零散删除共用的批次).
+
+    (fork) 关着记账又没给 ``library_root`` 时, 目标是真目录则抛 ``IsADirectoryError``, 什么都不动.
+    """
     return _remove(  # (fork) 返回去向
         path,
         library_root=library_root,
@@ -581,7 +585,9 @@ def _remove_untracked(
     if library_root is None:
         if tree:
             raise ValueError("整目录删除必须给出库根")
-        if own_new_file or was_dir or in_store(path, None):
+        if was_dir and not is_reparse(path):  # (fork) 目录链接是链接, 照链接删
+            raise IsADirectoryError(errno.EISDIR, "这是目录, 整目录删除必须给出库根", str(path))
+        if own_new_file or in_store(path, None):
             path.unlink()
             if record:
                 outputs.record_remove(path, kind=kind, library_root=None, note="无库根: 直接删除")

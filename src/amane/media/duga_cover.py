@@ -45,7 +45,12 @@ RETRY_NOTE = "duga_cover:retry"
 EDITION_NOTE = "edition_cover"
 """版次官网封面的留痕前缀 (DUGA 的是 ``duga_cover``)."""
 
-RULE_SENSITIVE_RESULTS = (":used:", ":rejected:different_picture:", ":rejected:different_shape:")
+RULE_SENSITIVE_RESULTS = (
+    ":used:",
+    ":rejected:different_picture:",
+    ":rejected:different_shape:",
+    ":rejected:unreadable:",  # (fork) 读不出没比成: 规则升版时照旧重比
+)
 """比对结论里可能随比对规则改变的几种 (留痕里的片段); 「不够大」「取不到」与规则无关."""
 
 COMPARE_NOTES = ("duga_cover:", f"{EDITION_NOTE}:")
@@ -429,14 +434,17 @@ async def larger_cover(
             notes.append(f"{note}:rejected:different_shape:{text}")
             continue
         result = await asyncio.to_thread(compare_covers, current_local, local)
-        if result is None or not result.same:
+        if result is None:  # 读不出 (原因已记日志): 没比成, 不能记成不是同一张
+            notes.append(f"{note}:rejected:unreadable:{text}")
+            continue
+        if not result.same:
             notes.append(f"{note}:rejected:different_picture:{text}")
             logger.info(
                 "larger cover differs from the current one",
                 url=url,
                 current=current_url,
-                diff=result.diff if result else None,
-                rewritten_windows=result.rewritten if result else None,
+                diff=result.diff,
+                rewritten_windows=result.rewritten,
             )
             continue
         notes.append(f"{note}:used:{text}")
