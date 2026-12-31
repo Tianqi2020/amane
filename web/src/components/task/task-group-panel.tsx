@@ -98,7 +98,7 @@ function PhaseBadge({ label, counts }: { label: string; counts: TaskGroupCounts 
 /** 重试翻译时并行取失败任务详情的数量. */
 const RETRANSLATE_FETCH_CONCURRENCY = 4;
 
-function GroupTasks({ group }: { group: TaskGroupItem }) {
+export function GroupTasks({ group }: { group: TaskGroupItem }) {
   const { t } = useTranslation(["tasks", "common"]);
   const queryClient = useQueryClient();
   const progressByTask = useProgressStore((s) => s.byTask);
