@@ -228,4 +228,4 @@ def test_nickname_inside_a_work_title_is_not_a_rewritten_name() -> None:
     assert "name_rewritten" not in _codes(
         "『炮友小妹 香澄』上榜。", "『セフレちゃん かすみ ー会えば』がランクイン。", bio=True
     )
-    assert "name_rewritten" in _codes("炮友小妹来了。", "セフレちゃんが来た。", bio=True)
+    assert "name_rewritten" in _codes("赛芙蕾酱来了。", "セフレちゃんが来た。", bio=True)
