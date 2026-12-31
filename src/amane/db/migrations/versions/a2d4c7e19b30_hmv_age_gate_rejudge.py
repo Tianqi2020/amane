@@ -33,4 +33,4 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    pass
+    """(fork) 退不回这批行原来的状态与次数; 要原值, 停掉程序用升级前备份换回 (docs/dev/database.md「退回旧版」)."""

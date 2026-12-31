@@ -12,7 +12,7 @@ import structlog
 
 from .. import failures
 from ..db import backup_trash
-from ..db.backup_daily import daily_backup
+from ..db.backup_daily import daily_backup, daily_backup_others
 from ..db.backup_retention import (
     AutoSettings,
     CleanupRunner,
@@ -126,6 +126,14 @@ async def run_daily_backup(config: ConfigManager, repo: Repository, alerts: Aler
     try:
         running = await repo.list_tasks(statuses=[TaskStatus.RUNNING], limit=1)
         await asyncio.to_thread(daily_backup, config.cold.data_dir, busy=bool(running))
+        settings = config.hot.backup  # (fork) 主库以外的库; 自动清理开着时删旧的归保留规则
+        await asyncio.to_thread(
+            daily_backup_others,
+            config.cold.data_dir,
+            busy=bool(running),
+            max_bytes=int(settings.daily_other_max_gb * 1024**3),
+            keep=0 if settings.auto_cleanup else settings.daily_other_keep,
+        )
     except BackupSpaceError as exc:  # (fork) 没写任何东西, 下一轮只是再看一眼空间
         logger.warning("daily database backup skipped, not enough space")
         failures.note(

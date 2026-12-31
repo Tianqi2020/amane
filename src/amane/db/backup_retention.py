@@ -111,7 +111,16 @@ LAST_RUN_FILE = "last-run.json"
 CONFIRMED_FILE = "confirmed.json"
 MANIFEST_SUFFIX = ".json"
 _TRACES = frozenset(
-    (*STATE_FILES, LOG_FILE, VERIFIED_FILE, LAST_RUN_FILE, CONFIRMED_FILE, "daily.json", backup_trash.TRASH_DIRNAME)
+    (
+        *STATE_FILES,
+        LOG_FILE,
+        VERIFIED_FILE,
+        LAST_RUN_FILE,
+        CONFIRMED_FILE,
+        "daily.json",
+        "daily-others.json",
+        backup_trash.TRASH_DIRNAME,
+    )
 )
 """``backups/`` 里有其中任何一样 (或备份的登记、清单、人工数据小文件), 就是做过备份或清理了."""
 TOP_TRACE = "backups.started"

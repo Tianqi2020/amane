@@ -202,7 +202,7 @@
     "feature_tags": "Some features (such as favoriting movies and actors) are built on user tags; pick the tag they use here. Renaming only affects future marks — the existing tag and already marked entries stay unchanged",
     "completeness": "The library \"missing required\" and \"not in source\" filters and the marks on cards use the items selected here. Entries missing any of them while some source has not answered are checked online automatically (not when \"Retry fallback sites after recovery\" is off)",
     "sources": "Retention cleanup for the first-layer source store (site snapshot observations and detail-page originals). By default cleanup only runs by hand under Logs & data › Usage & cleanup (at most once a day automatically when auto cleanup is on); removed content is first packed into a recovery package that can be restored in one click for the number of days set under Trash. With the default scope (superseded old versions only) current snapshots are not removed; snapshots the second layer (field provenance) still references are kept; nothing is removed while test mode is on",
-    "backup": "Database backups: the main database is backed up daily, and before upgrades and bulk changes. Backups are only added for now; move old ones away yourself (backups subfolder of the data folder)",
+    "backup": "Database backups: the main database is backed up daily, and before upgrades and bulk changes; daily backups of other databases are off by default. Backups are only added for now; move old ones away yourself (backups subfolder of the data folder)",
     "facet_names": "One brand (by r18dev maker_id / label_id, regardless of spelling) gets exactly one name in the library. Policy: studios use the r18dev English name, labels (publishers) use the Japanese name (names DMM already writes in English stay as they are), and a Chinese name added manually wins. Series, directors and actors always stay Japanese and are not handled here. Names that cannot be matched, or match more than one brand, keep their original spelling and are listed under Unmapped in the Studio / Publisher pages. Requires the local r18dev database; does nothing without it. Database only: no NFO writes and no organizing",
     "performer_flag": "Flags films and actors that may involve newhalf / otokonoko / crossdresser performers, shows the evidence in the library and lets you filter by it. Flags only: nothing is deleted or discarded. Evidence comes from the av-somurie and NHpedia actor lists and DMM's original categories; requests are paced at 10 s or more per host and stop at once on 403 / 429 / a challenge page. A single-name actor (kana of 3 characters or fewer, or romaji only) who only shares a name is not shown",
     "compilation": "Finds clip collections, best-of compilations and re-edits in the library, and lists which films each one contains. Lists come from avbase and product descriptions; when neither says, sources are inferred from series, cast and release dates and marked as inferred. Films whose sources are stated or confirmed get a tag for their kind",
@@ -4022,6 +4022,14 @@
       "enabled": {
         "label": "Daily automatic backup",
         "description": "Back up the main database once a day. Backups are only added for now; move old ones away yourself (backups subfolder of the data folder)"
+      },
+      "daily_other_max_gb": {
+        "label": "Size limit for daily backups of other databases (GB)",
+        "description": "0 (default) = off. Above 0, databases other than the main one (scrape records etc.) up to this size are also backed up daily; each day adds roughly their combined size (about 1-4 GB at a limit of 2). Backups before a schema upgrade are made regardless"
+      },
+      "daily_other_keep": {
+        "label": "Daily backups kept per other database",
+        "description": "0 (default) = never delete; daily backups of other databases only accumulate. N keeps the latest N per database and deletes older ones; only the daily copies made by this option are deleted, never main database or pre-upgrade backups"
       },
       "keep_last": {
         "label": "Latest backups to keep",

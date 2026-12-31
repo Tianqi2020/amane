@@ -28,6 +28,7 @@ import structlog
 from .. import failures, task_issues  # (fork)
 from ..build_info import code_version
 from ..db import raw_archive
+from ..store_backup import backup_if_columns_missing
 from . import append_only as ao
 from . import cast_changes as cc
 from .recompute import RESULT_COLUMNS, RESULT_INDEXES, RESULTS, RUN_COLUMNS, RUN_INDEXES, RUNS
@@ -291,6 +292,8 @@ class LineageStore:
                     await conn.execute("PRAGMA query_only=ON")
                     self._conn = conn
                 if self._conn is None:
+                    # (fork) 旧库要补列: 先备份, 做不成就不打开
+                    await asyncio.to_thread(backup_if_columns_missing, self._db_path, _APPENDED_COLUMNS)
                     conn = await aiosqlite.connect(self._db_path)
                     await conn.execute("PRAGMA journal_mode=WAL")
                     await ao.ensure_table(
