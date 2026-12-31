@@ -50,7 +50,7 @@ from ..aggregate.actor_overview_pick import has_facts, is_thin_overview
 from ..aggregate.actor_pair_settle import page_ref, pages_listing_both
 from ..aggregate.actor_second_evidence import Side, trusted_snapshots
 from ..aggregate.actor_unverified import ChainKind, other_owner_birthday, unbacked_generic_chain
-from ..aggregate.actor_vote import holds_level_figure  # (fork)
+from ..aggregate.actor_vote import HEIGHT_GAP_CM, holds_level_figure  # (fork)
 from ..aggregate.birthday_precision import PlaceholderTable, lone_new_year, table_from_entries
 from ..aggregate.birthday_slip import EARLY_DAY_SITES, SLIP_DAYS, days_apart
 from ..aggregate.cast_counter import MIN_NAME_PART
@@ -118,7 +118,7 @@ from ..llm.translator import echoes_source
 from ..media.cover_orient import hd_cover_group, is_dmm_dvd, is_hd_host
 from ..media.duga_cover import DIFFERENT_PICTURE_NOTE, UNREADABLE_NOTE, USED_NOTE
 from ..parsing.bio_template import figures_only  # (fork)
-from ..parsing.bio_text import not_intro_tagline
+from ..parsing.bio_text import corrected_birthday, not_intro_tagline
 from ..parsing.duration import MGS_RUNTIME_SITES
 from ..release_version.detect import usable_snapshots
 from ..release_version.service import load_file_facts
@@ -2194,3 +2194,49 @@ async def _q517_films(repo: Repository, lineage: LineageStore, sources: SourcesS
 
 
 MOVIE_TARGETS["cast-q517-strangers"] = _q517_films
+
+
+async def _q531_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork, Q531) 有资料页简介写明生日改正的, 与各站身高相差 10 厘米以上的演员."""
+    found: set[int] = set()
+    for actor in await repo.get_actors(actor_ids):
+        pages = [page for page in (actor.raw or {}).values() if isinstance(page, Mapping)]
+        heights = [h for page in pages if isinstance(h := page.get("height"), int)]
+        if actor.id is not None and (
+            any(corrected_birthday(str(page.get("overview") or "")) for page in pages)
+            or (heights and max(heights) - min(heights) >= HEIGHT_GAP_CM)
+        ):
+            found.add(actor.id)
+    return found
+
+
+ACTOR_TARGETS["actor-q531-stated-dissent"] = _q531_pages
+
+
+async def _q600_labels(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork, Q600) 头像来源记号指着一张图也没留下的站的演员 (手填的除外)."""
+    found: set[int] = set()
+    for actor in await repo.get_actors(actor_ids):
+        origin = (actor.field_sources or {}).get("image_urls")
+        if actor.id is None or not origin or not actor.image_urls or origin.split(":", 1)[0] == "manual":
+            continue
+        page = _stored_snapshot((actor.raw or {}).get(origin))
+        if page is None or not set(page.image_urls) & set(actor.image_urls):
+            found.add(actor.id)
+    return found
+
+
+ACTOR_TARGETS["actor-q600-avatar-label"] = _q600_labels
+
+
+async def _q595_unchecked(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork, Q595) 性别已知而判定记录里还有 ``unchecked`` 站的演员."""
+    unchecked = {row.actor_id for row in await repo.list_actor_identity_records() if row.status == SiteStatus.UNCHECKED}
+    return {
+        actor.id
+        for actor in await repo.get_actors([i for i in actor_ids if i in unchecked])
+        if actor.id is not None and actor.gender is not ActorGender.UNKNOWN
+    }
+
+
+ACTOR_TARGETS["actor-q595-gender-settled"] = _q595_unchecked

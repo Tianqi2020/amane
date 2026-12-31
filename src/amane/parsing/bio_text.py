@@ -196,3 +196,20 @@ def drop_other_birthday(text: str | None, adopted: str | None) -> str | None:
     out = re.sub(r"\s*[（(]\s*[）)]", "", out)
     out = re.sub(r"(^|\n)\s*[、，,；;。]\s*", r"\1", out)
     return re.sub(r"\n{3,}", "\n\n", out).strip() or None
+
+
+_CORRECTED_BIRTHDAY = (
+    re.compile(r"生年月日を.{0,40}?(\d{4})年(\d{1,2})月(\d{1,2})日(?:生まれ)?に(?:訂正|修正)"),
+    re.compile(
+        r"(?:修正|订正|訂正|更正)(?:出生日期|生日)(?:为|為)?\s*(\d{4})\s*[年/.-]\s*(\d{1,2})\s*[月/.-]\s*(\d{1,2})"
+    ),
+)
+
+
+def corrected_birthday(text: str | None) -> str | None:
+    """(fork, Q531) 简介里写明「生日改正为某日」时的那个日期 (``YYYY-MM-DD``); 没写返回 ``None``."""
+    for pattern in _CORRECTED_BIRTHDAY:
+        if found := pattern.search(text or ""):
+            year, month, day = (int(x) for x in found.groups())
+            return f"{year:04d}-{month:02d}-{day:02d}"
+    return None

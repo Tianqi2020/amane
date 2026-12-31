@@ -451,3 +451,20 @@ async def test_solo_credits_count_both_ways_and_suggest_the_same_name(repo: Repo
         rows = (await session.exec(select(FacetDedupReview))).all()
     [row] = [r for r in rows if r.status is FacetDedupStatus.PENDING and r.source is FacetDedupSource.CAST_NAME]
     assert row.suggested_canonical == "虚奈りく" and row.names == ["虚奈りく", "虚那りく"]
+
+
+async def test_gender_settled_in_the_same_scrape_rechecks_unchecked_sites(repo: Repository) -> None:
+    """(fork, Q595) 性别这次刮削里才定下: 当场离线重核没用上的站 (输入指纹记的已是新性别, 别的路径不会排)."""
+    actor_id = await _actor(repo, "甲乙", "UC-9", gender=ActorGender.UNKNOWN)
+    factory = _Factory(
+        {
+            "avbase": _Crawler(None),
+            "minnano": _Crawler(ActorMetadata(name="甲乙", film_numbers=["UC-9"], films_complete=True)),
+            "javdatabase": _Crawler(ActorMetadata(name="甲乙")),
+        }
+    )
+    await _run(repo, factory, _hot(SiteName.AVBASE, SiteName.MINNANO, SiteName.JAVDATABASE), ActorScrapePayload(actor_id=actor_id))
+    [actor] = await repo.get_actors([actor_id])
+    assert actor.gender is ActorGender.FEMALE
+    records = {r.site: r.status for r in await repo.list_actor_identity_records(actor_id)}
+    assert records.get("javdatabase") not in (None, "unchecked")

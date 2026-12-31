@@ -68,6 +68,7 @@ from ..aggregate.actor_split import SplitPlan, is_mixed_page
 from ..aggregate.actor_unverified import COMPILATION_ACTORS  # (fork)
 from ..aggregate.actor_vote import (
     minority_conflicts,
+    outside_height_dissent,
     still_opposed,
 )  # (fork)
 from ..aggregate.actor_withdraw import WithdrawPlan  # (fork)
@@ -131,7 +132,7 @@ from ..net.urls import normalize_detail_url
 from ..observability import current, get_task_id, invoke_source
 from ..observability.models import SiteOutcomeKind
 from ..parsing.actor_name import normalize_actor_name
-from ..parsing.bio_text import not_intro_tagline  # (fork)
+from ..parsing.bio_text import corrected_birthday, not_intro_tagline  # (fork)
 from ..parsing.placeholder import is_placeholder
 from ..sources import runtime as sources_runtime
 from ..sources.actor_answers import (  # (fork) 查无记忆与打断续做
@@ -208,6 +209,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
 
     from ..config import HotSettings
+    from ..config.manager import ActorScrapingConfig
     from ..db.repository import Repository
     from ..media import ResourceStore
     from ..net.http import WebClient
@@ -461,10 +463,21 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             await self._reassign_alias_films(payload)  # (fork)
             withdrawn = result.result is not None and bool(result.result.withdrawn_fields)
             merged = set(await self._repo.get_actor_film_numbers(payload.actor_id)) != films
-            if after.name != before.name or withdrawn or merged:
+            settled = await self._gender_settled(before, after)  # (fork, Q595)
+            if after.name != before.name or withdrawn or merged or settled:
                 reason = "renamed" if after.name != before.name else "fields withdrawn" if withdrawn else "films merged"
+                if settled and not (after.name != before.name or withdrawn or merged):
+                    reason = "gender settled"
                 _add_followups(result, await self._recheck_offline(payload.actor_id, reason, sync_nfo=payload.sync_nfo))
             return result
+
+    async def _gender_settled(self, before: Actor, after: Actor) -> bool:
+        """(fork, Q595) 性别是这次刮削里才定下的, 而有站因为「性别未知、没有作品佐证」没用上: 那次判定记下的输入指纹已是新性别,
+        按指纹排复核的路径永远不会排, 当场重核."""
+        if before.gender is not ActorGender.UNKNOWN or after.gender is ActorGender.UNKNOWN or after.id is None:
+            return False
+        rows = await self._repo.list_actor_identity_records(after.id)
+        return any(row.status == SiteStatus.UNCHECKED for row in rows)
 
     async def _undo_misfiled_merges(self, payload: ActorScrapePayload) -> list[int]:
         """(fork) 靠错挂的片并进这位的两条官方记录由程序撤回 (``repos/actor_unmerge.py``); 返回建回的条目. 失败不挡刮削."""
@@ -1930,6 +1943,9 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             )
         )
         drafts.extend(await self._still_opposed(actor_id, actor, resolution, {d.field for d in drafts}))  # (fork)
+        drafts.extend(  # (fork, Q531)
+            _stated_dissent(actor, resolution, {d.field for d in drafts}, self._config.actor_scraping)
+        )
         drafts = _one_draft_per_field(drafts)
         drafts.extend(
             ActorFieldReviewDraft(
@@ -2744,6 +2760,53 @@ def _closed(draft: ActorFieldReviewDraft, resolution: Resolution) -> ActorFieldR
         return draft
     code, reason, digest = found
     return replace(draft, reason=reason, resolution=code, evidence_digest=digest)
+
+
+def _stated_dissent(
+    actor: Actor, resolution: Resolution, listed: set[str], settings: ActorScrapingConfig
+) -> list[ActorFieldReviewDraft]:
+    """(fork, Q531) 表决看不见的两种分歧, 只记行、不改值: 资料页简介写明生日改正为另一天 (待审); 只填空来源的身高差到进审核的门槛
+    (多数已定, 记成已结案, 同 ``minority_conflicts``)."""
+    raw = actor.raw or {}
+    out: list[ActorFieldReviewDraft] = []
+    said: dict[str, list[str]] = {}
+    for site, meta in raw.items():
+        if not isinstance(meta, Mapping) or resolution.status.get(site) is not SiteStatus.ACCEPTED:
+            continue
+        stated = corrected_birthday(str(meta.get("overview") or ""))
+        if stated and actor.birthday and stated != actor.birthday:
+            said.setdefault(stated, []).append(site)
+    if said:
+        vote = resolution.votes.get("birthday")
+        candidates = {v: [str(s) for s in sites] for v, sites in (vote.candidates if vote else {}).items()}
+        for day, sites in said.items():
+            candidates[day] = list(dict.fromkeys([*candidates.get(day, []), *map(str, sites)]))
+        out.append(
+            ActorFieldReviewDraft(
+                field="birthday",
+                kind=ActorFieldReviewKind.CONFLICT,
+                candidates=candidates,
+                kept_value=actor.birthday,
+                reason=f"资料页简介写明生日改正为 {'、'.join(said)}, 与库内值不同, 请核对",
+            )
+        )
+    if "height" not in listed and (
+        found := outside_height_dissent(actor.height, raw, resolution, settings.height_review_gap_cm)
+    ):
+        vote = resolution.votes.get("height")
+        backing = vote.candidates.get(str(actor.height), ()) if vote else ()
+        out.append(
+            ActorFieldReviewDraft(
+                field="height",
+                kind=ActorFieldReviewKind.CONFLICT,
+                candidates={str(actor.height): [str(x) for x in backing], **found},
+                kept_value=actor.height,
+                reason=f"保留 {actor.height} 厘米; 只填空来源给出的值差得太多: "
+                + "、".join(f"{v} ({'/'.join(sites)})" for v, sites in found.items()),
+                resolution=AUTO_MAJORITY,
+            )
+        )
+    return out
 
 
 def _scalar_of(value: object) -> str | int | None:

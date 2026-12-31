@@ -87,6 +87,20 @@ def _as_int(value: str) -> int | None:
         return None
 
 
+def outside_height_dissent(
+    kept: object, raw: Mapping[str, object], resolution: Resolution, gap: int = HEIGHT_GAP_CM
+) -> dict[str, list[str]]:
+    """(fork, Q531) 采用了的页里与保留的身高差 ``gap`` 厘米以上、但没进计票的值 (只填空的来源): 身高 -> 站. 只用来记一行, 不改值."""
+    found: dict[str, list[str]] = {}
+    for site, meta in raw.items():
+        if not isinstance(meta, Mapping) or resolution.status.get(site) is not SiteStatus.ACCEPTED:
+            continue
+        value = meta.get("height")
+        if isinstance(kept, int) and isinstance(value, int) and abs(value - kept) >= gap:
+            found.setdefault(str(value), []).append(site)
+    return found
+
+
 def still_opposed(
     field: str,
     kept: object,

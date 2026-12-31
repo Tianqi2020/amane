@@ -889,6 +889,33 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         rerun_task=TaskType.ACTOR_SCRAPE,
         affected_only=True,
     ),
+    RuleChange(
+        id="actor-q531-stated-dissent",
+        title="简介写明生日改正、只填空来源身高差 10 厘米以上时记审核行 (不改值)",
+        effective_at=datetime(2026, 12, 31, 23, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
+    RuleChange(
+        id="actor-q600-avatar-label",
+        title="头像来源记号指着一张图也没留下的站: 记号跟着最后留下的图走",
+        effective_at=datetime(2026, 12, 31, 23, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
+    RuleChange(
+        id="actor-q595-gender-settled",
+        title="性别在同一次刮削里才定下时, 没作品佐证而没用上的站按已定的性别重核",
+        effective_at=datetime(2026, 12, 31, 23, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
 )
 
 
