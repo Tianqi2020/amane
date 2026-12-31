@@ -2095,3 +2095,21 @@ async def _sougou_work_entry_pages(repo: Repository, actor_ids: Sequence[int]) -
 
 
 ACTOR_TARGETS["actor-q522-sougou-add-links"] = _sougou_work_entry_pages
+
+
+async def _q529_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork, Q529) 有 minnano / DMM 女优页快照的 (重读别名与读音), 以及库里女优编号和唯一官方署名编号对不上的演员."""
+    signed = await repo.list_actor_dmm_ids(actor_ids)
+    found: set[int] = set()
+    for actor in await repo.get_actors(actor_ids):
+        if actor.id is None:
+            continue
+        official = signed.get(actor.id, frozenset())
+        kept = normalize_id("fanza", (actor.provider_ids or {}).get("fanza"))
+        raw = actor.raw or {}
+        if SiteName.MINNANO in raw or SiteName.DMM in raw or (len(official) == 1 and kept and kept not in official):
+            found.add(actor.id)
+    return found
+
+
+ACTOR_TARGETS["actor-q529-profile-fields"] = _q529_pages

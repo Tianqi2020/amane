@@ -155,6 +155,9 @@ def settle_provider_ids(
             continue
         if value := pick_provider_id(key, claims, current.provider_ids.get(key), backing, vouched):
             ids[key] = value
+        # (fork, Q529) 她的官方署名只带一个女优编号, 而各页面给的全不是它 (社区维护的维基常留着旧号或别人的号): 按官方署名 (清单 B-14)
+        if key == "fanza" and official and not official & {normalize_id(key, raw) for raw in claims.values()}:
+            ids[key] = next(iter(official))
     for key, value in ids.items():  # 不经计票新写入的 (别的路径带进来的页面原值) 同样按现有写法存
         if value != current.provider_ids.get(key):
             ids[key] = stored_form(key, value)

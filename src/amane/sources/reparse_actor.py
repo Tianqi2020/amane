@@ -22,6 +22,7 @@ from parsel import Selector
 
 from ..build_info import code_version
 from ..crawlers.actor import ActorCrawler, ActorMetadata, actor_registry
+from ..crawlers.actor.base import known_site_ids
 from ..crawlers.actor.sites.avwiki_perfect import parse_works
 from ..crawlers.cast_names import clean_cast_names, split_role_labels
 from ..crawlers.http import HttpClient
@@ -59,7 +60,18 @@ async def _fetch_by_name(crawler: ActorCrawler, name: str, old: Mapping[str, Any
     return await crawler.fetch(name)
 
 
-ENTRIES: dict[str, Entry] = {}
+
+
+async def _fetch_by_fanza_id(crawler: ActorCrawler, name: str, old: Mapping[str, Any]) -> ActorMetadata | None:
+    """(fork, Q529) DMM 女优档案按编号查: 编号取快照里的那一个."""
+    token = known_site_ids.set(dict(old.get("provider_ids") or {}))
+    try:
+        return await crawler.fetch(name)
+    finally:
+        known_site_ids.reset(token)
+
+
+ENTRIES: dict[str, Entry] = {"dmm": _fetch_by_fanza_id}
 """站点 -> 自己的重新解析入口; 没列的站用 ``fetch(快照里的名字)``."""
 
 OLD_FILM_LIST_CAP = 200

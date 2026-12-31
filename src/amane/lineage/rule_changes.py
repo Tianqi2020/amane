@@ -858,6 +858,16 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         affected_only=True,
         reparse=("sougouwiki",),
     ),
+    RuleChange(
+        id="actor-q529-profile-fields",
+        title="资料页解析: minnano 别名与タグ同名照收, DMM 女优读音收进别名; 女优编号与唯一官方署名编号对不上时按官方署名",
+        effective_at=datetime(2026, 12, 31, 23, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+        reparse=("minnano", "dmm",),
+    ),
 )
 
 
