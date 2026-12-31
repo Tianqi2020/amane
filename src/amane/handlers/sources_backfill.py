@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from ..aggregate.edition_decision import EditionTolerance  # (fork)
 from ..aggregate.engine import aggregate, compile_priority
 from ..aggregate.models import FetchAttempt, SiteObservation
 from ..config import VideoInfoConfig
@@ -315,6 +316,7 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
                         field_language,
                         None,
                         multi_lang_sites=frozenset({SiteName.R18DEV}),
+                        edition_tolerance=EditionTolerance.from_settings(video_info),  # (fork) 与其它处同一容差
                     )
                     observations = [
                         o
