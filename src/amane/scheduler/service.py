@@ -1001,7 +1001,14 @@ class WatcherService:
         await self._repo.fail_queued_tasks(
             error=system_cancel_error("文件改了番号"), task_ids=[task.id for task in queued if task.id is not None]
         )
-        await self._repo.drop_pending_reviews_of_file(media.id)
+        identity, series_folder, duplicate = await self._repo.drop_pending_reviews_of_file(media.id)
+        logger.info(
+            "pending reviews of renumbered file dropped",
+            media_file_id=media.id,
+            identity=identity,
+            series_folder=series_folder,
+            duplicate=duplicate,
+        )
         config = self._video_info() if self._video_info is not None else None
         await recheck_after_removal(self._repo, config, [media.metadata_id])
         scrape = library is not None and library.automation == LibraryAutomation.SCRAPE

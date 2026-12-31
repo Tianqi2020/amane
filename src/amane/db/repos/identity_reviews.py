@@ -601,33 +601,34 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
             group = await self._duration_group_of(session, media_file_id)
             return bool(group) and await self._has_unbound_siblings(session, group)
 
-    async def drop_pending_reviews_of_file(self, media_file_id: int) -> None:
+    async def drop_pending_reviews_of_file(self, media_file_id: int) -> tuple[int, int, int]:
         """(fork) 文件改了番号、不再挂原来那部片: 撤掉它还没处理的身份 / 系列文件夹 / 查重待审 (删行时这些随行级联删除).
 
-        片长不符的不在这里撤: 由原影片的片长重判处理.
+        片长不符的不在这里撤: 由原影片的片长重判处理. 返回撤掉的 (身份, 系列文件夹, 查重) 待审条数, 供调用方记日志.
         """
         async with self._write_session() as session:
             await acquire_write_lock(session)
-            await session.exec(
+            identity = await session.exec(
                 sqla_delete(IdentityReview).where(
                     col(IdentityReview.media_file_id) == media_file_id,
                     col(IdentityReview.kind) != IdentityReviewKind.DURATION,
                     col(IdentityReview.status) == IdentityReviewStatus.PENDING,
                 )
             )
-            await session.exec(
+            series = await session.exec(
                 sqla_delete(SeriesFolderReview).where(
                     col(SeriesFolderReview.media_file_id) == media_file_id,
                     col(SeriesFolderReview.status) == SeriesFolderReviewStatus.PENDING,
                 )
             )
-            await session.exec(
+            duplicate = await session.exec(
                 sqla_delete(DuplicateReview).where(
                     col(DuplicateReview.media_file_id) == media_file_id,
                     col(DuplicateReview.status) == DuplicateReviewStatus.PENDING,
                 )
             )
             await session.commit()
+            return identity.rowcount, series.rowcount, duplicate.rowcount
 
     async def sync_duration_review(
         self, metadata_id: int, *, tolerance_percent: float, tolerance_minutes: float
