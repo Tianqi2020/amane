@@ -3843,7 +3843,7 @@
       },
       "lexicon_auto": {
         "label": "Ask the model with the word-list pick when no source has it",
-        "description": "When no other source has the plain text, a pick by the word list (one word fits), context or a rule is passed to the model as a reference instead of being filled directly; when off those three picks are not passed on and go straight to manual review (a pick from same-film evidence is still sent to the model)"
+        "description": "When no other source has the plain text, a pick by the word list (one word fits), context or a rule is passed to the model as a reference instead of being filled directly; when off, a single word-list pick is not sent to the model and goes straight to manual review; context and rule cases with several candidates are still sent to the model (without a recommendation), and so are picks from same-film evidence"
       },
       "maker_masks": {
         "label": "Also restore makers' own masks",
