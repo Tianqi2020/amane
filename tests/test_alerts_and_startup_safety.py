@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -13,7 +14,7 @@ from amane.app.alerts import AlertBoard
 from amane.config.manager import HotSettings
 from amane.db.models import TaskStatus, TaskType
 from amane.media import image_upkeep
-from amane.scheduler.revive import revive_transient_failed
+from amane.scheduler.revive import START_FILE, revive_transient_failed, swap_start_stamp
 from amane.sources.store import SourcesStore
 from amane.task_warnings import RESULT_KEY
 
@@ -192,3 +193,31 @@ async def test_image_upkeep_error_is_reported_not_raised(
 
     assert len(board.items()) == 1
     await asyncio.sleep(0)
+
+
+@pytest.mark.parametrize("task_type", [TaskType.JAVLIBRARY_SYNC, TaskType.ACTOR_PUSH])
+@pytest.mark.parametrize(("offset", "revived"), [(-1, 1), (1, 0), (None, 0)])
+@pytest.mark.asyncio
+async def test_startup_requeues_account_writes_only_from_the_last_run(
+    repo: Repository, board: AlertBoard, task_type: TaskType, offset: int | None, revived: int
+) -> None:
+    """``offset``: 上一次启动相对任务失败时刻差几小时; 空 = 没有记录."""
+    task = await repo.create_task(task_type, {})
+    assert task.id is not None
+    await repo.fail_queued_tasks(error="boom: database is locked", task_ids=[task.id])
+    since = None if offset is None else datetime.now(UTC) + timedelta(hours=offset)
+
+    assert await revive_transient_failed(repo, (task_type,), HotSettings(), since) == revived
+
+    [found] = await repo.list_tasks()
+    assert found.status is (TaskStatus.QUEUED if revived else TaskStatus.FAILED)
+    expected = [] if revived else [("revive_skipped_account", {"value": "1"})]
+    assert [(alert.code, alert.params) for alert in board.items()] == expected
+
+
+def test_boot_stamp_gives_back_the_previous_one(tmp_path: Path) -> None:
+    first, second = datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 1, 2, tzinfo=UTC)
+    assert swap_start_stamp(tmp_path, first) is None
+    assert swap_start_stamp(tmp_path, second) == first
+    (tmp_path / START_FILE).write_text("not json", encoding="utf-8")
+    assert swap_start_stamp(tmp_path, second) is None

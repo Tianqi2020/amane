@@ -319,6 +319,10 @@
       "title": "Emptying the trash of \"{{library}}\" is stuck on the network share",
       "body": "This library cannot be organized or deleted from for now; it is released automatically once the share responds. If it never is, restart Amane."
     },
+    "reviveSkippedAccount": {
+      "title": "Tasks that write to your JavLibrary account or push to Emby, failed in an earlier run and were not rerun: {{value}}",
+      "body": "Only failures from the previous run are rerun automatically. To run these, open the Tasks page and click Retry."
+    },
     "reviveSkippedWrites": {
       "title": "Tasks that failed earlier on a temporary problem and were not rerun: {{value}}",
       "body": "To run them, open the Tasks page and click Retry on those tasks."
