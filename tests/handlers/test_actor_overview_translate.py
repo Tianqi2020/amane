@@ -1160,8 +1160,8 @@ class EchoTranslator(FakeTranslator):
 @pytest.mark.parametrize(
     ("overview", "accepted"),
     [
-        ("広瀬えりかは(L-Promotion)から広瀬えりかとして(GIRFY)へ。", True),
-        ("広瀬えりかは(L-Promotion)からさくらももとして(GIRFY)へ。", False),
+        ("広瀬えりか(L-Promotion)→広瀬えりか(GIRFY)", True),
+        ("広瀬えりか(L-Promotion)→さくらもも(GIRFY)", False),
     ],
 )
 async def test_unchanged_text_with_only_own_names_in_kana_is_not_a_failure(

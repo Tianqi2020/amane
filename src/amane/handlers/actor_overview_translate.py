@@ -653,8 +653,8 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
                 if not raw:
                     break
                 cleaned = chinese_variant(raw.strip(), target) if target in _ZH_LOCALE else raw.strip()
-                unchanged = cleaned == guarded.text
-                if not (unchanged and echo_ok) and (unchanged or still_source_language(cleaned, lang)):
+                kept = echo_ok and raw.strip() == guarded.text.strip()  # (fork, Q480) 原样返回且这样就是对的
+                if not kept and (cleaned == guarded.text or still_source_language(cleaned, lang)):
                     error_kind = str(TranslationFailureKind.INVALID_OUTPUT)
                     continue
                 restored = guarded.restore(cleaned)
