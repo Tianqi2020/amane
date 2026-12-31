@@ -2976,7 +2976,7 @@
       },
       "read_password": {
         "label": "Read-only Password",
-        "description": "Password of the read-only account. The next import writes it to this account (accounts with superuser, create-role or create-database rights are not changed); until then the query connection fails"
+        "description": "Password of the read-only account. The next import writes it to this account (accounts with superuser, create-role or create-database rights, and the account the connection string logs in with, are not changed); until then the query connection fails"
       },
       "read_timeout": {
         "label": "Query Timeout (s)",
