@@ -119,7 +119,12 @@ class ConnectionManager {
         if (!parsed) return;
         useConnectionStore.getState().setLastEventAt(Date.now());
         for (const handler of this.handlers) {
-          handler(parsed);
+          // (fork) 一个处理函数抛错不能让后面的收不到, 也要能在控制台看到.
+          try {
+            handler(parsed);
+          } catch (err) {
+            console.error(err);
+          }
         }
       } catch {
         // 忽略格式错误的消息, 不断开连接.

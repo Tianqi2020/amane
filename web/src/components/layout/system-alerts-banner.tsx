@@ -16,6 +16,7 @@ import { BackgroundFailureActions } from "@/components/layout/background-failure
 import { useAppMutation } from "@/hooks/use-app-mutation";
 import { useSystemAlerts } from "@/hooks/use-system-alerts";
 import { isRecord } from "@/lib/utils";
+import { confirm } from "@/lib/confirm";
 
 /** (fork) 写盘恢复告警上列出的记录, 「知道了」「再试一次」带回. */
 const seenTokens = (alert: SystemAlertResponse, key: "seen_kept" | "seen_offline") =>
@@ -104,9 +105,16 @@ export function SystemAlertsBanner() {
               }
               opening={openWindow.isPending}
               onOpenWindow={(site) => openWindow.mutate({ path: { site } })}
-              onDismiss={() =>
-                dismissOps.mutate({ body: { tokens: seenTokens(alert, "seen_kept") } })
-              }
+              onDismiss={() => {
+                const tokens = seenTokens(alert, "seen_kept");
+                void confirm({
+                  title: t("systemAlerts.manualOpsRecovered.dismiss"),
+                  message: t("systemAlerts.manualOpsRecovered.dismissConfirm"),
+                  confirmLabel: t("systemAlerts.manualOpsRecovered.dismiss"),
+                }).then((ok) => {
+                  if (ok) dismissOps.mutate({ body: { tokens } });
+                });
+              }}
               retryingOps={retryOps.isPending}
               onRetryOps={() =>
                 retryOps.mutate({ body: { tokens: seenTokens(alert, "seen_offline") } })
@@ -195,6 +203,8 @@ function alertTitle(t: CommonT, alert: SystemAlertResponse): string {
   if (alert.code === "cloud115_transfer_stopped") return t("systemAlerts.transferStopped.title");
   if (alert.code === "transcode_stopped") return t("systemAlerts.transcodeStopped.title"); // (fork)
   if (alert.code === "transcode_turn") return t("systemAlerts.transcodeTurn.title"); // (fork)
+  // (fork) 没登记的代号不能说成缺依赖.
+  if (alert.code !== "missing_dependency") return t("systemAlerts.unknown.title");
   return t("systemAlerts.missingDependency.title", {
     package: alert.params.package ?? "",
     fix: alert.params.fix ?? "",
@@ -295,6 +305,10 @@ function alertBody(t: CommonT, alert: SystemAlertResponse, language?: string): s
       count: Number(alert.params.count ?? 0),
       error: alert.params.error ?? "",
     });
+  }
+  // (fork)
+  if (alert.code !== "missing_dependency") {
+    return t("systemAlerts.unknown.body", { code: alert.code });
   }
   return t("systemAlerts.missingDependency.body", {
     package: alert.params.package ?? "",

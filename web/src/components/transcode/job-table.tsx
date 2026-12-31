@@ -11,6 +11,7 @@ import {
   IconRestore,
   IconTrash,
 } from "@tabler/icons-react";
+import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import type {
   TranscodeItem,
@@ -55,6 +56,11 @@ function askFirst(title: string, message: string, go: () => void, danger = false
   void confirm({ title, message, confirmLabel: title, danger }).then((ok) => {
     if (ok) go();
   });
+}
+
+/** 往真实 115 账号写, 单件与成批都先问. */
+export function askUpload(t: TFunction<"transcode">, count: number, go: () => void) {
+  askFirst(t("actions.upload"), t("confirm.upload", { count }), go);
 }
 
 /** 带确认框的几项操作; 单件与成批共用. */
@@ -341,7 +347,7 @@ function RowActions({ job, status }: { job: TranscodeItem; status: TranscodeStat
       key: "upload",
       show: job.can_upload,
       Icon: IconCloudUpload,
-      go: () => upload.mutate({ body }),
+      go: () => askUpload(t, 1, () => upload.mutate({ body })),
     },
     { key: "drop", show: job.can_upload, Icon: IconTrash, go: () => ask.drop([job]) },
     {

@@ -1,6 +1,8 @@
 import { notifications } from "@mantine/notifications";
 import { getSavedQueryResult } from "@/client/sdk.gen";
+import i18n from "@/i18n";
 import { extractErrorMessage } from "@/lib/api-error";
+import { notificationColor } from "@/lib/ui-colors";
 
 const DOWNLOAD_LIMIT = 5000;
 
@@ -24,4 +26,15 @@ export async function downloadSavedQueryResult(
   a.download = `saved-query-${queryId}.json`;
   a.click();
   URL.revokeObjectURL(url);
+  // (fork) 超过上限只导出了前一部分: 说出来.
+  if (data.total > data.rows.length) {
+    notifications.show({
+      color: notificationColor("warning"),
+      message: i18n.t("savedQueries:downloadTruncated", {
+        total: data.total,
+        exported: data.rows.length,
+      }),
+      autoClose: false,
+    });
+  }
 }

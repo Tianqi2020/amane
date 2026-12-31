@@ -139,7 +139,7 @@ export function OrphanCleanupCard({ busy }: { busy: boolean }) {
         {report != null ? (
           <Stack gap="xs" data-testid="orphan-report">
             {!report.dry_run ? (
-              <Alert color={toneColor("progress")} variant="light">
+              <Alert color={toneColor("success")} variant="light">
                 {t("orphans.done", { total: report.deleted_total ?? 0 })}
                 {report.backup != null ? ` ${t("orphans.backup", { path: report.backup })}` : ""}
               </Alert>

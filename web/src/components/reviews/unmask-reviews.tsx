@@ -674,6 +674,11 @@ export function UnmaskReviews({ metadataId }: { metadataId?: number }) {
       totalPages={single ? 1 : totalPages}
       onPageChange={setPage}
     >
+      {single && (data?.total ?? 0) > items.length && (
+        <Text size="xs" c="dimmed">
+          {t("unmask.moreRecords", { count: (data?.total ?? 0) - items.length })}
+        </Text>
+      )}
       <Table.ScrollContainer minWidth={900} type="native">
         <Table verticalSpacing="sm">
           <Table.Thead>

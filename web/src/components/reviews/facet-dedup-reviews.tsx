@@ -57,7 +57,7 @@ type View = "pending" | "history";
 const VIEWS = ["pending", "history"] as const satisfies readonly View[];
 const VIEW_STATUSES: Record<View, FacetDedupStatus[]> = {
   pending: ["pending"],
-  history: ["merged", "auto_merged", "withdrawn"],
+  history: ["merged", "auto_merged", "withdrawn", "rejected"],
 };
 /** 自填新名的单选值; 组内写法不会与它重名 (写法里不会出现这个控制字符). */
 /** 「显示全部」向接口要的影片数上限 (接口最多 500). */

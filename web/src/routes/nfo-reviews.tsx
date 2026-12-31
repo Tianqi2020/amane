@@ -65,6 +65,7 @@ import {
 } from "@/components/reviews/unresolved-reviews";
 import { useNfoPendingCount } from "@/components/reviews/use-nfo-pending-count";
 import { useNarrowViewport } from "@/hooks/use-narrow-viewport";
+import { confirm } from "@/lib/confirm";
 import { extractErrorMessage } from "@/lib/api-error";
 import { exhaustiveRecord } from "@/lib/exhaustive";
 import { notificationColor, toneColor } from "@/lib/ui-colors";
@@ -569,9 +570,18 @@ function NfoConflicts({ film }: { film?: number }) {
   });
 
   function choose(item: NfoReviewItem, choice: NfoReviewChoice, value?: NonNullable<NfoValue>) {
-    resolve.mutate({
-      path: { review_id: item.id },
-      body: value === undefined ? { choice } : { choice, value },
+    // (fork) 写值会锁定字段, 库开了自动整理时还会排整理: 先问.
+    void confirm({
+      title: t("resolveConfirm.title", { number: item.number }),
+      message: t("resolveConfirm.message"),
+      confirmLabel: t("common:actions.confirm"),
+      danger: false,
+    }).then((ok) => {
+      if (!ok) return;
+      resolve.mutate({
+        path: { review_id: item.id },
+        body: value === undefined ? { choice } : { choice, value },
+      });
     });
   }
 
