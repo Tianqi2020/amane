@@ -1,5 +1,6 @@
 """(fork) Q482: 主库以外的库改结构前备份、备份不成不改、库比程序新时任务记失败、每日备份; Q484: 降级保住 AUTOINCREMENT."""
 
+import asyncio
 import sqlite3
 from collections.abc import Iterator
 from contextlib import closing
@@ -13,6 +14,10 @@ from pydantic import BaseModel
 
 from amane import store_backup, task_issues
 from amane.aggregate.models import FetchAttempt
+from amane.app import backup_janitor
+from amane.app.alerts import AlertBoard
+from amane.config import ConfigManager
+from amane.config.manager import ColdSettings, HotSettings
 from amane.db import sqlite_migrate
 from amane.db.backup_daily import daily_backup_others
 from amane.handlers.protocol import TaskHandler, TaskResult
@@ -164,6 +169,33 @@ def test_daily_backup_of_other_databases(tmp_path: Path) -> None:
     assert _backups(tmp_path, "lineage.db") == []
     assert _backups(tmp_path, "amane.db") == []
     assert daily_backup_others(tmp_path, busy=False, max_bytes=0, keep=2) == {}
+
+
+class _Idle:
+    async def list_tasks(self, **_kwargs: object) -> list[object]:
+        return []
+
+
+@pytest.mark.parametrize(("max_gb", "keep", "left"), [(0, 1, 0), (2, 1, 1), (2, 0, 3)])
+def test_daily_other_settings(tmp_path: Path, max_gb: float, keep: int, left: int) -> None:
+    path = tmp_path / "sources.db"
+    _make(path, "CREATE TABLE snapshots (v INTEGER); INSERT INTO snapshots VALUES (1)")
+    # 前两天的备份直接调函数做 (run_daily_backup 只认当前时刻), 第三份经执行器按设置做
+    for day in (2, 1) if max_gb else ():
+        _make(path, "INSERT INTO snapshots VALUES (2)")
+        daily_backup_others(tmp_path, busy=False, max_bytes=10**9, keep=0)
+        made = max(_backups(tmp_path, "sources.db"), key=lambda p: p.name)
+        stamp = (datetime.now(UTC) - timedelta(days=day)).strftime("%Y%m%dT%H%M%S%fZ")
+        for suffix in (".json", ""):
+            old = made.with_name(made.name + suffix)
+            old.rename(old.with_name(f"sources.db.pre-migrate-daily-{stamp}.bak{suffix}"))
+    _make(path, "INSERT INTO snapshots VALUES (3)")
+    hot = HotSettings.model_validate({"backup": {"daily_other_max_gb": max_gb, "daily_other_keep": keep}})
+    config = ConfigManager(cold=ColdSettings(data_dir=tmp_path), hot=hot)
+
+    asyncio.run(backup_janitor.run_daily_backup(config, _Idle(), AlertBoard()))  # pyright: ignore[reportArgumentType]
+
+    assert len(_backups(tmp_path, "sources.db")) == left
 
 
 def test_task_group_downgrade_keeps_autoincrement(tmp_path: Path) -> None:
