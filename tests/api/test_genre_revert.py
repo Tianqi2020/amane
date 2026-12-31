@@ -81,7 +81,7 @@ async def test_delete_mapping_restores_films_scraped_after_it_from_snapshots(
     await _map(client)
     await repo.upsert_metadata("GRW-1", tags=["NTR"], raw={"javdb": {"tags": [ALIAS]}})
     await repo.upsert_metadata("GRW-2", tags=["NTR"], raw={"javdb": {"tags": ["寝取り、寝取られ"]}})
-    both = {"javdb": {"tags": [ALIAS]}, "dmm": {"tags": ["寝取り、寝取られ"]}}
+    both: dict[str, dict[str, object]] = {"javdb": {"tags": [ALIAS]}, "dmm": {"tags": ["寝取り、寝取られ"]}}
     await repo.upsert_metadata("GRW-3", tags=["NTR"], raw=both)
 
     assert (await client.delete("genres/mappings", params={"source_name": ALIAS})).status_code == 200

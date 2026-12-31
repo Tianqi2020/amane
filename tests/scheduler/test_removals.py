@@ -353,9 +353,10 @@ class TestMoves:
         lib = await repo.create_library(name="lib", path=str(root), automation=LibraryAutomation.SCRAPE)
         path = root / "ABC-001.mp4"
         path.write_bytes(b"x" * 16)
+        assert lib.id is not None
         row = await repo.create_media_file(library_id=lib.id, path=str(path), number="ABC-001", size=16)
         meta = await repo.upsert_metadata("ABC-001", title="t")
-        assert lib.id is not None and row.id is not None and meta.id is not None
+        assert row.id is not None and meta.id is not None
         await repo.update_media_file(row.id, metadata_id=meta.id, status=MediaFileStatus.SCRAPED)
         return lib.id, path, row.id, meta.id
 
