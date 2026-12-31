@@ -9,7 +9,13 @@ from __future__ import annotations
 
 import re
 
-__all__ = ["ENGLISH_REFUSAL", "JUDGE_VERBS", "is_translation_refusal"]
+__all__ = [
+    "DEFAULT_ENGLISH_MAX_CHARS",
+    "ENGLISH_REFUSAL",
+    "JUDGE_VERBS",
+    "is_translation_refusal",
+    "set_english_max_chars",
+]
 
 JUDGE_VERBS = r"(?!\s+(?:determine|judge|assess|evaluate|tell)\b)"
 """「cannot determine / unable to tell」是正常的无法判断, 不算拒答."""
@@ -26,8 +32,10 @@ _ENGLISH = re.compile(r"^(?:抱歉\s*[，,]\s*)?(?:" + ENGLISH_REFUSAL + ")")
 
 _MAX_CHARS = 240
 _MAX_SENTENCES = 4
-_MAX_ENGLISH_CHARS = 2 * _MAX_CHARS
+DEFAULT_ENGLISH_MAX_CHARS = 2 * _MAX_CHARS
 """英文同样几句话约占两倍字符."""
+_english_max_chars = DEFAULT_ENGLISH_MAX_CHARS
+"""当前值, 跟随设置 ``llm.refusal_english_max_chars`` (``ConfigManager`` 换入配置时写入)."""
 _ENGLISH_SENTENCE_END = re.compile(r"(?:[.!?](?=\s|$)|\n)+")
 _THINK = re.compile(r"<think>.*?</think>", re.DOTALL)
 _DECORATION = " \t\r\n*_#>"
@@ -69,6 +77,11 @@ _CONTENT_FIRST = re.compile(
 _SOURCE_ABOUT_TRANSLATING = re.compile(r"翻訳|翻译|翻譯|通訳|translat", re.IGNORECASE)
 
 
+def set_english_max_chars(value: int) -> None:
+    global _english_max_chars
+    _english_max_chars = value
+
+
 def is_translation_refusal(text: str | None, source: str = "") -> bool:
     """``text`` (一份译文) 其实是模型在拒绝翻译."""
     if not text:
@@ -78,7 +91,7 @@ def is_translation_refusal(text: str | None, source: str = "") -> bool:
         return False
     if _ENGLISH.match(answer):  # 开头像拒答的长段正文不算
         sentences = [s for s in _ENGLISH_SENTENCE_END.split(answer) if s.strip()]
-        return len(answer) <= _MAX_ENGLISH_CHARS and len(sentences) <= _MAX_SENTENCES
+        return len(answer) <= _english_max_chars and len(sentences) <= _MAX_SENTENCES
     if len(answer) > _MAX_CHARS or len([s for s in _SENTENCE_END.split(answer) if s.strip()]) > _MAX_SENTENCES:
         return False
     if _SOURCE_ABOUT_TRANSLATING.search(source):

@@ -646,6 +646,7 @@ export const SETTINGS_LAYOUT = [
               "rate_limit",
               "max_concurrency",
               "timeout",
+              "refusal_english_max_chars",
             ],
             advanced: [
               "system_prompt",
@@ -653,6 +654,7 @@ export const SETTINGS_LAYOUT = [
               "rate_limit",
               "max_concurrency",
               "timeout",
+              "refusal_english_max_chars",
             ],
           },
           {

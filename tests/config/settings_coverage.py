@@ -882,6 +882,9 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         f"{_TRANSLATOR}::test_max_concurrency_caps_in_flight_requests",
         f"{_TRANSLATOR}::test_build_translator_uses_configured_timeout_and_concurrency",
     ),
+    "llm.refusal_english_max_chars": (
+        f"{_BEHAVIOR_NEW}::test_refusal_english_max_chars_decides_what_counts_as_refusal",
+    ),
     "llm.timeout": (f"{_TRANSLATOR}::test_build_translator_uses_configured_timeout_and_concurrency",),
     "llm.english_model": (f"{_TRANSLATOR}::test_build_translator_english_model_routes_romanized_text",),
     "llm.local_service.enabled": ("tests/llm/test_local_service.py::test_disabled_and_remote_are_rejected",),

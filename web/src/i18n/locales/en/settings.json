@@ -2827,6 +2827,10 @@
         "label": "Request timeout (seconds)",
         "description": "Per request, a generous multiple of normal time; queueing for a concurrency slot is not counted; a timed-out request is retried once"
       },
+      "refusal_english_max_chars": {
+        "label": "Longest English refusal (characters)",
+        "description": "An English reply that opens like a refusal counts as one only when it is at most this long and at most 4 sentences; a real refusal longer than this is saved as if it were a translation"
+      },
       "translate_fields": {
         "label": "Fields to Translate",
         "description": "Title, plot and tags can be translated. Tags go through the tag translation table, so the same Japanese tag always gets the same translation; edit it from the tag page. Series are never translated: folder names and collections keep the original",
