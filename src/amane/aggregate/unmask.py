@@ -1334,10 +1334,15 @@ def _unmask_legacy(
             note = "" if span.fill == nfo_fill else f"旧 NFO 补的是「{nfo_fill}」"
             out.append(span.model_copy(update={"reason": "; ".join(r for r in (span.reason, note) if r)}))
             continue
+        asking = span.status is UnmaskStatus.REVIEW and guards.asks_reference(span.reason)
+        update: dict[str, object] = {"reason": f"沿用旧 NFO 补的「{nfo_fill}」"}
+        if asking and span.suggestion and span.suggestion != nfo_fill:
+            # 旧 NFO 补的字与参考字不同 (「強制魔」实为強姦魔): 等模型判的这段时间值里放回打码, 不显示旧 NFO 的字 (Q406 审核 6.6)
+            out.append(span.model_copy(update={"reason": f"{span.reason}; 旧 NFO 补的是「{nfo_fill}」"}))
+            continue
         for i in range(span.start, span.end):
             chars[i] = value[i]
-        update: dict[str, object] = {"reason": f"沿用旧 NFO 补的「{nfo_fill}」"}
-        if span.status is UnmaskStatus.REVIEW and guards.asks_reference(span.reason):
+        if asking:
             # 规则选出的字作参考交大模型判 (用户 12-30, Q406); 旧 NFO 补的字不是依据, 只先沿用在值里, 建议字仍是规则选的
             update["reason"] = f"{span.reason}; {update['reason']}"
         elif span.status is UnmaskStatus.REVIEW and nfo_fill in span.options:

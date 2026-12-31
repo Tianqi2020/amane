@@ -168,6 +168,8 @@ def _refused(record: FieldUnmask, span: UnmaskSpan, choice: str) -> bool:
     """(fork) 这个候选按防填错规则不能填 (``unmask_guards``): 不问、问到了也不套."""
     if choice not in span.options or len(span.words) != len(span.options):
         return False
+    if span.method is UnmaskMethod.EVIDENCE and choice == span.suggestion:
+        return False  # 同片证据指向的那个字不受这几道防错限制 (与直接填的年代一致, Q406 审核 6.4)
     text = record.original[: span.start] + choice + record.original[span.end :]
     word = span.words[span.options.index(choice)]
     reason = guards.blocked_reason(text, (), span.start, span.end, word)

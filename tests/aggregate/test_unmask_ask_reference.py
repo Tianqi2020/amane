@@ -6,12 +6,17 @@ from collections.abc import Sequence
 
 import pytest
 
+from amane.aggregate import unmask_guards
+from amane.aggregate.models import AggregatedMetadata
 from amane.aggregate.unmask import (
     FieldUnmask,
     UnmaskMethod,
     UnmaskOptions,
     UnmaskSpan,
     UnmaskStatus,
+    _comparable,
+    swap_masked_sources,
+    unmask_metadata,
     unmask_text,
 )
 from amane.aggregate.unmask_guards import ASK_REFERENCE_REASON, asks_reference
@@ -157,3 +162,56 @@ def test_reference_reason_is_not_in_the_refusal_reasons() -> None:
     from amane.aggregate.unmask_guards import REASONS
 
     assert ASK_REFERENCE_REASON not in REASONS
+
+
+def test_question_carries_the_pick_and_its_basis() -> None:
+    """A-32「把选择作为推荐, 让大模型审核」: 题面带上规则选的字和依据."""
+    [question] = build_questions([_record("強●魔に襲われた")])
+    assert question.reference == "姦" and "规则按上下文选出" in question.basis
+    assert question.evidence == ""
+
+
+def test_question_carries_the_same_film_evidence_text() -> None:
+    pool = {"dmm.plot": "彼女の幼さの残る笑顔が素敵"}
+    restored, spans = unmask_text("●さの残る笑顔", {}, DEFAULT, pool=pool)
+    record = FieldUnmask(field=MetadataField.TITLE, original="●さの残る笑顔", restored=restored, spans=spans)
+    [question] = build_questions([record])
+    assert question.reference == "幼" and "同片别处" in question.basis and "dmm.plot" in question.basis
+    assert question.evidence.startswith("dmm.plot: ") and "幼さの残る笑顔" in question.evidence
+
+
+def test_evidence_pick_is_not_refused_by_the_fill_guards(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Q406 审核 6.4: 同片证据指向的字过防错限制, 否则永远问不了模型; 别的候选仍受限制."""
+    monkeypatch.setattr(unmask_guards, "blocked_reason", lambda *args: unmask_guards.DOUBLED_REASON)
+    pool = {"dmm.plot": "彼女の幼さの残る笑顔が素敵"}
+    restored, [span] = unmask_text("●さの残る笑顔", {}, DEFAULT, pool=pool)
+    record = FieldUnmask(field=MetadataField.TITLE, original="●さの残る笑顔", restored=restored, spans=[span])
+    assert span.method is M.EVIDENCE and len(build_questions([record])) == 1
+
+
+def test_reference_span_does_not_swap_the_source() -> None:
+    """Q406 审核 6.3: 等模型判的处不触发换来源 (值仍是打码原文, 来源不变)."""
+    value = "痴●電車で"
+    meta = AggregatedMetadata(number="ABC-123", title=value)
+    meta.field_sources["title"] = "dmm"
+    raw = {"dmm": {"title": value}, "official": {"title": "痴漢電車で"}}
+    restored, spans = unmask_text(value, {}, DEFAULT)
+    record = FieldUnmask(field=MetadataField.TITLE, original=value, restored=restored, spans=spans)
+    remaining, swaps = swap_masked_sources(meta, raw, [record], {MetadataField.TITLE: ["official"]}, lambda f, t: True)
+    assert swaps == [] and remaining == [record] and meta.title == value
+
+
+def test_maker_title_without_kana_is_compared_but_other_sites_are_not() -> None:
+    """Q406 审核 3.2: 片商官网的标题常常全是汉字 (没有假名), 照认; javdb 的中文标题仍不认."""
+    value = "凌●の宅配便"
+    assert set(_comparable(value, {"official": "凌辱宅配便", "javdb": "凌辱宅配便"})) == {"official"}
+
+
+def test_legacy_nfo_character_differing_from_the_reference_stays_masked() -> None:
+    """Q406 审核 6.6: 旧 NFO 补的字与规则选的参考字不同, 等模型判的时间里显示打码, 不显示旧 NFO 的字."""
+    meta = AggregatedMetadata(number="ABC-123", title="痴女電車で")
+    meta.field_sources["title"] = "local_nfo"
+    [result] = unmask_metadata(meta, {"local_nfo": {"title": "痴女電車で"}, "dmm": {"title": "痴●電車で"}}, DEFAULT)
+    [span] = result.spans
+    assert span.status is S.REVIEW and span.suggestion == "漢" and "女" in span.reason
+    assert meta.title == "痴●電車で"
