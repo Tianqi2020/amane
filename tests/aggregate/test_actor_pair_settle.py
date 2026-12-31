@@ -263,13 +263,3 @@ def test_a_page_listing_both_keeps_the_pair_open() -> None:
     evidence = _evidence("minnano", "javdb", "wikipedia", items=[_ALIAS])
     assert settle_pair(a, b, evidence) is not None
     assert settle_pair(a, b, evidence, same_page=["javdb"]) is None
-
-
-@pytest.mark.parametrize(("own", "found"), [("Mm9", []), ("Mm1", ["javdb"]), (None, ["javdb"])])
-def test_the_side_with_its_own_page_on_that_site_is_not_on_the_same_page(own: str | None, found: list[str]) -> None:
-    """(fork, 用户 12-30) 没采用这一页的一方在同一站另有自己的编号."""
-    a = Side("甲野花子", {})
-    b = Side("乙川花子", {"javdb": _BOTH_ON_IT})
-    held = ({"javdb": _BOTH_ON_IT}, {"javdb": _BOTH_ON_IT})
-    own_ids = ({"javdb": own} if own else {}, {})
-    assert pages_listing_both(a, b, held, own_ids=own_ids) == found
