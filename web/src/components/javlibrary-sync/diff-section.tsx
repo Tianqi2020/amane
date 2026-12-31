@@ -180,11 +180,15 @@ export function DiffSection() {
   };
   /** 当前作用范围里这一类会被批量决定作用到几条. */
   const countOf = (name: DiffCategory) => {
+    // 来自 Emby 的「看过」清不掉, 不能算进「清掉」的条数.
+    const clearing = name === "watched_local_only";
     if (scope === "selected") {
-      return [...selected.values()].filter((item) => item.category === name).length;
+      return [...selected.values()].filter(
+        (item) => item.category === name && (!clearing || item.actions.includes("to_local")),
+      ).length;
     }
     if (scope === "category" && filter !== name) return 0;
-    return data?.actionable[name] ?? 0;
+    return (clearing ? data?.clearable_watched : data?.actionable[name]) ?? 0;
   };
   /** 提交前列出会改什么, 用户确认后才提交. */
   const confirmed = (title: string, lines: string[], note?: string) =>
@@ -248,7 +252,10 @@ export function DiffSection() {
     });
     // 只勾了别的类别时没有对应的分项行, 至少写明条数.
     if (lines.length === 0) {
-      const total = scope === "selected" ? selected.size : countOf(filter as DiffCategory);
+      const total =
+        scope === "selected"
+          ? [...selected.values()].filter((item) => item.actions.includes("to_local")).length
+          : countOf(filter as DiffCategory);
       lines.push(t("javlibrarySync.diffs.confirm.toLocalScope", { total }));
     }
     if (await confirmed(t("javlibrarySync.diffs.confirm.toLocalTitle"), lines)) submit("to_local");

@@ -212,6 +212,11 @@ async def javlibrary_diffs(
         total=len(rows),
         counts=counts,
         actionable=actionable,
+        clearable_watched=sum(
+            1
+            for r in found.rows
+            if r.category is DiffCategory.WATCHED_LOCAL_ONLY and not r.skipped and DiffAction.TO_LOCAL in actions_for(r)
+        ),
         pending_total=len(pending),
         pending_writes=len(
             {

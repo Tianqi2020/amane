@@ -192,3 +192,12 @@ async def test_status_skips_the_comparison_while_the_sync_task_runs(
     body = (await client.get("javlibrary-sync/status")).json()
 
     assert (body["running"], body["diff_total"]) == (True, None)
+
+
+async def test_clearable_watched_leaves_out_the_ones_from_emby(client: AsyncClient, repo: Repository) -> None:
+    await repo.javlibrary_remote_replace([])
+    await repo.watch_marks_set_javlibrary(["SEEN-001"])
+    await repo.watch_marks_set_emby({"EMBY-002": None, "EMBY-003": None}, {"EMBY-002", "EMBY-003"})
+    body = (await client.get("javlibrary-sync/diffs")).json()
+    assert body["actionable"]["watched_local_only"] == 3
+    assert body["clearable_watched"] == 1
