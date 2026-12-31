@@ -42,6 +42,7 @@ from ..enums import MetadataField
 from ..utils.refusal import is_ruling_refusal
 from . import unmask_guards as guards
 from .unmask import (
+    FALLBACK_WORD_REASON,
     ORPHAN_REASON,
     REFERENCE_METHODS,
     UNRECOGNIZED_PENDING,
@@ -191,6 +192,7 @@ def keeps_open(span: UnmaskSpan, min_fill: float = DEFAULT_MIN_FILL) -> bool:
     - 分数里已经有「保留原样」(问过: 库里判为保留、重开再判的处, 或达不到门槛仍待审的处): 照样带上, 两次出的题一致;
 
     - 没有任何候选 (``UNRECOGNIZED_PENDING``: 词表里没有能填的词、也没有来源给明文);
+    - 只有备选词给的候选 (``FALLBACK_WORD_REASON``, Q596);
     - 词表只给出一个、紧挨的汉字又不在词里的候选 (``ORPHAN_REASON``, 多半是别的词; 以前单一候选不问, 一直停在待审);
     - 模型已给每个候选都打了低于下限的分 (说候选都不对): 再问一次, 候选加「保留原样」.
     """
@@ -198,6 +200,8 @@ def keeps_open(span: UnmaskSpan, min_fill: float = DEFAULT_MIN_FILL) -> bool:
         return False
     if KEEP_OPTION in span.scores:
         return True
+    if span.reason == FALLBACK_WORD_REASON:  # (Q596) 备选词给的候选, 这处也可能是专名伏字
+        return bool(span.options)
     if not span.options:
         return span.reason == UNRECOGNIZED_PENDING
     if span.reason == ORPHAN_REASON and len(span.options) == 1:

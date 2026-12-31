@@ -42,7 +42,7 @@ import hashlib
 import re
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from enum import StrEnum
 from functools import lru_cache
@@ -276,6 +276,10 @@ class Lexicon:
     """来源站整词删掉的敏感类别 (JavLibrary 类别代码), 每组是同一回事的几个代码: 见 ``aggregate/unmask_tags.py``."""
     version: str = ""
     """词表文件内容的摘要."""
+    fallback: Mapping[str, str] = dataclass_field(default_factory=dict)
+    """(Q596) 备选词 → 词里被打码的那个字 (只有盖住的正是这个字才给候选, 「調教●」不因「教師」给出「師」): 只给原本没有任何候选、停在待审的处当候选交大模型判 (``_fallback_span``), 不参与别处的判定.
+    依据 (来源站都有这些词的明文): 「教師」同片片名「女教師in…」对简介「美人●師」; 「部活」同片片名「部活帰り」对简介「●活終わり」;
+    「女学生」「淫汁」「剛毛」「陰毛」是别的片的官方标题、简介里的明文 (「女●生」「●汁」「●毛少女」)."""
 
 
 class _LexiconFile(BaseModel):
@@ -288,6 +292,7 @@ class _LexiconFile(BaseModel):
     minor: list[str] = Field(default_factory=list)
     censored_genres: list[list[str]] = Field(default_factory=list)
     attested: dict[str, int] = Field(default_factory=dict)
+    fallback: dict[str, str] = Field(default_factory=dict)
 
 
 LEXICON_FILE = "unmask_lexicon.json"
@@ -307,6 +312,7 @@ def load_lexicon() -> Lexicon:
         minor=frozenset(raw.minor),
         attested=dict(raw.attested),
         censored_genres=tuple(tuple(group) for group in raw.censored_genres),
+        fallback=dict(raw.fallback),
         version=hashlib.sha256(data).hexdigest()[:12],
     )
 
@@ -879,6 +885,8 @@ def unmask_text(
     # (fork) 先按自动判定收掉分隔符号, 再套人工判定: 人定掉其中几处不影响其余几处的结论.
     dropped = _drop_marks([span for _, _, span in judged])
     for (s, e, _), span in zip(judged, dropped, strict=True):
+        if span.status is UnmaskStatus.REVIEW and span.reason == UNRECOGNIZED_PENDING:
+            span = _fallback_span(base, s, e, span, lex)
         if decisions:
             span = _manual(span, decisions.get((span.start, span.masked)), e - s)
         if span.status is UnmaskStatus.APPLIED and span.fill is not None:
@@ -891,6 +899,21 @@ def unmask_text(
                     chars[base.index[k]] = ch
         spans.append(span)
     return "".join(chars), spans
+
+
+def _fallback_span(base: _Compact, s: int, e: int, span: UnmaskSpan, lexicon: Lexicon) -> UnmaskSpan:
+    """(Q596) 判不出、没有任何候选的待审处: 备选词里有能盖住它的就给作候选 (只作候选, 不直接填); 没有原样返回."""
+    words = tuple((word, LexiconClass.SITE) for word in lexicon.fallback)
+    decision = _decide(base.text, s, e, replace(lexicon, words=words, attested={}), base.breaks)
+    picked = [
+        (fill, word)
+        for fill, word in zip(decision.options, decision.words, strict=True)
+        if fill == lexicon.fallback[word]
+    ]
+    if not picked:
+        return span
+    options, chosen = zip(*picked, strict=True)
+    return span.model_copy(update={"options": list(options), "words": list(chosen), "reason": FALLBACK_WORD_REASON})
 
 
 def _drop_marks(spans: list[UnmaskSpan]) -> list[UnmaskSpan]:
@@ -1054,6 +1077,8 @@ UNRECOGNIZED_COUNT = "后面是量词, 是数字占位, 保留打码"
 UNRECOGNIZED_MARKS = "同一份文字里有几处都判不出, 多半是分隔符号, 保留打码"
 UNRECOGNIZED_PENDING = "站点打码 (●), 词表里没有能填的词、也没有来源给明文, 判不出"
 """进审核 (没有候选, 人手填或定为保留)."""
+FALLBACK_WORD_REASON = "站点打码 (●), 词表主清单里没有能填的词, 按备选词给候选, 请大模型判 (也可能不是审查打码)"
+"""(Q596) 只有备选词 (``Lexicon.fallback``) 能填的待审处; 问模型时另给「保留原样」(``unmask_llm.keeps_open``)."""
 UNEQUAL_SOURCE_REASON = (
     "同片别的来源在这一处写的是字数不同的明文 (见来源写法), 是站点打码、不是片商的泛指占位; 字数不同不能按位填, 进审核"
 )
@@ -1080,6 +1105,7 @@ _UNRECOGNIZED_REASONS = (
             UNRECOGNIZED_COUNT,
             UNRECOGNIZED_MARKS,
             UNRECOGNIZED_PENDING,
+            FALLBACK_WORD_REASON,
         }
     )
     | guards.REASONS

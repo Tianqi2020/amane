@@ -353,3 +353,36 @@ async def test_a_source_that_shows_up_later_beats_a_model_kept_mask() -> None:
     now = [span.model_dump() for span in unequal.spans]
     stored = [span.model_dump() for span in kept.spans]
     assert _unmask_changes(now, stored) == {(2, "●", "review")}
+
+
+@pytest.mark.parametrize(
+    ("text", "options"),
+    [
+        ("隙だらけの女●生は", ("学",)),
+        ("生徒たちからも慕われている美人●師・", ("教",)),
+        ("今回は、●活終わりの素人娘", ("部",)),
+        ("人形の秘部から染み出る●汁。", ("淫",)),
+        ("赤毛の●毛少女", ("剛", "陰")),
+    ],
+)
+def test_fallback_words_give_candidates_but_never_fill(text: str, options: tuple[str, ...]) -> None:
+    """(Q596) 主清单没有词的处由备选词给候选, 交模型判 (带「保留原样」), 规则自己不填."""
+    record = _record(text)
+    [span] = record.spans
+    assert span.status is UnmaskStatus.REVIEW and tuple(sorted(span.options)) == tuple(sorted(options))
+    assert record.restored == text
+    [question] = build_questions([record])
+    assert question.options == (*span.options, KEEP_OPTION)
+    ruling = UnmaskRuling(id=1, scores=dict.fromkeys(question.options, 0.0) | {span.options[0]: 0.9})
+    [done] = apply_rulings([record], [question], {1: ruling}, 0.8)
+    assert done.spans[0].status is UnmaskStatus.APPLIED and done.spans[0].fill == span.options[0]
+
+
+def test_fallback_words_leave_other_judgements_alone() -> None:
+    """备选词只补零候选的待审处: 主清单有候选的、按规则保留的照旧."""
+    [span] = _record("女子●生と").spans
+    assert span.options == ["中", "校", "高"]
+    [span] = _record("射精便女調教●連続アクメ").spans  # 「教師」盖住的该是「教」, 不给「師」
+    assert span.status is UnmaskStatus.REVIEW and span.options == []
+    [span] = _record("T●KT●K").spans[:1]
+    assert span.status is UnmaskStatus.KEPT and span.options == []
