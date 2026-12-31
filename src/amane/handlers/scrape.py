@@ -341,7 +341,7 @@ from .scrape_sandbox import (
 )  # 离线重算的沙盒 (``RECOMPUTE``)
 from .scrape_stills import run_stills_round  # (fork) 下架片剧照兜底
 from .source_gaps import note_source_gaps  # (fork)
-from .translate_terms import film_terms, named_in_text, split_parenthetical
+from .translate_terms import film_terms, named_in_text, source_credits, split_parenthetical
 from .translation_retry import mostly_chinese, plot_outcome, retry_followups  # (fork) 译文不合格排到队尾重译
 from .untouched_context import LockSnapshot, plan_lock_release, user_locked
 
@@ -1388,6 +1388,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     voided_plots=await self._voided_plots(prior),  # (fork)
                     retried=payload.translation_retry,  # (fork)
                     skip=unwritten,
+                    signed=source_credits(result.raw, result.field_sources.get(str(MetadataField.PLOT))),  # (fork)
                 )
             # 标签的生成型丢弃与类别收敛不依赖翻译; 剩余标签的翻译只在有翻译器且开了标签翻译时做.
             if (
@@ -4137,6 +4138,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         voided_plots: Sequence[str] = (),
         retried: int = 0,
         skip: Collection[str] = (),
+        signed: Sequence[str] = (),
     ) -> list[str]:
         """就地翻译 ``llm.translate_fields`` 中的文本标量. 单字段失败不影响其余, 全程不抛.
         ``use_cache`` 为 False 时跳过译文缓存读取, 但仍刷新缓存. ``retried`` 不为 0 (第几次队尾重译, fork) 时库里合格的旧简介也不沿用, 只在没译好时留着;
@@ -4157,7 +4159,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             elif self._translation_missed(metadata.title, field_language, MetadataField.TITLE):
                 failed.append(str(MetadataField.TITLE))
         if MetadataField.PLOT in fields and metadata.plot and str(MetadataField.PLOT) not in skip:
-            terms = await self._plot_terms(metadata)
+            terms = await self._plot_terms(metadata, signed)
             kept: list[str] = []
             target = field_language.get(MetadataField.PLOT)
             reuse_stored = use_cache and retried == 0  # (fork)
@@ -4563,7 +4565,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         metadata.directors = list(row.directors)
         metadata.studio, metadata.publisher, metadata.series = row.studio, row.publisher, row.series
 
-    async def _plot_terms(self, metadata: AggregatedMetadata) -> tuple[list[str], list[str], list[str]]:
+    async def _plot_terms(
+        self, metadata: AggregatedMetadata, signed: Sequence[str] = ()
+    ) -> tuple[list[str], list[str], list[str]]:
         """影片简介的术语表 ``(必需, 可省略, 片商系列参考表)``, 口径见 ``translate_terms.film_terms``.
         别名取这部片演员在库里的别名; 查库失败时只用片内取值."""
         aliases: list[str] = []
@@ -4598,6 +4602,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             [v for v in (metadata.studio, metadata.publisher, metadata.series) if v],
             metadata.plot or "",
             renamed,
+            signed,  # (fork) 简介来源页的出演署名
         )
 
     @staticmethod

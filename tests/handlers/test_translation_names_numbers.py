@@ -1,0 +1,121 @@
+"""(fork) Q518 演员名、Q519 一般数字、Q528 尖括号词与图标分隔的日文段. 名字与番号都是编的."""
+
+from __future__ import annotations
+
+import pytest
+
+from amane.enums import Language
+from amane.handlers.translate_terms import actor_terms, film_terms, source_credits
+from amane.llm.term_guard import protect
+from amane.llm.translation_check import check_translation, japanese_sentences
+from amane.utils.text import normalize_long_text
+
+
+def _codes(translated: str, source: str, keep: tuple[str, ...] = (), *, bio: bool = False) -> dict[str, bool]:
+    return {i.code: i.blocking for i in check_translation(translated, source, Language.ZH_CN, keep, bio=bio)}
+
+
+@pytest.mark.parametrize(
+    ("actor", "aliases", "plot", "name"),
+    [
+        ("架空ありさ", ["かくうありさ", "サリー"], "捜査官サリー。まさかの事態。", "サリー"),
+        ("架空ハート", ["リリーさん"], "今回はロシアンガールのリリー嬢。", "リリー"),
+        ("東条架澪", ["架澪さん"], "出張に行く事になった架澪。", "架澪"),
+        ("西条実緒", [], "出張に行く事になった実緒。", "実緒"),
+        ("架空ひな", ["Hina Kakuu"], "The tall babe Hina Kakuu is finally ready.", "Hina Kakuu"),
+        ("架空莉子", ["Riko"], "My adorable sister-in-law Riko came home.", "Riko"),
+        ("七瀬架空アリス", [], "押しに弱い妻・アリス。", "アリス"),
+    ],
+)
+def test_cast_name_written_in_the_plot_must_be_kept(actor: str, aliases: list[str], plot: str, name: str) -> None:
+    required, optional, _ = film_terms([actor], [], aliases, [], plot)
+    assert name in required
+    assert protect(plot, required, optional).missing("译文里没有这个名字。") != []
+
+
+@pytest.mark.parametrize(
+    "alias",
+    ["ひかり", "なつ", "可愛", "アイドル"],
+)
+def test_ordinary_words_listed_as_aliases_stay_optional(alias: str) -> None:
+    plot = f"{alias}の中で過ごす可愛い毎日。"
+    assert alias not in film_terms(["架空花子"], [], [alias], [], plot)[0]
+
+
+def test_signature_of_the_plot_source_is_kept() -> None:
+    raw = {"prestige": {"actors": [{"name": "はるか", "gender": "female"}]}, "other": {"actors": [{"name": "みどり"}]}}
+    plot = "愛人『はるか』と過ごすみどりの午後。"
+    signed = source_credits(raw, "prestige")
+    assert signed == ["はるか"]
+    assert "はるか" in film_terms(["架空える"], [], [], [], plot, signed=signed)[0]
+
+
+def test_actor_bio_keeps_former_name_reading_and_long_nickname() -> None:
+    bio = "架空 メイ（かくう めい）は女優。\n以前は「仮田まり映（かりた まりえ）」の名で活動。「ひなぽよん」としても知られる。"
+    required, optional, _ = actor_terms("架空 メイ", ["ひなぽよん", "架空堂ミカコさん"], bio, ([], [], []))
+    assert {"仮田まり映", "ひなぽよん"} <= set(required)
+    assert "かりた まりえ" in optional
+
+
+@pytest.mark.parametrize(
+    ("translated", "source"),
+    [
+        ("她在“仮田まり映（仮田麻里映）”的名义下活动。", "「仮田まり映（かりた まりえ）」の名で活動。"),
+        ("2015年以“架空ことり（架空小鸟）”出道。", "2015年、「架空ことり（かくう ことり）」としてデビュー。"),
+    ],
+)
+def test_reading_replaced_by_other_characters_is_reported(translated: str, source: str) -> None:
+    assert "reading_rewritten" in _codes(translated, source, bio=True)
+
+
+@pytest.mark.parametrize(
+    ("translated", "source", "code", "blocking"),
+    [
+        ("一周自慰七八次。", "週8，9回でオナニーする。", "number_lost", False),
+        ("可爱的合法少女。", "可愛い18歳の合法娘。", "number_lost", False),
+        ("身高173公分的美女上司。", "長身美脚の女上司。", "number_invented", True),
+        ("挤满女生的公交车。", "女子20人が乗る満員バス。", "number_lost", False),
+        ("迎来极致高潮！", "大絶頂する3本番！", "number_lost", False),
+        ("她身高1 58公分。", "身長は158cm。", "number_invented", True),
+        ("2-22年出道。", "2022年デビュー。", "bad_date", True),
+        ("1形似98年引退。", "1998年引退。", "bad_date", True),
+        ("同年11月出演。", "同年に出演。読者もいる。", "number_invented", True),
+        ("她出演过很多作品。", "約300本以上の作品に出演。", "number_lost", False),
+    ],
+)
+def test_general_numbers_must_match_the_source(translated: str, source: str, code: str, blocking: bool) -> None:
+    assert _codes(translated, source).get(code) is blocking
+
+
+@pytest.mark.parametrize(
+    ("translated", "source"),
+    [
+        ("三场正戏，一周八九次，二十人参加。", "3本番、週8，9回、20人参加。"),
+        ("全天候服务的六十五岁左右男性。", "24時間対応の60歳半ばの男性。"),
+        ("1993年出生，11月出道。", "平成5年生まれ、Novemberにデビュー。"),
+        ("一万人关注，百分之百纯爱。", "フォロワー10000人、100%純愛。"),
+        ("二十一年的作品，三人行。", "'21年の作品、3P。"),
+        ("晚上7点前必须回去。", "門限は19時まで。"),
+        ("欠下五千万日元。", "5000万の借金。"),
+        ("用69姿势，态度发生了180度转变。", "一転してシックスナイン。"),
+        ("限时特价￥12980，②两部。", "今だけ￥12.980、②2本。"),
+    ],
+)
+def test_number_rewordings_are_not_reported(translated: str, source: str) -> None:
+    assert not {"number_lost", "number_invented"} & set(_codes(translated, source))
+
+
+def test_brand_annotation_is_not_a_person_reading() -> None:
+    source = "「Kakuu（カクウ）」の一員。"
+    assert "reading_rewritten" not in _codes("“Kakuu（架空）”的一员。", source, bio=True)
+
+
+def test_angle_bracket_maker_name_is_not_a_tag() -> None:
+    text = "<Das>专属 合作作品。<br>第二行<b>粗</b><a href=\"x\">链接</a><ﾀﾞｽｯ！>"
+    assert normalize_long_text(text) == "<Das>专属 合作作品。\n第二行粗链接<ﾀﾞｽｯ！>"
+
+
+def test_japanese_between_pictures_is_found_without_a_full_stop() -> None:
+    bio = "仔细一看真可爱！ \U0001fa75 属于事务所 \U0001fa75 本ﾘﾌﾟは気まぐれdmはavatar 来た人とお仕事のみ返信 \U0001fa75 本"
+    assert japanese_sentences(bio) == ["本ﾘﾌﾟは気まぐれdmはavatar 来た人とお仕事のみ返信"]
+    assert "sentence_untranslated" in _codes(bio, bio)
