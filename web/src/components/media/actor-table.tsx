@@ -1027,6 +1027,7 @@ export function ActorTable({
         title={t("common:actions.edit")}
         size="simple"
         submitting={identity.renamePending}
+        submitDisabled={!identity.renameValue.trim()}
         onSubmit={identity.submitRename}
       >
         <Stack>

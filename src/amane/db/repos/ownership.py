@@ -8,8 +8,10 @@ from sqlalchemy import func, or_
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from ...crawlers.parsing import fold_number
 from ..cloud115_models import Cloud115File
 from ..models import MediaFile, Metadata
+from ..sql_casefold import folded as folded_sql  # (fork)
 from .base import chunks
 
 __all__ = ["owned_by_number", "owned_evidence"]
@@ -53,9 +55,18 @@ async def owned_evidence(
     return with_video, on_cloud
 
 
+async def library_numbers(session: AsyncSession) -> dict[str, list[str]]:
+    """库里的番号按 ``fold_number`` 归组 (折叠后的串 -> 库里的写法). 页面抄来的番号要和这里比:
+    短横线位置可能和库里不同, 拿写法去查索引拼不全. 只读番号一列, 一次调用读一次."""
+    out: dict[str, list[str]] = {}
+    for number in (await session.exec(select(col(Metadata.number)))).all():
+        out.setdefault(fold_number(number), []).append(number)
+    return out
+
+
 async def owned_by_number(session: AsyncSession, folded: str) -> bool:
     """这一个番号 (``fold_key``) 现在是否拥有; 口径同 ``owned_evidence``."""
-    number = func.replace(func.replace(func.lower(col(Metadata.number)), "-", ""), " ", "")
+    number = func.replace(func.replace(folded_sql(col(Metadata.number), folded), "-", ""), " ", "")
     ids = [i for i in (await session.exec(select(col(Metadata.id)).where(number == folded))).all() if i is not None]
     if not ids:
         return False
