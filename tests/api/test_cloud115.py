@@ -486,6 +486,10 @@ async def test_apply_takes_only_the_list_the_user_saw(
     assert stale.status_code == 409 and "看过清单" in stale.json()["detail"]
 
     fresh = (await client.get("cloud115/plan")).json()["digests"]
+    # 只有没选的类别变了: 照常提交.
+    fake.add("/下载/SSIS-002/SSIS-002.mp4", size=11, sha1="B" * 40)
+    await scan()
+    assert (await client.get("cloud115/plan")).json()["digests"] != fresh
     submitted = await client.post("cloud115/apply", json={"kinds": ["junk"], "seen": fresh})
     assert submitted.status_code == 202
     task = await repo.get_task(submitted.json()["task_id"])

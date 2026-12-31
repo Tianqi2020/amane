@@ -17,7 +17,7 @@
   归档外的垃圾与副本只列出来标「不复制」(``DeleteStep.kept``). 本软件以前移进归档、归档外没有同内容的 (``only_in_archive``),
   列「复制回原文件夹」; 在复制回去之前它们不删、不列「审核通过」、不重新打包.
 
-标了「不整理」的文件、用户确认不是影片的文件都不进清单. 清单每次执行前按当时的索引重算, 预览只是参考.
+标了「不整理」的文件、用户确认不是影片的文件都不进清单. 清单每次执行前按当时的索引重算, 只做提交时看过的项 (``step_key``).
 """
 
 from __future__ import annotations
@@ -108,14 +108,14 @@ class MoveStep:
 def step_key(step: DeleteStep | MoveStep) -> str:
     """清单里这一项的指纹: 用户在预览里看到的是不是它 (提交时记下, 执行时只做记下的).
 
-    移动与复制不含文件现在的名字和位置: 做到一半被打断后, 改过名的同一项仍要认得出.
+    移动与复制不含文件现在的名字 (改了名、还没移走就被打断, 续跑时仍要认得出), 含所在文件夹: 看过以后挪过地方的不做.
     """
     row = step.file
     if isinstance(step, DeleteStep):
         keeper = step.keeper.id if step.keeper is not None else None
         parts = [step.kind.value, row.id, row.path, row.size, row.sha1, keeper, step.in_pack]
     else:
-        parts = [step.kind.value, row.id, row.size, row.sha1, step.target_path, step.copy]
+        parts = [step.kind.value, row.id, row.parent_id, row.size, row.sha1, step.target_path, step.copy]
     return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode()).hexdigest()[:24]
 
 

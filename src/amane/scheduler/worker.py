@@ -146,7 +146,7 @@ REQUEUE_REASONS: dict[TaskType, str] = {
     TaskType.SEMANTIC_BENCHMARK: "本机抽样测速, 不写向量库, 重跑只是再测一次",
     TaskType.TRANSCODE_REPLACE: "(fork) 每个文件动手前先把几个位置写库, 重跑按磁盘上还有哪些文件接着做 (transcode/replace.py)",
     TaskType.CLOUD115_SCAN: "(fork) 只读 115, 每列完一个目录写一次索引, 重跑接着列没列完的目录",
-    TaskType.CLOUD115_APPLY: "(fork) 每一步先记账再改 115, 重跑先核实停在半路的那一步, 再按现在的清单接着做, 做完的不重做 (cloud115/settle.py); 中途改过归档方式就不执行",
+    TaskType.CLOUD115_APPLY: "(fork) 每一步先记账再改 115, 重跑先核实停在半路的那一步, 再接着做提交时看过、还没做完的项 (cloud115/settle.py); 中途改过归档方式就不执行",
     TaskType.RESCRAPE: "(fork) 只挑条目排后继, 后继与完成同一事务, 被打断时一个后继也没建",
     TaskType.RECOMPUTE: "(fork) 按当前规则和已存快照重算, 不动媒体库文件, 重跑结果相同",
     TaskType.LINEAGE_BACKFILL: "(fork) 只补第二层记录, 已记过的跳过",

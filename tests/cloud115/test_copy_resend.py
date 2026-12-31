@@ -82,3 +82,32 @@ async def test_a_copy_that_was_made_is_not_sent_twice(repo: Repository, lost: bo
 
     assert [n.name for n in fake.nodes.values() if n.parent_id == target] == ["SSIS-001.mp4"]
     assert fake.calls.count("copy") == 1
+
+
+async def test_a_copy_that_never_reached_115_is_sent_again(repo: Repository) -> None:
+    fake = FakeCloud115()
+    source = fake.add("/下载/SSIS-001.mp4", size=10, sha1="A" * 40)
+    target = fake.add("/原档/")
+    fake.fail["copy"] = Unreachable("请求没发到")
+    cfg = Cloud115Config(include_paths=["/下载"], archive_root="原档", archive_mode="copy")
+    waited: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        waited.append(seconds)
+
+    applier = Applier(
+        fake,
+        repo,
+        Classifier.from_config(cfg),
+        batch=1,
+        scan_id=1,
+        scope=Scope.from_config(cfg),
+        step_limit=None,
+        page_size=100,
+        sleep=sleep,
+        read_only=lambda _path: False,
+    )
+    await applier._send_copy(file_row(source, "/下载/SSIS-001.mp4", size=10, sha1="A" * 40), target, set())
+
+    assert [n.name for n in fake.nodes.values() if n.parent_id == target] == ["SSIS-001.mp4"]
+    assert fake.calls.count("copy") == 2 and sum(waited) == 60.0

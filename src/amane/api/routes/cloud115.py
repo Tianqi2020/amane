@@ -507,8 +507,9 @@ async def cloud115_apply(req: Cloud115ApplyRequest, repo: RepoDep, config: Confi
     films = await repo.cloud115_library_films()
     plan = await current_plan(repo, cfg, films, config.hot.compilation.folder_kinds)
     seen: list[str] = []
-    for kind in kinds:
-        keys = plan.seen({kind})
+    # 清单有几万项时算指纹要一阵, 不在事件循环里做.
+    keys_of = await asyncio.to_thread(lambda: {kind: plan.seen({kind}) for kind in kinds})
+    for kind, keys in keys_of.items():
         if seen_digest(keys) != req.seen[kind]:
             raise HTTPException(status_code=409, detail="清单和你看到的不一样了: 重新看过清单再执行")
         seen += keys

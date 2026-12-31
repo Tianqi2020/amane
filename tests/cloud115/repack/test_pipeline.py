@@ -11,7 +11,7 @@ import pytest
 import pytest_asyncio
 
 from amane.cloud115 import apply
-from amane.cloud115.api import Rejected, Throttled, Unreachable
+from amane.cloud115.api import LoginLost, Rejected, Throttled, Unreachable
 from amane.cloud115.apply import Applier
 from amane.cloud115.classify import Classifier
 from amane.cloud115.plan import Cloud115PlanKind
@@ -355,6 +355,22 @@ async def test_a_same_named_file_of_someone_else_in_staging_is_left_alone(bench:
     row = await bench.process(await bench.only())
     assert row.problem == Cloud115OriginalProblem.CHANGED
     assert {other, "/片/ABC-001.rar"} <= bench.files() and not bench.cloud.recycle
+
+
+@pytest.mark.asyncio
+async def test_cut_between_the_rename_and_the_move_in_staging(bench: Bench) -> None:
+    """暂存里改回了包名、还没移走就掉线: 续跑按 id 认出它, 移到位, 不重传."""
+    bench.courier.put("/片/ABC-001.rar", archive({"ABC-001.mp4": VIDEO}))
+    await bench.scan()
+    original = await bench.only()
+    bench.cloud.fail["move"] = LoginLost("掉线")
+    with pytest.raises(LoginLost):
+        await bench.process(original)
+    assert f"/原档/打包暂存/{Path(TARGET).name}" in bench.files()
+
+    assert (await bench.process(original)).status == Cloud115OriginalStatus.VERIFIED
+
+    assert bench.files() == {TARGET} and bench.courier.uploads == 1
 
 
 @pytest.mark.asyncio

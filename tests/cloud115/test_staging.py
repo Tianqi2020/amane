@@ -79,6 +79,23 @@ async def test_a_pack_renamed_but_never_moved_is_replaced_only_by_its_own_task(t
     assert left not in fake.nodes
 
 
+async def test_an_unmarked_pack_with_the_same_content_is_taken_over(tmp_path: Path) -> None:
+    """升级前传到暂存的包名字不带记号: 内容一样就认, 不重传."""
+    fake = FakeCloud115()
+    scope = Scope.from_config(Cloud115Config(include_paths=["/片"]))
+    courier: Any = _Courier(fake)
+    old = fake.add("/Amane/打包暂存/x.rar", size=5, sha1="A" * 40)
+    pack = tmp_path / "a.rar"
+    pack.write_bytes(b"a" * 5)
+    count = len(fake.nodes)
+
+    entry = await Staging(fake, courier, scope, 100, remote=asyncio.Lock()).put(
+        pack, "x.rar", owner="r1", size=5, sha1="A" * 40
+    )
+
+    assert (entry.id, len(fake.nodes), fake.recycle) == (old, count, [])
+
+
 async def test_a_staged_name_stays_within_the_limit_of_115() -> None:
     name = staged_name("片" * 90 + ".rar", "r123456")
     assert len(name.encode()) <= MAX_NAME_BYTES and name.endswith(" ~r123456.rar")

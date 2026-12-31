@@ -708,12 +708,18 @@ class Applier:
             return next((e for e in entries if e.id not in before and _same_content(e, row.size, row.sha1)), None)
 
         answered = False
+        looked = 0
 
         async def landed() -> Entry | None:
             # 复制重发会多出一份「名字(1)」, 而新文件不一定马上列得到: 同续跑时的核实, 等满时间再看一次才重发.
+            nonlocal looked
+            waited = WRITE_WAITS[min(looked, len(WRITE_WAITS) - 1)]
+            looked += 1
             if (entry := await find()) is not None:
                 return entry
-            await self._sleep(COPY_SHOWS_WITHIN.total_seconds() - WRITE_WAITS[0])
+            if (short := COPY_SHOWS_WITHIN.total_seconds() - waited) <= 0:
+                return None
+            await self._sleep(short)
             return await find()
 
         async def write() -> Entry:
