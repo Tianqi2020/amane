@@ -103,7 +103,7 @@ from ..lineage.recompute import RESULTS, differs_movie_ids
 from ..lineage.store import TRANSLATIONS, VALUES
 from ..lineage.translation_link import made_from_voided_text
 from ..media.cover_orient import digital_over_dvd_possible, is_dmm_dvd, is_dmm_normal, is_hd_host
-from ..media.duga_cover import DIFFERENT_PICTURE_NOTE, USED_NOTE
+from ..media.duga_cover import DIFFERENT_PICTURE_NOTE, UNREADABLE_NOTE, USED_NOTE
 from ..parsing.bio_template import figures_only  # (fork)
 from ..parsing.bio_text import not_intro_tagline
 from ..parsing.duration import MGS_RUNTIME_SITES
@@ -351,12 +351,12 @@ async def _films_numbered(repo: Repository, found: Collection[str]) -> set[int]:
 
 
 async def _duga_compared(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
-    """现行封面记录里比过 DUGA 图、且结论可能因比对规则改变的片: 换上了, 或被判成不是同一张."""
+    """现行封面记录里比过 DUGA 图、且结论可能因比对规则改变的片: 换上了, 被判成不是同一张, 或图读不出没比成."""
     conn = await lineage.connection()
     async with conn.execute(
         f"SELECT DISTINCT number FROM {VALUES} WHERE superseded_by IS NULL AND field = 'thumb_urls' "
-        "AND (instr(steps, ?) > 0 OR instr(steps, ?) > 0)",
-        (USED_NOTE, DIFFERENT_PICTURE_NOTE),
+        "AND (instr(steps, ?) > 0 OR instr(steps, ?) > 0 OR instr(steps, ?) > 0)",
+        (USED_NOTE, DIFFERENT_PICTURE_NOTE, UNREADABLE_NOTE),
     ) as cursor:
         found = {str(number) for (number,) in await cursor.fetchall()}
     return await _films_numbered(repo, found)

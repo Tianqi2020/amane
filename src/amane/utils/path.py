@@ -138,6 +138,14 @@ def is_name_surrogate_dir(path: str | Path) -> bool:
     return stat.S_ISDIR(st.st_mode) and is_name_surrogate(st)
 
 
+def is_volume_mount(path: str | Path) -> bool:
+    """(fork) 目录链接指向的是卷 (挂载点) 而不是文件夹 (junction). 删掉它等于撤掉挂载."""
+    try:
+        return str(Path(path).readlink()).startswith("\\\\?\\Volume{")
+    except OSError, ValueError:
+        return False
+
+
 _EXTENDED_UNC_PREFIX = "\\\\?\\UNC\\"
 _EXTENDED_PREFIX = "\\\\?\\"
 

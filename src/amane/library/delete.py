@@ -21,7 +21,7 @@ from typing import Literal
 
 import structlog
 
-from ..utils.path import existing_disk_path, is_name_surrogate_dir, path_is_under, resolved_path
+from ..utils.path import existing_disk_path, is_name_surrogate_dir, is_volume_mount, path_is_under, resolved_path
 from ..utils.settle import write_in_thread
 from . import fsops
 from .journal import get_journal
@@ -53,7 +53,7 @@ class DeletedFile:
 
 EMPTY_ROOT_CODE = "empty_root"
 # (fork) 空库根时「清理失效记录」同样不删, 要先放一个文件 (与 missingKept 的说法一致).
-EMPTY_ROOT_HINT = "库文件夹为空（盘可能没挂上）；确实清空了的，先往里放任意一个文件，再改用『清理失效记录』"
+EMPTY_ROOT_HINT = "库文件夹为空（盘可能没挂上）；请先确认盘已挂上，再看里面是不是确实清空了；确实清空了的，往里放任意一个文件，再改用『清理失效记录』"
 
 
 @dataclass
@@ -148,6 +148,10 @@ def delete_target(path: Path, *, library_root: Path, batch: RecycleBatch | None 
             logger.warning("delete refused", path=str(disk_path), reason=resolved_refusal)
             return DeleteOutcome(status="failed", error=resolved_refusal)
 
+    if is_link and in_store(disk_path, library_root) and is_volume_mount(disk_path):  # (fork)
+        logger.warning("delete refused", path=str(disk_path), reason="volume mount point")
+        return DeleteOutcome(status="failed", error=f"target is a mount point: {disk_path}")
+
     store_problem = store_refusal(disk_path, library_root)
     if store_problem is not None:
         logger.warning("delete refused", path=str(disk_path), reason=store_problem)
@@ -188,9 +192,12 @@ def _purge(path: Path, *, library_root: Path, files: list[DeletedFile]) -> None:
     """清理回收目录里的内容 (永久删除, 经 ``fsops.purge`` 记录); 释放空间按实际删掉的文件统计."""
 
     def remove_any(target: Path) -> None:
-        if is_name_surrogate_dir(target):  # (fork) junction 只删链接本身, 不进目标
+        if target.is_symlink():  # (fork) 先判链接: is_dir 会跟随目标 (可能是断开的网络位置)
+            _remove_file(target, files)
+        elif is_name_surrogate_dir(target):  # (fork) junction 只删链接本身, 不进目标
+            fsops.refuse_volume_mount(target)
             target.rmdir()
-        elif target.is_dir() and not target.is_symlink():
+        elif target.is_dir():
             _remove_tree(target, files)
         else:
             _remove_file(target, files)
@@ -312,6 +319,7 @@ def _remove_contents(directory: Path, *, dev: int, files: list[DeletedFile]) -> 
                 path.unlink()
                 continue
             if is_name_surrogate_dir(path):  # (fork) junction 只删链接本身, 不进目标
+                fsops.refuse_volume_mount(path)
                 path.rmdir()
                 continue
             if stat.S_ISDIR(entry_stat.st_mode):

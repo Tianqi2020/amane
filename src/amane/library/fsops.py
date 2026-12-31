@@ -40,7 +40,7 @@ from .. import (
     failures,
     task_issues,  # (fork)
 )
-from ..utils.path import link_target
+from ..utils.path import is_name_surrogate_dir, is_volume_mount, link_target
 from . import outputs
 from .journal import JournalOp, fingerprint_of, get_journal
 from .recycle import (
@@ -671,15 +671,39 @@ def _relative_to_store(path: Path, root: Path | None) -> str:
 
 
 def rmtree_nofollow(path: Path) -> None:
-    """删除文件、链接或目录树; 链接只删链接自身 (``shutil.rmtree`` 不跟随符号链接与 junction)."""
+    """删除文件、链接或目录树; 链接只删链接自身 (``shutil.rmtree`` 不跟随符号链接与 junction).
+
+    (fork) 目标本身或树里有卷挂载点时抛 ``OSError``, 一个也不删 (不悄悄撤掉挂载)."""
     if path.is_symlink():
         path.unlink()
-    elif path.is_junction():
+    elif is_name_surrogate_dir(path):
+        refuse_volume_mount(path)
         path.rmdir()
     elif path.is_dir():
+        _refuse_nested_mounts(path)
         shutil.rmtree(path)
     else:
         path.unlink()
+
+
+def refuse_volume_mount(path: Path) -> None:
+    """(fork) ``path`` (目录链接) 是卷挂载点时抛 ``OSError``."""
+    if is_volume_mount(path):
+        raise OSError(errno.EBUSY, "是卷挂载点, 不删 (删掉会撤掉这个挂载)", str(path))
+
+
+def _refuse_nested_mounts(directory: Path) -> None:
+    """(fork) 不进任何链接地过一遍目录树; 读不了的子目录留给随后的删除去报错."""
+    try:
+        with os.scandir(directory) as entries:
+            children = [Path(entry.path) for entry in entries if entry.is_dir(follow_symlinks=False)]
+    except OSError:
+        return
+    for child in children:
+        if is_name_surrogate_dir(child):
+            refuse_volume_mount(child)
+        else:
+            _refuse_nested_mounts(child)
 
 
 def preserve_existing(path: Path, *, library_root: Path | None = None) -> bool:

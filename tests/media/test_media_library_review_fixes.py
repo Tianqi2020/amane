@@ -21,8 +21,15 @@ from amane.handlers import DeleteHandler, DeletePayload
 from amane.handlers import delete as delete_handler
 from amane.handlers.op_recovery import recover_interrupted_ops
 from amane.library import InventoryStore, delete_target, fsops, op_intents, presence
-from amane.library.outputs import OutputsStore, set_outputs
-from amane.library.recycle import BATCH_LEDGER_NAME, RecycleBatch, TrashLedgerItem, recycle
+from amane.library.outputs import OutputsStore, get_outputs, set_outputs
+from amane.library.recycle import (
+    BATCH_LEDGER_NAME,
+    RecycleBatch,
+    TrashLedgerItem,
+    configure_side_trash,
+    recycle,
+    side_trash_dirs,
+)
 from amane.library.trash_janitor import purge_expired
 from amane.media import ResourceStore, derived_locator, manual_crop_image, materialize_images, movie_nfo, nfo_backup
 from amane.media import pipeline as pipeline_mod
@@ -34,6 +41,8 @@ from amane.media.movie_nfo import MOVIE_NFO_NAME, MirrorOutcome, ensure_movie_nf
 from amane.media.pipeline import crop_poster_from_cover
 from amane.media.rejections import RejectionLedger
 from amane.parsing import ContentType
+from amane.sources.safeopen import DatabaseUnavailable
+from amane.utils.path import is_volume_mount
 from tests.handlers.test_delete import _explicit_inventory, _file_entry
 from tests.helpers import make_junction
 
@@ -363,7 +372,7 @@ async def test_backup_vanishing_while_listing(tmp_path: Path, monkeypatch: pytes
 
 
 @pytest.mark.asyncio
-async def test_marked_copy_follows_the_rewritten_source(tmp_path: Path) -> None:
+async def test_marked_copy_follows_the_rewritten_source(tmp_path: Path, outputs_store: None) -> None:
     folder = tmp_path / "lib" / "ABC-123"
     folder.mkdir(parents=True)
     (folder / "ABC-123-trailer.mp4").write_bytes(b"t")
@@ -605,7 +614,9 @@ async def test_only_a_hand_edited_mirror_is_kept_before_rewrite(
 
 
 @pytest.mark.asyncio
-async def test_failed_rewrite_puts_the_edited_mirror_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_failed_rewrite_puts_the_edited_mirror_back(
+    tmp_path: Path, outputs_store: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
     root, source, mirror = await _mirrored(tmp_path)
     before = mirror.read_text(encoding="utf-8")
     source.write_text("<movie>\n  <title>new</title>\n</movie>\n", encoding="utf-8")
@@ -618,7 +629,87 @@ async def test_failed_rewrite_puts_the_edited_mirror_back(tmp_path: Path, monkey
     result = sync_after_write(source, library_root=root)
 
     assert result is not None and result.outcome is MirrorOutcome.FAILED
+    assert "disk full" in (result.reason or "")
     assert mirror.read_text(encoding="utf-8") == before
+    assert not (root / ".amane_trash").exists()  # 放回后空批次不留
+
+
+@pytest.mark.asyncio
+async def test_kept_copies_share_one_batch(tmp_path: Path, outputs_store: None) -> None:
+    root, source, mirror = await _mirrored(tmp_path)
+    for index in range(2):
+        mirror.write_text(mirror.read_text(encoding="utf-8") + f"<!-- edit {index} -->\n", encoding="utf-8")
+        source.write_text(f"<movie>\n  <title>{index}</title>\n</movie>\n", encoding="utf-8")
+        sync_after_write(source, library_root=root)
+
+    batches = [p for p in (root / ".amane_trash").iterdir() if p.is_dir()]
+    assert len(batches) == 1 and len(list(batches[0].rglob("movie*.nfo"))) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("broken", ["off", "closed", "read_fails"])
+async def test_unavailable_manifest_leaves_the_mirror_alone(
+    tmp_path: Path, outputs_store: None, monkeypatch: pytest.MonkeyPatch, broken: str
+) -> None:
+    root, source, mirror = await _mirrored(tmp_path)
+    before = mirror.read_text(encoding="utf-8")
+    source.write_text("<movie>\n  <title>new</title>\n</movie>\n", encoding="utf-8")
+    store = OutputsStore(None if broken == "off" else tmp_path / "_data" / "outputs.db")
+    if broken == "closed":
+        store.close()
+    elif broken == "read_fails":
+
+        def fail(key: str) -> None:
+            raise DatabaseUnavailable("broken")
+
+        monkeypatch.setattr(store, "current_row", fail)
+    previous = set_outputs(store)
+    try:
+        result = sync_after_write(source, library_root=root)
+    finally:
+        set_outputs(previous)
+        store.close()
+
+    assert result is not None and result.outcome is MirrorOutcome.FAILED
+    assert mirror.read_text(encoding="utf-8") == before
+    assert not (root / ".amane_trash").exists()
+
+
+@pytest.mark.asyncio
+async def test_unrecorded_own_copies_do_not_pile_up(
+    tmp_path: Path, outputs_store: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """清单写得开事务、插入那一步却失败: 自己写的副本靠内存记着, 不再每次多留一份."""
+
+    def fail(rows: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(get_outputs(), "append", fail)
+    root, source, _ = await _mirrored(tmp_path)
+    for title in ("a", "b"):
+        source.write_text(f"<movie>\n  <title>{title}</title>\n</movie>\n", encoding="utf-8")
+        result = sync_after_write(source, library_root=root)
+        assert result is not None and result.outcome is MirrorOutcome.WRITTEN
+
+    assert _trashed(root) == []
+
+
+@pytest.mark.asyncio
+async def test_kept_copy_outside_a_library_is_ignored_and_registered(tmp_path: Path, outputs_store: None) -> None:
+    configure_side_trash(tmp_path / "side.txt")
+    try:
+        _, source, mirror = await _mirrored(tmp_path)
+        mirror.write_text(mirror.read_text(encoding="utf-8").replace("old", "USER EDIT"), encoding="utf-8")
+        source.write_text("<movie>\n  <title>new</title>\n</movie>\n", encoding="utf-8")
+
+        result = sync_after_write(source)
+
+        trash = mirror.parent / ".amane_trash"
+        assert result is not None and result.outcome is MirrorOutcome.WRITTEN
+        assert (trash / ".ignore").is_file()
+        assert side_trash_dirs() == [trash]
+    finally:
+        configure_side_trash(None)
 
 
 # --- NFO 还原: 备份挪不过来时现有 NFO 与备份都还在原处 ---
@@ -674,3 +765,42 @@ def test_clearing_the_trash_removes_a_junction_as_a_link(tmp_path: Path, place: 
     assert outcome.status == "deleted", outcome.error
     assert not os.path.lexists(child)
     assert (target / "keep.bin").read_bytes() == b"x"
+
+
+# --- 回收目录里的卷挂载点: 拒绝, 不悄悄撤掉挂载 ---
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="目录交接点只有 Windows 有")
+@pytest.mark.parametrize("place", ["top", "batch", "nested"])
+def test_clearing_the_trash_refuses_a_volume_mount(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, place: str) -> None:
+    root = tmp_path / "lib"
+    target = root / "target"
+    target.mkdir(parents=True)
+    (target / "keep.bin").write_bytes(b"x")
+    trash = root / ".amane_trash"
+    entry = {"top": trash, "batch": trash / "b", "nested": trash / "b" / "d"}[place] / "j"
+    entry.parent.mkdir(parents=True)
+    make_junction(entry, target)
+    monkeypatch.setattr("amane.library.fsops.is_volume_mount", lambda path: Path(path).name == "j")
+    monkeypatch.setattr("amane.library.delete.is_volume_mount", lambda path: Path(path).name == "j")
+
+    outcome = delete_target.sync(entry if place == "top" else trash / "b", library_root=root)
+
+    assert outcome.status == "failed"
+    assert os.path.lexists(entry)
+    assert (target / "keep.bin").read_bytes() == b"x"
+    with pytest.raises(OSError, match="挂载"):
+        fsops.rmtree_nofollow(next(trash.rglob("j")).parent)
+    assert list(trash.rglob("j"))
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="目录交接点只有 Windows 有")
+def test_junction_target_is_not_taken_for_a_volume_mount(tmp_path: Path) -> None:
+    target = tmp_path / "target"
+    target.mkdir()
+    link = tmp_path / "j"
+    make_junction(link, target)
+
+    assert not is_volume_mount(link)
+    fsops.rmtree_nofollow(link)
+    assert target.is_dir() and not os.path.lexists(link)

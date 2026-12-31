@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
 from amane.config import NfoConfig
 from amane.library.journal import ChangeJournal
+from amane.library.outputs import OutputsStore, set_outputs
 from amane.library.rules import DEFAULT_TRAILER_PATTERN
 from amane.library.trash import TrashBatch
 from amane.library.undo import plan_undo, undo_fs_entry
@@ -22,7 +24,20 @@ from amane.media.movie_nfo import (
 )
 from amane.media.nfo_marks import patch_nfo_discard_mark, patch_nfo_rating
 
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
 NFO = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<movie>\n  <title>T</title>\n  <rating>7.00</rating>\n</movie>\n'
+
+
+@pytest.fixture(autouse=True)
+def outputs_store(tmp_path: Path) -> Iterator[None]:
+    """(fork) movie.nfo 副本改写前要认得出是不是自己写的, 得有成果清单."""
+    created = OutputsStore(tmp_path / "_data" / "outputs.db")
+    previous = set_outputs(created)
+    yield
+    set_outputs(previous)
+    created.close()
 
 
 async def _remove(folder: Path, library_root: Path | None = None):
