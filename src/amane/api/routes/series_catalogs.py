@@ -295,6 +295,7 @@ def _detail_response(
                 format=row.format,
                 sources=[source for source in WorkSource if source in row.sources],
                 discarded=bool((info := (flags or {}).get(number_key(row.work.number))) and info.discarded),
+                archived=bool((info := (flags or {}).get(number_key(row.work.number))) and info.archived),
                 download=(briefs or {}).get(number_key(row.work.number)),
             )
             for row in detail.works

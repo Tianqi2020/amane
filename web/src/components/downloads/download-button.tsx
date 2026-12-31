@@ -1,4 +1,4 @@
-import { Button } from "@mantine/core";
+import { Button, Tooltip } from "@mantine/core";
 import { IconPlaylistAdd, IconRefresh, IconX } from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
 import type { DownloadActionKind } from "./download-state";
@@ -19,6 +19,24 @@ export function DownloadButton({
   size?: "compact-xs" | "xs" | "sm";
 }) {
   const { t } = useTranslation("forum");
+  if (action === "archived") {
+    // 置灰但保留悬停提示: 用 data-disabled 而不是 disabled (后者收不到鼠标事件)
+    return (
+      <Tooltip label={t("download.archivedHint")} multiline w={260}>
+        <Button
+          size={size}
+          variant="light"
+          data-disabled
+          aria-disabled
+          leftSection={<IconRefresh size={12} />}
+          data-testid="download-button-archived"
+          onClick={(event) => event.preventDefault()}
+        >
+          {t("download.action.redownload")}
+        </Button>
+      </Tooltip>
+    );
+  }
   const icon =
     action === "cancel" ? (
       <IconX size={12} />

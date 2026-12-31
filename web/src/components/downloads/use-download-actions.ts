@@ -60,7 +60,13 @@ export function useDownloadActions(source: AddSource = "list") {
     onSuccess: (res: DownloadActionResponse) => {
       const inLibrary = res.results.filter((r) => r.result === "in_library").length;
       const added = res.results.filter((r) => r.result === "added").length;
-      if (inLibrary > 0 && added === 0) {
+      const archived = res.results.filter((r) => r.result === "archived").length;
+      if (archived > 0 && added === 0) {
+        notifications.show({
+          message: t("forum:download.toast.archived"),
+          color: notificationColor("warning"),
+        });
+      } else if (inLibrary > 0 && added === 0) {
         notifications.show({
           message: t("forum:download.toast.inLibrary"),
           color: notificationColor("warning"),

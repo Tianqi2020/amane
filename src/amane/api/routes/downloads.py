@@ -129,13 +129,15 @@ async def get_download_by_number(number: str, repo: RepoDep, config: ConfigDep) 
         number=key,
         discarded=bool(info and info.discarded),
         in_library=bool(info and info.has_video),
+        archived=bool(info and info.archived),
         download=briefs.get(key),
     )
 
 
 @router.post("", status_code=202)
 async def add_downloads(req: DownloadAddRequest, repo: RepoDep, config: ConfigDep) -> DownloadActionResponse:
-    """加入下载列表. 片库里已有这部片的视频 -> ``in_library`` (要换版本先弃置); 弃置过的片按「重下」加入."""
+    """加入下载列表. 片库里已有这部片的视频 -> ``in_library`` (要换版本先弃置); 弃置了且 115 上有存档 -> ``archived`` (撤销弃置取回);
+    其余弃置过的片按「重下」加入."""
     results = await _service(repo, config).add(req.numbers, req.source)
     return _response(results)
 

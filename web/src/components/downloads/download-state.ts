@@ -3,8 +3,8 @@ import type { DownloadBrief, SeriesWorkStatus } from "@/client/types.gen";
 /** 角标种类 (文案见 forum.json `download.badge.*`). */
 export type DownloadBadgeKind = "pending" | "has_links" | "not_found" | "redownload";
 
-/** 按钮种类: add 加入下载 / redownload 重新下载 / cancel 取消下载 (进行中) / none 不出按钮. */
-export type DownloadActionKind = "add" | "redownload" | "cancel" | "none";
+/** 按钮种类: add 加入下载 / redownload 重新下载 / cancel 取消下载 (进行中) / archived 置灰 (115 上有存档) / none 不出按钮. */
+export type DownloadActionKind = "add" | "redownload" | "cancel" | "archived" | "none";
 
 export interface DownloadUi {
   badge: DownloadBadgeKind | null;
@@ -17,6 +17,8 @@ export interface DownloadUiInput {
   number: string;
   status: SeriesWorkStatus;
   discarded: boolean;
+  /** 弃置了且 115 上有存档. */
+  archived?: boolean;
   download: DownloadBrief | null | undefined;
 }
 
@@ -24,9 +26,11 @@ export interface DownloadUiInput {
  * 一部作品 (按它自己的番号) 的下载角标与按钮, 规则 (用户 12-18):
  * - 片库里已有视频 (owned): 不出按钮、不出角标 (进行中的请求下次对账会转为已完成);
  * - 进行中的请求: 角标按状态 (待下载 / 有链接 / 没找到), 弃置后重下的另标「重下」; 按钮是「取消下载」;
+ * - 弃置了且 115 上有存档: 算已拥有 (用户 12-28), 「重新下载」置灰, 提示用「撤销弃置」取回;
  * - 只有资料且弃置: 按钮「重新下载」, 不出角标 (「已弃置」由影片状态的标记说); 其余 (没有片 / 只有资料): 按钮「加入下载」.
  */
-export function downloadUi({ number, status, discarded, download }: DownloadUiInput): DownloadUi {
+export function downloadUi(input: DownloadUiInput): DownloadUi {
+  const { number, status, discarded, archived, download } = input;
   const base = { target: number };
   if (status === "owned") return { ...base, badge: null, action: "none" };
   if (download?.status === "active") {
@@ -40,6 +44,7 @@ export function downloadUi({ number, status, discarded, download }: DownloadUiIn
             : "pending";
     return { ...base, badge, action: "cancel" };
   }
+  if (archived) return { ...base, badge: null, action: "archived" };
   if (discarded) return { ...base, badge: null, action: "redownload" };
   return { ...base, badge: null, action: "add" };
 }
@@ -49,6 +54,7 @@ interface WorkLike {
   kind: string;
   status: SeriesWorkStatus;
   discarded?: boolean;
+  archived?: boolean;
   edition_of?: string | null;
   download?: DownloadBrief | null;
 }
@@ -65,6 +71,7 @@ export function workDownloadUi(work: WorkLike, byNumber?: Map<string, WorkLike>)
       number: original.number,
       status: original.status,
       discarded: original.discarded ?? false,
+      archived: original.archived,
       download: original.download,
     });
   }
@@ -72,6 +79,7 @@ export function workDownloadUi(work: WorkLike, byNumber?: Map<string, WorkLike>)
     number: work.number,
     status: work.status,
     discarded: work.discarded ?? false,
+    archived: work.archived,
     download: work.download,
   });
 }
