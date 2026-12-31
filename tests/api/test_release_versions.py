@@ -105,6 +105,7 @@ async def test_choosing_a_version_closes_the_pending_edition_review(client: Asyn
     assert not (await repo.list_nfo_reviews(metadata_id=metadata_id, limit=10))[0]
 
 
+@pytest.mark.asyncio(loop_scope="function")
 async def test_invalid_requests(client: AsyncClient, repo: Repository) -> None:
     metadata_id = await _film(repo, minutes=None)
     resp = await client.put(f"release-versions/movie/{metadata_id}", json={"name": "不存在的版本"})

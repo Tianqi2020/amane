@@ -353,7 +353,7 @@ def test_edition_tolerance_minutes_decides(minutes: float, gap: int | None) -> N
 def test_no_edition_conflict_when_the_engine_decided_from_the_file() -> None:
     """引擎已按文件名标记定了版次: 即使片长超出每个来源的容差也不算冲突."""
     snaps = {"dmm": _snap("タイトル", 100), "javbus": _snap("タイトル 特典版", 110)}
-    named = EditionFacts(seconds=130 * 60, name="X-1-SP.mp4")
+    named = EditionFacts(seconds=130 * 60, name="ABC-123-SP.mp4")
     assert decide(snaps, named).basis == "filename_marker"
     assert conflicting_minutes(snaps, named) is None
     assert conflicting_minutes(snaps, EditionFacts(seconds=130 * 60)) == 20
