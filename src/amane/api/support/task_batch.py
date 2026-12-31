@@ -4,6 +4,8 @@ from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime
 from pathlib import Path
 
+from fastapi import HTTPException
+
 from ...db.models import (
     RETAINED_TASK_NOTE,
     RETAINED_TASK_TYPES,
@@ -15,6 +17,7 @@ from ...db.models import (
 )
 from ...db.repos.tasks import scrape_retained
 from ...db.repository import Repository
+from ...handlers.cloud115_stale import STALE_APPLY_MESSAGE, is_unreviewed_apply
 from ...handlers.models import CacheKind
 from ...observability import remove_task_dir
 from ...scheduler.worker import CANCEL_ERROR
@@ -277,6 +280,12 @@ async def _apply_found(
     skipped_ids = {id(task) for task in (*permanent, *already)}
     eligible = [task for task in eligible if id(task) not in skipped_ids]
     skipped += len(already)
+    # (fork, R-94) 没记用户看过清单的 115 整理任务不许重试; 选中的全是它就回 409, 混在批量里就跳过并说明
+    stale = [task for task in eligible if is_unreviewed_apply(task.type, task.payload)]
+    if stale:
+        if len(stale) == len(eligible):
+            raise HTTPException(status_code=409, detail=STALE_APPLY_MESSAGE)
+        eligible = [task for task in eligible if not is_unreviewed_apply(task.type, task.payload)]
     # (fork) 克隆放回原任务所在的请求组 (克隆仍是无根裸任务, 不复用原链); 原任务没有组时才新建一个 RETRY 组.
     by_group: dict[int | None, list[Task]] = {}
     for task in eligible:
@@ -291,10 +300,12 @@ async def _apply_found(
         new_ids.extend(task.id for task in created if task.id is not None)
     return TaskBatchResponse(
         affected=len(new_ids),
-        skipped=skipped + len(permanent),
+        skipped=skipped + len(permanent) + len(stale),
         skipped_status=skipped,
         skipped_permanent=len(permanent),
+        skipped_unreviewed=len(stale),
         missing=missing,
         submitted=len(new_ids),
         task_ids=new_ids,
+        note=STALE_APPLY_MESSAGE if stale else None,
     )

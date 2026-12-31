@@ -21,6 +21,7 @@ from amane.api.human_only import (
 from amane.db.cloud115_models import Cloud115Job, Cloud115JobKind, Cloud115JobStatus
 from amane.db.models import RESULT_REDO_KEY, TaskType
 from amane.db.repository import Repository
+from amane.handlers.cloud115_stale import STALE_APPLY_MESSAGE
 from tests.api.conftest import as_script
 
 _WRITES = {"POST", "PUT", "PATCH", "DELETE"}
@@ -169,7 +170,8 @@ async def test_other_writes_stay_open_to_scripts(script: AsyncClient, repo: Repo
 async def test_retrying_guarded_tasks_through_the_tool(
     script: AsyncClient, repo: Repository, stop_worker: None, task_type: TaskType, as_sent: type
 ) -> None:
-    task = await repo.create_task(task_type, {"library_id": 1})
+    # seen: 115 整理没记清单的不许重试 (R-94)
+    task = await repo.create_task(task_type, {"library_id": 1, "seen": []})
     assert task.id is not None
     await repo.fail_queued_tasks(error="boom", task_ids=[task.id])
     resp = await script.post("tools/retry_task", json={"args": {"task_id": as_sent(task.id), "confirm": True}})
@@ -181,6 +183,21 @@ async def test_retrying_guarded_tasks_through_the_tool(
     resp = await script.post("tools/retry_task", json=body, headers=_APPROVED)
     assert resp.status_code == 200, resp.text
     assert len(await repo.list_tasks()) == 2
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_retrying_an_old_apply_through_the_tool_is_refused(
+    script: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    """带用户原话也重试不了没记清单的 115 整理任务 (R-94)."""
+    task = await repo.create_task(TaskType.CLOUD115_APPLY, {"library_id": 1})
+    assert task.id is not None
+    await repo.fail_queued_tasks(error="boom", task_ids=[task.id])
+    body = {"args": {"task_id": task.id, "confirm": True}}
+    resp = await script.post("tools/retry_task", json=body, headers=_APPROVED)
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"error": STALE_APPLY_MESSAGE}
+    assert len(await repo.list_tasks()) == 1
 
 
 @pytest.mark.asyncio(loop_scope="function")

@@ -44,6 +44,7 @@ from ...db.models import SortOrder, TaskType
 from ...db.repos.cloud115 import ROOT_ID, BatchSummary, FileMark, FileQuery, FileRow, LibraryFilm, child_path
 from ...handlers import Cloud115ApplyPayload, Cloud115ApplyResult, Cloud115ScanPayload, Cloud115ScanResult
 from ...handlers.cloud115 import NO_SCOPE_TEXT, build_web_api, current_plan, located_films
+from ...handlers.cloud115_stale import STALE_APPLY_ALERT
 from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
 from ..cloud115_table_sort import sort_plan, sort_sources
 from ..deps import ConfigDep, RepoDep, RuntimeDep
@@ -493,7 +494,9 @@ async def cloud115_scan_stop(
 
 
 @router.post("/apply", status_code=202)
-async def cloud115_apply(req: Cloud115ApplyRequest, repo: RepoDep, config: ConfigDep) -> Cloud115TaskSubmitted:
+async def cloud115_apply(
+    req: Cloud115ApplyRequest, repo: RepoDep, config: ConfigDep, runtime: RuntimeDep
+) -> Cloud115TaskSubmitted:
     """执行整理清单里选中的几类 (删除只进 115 回收站; 每一步记账, 可按批撤销).
 
     ``seen`` 是预览给的摘要: 看过以后清单变了就 409, 重新看过再提交. 提交后才多出来的项执行时不做, 在结果里列出.
@@ -514,7 +517,9 @@ async def cloud115_apply(req: Cloud115ApplyRequest, repo: RepoDep, config: Confi
             raise HTTPException(status_code=409, detail="清单和你看到的不一样了: 重新看过清单再执行")
         seen += keys
     payload = Cloud115ApplyPayload(kinds=kinds, until_done=req.until_done, archive_mode=cfg.archive_mode, seen=seen)
-    return await submit(repo, config, TaskType.CLOUD115_APPLY, payload)
+    submitted = await submit(repo, config, TaskType.CLOUD115_APPLY, payload)
+    runtime.alerts.clear(STALE_APPLY_ALERT)  # (fork, R-94) 看过当前清单点了执行, 老任务的提醒可以撤了
+    return submitted
 
 
 @router.post("/batches/{batch}/undo", status_code=202)

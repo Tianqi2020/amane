@@ -534,24 +534,30 @@ class TestBatchTasks:
         ).status_code == 422
 
     @pytest.mark.asyncio(loop_scope="function")
+    @pytest.mark.parametrize("action", ["cancel", "retry", "delete"])
     @pytest.mark.parametrize(
         "body",
         [
-            {"action": "cancel"},
-            {"action": "cancel", "taskids": [1]},
-            {"action": "cancel", "task_id": [1]},
-            {"action": "cancel", "task_ids": []},
-            {"action": "cancel", "task_ids": None},
-            {"action": "cancel", "status": ["queued"], "task_Ids": [1]},
+            {},
+            {"ids": [1]},
+            {"taskids": [1]},
+            {"task_id": [1]},
+            {"task_ids": []},
+            {"task_ids": None},
+            {"status": ["queued"], "task_Ids": [1]},
         ],
     )
-    async def test_batch_without_a_valid_scope_touches_nothing(  # (fork, Q404)
-        self, client: AsyncClient, repo: Repository, stop_worker: None, body: dict
+    async def test_batch_without_a_valid_scope_touches_nothing(  # (fork, Q404, Q582)
+        self, client: AsyncClient, repo: Repository, stop_worker: None, action: str, body: dict
     ):
+        # 失败的那条给 retry / delete, 排队的那条给 cancel
+        failed = await repo.create_task(task_type=TaskType.CLEANUP, payload={})
+        assert failed.id is not None
+        await repo.fail_queued_tasks(error="boom", task_ids=[failed.id])
         queued = await repo.create_task(task_type=TaskType.CLEANUP, payload={})
         assert queued.id is not None
-        assert (await client.post("tasks/batch", json=body)).status_code == 422
-        assert (await repo.get_task(queued.id)).status == "queued"  # type: ignore[union-attr]
+        assert (await client.post("tasks/batch", json={"action": action, **body})).status_code == 422
+        assert {t.id: t.status for t in await repo.list_tasks()} == {failed.id: "failed", queued.id: "queued"}
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_batch_cancel_from_a_script_is_not_recorded_as_the_user(  # (fork, Q404)

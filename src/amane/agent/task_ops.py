@@ -14,6 +14,7 @@ from ..api.support.task_resolve import resolve_submission
 from ..db.models import TaskStatus, TaskType
 from ..db.repos.task_transient import ORGANIZE_DROPPED_KEY, announce_organize_dropped, without_organize  # (fork)
 from ..enum_text import enum_text  # (fork)
+from ..handlers.cloud115_stale import STALE_APPLY_MESSAGE, is_unreviewed_apply
 from ..scheduler.worker import CANCEL_ERROR
 from .payload_schema import TASK_SUBMISSION, TaskSubmissionType
 from .tools import TOOL_OK, AgentDeps, nfo_sync_enabled, require_approval
@@ -100,6 +101,8 @@ def build_task_ops_capability() -> Capability[AgentDeps]:
             return {"error": f"task {task_id} 不存在"}
         if task.status != TaskStatus.FAILED:
             return {"error": "仅失败任务可重试"}
+        if is_unreviewed_apply(task.type, task.payload):  # (fork, R-94)
+            return {"error": STALE_APPLY_MESSAGE}
         detail = f"重试任务 id={task_id}: {task.type.value}"
         if refused := _gate(ctx, task.type, task.payload, tool="retry_task", detail=detail):
             return refused

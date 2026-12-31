@@ -285,7 +285,9 @@ async def test_the_assistant_never_queues_organize(write_deps: AgentDeps, tmp_pa
 @pytest.mark.asyncio
 @pytest.mark.parametrize("task_type", sorted(GUARDED_TASK_TYPES - {TaskType.ORGANIZE}))
 async def test_the_assistant_asks_before_retrying_guarded_tasks(write_deps: AgentDeps, task_type: TaskType) -> None:
-    failed = await write_deps.repo.create_task(task_type=task_type, payload={"library_id": 1})
+    failed = await write_deps.repo.create_task(
+        task_type=task_type, payload={"library_id": 1, "seen": []}
+    )  # seen: 115 整理没记清单的不许重试
     assert failed.id is not None
     await write_deps.repo.fail_queued_tasks(error="boom", task_ids=[failed.id])
     retry = tool_fn(build_task_ops_capability(), "retry_task")

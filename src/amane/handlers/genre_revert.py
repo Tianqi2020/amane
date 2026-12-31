@@ -130,7 +130,7 @@ async def prepare_revert(repo: Repository, hot: HotSettings, keys: Collection[st
         for film in films
         if (valid := _still_valid(history.get(film.metadata_id, ()), film.tags, wanted))
     }
-    spellings = {n for film in films for n in [*film.raw_tags, *film.tags] if genre_key(n) in wanted}
+    spellings = {n for film in films for n in [*film.online_raw_tags, *film.tags] if genre_key(n) in wanted}
     spellings.update(r.original for valid in records.values() for r in valid)
     old.update(await _judge(repo, target, rule_sets, spellings - old.keys()))
     return MappingRevert(wanted, target, rule_sets, raw_names, records, films, old)
