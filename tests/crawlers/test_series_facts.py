@@ -5,7 +5,7 @@ from datetime import date
 import pytest
 
 from amane.crawlers.r18dev.models import R18Product
-from amane.crawlers.series_facts import WorkKey, sort_release, work_facts
+from amane.crawlers.series_facts import WorkKey, dmm_page_runtime, is_version_cid, sort_release, work_facts
 
 
 def _row(
@@ -121,3 +121,37 @@ def test_other_makers_work_with_the_same_number_is_not_mixed_in() -> None:
     [fact] = work_facts([WorkKey(1, "118abc001", "ABC-001", None)], rows)
     assert (fact.release, fact.runtime_mins) == ("2024-02-02", 125)
     assert work_facts([WorkKey(2, None, "ABC-001", None)], rows) == []  # 没有商品编号又对得上两个: 不认
+
+
+def test_version_entry_does_not_borrow_the_original_runtime() -> None:
+    """(fork) 再贩条目在镜像里没有自己编号的行: 片长留空, 不取原片的."""
+    rows = [_row("1abc00001", "2015-02-01", dvd="ABC-001", runtime=177)]
+    [fact] = work_facts([WorkKey(1, "1abc00001re", "ABC-001", None)], rows)
+    assert fact.runtime_mins is None
+
+
+@pytest.mark.parametrize(
+    ("cid", "expected"),
+    [
+        pytest.param("1abc00001rejo01", True, id="序号再贩"),
+        pytest.param("1abc00001ai", True, id="AI重制"),
+        pytest.param("1abc00001", False, id="正片"),
+        pytest.param("1sdjs00240z", False, id="z后缀按正片"),
+    ],
+)
+def test_version_cid(cid: str, expected: bool) -> None:
+    assert is_version_cid(cid) is expected
+
+
+@pytest.mark.parametrize(
+    ("url", "mins", "expected"),
+    [
+        pytest.param("https://video.dmm.co.jp/av/content/?id=1abc00001rejo01", 118, 118, id="本编号的页"),
+        pytest.param("https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=1abc00001rejo01/", 118, 118, id="旧式网址"),
+        pytest.param("https://video.dmm.co.jp/av/content/?id=1abc00001", 177, None, id="原片的页不算"),
+        pytest.param("https://video.dmm.co.jp/av/content/?id=1abc00001rejo01", None, None, id="页上没有片长"),
+    ],
+)
+def test_dmm_page_runtime(url: str, mins: int | None, expected: int | None) -> None:
+    """(fork, Q534) 只认同一商品编号的 DMM 页片长."""
+    assert dmm_page_runtime("1abc00001rejo01", [(url, {"runtime": mins})]) == expected

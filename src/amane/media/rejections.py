@@ -166,6 +166,11 @@ class RejectionLedger:
             return None
         return item
 
+    def was_placeholder(self, url: str) -> bool:
+        """最后一次拒收是因为占位图 (过了重试期也算: 之后下到过正常图会 ``forget``)."""
+        item = self._items.get(url)
+        return item is not None and item.version == RULE_VERSION and item.placeholder
+
     def note(
         self,
         url: str,

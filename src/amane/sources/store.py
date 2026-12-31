@@ -665,6 +665,29 @@ class SourcesStore:
             logger.error("sources snapshot times lookup failed", subject_key=subject_key, exc_info=True)
             return None
 
+    async def movie_detail_payloads(
+        self, *, subject_key: str, site_key: str
+    ) -> list[tuple[str, dict[str, Any]]] | None:
+        """(fork, Q534) 一部片在某站归档过的全部快照 (含已被取代的) 的 ``(详情页网址, 内容)``, 新的在前; 库不可用 / 出错返回 ``None``."""
+        try:
+            conn = await self.connection()
+            async with conn.execute(
+                f"SELECT detail_url, payload FROM {SNAPSHOTS} "
+                "WHERE subject_kind = 'movie' AND subject_key = ? AND site_key = ? AND detail_url IS NOT NULL "
+                "ORDER BY id DESC",
+                (subject_key, site_key),
+            ) as cur:
+                rows = await cur.fetchall()
+            found = [(str(url), decode_payload(blob)) for url, blob in rows]
+            failures.ok("sources_read")
+            return found
+        except DatabaseUnavailable:
+            return None
+        except Exception as exc:
+            failures.note("sources_read", "来源库一直读不出", exc)
+            logger.error("sources detail payload lookup failed", subject_key=subject_key, exc_info=True)
+            return None
+
     async def actor_snapshot_ids(self, actor_id: int) -> list[tuple[str, dict[str, str]]]:
         """(fork, 审查第 3 轮) 这位演员归档过的全部站点快照 (含已被取代的) 给过的外部编号: ``(站点, provider_ids)``; 库不可用 / 出错返回空."""
         try:

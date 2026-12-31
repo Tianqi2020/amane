@@ -5,6 +5,7 @@ from __future__ import annotations
 from array import array
 from dataclasses import dataclass
 from fractions import Fraction
+from math import ceil
 from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, Field, ValidationError
@@ -231,13 +232,17 @@ class Frames:
         return Fraction(round(at * _MICRO), _MICRO)
 
     def cut(self, index: int) -> Fraction:
-        """第 ``index`` 帧与它前一帧正中间的时间, 从文件开始算起 (秒, 精确到微秒)."""
+        """第 ``index`` 帧与它前一帧正中间的时间, 从文件开始算起 (秒, 进到微秒).
+
+        只进不舍: 时间单位是一帧时 (30 帧的文件记 1/30), 正中间正是半格, ``-ss`` 把它换回格数时
+        舍掉不到一微秒就落到前一帧.
+        """
         if index <= 0:
             return Fraction(0)
         if index >= self.total:
             return self.offset + self.seconds
         middle = Fraction(self.times[index - 1] + self.times[index], 2) * self.unit - self.start
-        return Fraction(round(middle * _MICRO), _MICRO)
+        return Fraction(ceil(middle * _MICRO), _MICRO)
 
     def at(self, seconds: float) -> int:
         """这一刻附近的帧."""

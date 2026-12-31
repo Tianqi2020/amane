@@ -85,6 +85,7 @@ from ..aggregate.rescue import MIN_COSTAR_GROUPS, CostarReason, RescueReason
 from ..aggregate.series_gate import not_a_series_reason
 from ..aggregate.special_edition import SPECIAL_EDITION_TAG
 from ..aggregate.stale import IDENTITY_MARK, STALE_MARK, retry_decision
+from ..aggregate.title_completion import is_truncated
 from ..aggregate.tunables import actor_settings, llm_settings, scraping_settings  # (fork)
 from ..aggregate.unmask import (
     UNRECOGNIZED_SCHOOL,
@@ -100,25 +101,29 @@ from ..config import HotSettings
 from ..crawlers.actor import ActorMetadata
 from ..crawlers.actor.avbase_credits import label_alias
 from ..crawlers.actor.minnano_overview import parse_minnano_overview
-from ..crawlers.editions import EditionKind
+from ..crawlers.editions import FORMAT_KINDS, EditionKind, marker_kind
 from ..crawlers.models import FilmActor, MediaMetadata
 from ..crawlers.parsing import fold_number
+from ..crawlers.site_roles import STUDIO_OFFICIAL_SITES
 from ..db.actor_person import locked_fields_of
 from ..db.models import ActorFieldReviewStatus, CostarStatus
 from ..db.repos.actor_field_reviews import NAME_OVERLAP_FIELD
 from ..enums import ActorField, ActorGender, Language, MetadataField, SiteName
 from ..lineage.first_layer import held_in_current
 from ..lineage.recompute import RESULTS, differs_movie_ids
+from ..lineage.rule_changes_movie import MOVIE_RULES_REPARSE
 from ..lineage.store import TRANSLATIONS, VALUES
 from ..lineage.translation_link import made_from_voided_text
 from ..llm.translator import echoes_source
 from ..media.cover_orient import hd_cover_group, is_dmm_dvd, is_hd_host
 from ..media.duga_cover import DIFFERENT_PICTURE_NOTE, UNREADABLE_NOTE, USED_NOTE
+from ..media.placeholders import is_placeholder_url
 from ..parsing.bio_template import figures_only  # (fork)
 from ..parsing.bio_text import not_intro_tagline
 from ..parsing.duration import MGS_RUNTIME_SITES
 from ..release_version.detect import usable_snapshots
 from ..release_version.service import load_file_facts
+from ..sources.reparse import films_reparse_would_change
 from ..sources.reparse_actor import OLD_FILM_LIST_CAP
 from ..utils.dates import date_precision
 from ..utils.language import is_chinese_with_kana  # (fork)
@@ -2105,3 +2110,67 @@ async def _lost_angle_words(repo: Repository, lineage: LineageStore, sources: So
 
 
 MOVIE_TARGETS["angle-word-restore"] = _lost_angle_words
+
+
+def _films_reparse_changes(
+    rule_id: str,
+) -> Callable[[Repository, LineageStore, SourcesStore | None], Awaitable[set[int]]]:
+    """(fork) 这条登记要重新解析的来源里, 现行解析会读出不同取值的片."""
+
+    async def pick(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+        if sources is None:
+            return set()
+        live = {metadata_id async for metadata_id, _, _ in repo.iter_live_raws()}
+        return await films_reparse_would_change(sources, MOVIE_RULES_REPARSE[rule_id], live)
+
+    return pick
+
+
+async def _part7a_aggregate_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork) 有存档 MGS 评分、官网图名带编号的 nagae 快照、或标题带蓝光 / 租赁标记的快照的片."""
+    out: set[int] = set()
+    async for metadata_id, _, raw in repo.iter_live_raws():
+        for key, snapshot in (raw or {}).items():
+            if not isinstance(snapshot, Mapping):
+                continue
+            site = key.split(":", 1)[0]
+            if (
+                (site == "wayback_mgstage" and snapshot.get("score") is not None)
+                or site == "nagae"
+                or marker_kind(snapshot.get("title")) in FORMAT_KINDS
+                or (site in STUDIO_OFFICIAL_SITES and is_truncated(str(snapshot.get("title") or "")))
+            ):
+                out.add(metadata_id)
+                break
+    return out
+
+
+MOVIE_TARGETS["part7a-parsers"] = _films_reparse_changes("part7a-parsers")
+MOVIE_TARGETS["part7a-aggregate"] = _part7a_aggregate_films
+MOVIE_TARGETS["part7a-reparse-gaps"] = _films_reparse_changes("part7a-reparse-gaps")
+
+
+async def _placeholder_covered_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork, Q573) 首张封面 / 海报网址下不出图、而第二层记过这个字段有过别的首选网址的片 (能不能换回由 ``restored_images`` 定)."""
+    conn = await lineage.connection()
+    earlier: dict[tuple[str, str, str], set[str]] = {}
+    async with conn.execute(
+        f"SELECT number, variant, field, value FROM {VALUES} "
+        "WHERE field IN ('thumb_urls', 'poster_urls') AND item_index = 0 AND value IS NOT NULL"
+    ) as cursor:
+        async for number, variant, field, value in cursor:
+            earlier.setdefault((number, variant, field), set()).add(json.loads(value))
+    doubtful: dict[int, set[str]] = {}
+    async for metadata_id, number, variant, thumb, poster in repo.iter_live_covers():
+        for field, url in (("thumb_urls", thumb), ("poster_urls", poster)):
+            if url and url.startswith("http") and earlier.get((number, variant, field), set()) - {url}:
+                doubtful.setdefault(metadata_id, set()).add(url)
+    fine = await repo.urls_with_image({url for urls in doubtful.values() for url in urls})
+    return {
+        metadata_id
+        for metadata_id, urls in doubtful.items()
+        if any(is_placeholder_url(u) or u not in fine for u in urls)
+    }
+
+
+MOVIE_TARGETS["part7a-placeholder-cover"] = _placeholder_covered_films
