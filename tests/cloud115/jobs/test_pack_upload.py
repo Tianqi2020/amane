@@ -170,6 +170,25 @@ async def test_refused_upload_can_be_retried_and_sent_packs_stay(film: Film) -> 
     assert film.bench.courier.uploads == 3  # 传到「打包暂存」的那一个没有重传
 
 
+async def test_a_pack_this_job_renamed_but_never_moved_is_replaced(film: Film) -> None:
+    """改回包名后移动被拒, 暂存里那份又和本机的包不一样: 按这件事的改名记录认出是自己传的, 删掉重传."""
+    await film.discard()
+    film.bench.cloud.fail["move"] = Rejected("不收")
+    job = await film.bench.upload(film.id)
+    assert job.id is not None and job.status == Cloud115JobStatus.PROBLEM
+    [left] = [
+        node
+        for node in film.bench.cloud.nodes.values()
+        if not node.is_dir and film.bench.cloud.path_of(node.id).startswith("/原档/打包暂存/")
+    ]
+    left.sha1 = "0" * 40
+
+    assert await film.bench.service.retry(job.id)
+
+    assert (await film.bench.settled(job)).status == Cloud115JobStatus.DONE
+    assert left.id not in film.bench.cloud.nodes and film.bench.courier.uploads == 4
+
+
 async def test_restored_or_busy_films_are_left_alone(film: Film) -> None:
     await film.discard()
     task = await film.bench.repo.create_task(TaskType.DISCARD_RESTORE, DiscardRestorePayload(metadata_id=film.id))
