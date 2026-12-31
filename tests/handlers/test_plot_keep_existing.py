@@ -41,8 +41,8 @@ def _hot() -> HotSettings:
     return hot
 
 
-def _meta(plot: str = PLOT) -> AggregatedMetadata:
-    return AggregatedMetadata(number="TST-001", plot=plot, actors=[FilmActor(name="香坂紗梨")])
+def _meta(plot: str = PLOT, actor: str = "香坂紗梨") -> AggregatedMetadata:
+    return AggregatedMetadata(number="TST-001", plot=plot, actors=[FilmActor(name=actor)])
 
 
 class _Actor:
@@ -87,6 +87,7 @@ async def _run(
     translator: LLMTranslator,
     *,
     plot: str = PLOT,
+    actor: str = "香坂紗梨",
     prior_plots: tuple[str, ...] = (PLOT,),
     source_plot: str | None = PLOT,
     plot_records: dict[str, PriorTranslation] | None = None,
@@ -96,7 +97,7 @@ async def _run(
     retried: int = 0,
 ) -> tuple[AggregatedMetadata, list[str]]:
     hot = _hot()
-    meta = _meta(plot)
+    meta = _meta(plot, actor)
     failed = await _handler(repo, resource_store)._translate_metadata(
         meta,
         hot.scraping.field_language,
@@ -621,6 +622,52 @@ async def test_term_table_growth_does_not_retranslate(
     record = PriorTranslation(output=CACHED_RESTORED, model="m", basis=BASIS_OBSERVED, translated_at=None)
 
     meta, _ = await _run(repo, resource_store, translator, existing_plot=existing, plot_records={key: record})
+
+    assert (model.calls == 0 and meta.plot == existing) is kept
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("actor", "plot", "sent_before", "existing", "kept"),
+    [
+        # 两处名字译文都保住: 按以前的写法认出记录, 保留
+        (
+            "りん",
+            "町田がりんを襲い、りんは泣いた。",
+            "町田がりんを襲い、⟦T1⟧は泣いた。",
+            "町田袭击了りん, りん哭了。",
+            True,
+        ),
+        ("ゆり", "名前はゆり。", "名前はゆり。", "她名叫百合。", False),  # 现在查得出名丢了: 重译
+    ],
+)
+async def test_name_after_kanji_and_particle_keeps_only_translations_that_kept_it(
+    repo: Repository,
+    resource_store: ResourceStore,
+    cache: TranslationCache,
+    actor: str,
+    plot: str,
+    sent_before: str,
+    existing: str,
+    kept: bool,
+) -> None:
+    """(fork, A-04) 汉字加助词后的名现在换占位符, 按以前的写法记的记录走整条保留路径."""
+    model = CountingModel("她名叫⟦T1⟧。")
+    translator = LLMTranslator(model.model(), cache, rate_limit=1000)
+    key = hashlib.sha256(sent_before.encode("utf-8")).hexdigest()
+    record = PriorTranslation(output=existing, model="m", basis=BASIS_OBSERVED, translated_at=None)
+
+    meta, _ = await _run(
+        repo,
+        resource_store,
+        translator,
+        plot=plot,
+        actor=actor,
+        prior_plots=(plot,),
+        source_plot=plot,
+        existing_plot=existing,
+        plot_records={key: record},
+    )
 
     assert (model.calls == 0 and meta.plot == existing) is kept
 
