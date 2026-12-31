@@ -191,6 +191,8 @@ class AggregateResult:
     """被排除站的快照 (节点键 → 带 ``_identity`` 标记的快照): 不进 ``raw`` (下游按 raw 现算的路径不会把另一部片带回来), 只供落库保留."""
     identity_disputes: list[dict[str, Any]] = field(default_factory=list)
     """站级身份核对里存疑却没有排除的站 (平票 / 权威来源之间冲突 / 会排掉路由第一站): 取值与 raw 照旧, 只记身份待审."""
+    unverified_keys: list[str] = field(default_factory=list)
+    """(fork, Q579) 没通过无参照兜底核对的快照键: 这次一个字段也没取它们."""
     field_disagreements: list[dict[str, Any]] = field(default_factory=list)
     """字段级比对记录 (只记录, 不改值): ``field`` / ``chosen_site`` / ``chosen`` / ``majority`` / ``values``."""
     evidence_fill_sites: dict[str, list[str]] = field(default_factory=dict)

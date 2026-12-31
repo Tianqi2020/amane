@@ -53,6 +53,7 @@ from ..aggregate.engine import (
     void_rule_marks,
 )
 from ..aggregate.identity import (
+    RESCUE_UNVERIFIED_DIMENSION,
     WitnessDecision,
     build_views,
     is_legacy_mark,
@@ -3643,7 +3644,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             )
 
         online_found = bool(result.raw)
-        comparisons, outcome = await self._fallback_from_nfo(
+        _, outcome = await self._fallback_from_nfo(
             nfo,
             result.metadata,
             self._evidence(result),
@@ -5206,6 +5207,15 @@ UNSUPPLIED_KEEP_FIELDS: tuple[MetadataField, ...] = (
 系列 (网上没有就留空, 用户 12-16 定) 有自己的口径, 不在其内."""
 
 
+def _written_unverified(result: AggregateResult, source: str, snapshot: Any) -> bool:
+    """(fork, Q579) 库里的值是不是以前把没核实的兜底结果写进去的: 这次它仍没核实, 库里的快照也带着「兜底结果没印证」的存疑标记
+    (以前通过过核对的值不算: 主链一时取不到时它也会落到没参照, 不能因此清掉)."""
+    if source.split(",")[0] not in result.unverified_keys or not isinstance(snapshot, Mapping):
+        return False
+    mark = snapshot.get(IDENTITY_MARK)
+    return isinstance(mark, Mapping) and RESCUE_UNVERIFIED_DIMENSION in (mark.get("dimensions") or ())
+
+
 def _unsupplied_kept_fields(
     result: AggregateResult,
     prior: Metadata | None,
@@ -5225,6 +5235,7 @@ def _unsupplied_kept_fields(
         (key.split(":", 1)[0], snapshot)
         for key, snapshot in result.raw.items()
         if key.split(":", 1)[0] != NFO_SOURCE
+        and key not in result.unverified_keys  # (fork, Q579) 没核实的兜底结果不算「给了值」
         and key.split(":", 1)[0] not in barred
         and key not in barred
         and site_state(snapshot) not in BARRED_STATES
@@ -5249,6 +5260,8 @@ def _unsupplied_kept_fields(
             snapshot = (prior.raw or {}).get(source) or (prior.raw or {}).get(site)
             if site in barred or source in barred or site_state(snapshot) in BARRED_STATES or conflict_barred(snapshot):
                 continue  # 库里的值取自这次判为另一部片的站: 不保持
+            if _written_unverified(result, source, snapshot):  # (fork, Q579)
+                continue
             result.field_sources[name] = source
         setattr(result.metadata, name, list(stored) if isinstance(stored, list) else stored)
         if field is MetadataField.RELEASE:  # 实体日 / 配信日跟着发售日一起保持 (它们没有单独的锁, 写库照写这里的值)
@@ -5272,7 +5285,7 @@ def _keep_stored_series(result: AggregateResult, prior: Metadata | None, skip: C
         site = source.split(",")[0].split(":", 1)[0]
         barred = {str(item["site"]) for item in (*result.excluded_sources, *result.held_sources)}
         snapshot = (prior.raw or {}).get(source) or (prior.raw or {}).get(site)
-        if site == NFO_SOURCE or site in barred or source in barred:
+        if site == NFO_SOURCE or site in barred or source in barred or _written_unverified(result, source, snapshot):
             return False
         if site_state(snapshot) in BARRED_STATES or conflict_barred(snapshot):
             return False
