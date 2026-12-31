@@ -431,7 +431,8 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     log_inventory(cold.log_dir)  # (fork) Q489: 现有日志文件记一次
 
     # (fork) 上一次启动的时刻: 启动补做写账号的任务只认那之后失败的
-    previous_boot = await asyncio.to_thread(swap_start_stamp, cold.data_dir, datetime.now(UTC))
+    this_boot = datetime.now(UTC)
+    previous_boot = await asyncio.to_thread(swap_start_stamp, cold.data_dir, this_boot)
     if swept := await asyncio.to_thread(sweep_stale_tmp, cold.data_dir):  # (fork) 上次崩溃留下的临时文件
         logger.info("stale temp files removed", count=swept)
 
@@ -861,7 +862,9 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
                 logger.warning("unfinished tasks wait for decision", **unfinished.model_dump(exclude={"root_task_ids"}))
     try:  # (fork) 以前因连接池超时 / 数据库被锁直接记了失败的任务, 放回队列补做一次 (须在上面的恢复询问之后, 不算「上次没做完」)
         with failures.startup("revive_transient", "启动时以前因一时故障失败的任务没能放回队列"):
-            if revived := await revive_transient_failed(repo, REQUEUE_ON_SHUTDOWN, config.hot, previous_boot):
+            if revived := await revive_transient_failed(
+                repo, REQUEUE_ON_SHUTDOWN, config.hot, previous_boot, this_boot
+            ):
                 logger.info("tasks failed on temporary resource shortage requeued", count=revived)
     except Exception:
         logger.warning("requeue of transient failures failed", exc_info=True)

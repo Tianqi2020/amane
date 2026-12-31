@@ -221,3 +221,23 @@ def test_boot_stamp_gives_back_the_previous_one(tmp_path: Path) -> None:
     assert swap_start_stamp(tmp_path, second) == first
     (tmp_path / START_FILE).write_text("not json", encoding="utf-8")
     assert swap_start_stamp(tmp_path, second) is None
+
+
+def test_boot_stamp_ignores_a_clock_that_went_backwards(tmp_path: Path) -> None:
+    normal, later, slow = (datetime(2026, 1, day, tzinfo=UTC) for day in (5, 6, 2))
+    swap_start_stamp(tmp_path, normal)
+    assert swap_start_stamp(tmp_path, slow) is None  # 上一笔晚于这次
+    assert swap_start_stamp(tmp_path, later) is None  # 上一笔早于再上一笔
+    assert swap_start_stamp(tmp_path, later + timedelta(days=1)) == later
+
+
+@pytest.mark.asyncio
+async def test_failures_stamped_after_this_start_are_not_from_the_last_run(repo: Repository, board: AlertBoard) -> None:
+    task = await repo.create_task(TaskType.ACTOR_PUSH, {})
+    assert task.id is not None
+    await repo.fail_queued_tasks(error="boom: database is locked", task_ids=[task.id])
+    now = datetime.now(UTC)
+    since, boot = now - timedelta(hours=2), now - timedelta(hours=1)  # 失败时刻在这次启动之后: 当时时钟走快了
+
+    assert await revive_transient_failed(repo, (TaskType.ACTOR_PUSH,), HotSettings(), since, boot) == 0
+    assert [alert.code for alert in board.items()] == ["revive_skipped_account"]

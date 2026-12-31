@@ -53,28 +53,38 @@ START_FILE = "last-start.json"
 
 
 def swap_start_stamp(data_dir: Path, now: datetime) -> datetime | None:
-    """记下这次启动的时刻, 返回上一笔; 没有或读不出返回 ``None``."""
+    """记下这次启动的时刻 (连同上一笔), 返回上一笔; 没有、读不出或看得出时钟倒退过返回 ``None``.
+
+    时钟倒退: 上一笔早于再上一笔, 或晚于这次. 这时失败时刻和启动时刻比不出先后, 按没有记录处理 (不放回, 只告警)."""
     path = data_dir / START_FILE
+    previous = earlier = None
     try:
-        previous = datetime.fromisoformat(json.loads(path.read_text(encoding="utf-8"))["started_at"])
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        previous = datetime.fromisoformat(saved["started_at"])
+        if saved.get("previous"):
+            earlier = datetime.fromisoformat(saved["previous"])
     except OSError, ValueError, KeyError, TypeError:
-        previous = None
+        pass
     try:
         partial = path.with_name(path.name + ".tmp")
-        partial.write_text(json.dumps({"started_at": now.isoformat()}), encoding="utf-8")
+        stamp = {"started_at": now.isoformat(), "previous": previous.isoformat() if previous else None}
+        partial.write_text(json.dumps(stamp), encoding="utf-8")
         partial.replace(path)
     except OSError:  # 记不下: 下次按更早的那笔或没有处理
         logger.warning("start time not recorded", exc_info=True)
+    if previous is not None and (previous > now or (earlier is not None and previous < earlier)):
+        logger.warning("system clock went backwards since the last start", previous=previous.isoformat())
+        return None
     return previous
 
 
-def _failed_since(task: Task, since: datetime | None) -> bool:
+def _failed_since(task: Task, since: datetime | None, until: datetime) -> bool:
     if since is None or task.finished_at is None:
         return False
     finished = task.finished_at
     if finished.tzinfo is None:
         finished = finished.replace(tzinfo=UTC)
-    return finished >= since
+    return since <= finished <= until  # 晚于这次启动的: 当时系统时钟走快了
 
 
 def writes_library(task: Task, hot: HotSettings) -> bool:
@@ -88,11 +98,16 @@ def writes_library(task: Task, hot: HotSettings) -> bool:
 
 
 async def revive_transient_failed(
-    repo: Repository, task_types: Iterable[TaskType], hot: HotSettings, previous_start: datetime | None = None
+    repo: Repository,
+    task_types: Iterable[TaskType],
+    hot: HotSettings,
+    previous_start: datetime | None = None,
+    this_start: datetime | None = None,
 ) -> int:
     """放回队列的条数; 整理任务与会改媒体库的任务不放, 只告诉用户有几个. 115 整理也不放.
 
-    写账号 / Emby 的只放回 ``previous_start`` (上一次启动) 之后失败的; 空 = 一个都不放."""
+    写账号 / Emby 的只放回 ``previous_start`` (上一次启动) 到 ``this_start`` (这次启动, 空 = 现在) 之间失败的; 前者空 = 一个都不放."""
+    until = this_start or datetime.now(UTC)
     manual = (TaskType.ORGANIZE, TaskType.CLOUD115_APPLY)
     left: list[Task] = []
 
@@ -101,7 +116,7 @@ async def revive_transient_failed(
     def leave(task: Task) -> bool:
         if writes_library(task, hot):
             left.append(task)
-        elif task.type in WRITES_ACCOUNT and not _failed_since(task, previous_start):
+        elif task.type in WRITES_ACCOUNT and not _failed_since(task, previous_start, until):
             older.append(task)
         else:
             return False
