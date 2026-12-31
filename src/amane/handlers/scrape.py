@@ -191,7 +191,6 @@ from ..llm.failures import (
     record_plot_kept,
     record_plot_residue,
 )
-from ..llm.fallback import collect_fallbacks  # (fork)
 from ..llm.protocol import OverviewTranslator, TranslationCacheWriter, TranslationOutputs
 from ..llm.rulings import attach_scope_metadata, current_scope, ruling_scope
 from ..llm.stand_in import assign_roles, playing
@@ -1366,7 +1365,6 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             collect_failures() as recorder,
             translation_log() as translation_events,
             prior_translations(prior_records),
-            collect_fallbacks() as fallbacks,  # (fork)
             translating_for(payload.number),  # (fork)
         ):
             if translator is not None and scope.translates:  # (fork)
@@ -1408,8 +1406,6 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             # (fork) 换站记在 ``metadata.field_sources`` 上; 用过旧 NFO 快照兜底后它与写库用的 ``result.field_sources`` 不是同一个对象.
             if (tags_source := result.metadata.field_sources.get(str(MetadataField.TAGS))) is not None:
                 result.field_sources[str(MetadataField.TAGS)] = tags_source
-        if fallback_note := fallbacks.summary():  # (fork) 任务结果里写明换过备用型号
-            result.warnings.append(fallback_note)
         if translator is not None and scope.translates:
             translation_failures = summarize_translation_failures(translation_failed, recorder.failures)
             if sb is None and not payload.offline:

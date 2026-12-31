@@ -84,11 +84,16 @@ CREATE TABLE IF NOT EXISTS translation_fallbacks (
 )
 """
 # (fork) 任何改写 / 删掉缓存行的地方 (清乱码、退回旧版后旧代码改写同一行) 都顺带清掉旁表的行
+# 先删再建: 缓存表改过名时旧触发器跟着旧表走, 按名字「没有才建」会让新表上建不出来
 _FALLBACK_TRIGGERS = tuple(
-    f"CREATE TRIGGER IF NOT EXISTS translation_fallbacks_on_{event} AFTER {event.upper()} ON translations BEGIN "
-    f"DELETE FROM translation_fallbacks WHERE text_hash={row}.text_hash AND target={row}.target "
-    f"AND field={row}.field AND prompt_hash={row}.prompt_hash AND model={row}.model; END"
+    statement
     for event, row in (("insert", "new"), ("update", "old"), ("delete", "old"))
+    for statement in (
+        f"DROP TRIGGER IF EXISTS translation_fallbacks_on_{event}",
+        f"CREATE TRIGGER translation_fallbacks_on_{event} AFTER {event.upper()} ON translations BEGIN "
+        f"DELETE FROM translation_fallbacks WHERE text_hash={row}.text_hash AND target={row}.target "
+        f"AND field={row}.field AND prompt_hash={row}.prompt_hash AND model={row}.model; END",
+    )
 )
 _PURGE_ORPHAN_FALLBACKS = (
     "DELETE FROM translation_fallbacks WHERE NOT EXISTS (SELECT 1 FROM translations AS t"

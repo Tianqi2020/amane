@@ -10,9 +10,9 @@ from __future__ import annotations
 from collections.abc import Callable
 from functools import cache
 
-from ..config.manager import ActorScrapingConfig, HotSettings, ScrapingConfig
+from ..config.manager import ActorScrapingConfig, HotSettings, LLMConfig, ScrapingConfig
 
-__all__ = ["actor_settings", "bind", "scraping_settings"]
+__all__ = ["actor_settings", "bind", "llm_settings", "scraping_settings"]
 
 _source: Callable[[], HotSettings] | None = None
 
@@ -38,3 +38,12 @@ def actor_settings() -> ActorScrapingConfig:
 
 def scraping_settings() -> ScrapingConfig:
     return _default_scraping() if _source is None else _source().scraping
+
+
+@cache
+def _default_llm() -> LLMConfig:
+    return LLMConfig()
+
+
+def llm_settings() -> LLMConfig:
+    return _default_llm() if _source is None else _source().llm

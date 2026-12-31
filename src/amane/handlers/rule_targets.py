@@ -77,7 +77,7 @@ from ..aggregate.rescue import MIN_COSTAR_GROUPS, CostarReason, RescueReason
 from ..aggregate.series_gate import not_a_series_reason
 from ..aggregate.special_edition import SPECIAL_EDITION_TAG
 from ..aggregate.stale import IDENTITY_MARK, STALE_MARK, retry_decision
-from ..aggregate.tunables import actor_settings, scraping_settings  # (fork)
+from ..aggregate.tunables import actor_settings, llm_settings, scraping_settings  # (fork)
 from ..aggregate.unmask import (
     UNRECOGNIZED_SCHOOL,
     UNRECOGNIZED_UNKNOWN,
@@ -758,14 +758,20 @@ async def _echoed_translation_films(repo: Repository, lineage: LineageStore, sou
         if field == str(MetadataField.TITLE):
             titled.add(int(metadata_id))
         output = str(row["output"] or "")
-        if row["input_sha256"] == row["output_sha256"] and echoes_source(output, output):
+        if (
+            row["input_sha256"] == row["output_sha256"]
+            and echoes_source(output, output)
+            and not is_chinese_with_kana(output)  # 原文本来就是中文: 原样返回是对的
+        ):
             echoed.add(int(metadata_id))
     live: set[int] = set()
     async for metadata_id, title, plot, raw in repo.iter_live_texts():
         live.add(metadata_id)
-        # 不译简介 (或简介要日文) 的库里, 简介与原文相同本来就对
+        # 不译简介 (翻译关着、简介不在翻译字段里、或简介要日文) 的库里, 简介与原文相同本来就对
+        llm = llm_settings()
+        translated = llm.enabled and MetadataField.PLOT in llm.translate_fields
         plot_target = scraping_settings().field_language.get(MetadataField.PLOT)
-        values = [("plot", plot)] if plot_target not in (None, Language.JP) else []
+        values = [("plot", plot)] if translated and plot_target not in (None, Language.JP) else []
         values += [("title", title)] if metadata_id in titled else []
         for key, value in values:
             texts = (snap.get(key) for snap in raw.values() if isinstance(snap, Mapping))
