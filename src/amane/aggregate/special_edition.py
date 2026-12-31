@@ -11,6 +11,7 @@ from typing import Any
 
 from ..crawlers.editions import EditionBasis, EditionKind, source_edition, special_marker
 from ..crawlers.models import FileDuration, MediaMetadata, SearchQuery
+from ..crawlers.series_kinds import LONG_RUNTIME_MINS, has_compilation_keyword
 from ..enums import MetadataField
 from ..observability import current
 from .edition_decision import special_by_deluxe_title_only
@@ -61,15 +62,9 @@ def special_edition_variant(
 
 def is_compilation(title: str | None, runtime: int | None) -> bool:
     """标题有合集关键词、且片长 4 小时以上 (两条独立证据); 带 リマスター / ノーカット 的不算 (同 ``series_kinds``)."""
-    from ..crawlers.series_kinds import _EXCLUDED, LONG_RUNTIME_MINS, _has_keyword
-
     if not title or runtime is None or runtime < LONG_RUNTIME_MINS:
         return False
-    import unicodedata
-
-    if _EXCLUDED.search(unicodedata.normalize("NFKC", title)) is not None:
-        return False
-    return _has_keyword(title)
+    return has_compilation_keyword(title)
 
 
 def has_special_edition(
@@ -82,19 +77,19 @@ def has_special_edition(
     """标题或片长的取值来源选中的是特典版商品 (``allowed_sites`` 给出时, 来源站名去掉语言后缀后要在其中).
 
     (fork) ``kinds`` 是引擎按标题标记 / 商品编号后缀 / 片长给每个快照判的版次 (``edition_decision``): 取值来源的快照被判为
-    特典版就算, 不管是哪个站给出的 (原先只认 DMM / r18dev 自己标的版次).
+    特典版就算, 不限于 DMM / r18dev 自己标的版次. ``allowed_sites`` 之外的来源 (标签字段黑名单) 两种判法都不算.
     """
     for field in (MetadataField.TITLE, MetadataField.RUNTIME):
         source = result.field_sources.get(field)
         if source is not None and source in demoted:
             # 降级站 (版次与文件不同 / 另一件商品) 只是别的站都没值时的兜底: 它是特典版不说明文件是特典版
             continue
+        if source is not None and allowed_sites is not None and source.split(":", 1)[0] not in allowed_sites:
+            continue
         if source is not None and kinds is not None and kinds.get(source) is EditionKind.SPECIAL:
             if special_by_deluxe_title_only(source, {k: d for k, d in fetched.items() if d is not None}):
                 continue
             return True
-        if source is not None and allowed_sites is not None and source.split(":", 1)[0] not in allowed_sites:
-            continue
         snapshot = fetched.get(source) if source is not None else None
         own = source_edition(snapshot.edition) if snapshot is not None else None
         if own is not None and own.kind is EditionKind.SPECIAL:
