@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from dataclasses import field as _f
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+from urllib.parse import urlsplit
 
 import structlog
 from structlog.contextvars import bind_contextvars
@@ -1472,6 +1473,7 @@ async def execute_graph(
     _complete_truncated_title(title_chain, state, snapshots)  # (fork) 各段都取完了才比
     _freeze_unrequested_on_demand(state, snapshots)
     _add_archived_mgs_score(state, snapshots)  # (fork)
+    _add_dmm_trailers_from_rescue(state, snapshots)  # (fork)
     _keep_stored_refs(state, snapshots)  # (fork)
     _fill_actor_genders(state.result, _gender_sources(state))
     state.disagreements = find_field_disagreements(
@@ -5698,6 +5700,25 @@ def _add_archived_mgs_score(state: ExecutionState, snapshots: Mapping[SourceKey,
     _add_score(state, "wayback_mgstage", data)
 
 
+def _add_dmm_trailers_from_rescue(state: ExecutionState, snapshots: Mapping[SourceKey, dict]) -> None:
+    """(fork) 别的来源都没给预告时, 用 javtrailers 快照里的 DMM 服务器地址 (缺预告不为此去请求它, 所以只看已有的快照)."""
+    if state.result.trailer_urls:
+        return
+    snap = _find_snapshot(snapshots, "javtrailers", None) or _find_snapshot(_FROZEN_RAW.get(), "javtrailers", None)
+    fresh = next((c.data for c in state.rescue_candidates if c.node.site == "javtrailers"), None)
+    if fresh is None:
+        if not isinstance(snap, Mapping) or retry_decision(snap) in ("skip", "refetch"):
+            return
+        try:
+            fresh = MediaMetadata(**snap)
+        except TypeError:
+            return
+    urls = [url for url in fresh.trailer_urls if (urlsplit(url).hostname or "").endswith(".dmm.co.jp")]
+    if urls:
+        state.result.trailer_urls = list(dict.fromkeys(urls))
+        state.result.item_sources["trailer_urls"] = dict.fromkeys(state.result.trailer_urls, "javtrailers")
+
+
 def _restore_ambiguous_year_names(state: ExecutionState) -> None:
     """来源给的同名区分年份 (``高瀬りな2020``) 在入口 (``parsing/actor_scrub.py``) 已去掉; 去掉后的名字在演员库里命中多个同名异人时
     单凭名字定不下是谁, 这时恢复带年份的写法留在结果里 (注记 ``actor_year_kept``), 不并进任何一个同名者, 由后续的人工核对处理.
@@ -6753,10 +6774,6 @@ async def _fill_from_rescue(
     if MetadataField.EXTRAFANART in fields and not any(result.extrafanart_urls.values()) and data.extrafanart:
         result.extrafanart_urls = {key: list(data.extrafanart)}
         filled.add(MetadataField.EXTRAFANART)
-    if MetadataField.TRAILER_URLS in fields and not result.trailer_urls and data.trailer_urls:  # (fork)
-        result.trailer_urls = list(dict.fromkeys(data.trailer_urls))
-        result.item_sources["trailer_urls"] = dict.fromkeys(result.trailer_urls, key)
-        filled.add(MetadataField.TRAILER_URLS)
     if filled:
         _record_source_ref(result, key, data)
     return filled, rules
