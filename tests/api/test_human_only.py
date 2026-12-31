@@ -277,11 +277,11 @@ async def test_data_destroying_writes_need_the_user(
 
 
 _SYNCING = [
-    ("POST", "tasks", {"type": "nfo_tag_repair"}),
-    ("POST", "tasks", {"type": "tag_translation_repair"}),
-    ("POST", "tasks", {"type": "tag_translate_leftover"}),
-    ("POST", "tasks/batch/submit", {"submissions": [{"type": "nfo_tag_repair"}]}),
-    ("POST", "tools/submit_task", {"args": {"submission": {"type": "nfo_tag_repair"}, "confirm": True}}),
+    ("POST", "tasks", {"type": "nfo_tag_repair", "confirm_all": True}),
+    ("POST", "tasks", {"type": "tag_translation_repair", "confirm_all": True}),
+    ("POST", "tasks", {"type": "tag_translate_leftover", "confirm_all": True}),
+    ("POST", "tasks/batch/submit", {"submissions": [{"type": "nfo_tag_repair", "confirm_all": True}]}),
+    ("POST", "tools/submit_task", {"args": {"submission": {"type": "actor_scrape", "actor_id": 1}, "confirm": True}}),
     ("POST", "localized-names/refresh-wiki", None),
     ("POST", "actors/recompute", {}),
 ]

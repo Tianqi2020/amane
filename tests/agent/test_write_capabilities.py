@@ -224,12 +224,12 @@ async def test_library_create_refresh_and_delete_approval(write_deps: AgentDeps,
     lib_dir = tmp_path / "lib"
     lib_dir.mkdir()
     created = await tool_fn(build_library_ops_capability(), "create_library")(
-        ToolCallContext(write_deps), path=str(lib_dir), name="L1", scan=True
+        ToolCallContext(write_deps, tool_call_approved=True), path=str(lib_dir), name="L1", scan=True
     )
     library_id = int(created["library_id"])
     assert created.get("refresh_task_id") is not None
     outside = await tool_fn(build_library_ops_capability(), "create_library")(
-        ToolCallContext(write_deps), path="/etc", scan=False
+        ToolCallContext(write_deps, tool_call_approved=True), path="/etc", scan=False
     )
     assert "error" in outside
     with pytest.raises(ApprovalRequired) as exc:
