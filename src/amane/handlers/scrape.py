@@ -197,7 +197,7 @@ from ..llm.failures import (
 from ..llm.protocol import OverviewTranslator, TranslationCacheWriter, TranslationOutputs
 from ..llm.rulings import attach_scope_metadata, current_scope, ruling_scope
 from ..llm.stand_in import assign_roles, playing
-from ..llm.term_guard import compiled_term, lost_glossary, protect, unromanized_glossary
+from ..llm.term_guard import compiled_term, fewer_term_guards, lost_glossary, protect, unromanized_glossary
 from ..llm.term_keep import KEPT_NOTE_PREFIX, MODEL_NOTE_PREFIX, judge_residue, kana_residue, stray_kana
 from ..llm.translation_check import check_translation, severity
 from ..llm.translation_log import TranslationEvent, mark_stored, translation_log
@@ -261,7 +261,7 @@ from ..utils.language import (
     needs_llm_translation,
 )
 from ..utils.refusal import is_translation_refusal
-from ..utils.text import looks_repetitive, strip_promo_boilerplate, strip_title_noise
+from ..utils.text import looks_repetitive, normalize_long_text, strip_promo_boilerplate, strip_title_noise
 from . import (
     backfill_run,
     image_missing,  # (fork)
@@ -345,7 +345,7 @@ from .scrape_sandbox import (
 )  # 离线重算的沙盒 (``RECOMPUTE``)
 from .scrape_stills import run_stills_round  # (fork) 下架片剧照兜底
 from .source_gaps import note_source_gaps  # (fork)
-from .translate_terms import film_terms, named_in_text, split_parenthetical
+from .translate_terms import film_terms, named_in_text, source_credits, split_parenthetical
 from .translation_retry import mostly_chinese, plot_outcome, retry_followups  # (fork) 译文不合格排到队尾重译
 from .untouched_context import LockSnapshot, plan_lock_release, user_locked
 
@@ -631,6 +631,9 @@ class _CastRecord:
 def _edition_review(review: NfoFieldReview) -> bool:
     """(fork) 「版次待定」规则行."""
     return review.reason.startswith(f"{RULE_REASON_PREFIX} {RULE_REVIEW_EDITION}")
+
+
+_ANGLE_WORD = re.compile(r"<[A-Za-z][^<>]{0,30}>")  # (fork, Q528)
 
 
 class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
@@ -1398,6 +1401,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     voided_plots=await self._voided_plots(prior),  # (fork)
                     retried=payload.translation_retry,  # (fork)
                     skip=unwritten,
+                    signed=source_credits(result.raw, result.field_sources.get(str(MetadataField.PLOT))),  # (fork)
                 )
             # 标签的生成型丢弃与类别收敛不依赖翻译; 剩余标签的翻译只在有翻译器且开了标签翻译时做.
             if (
@@ -4182,6 +4186,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         voided_plots: Sequence[str] = (),
         retried: int = 0,
         skip: Collection[str] = (),
+        signed: Sequence[str] = (),
     ) -> list[str]:
         """就地翻译 ``llm.translate_fields`` 中的文本标量. 单字段失败不影响其余, 全程不抛.
         ``use_cache`` 为 False 时跳过译文缓存读取, 但仍刷新缓存. ``retried`` 不为 0 (第几次队尾重译, fork) 时库里合格的旧简介也不沿用, 只在没译好时留着;
@@ -4202,7 +4207,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             elif self._translation_missed(metadata.title, field_language, MetadataField.TITLE):
                 failed.append(str(MetadataField.TITLE))
         if MetadataField.PLOT in fields and metadata.plot and str(MetadataField.PLOT) not in skip:
-            terms = await self._plot_terms(metadata)
+            terms = await self._plot_terms(metadata, signed)
             kept: list[str] = []
             target = field_language.get(MetadataField.PLOT)
             reuse_stored = use_cache and retried == 0  # (fork)
@@ -4453,13 +4458,36 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         if guarded.missing(existing_plot):
             return False
         input_hash = hashlib.sha256(guarded.text.strip().encode("utf-8")).hexdigest()
-        if not (source_plot is not None and plot == source_plot.strip()) and input_hash not in plot_records:
+        unchanged = source_plot is not None and plot == source_plot.strip()
+        key: str | None = input_hash if input_hash in plot_records else None
+        if key is None and plot_records:  # (fork, A-04) 记录可能是术语表加名字之前的写法; 用得着时才逐个组合
+            hashes = (
+                hashlib.sha256(g.text.strip().encode("utf-8")).hexdigest()
+                for g in fewer_term_guards(plot, required, aliases)
+            )
+            key = next((h for h in hashes if h in plot_records), None)
+        if not unchanged and key is None:
             return False  # 原文变了 (或说不清没变): 不保留库里的译文
         if _plot_made_from_voided(existing_plot, plot, voided_plots, plot_records, terms):
             return False
+        # (fork, Q528) 同一原文的译文记录里有尖括号词、库里这份缺了 (以前当网页标签删掉了): 不保留, 按记录 / 缓存重新取
+        if (
+            key is not None
+            and (record := plot_records.get(key)) is not None
+            and any(word not in existing_plot for word in _ANGLE_WORD.findall(normalize_long_text(record.output) or ""))
+        ):
+            return False
         known = await translator.known_translation_rank(guarded.text, target, MetadataField.PLOT, glossary=glossary)
         if known is None:
-            return False
+            # (fork, A-04) 术语表多了名字, 送翻译的写法就变了, 按现在的写法查不到: 第二层记着、或译文缓存里有这份原文按旧写法
+            # (少换几个名字) 译过的, 库里译文又过得了译后检查, 保留, 不重译. 缓存行不分是哪部片的, 只在原文没变时认
+            translated_before = key is not None or (
+                unchanged
+                and await translator.has_cached_rows(
+                    [g.text.strip() for g in fewer_term_guards(plot, required, aliases)], target, MetadataField.PLOT
+                )
+            )
+            return translated_before and not check_translation(existing_plot, plot, target, required)
         existing_rank = _existing_plot_rank(plot_records, existing_plot, input_hash, guarded.restore)
         # 同级时缓存里的不覆盖库里的; 第二层记着同一份原文译过 (系统自己的记录) 同级时照旧采用它.
         # (fork) 同级的缓存译文比库里译文的记录新 (这份原文在库里译文之后又译过, 如调模型的离线重算写回的那份) 也照旧采用:
@@ -4541,6 +4569,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         for old in prior_plots:
             guarded = protect(old, terms[0], terms[1])
             texts.extend((old, guarded.text))
+            texts.extend(g.text.strip() for g in fewer_term_guards(old, terms[0], terms[1]))  # (fork, A-04)
         return await translator.has_cached_rows(texts, target, MetadataField.PLOT)
 
     @staticmethod
@@ -4608,7 +4637,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         metadata.directors = list(row.directors)
         metadata.studio, metadata.publisher, metadata.series = row.studio, row.publisher, row.series
 
-    async def _plot_terms(self, metadata: AggregatedMetadata) -> tuple[list[str], list[str], list[str]]:
+    async def _plot_terms(
+        self, metadata: AggregatedMetadata, signed: Sequence[str] = ()
+    ) -> tuple[list[str], list[str], list[str]]:
         """影片简介的术语表 ``(必需, 可省略, 片商系列参考表)``, 口径见 ``translate_terms.film_terms``.
         别名取这部片演员在库里的别名; 查库失败时只用片内取值."""
         aliases: list[str] = []
@@ -4643,6 +4674,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             [v for v in (metadata.studio, metadata.publisher, metadata.series) if v],
             metadata.plot or "",
             renamed,
+            signed,  # (fork) 简介来源页的出演署名
         )
 
     @staticmethod

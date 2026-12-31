@@ -2835,6 +2835,18 @@
         "label": "Longest English refusal (characters)",
         "description": "An English reply that opens like a refusal counts as one only when it is at most this long and at most 4 sentences; a real refusal longer than this is saved as if it were a translation; raising it also treats longer normal English as a refusal. A change immediately affects how already saved translations are judged"
       },
+      "check_min_lost_number": {
+        "label": "Lost number floor",
+        "description": "A number at or above this value in the source (years aside) that is missing from the translation queues a retranslation; the translation is still shown"
+      },
+      "check_min_invented_number": {
+        "label": "Invented number floor",
+        "description": "A translation with digits at or above this value that the source does not support is rejected"
+      },
+      "check_min_hiragana_alias": {
+        "label": "Hiragana alias length",
+        "description": "A performer alias written only in hiragana must be kept as is when it is at least this long; shorter ones usually match ordinary words. Performer credits from the source use this value minus 1 (at least 2)"
+      },
       "translate_fields": {
         "label": "Fields to Translate",
         "description": "Title, plot and tags can be translated. Tags go through the tag translation table, so the same Japanese tag always gets the same translation; edit it from the tag page. Series are never translated: folder names and collections keep the original",

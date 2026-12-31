@@ -647,6 +647,9 @@ export const SETTINGS_LAYOUT = [
               "max_concurrency",
               "timeout",
               "refusal_english_max_chars",
+              "check_min_lost_number",
+              "check_min_invented_number",
+              "check_min_hiragana_alias",
             ],
             advanced: [
               "system_prompt",
@@ -655,6 +658,9 @@ export const SETTINGS_LAYOUT = [
               "max_concurrency",
               "timeout",
               "refusal_english_max_chars",
+              "check_min_lost_number",
+              "check_min_invented_number",
+              "check_min_hiragana_alias",
             ],
           },
           {
