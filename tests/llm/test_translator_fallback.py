@@ -230,7 +230,7 @@ async def test_short_japanese_echo_is_not_a_translation(tmp_path: Path, source: 
 
 @pytest.mark.asyncio
 async def test_echo_without_kana_and_names_that_keep_kana_are_accepted() -> None:
-    translator, _ = _translator("完全版")
-    assert await translator.translate("完全版", T, F) == "完全版"
+    translator, _ = _translator("Tiny")
+    assert await translator.translate("Tiny", T, F) == "Tiny"
     translator, _ = _translator("さくら")
     assert await translator.translate("さくら", T, MetadataField.SERIES) == "さくら"

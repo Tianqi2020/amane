@@ -1036,7 +1036,7 @@ async def test_echoed_translations_are_the_ones_redone(
     """Q480: 简介是原样吐回的原文、或有原样译文记录的片才重做; 不译标题的库里与原文相同的标题不算."""
     lineage, sources = layers
     text = "隣に住む人妻。"
-    raw = {"dmm": {"number": "ZZT-901", "title": text, "plot": text}}
+    raw: dict[str, Any] = {"dmm": {"number": "ZZT-901", "title": text, "plot": text}}
     echoed = await repo.upsert_metadata(number="ZZT-901", title=text, plot="隣に住む人妻", raw=raw)
     await repo.upsert_metadata(number="ZZT-902", title=text, plot="住在隔壁的人妻。", raw=raw)
     recorded = await repo.upsert_metadata(number="ZZT-903", title=text)
