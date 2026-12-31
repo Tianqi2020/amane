@@ -47,14 +47,23 @@ async def cancel_unreviewed_applies(repo: Repository, alerts: _AlertSink) -> int
     return cancelled
 
 
+_PAGE = 20
+
+
 async def _cancelled_since_last_apply(repo: Repository) -> int:
-    """最近一次提交的整理之后没有别的整理时, 被取消的老任务个数; 撤销不算提交整理."""
-    tasks = await repo.find_tasks(task_types=[TaskType.CLOUD115_APPLY])
+    """最近一次提交的整理之后没有别的整理时, 被取消的老任务个数; 撤销不算提交整理.
+
+    载荷里有整份清单指纹, 可能很大: 从新到旧分页读, 碰到第一条不是被取消的整理就停."""
     count = 0
-    for task in sorted(tasks, key=lambda t: t.id or 0, reverse=True):
-        if (task.payload or {}).get("undo_batch") is not None:
-            continue
-        if STALE_APPLY_MESSAGE not in (task.error or ""):
-            break
-        count += 1
-    return count
+    offset = 0
+    while True:
+        tasks = await repo.list_tasks(task_types=[TaskType.CLOUD115_APPLY], limit=_PAGE, offset=offset)
+        for task in tasks:
+            if (task.payload or {}).get("undo_batch") is not None:
+                continue
+            if STALE_APPLY_MESSAGE not in (task.error or ""):
+                return count
+            count += 1
+        if len(tasks) < _PAGE:
+            return count
+        offset += _PAGE
