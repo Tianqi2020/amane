@@ -619,6 +619,11 @@ async def test_never_replaces_by_itself(bench: Bench, tmp_path: Path, monkeypatc
     assert await bench.repo.list_tasks() == []
     assert film.read_bytes() == b"old" and list(keep.iterdir()) == []
 
+    with capture_logs() as logs:  # Q491: 重比留下改前的结论
+        assert await bench.service.recompare(row.id or 0)
+    [asked] = [log for log in logs if log["event"] == "transcode recompare requested"]
+    assert (asked["job"], asked["previous_verdict"]) == (row.id, TranscodeVerdict.BETTER)
+
 
 async def test_only_the_user_facing_route_asks_for_a_replacement() -> None:
     source = Path(service_module.__file__).parents[1]
