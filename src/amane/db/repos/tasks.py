@@ -1838,6 +1838,7 @@ class TasksRepoMixin(RepositoryMixinBase):
         skip_translation_only: bool = False,
         skip_offline_scrapes: bool = False,
         skip_online_scrapes: bool = False,
+        held_now: Callable[[], Collection[TaskType]] | None = None,
     ) -> Task | None:
         """认领优先级最高的 QUEUED 行, 标为 RUNNING; ``exclude_types`` 里的类型不参与认领 (留在队列里).
 
@@ -1858,10 +1859,15 @@ class TasksRepoMixin(RepositoryMixinBase):
 
         ``_SERIAL_FIELDS`` 里的类型: 同类型同键的任务在跑时跳过 (留在队列里, 不挡别的任务).
 
+        (fork) ``held_now`` 给出时在拿到写事务之后再问一次现在扣住的类型, 一并排除: ``exclude_types`` 是调用方排队等写锁之前算的,
+        其间「扣住类型并建任务」的请求落在前面时, 旧清单挡不住它. 扣住总在建任务之前落下, 这里看得到的行其扣住一定已经生效.
+
         选择与写入分两条语句, 因此 UPDATE 再带 ``status == QUEUED``: 候选在两步之间被取消,
         或被并发的认领取走时命中 0 行, 本轮不认领 (下一轮再取).
         """
         async with self._write_session() as session:
+            if held_now is not None:  # (fork)
+                exclude_types = {*exclude_types, *held_now()}
             query = select(col(Task.id)).where(col(Task.status) == TaskStatus.QUEUED)
             query = query.where(transient_due_clause())  # (fork) 一时资源不够退回来的任务到点才认领
             if exclude_types:
