@@ -15,7 +15,7 @@ from amane.db.discard import DiscardRecord
 from amane.db.models import TaskStatus
 from amane.db.online_check_models import OnlineCheck
 from amane.enums import CompletenessItem, MetadataField, SiteName, TaskType
-from amane.handlers import ScrapeHandler, ScrapePayload, backfill_run
+from amane.handlers import ScrapeHandler, ScrapePayload, backfill_run, online_check
 from amane.handlers.online_check import (
     MAX_ATTEMPTS,
     PRIORITY,
@@ -586,3 +586,11 @@ async def test_backfill_keeps_the_hourly_limit_without_a_daily_limit(repo: Repos
     for number in ("ABC-001", "ABC-002", "ABC-003"):
         await _film(repo, number)
     assert await queue_online_checks(repo, _javdb_limit(0, hourly=4), now=_T0) == 1
+
+
+def test_on_demand_sites_can_be_asked_for_a_rating() -> None:
+    """(fork) javdb / javlibrary 声明了只补哪些字段, 缺评分时照样问它们."""
+    limits = online_check._field_limits()
+    assert "score" in limits["javdb"]
+    assert "score" in limits["javlibrary"]
+    assert "score" not in limits["wayback_mgstage"]
