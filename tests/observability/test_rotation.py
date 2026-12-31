@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 from structlog.testing import capture_logs
 
+from amane.config.manager import LoggingConfig
 from amane.observability.log_queue import LogQueue
 from amane.observability.rotation import KeepingRotatingFileHandler, log_inventory
 
@@ -109,3 +110,8 @@ def test_startup_notes_the_existing_log_files(tmp_path: Path) -> None:
         log_inventory(tmp_path)
     [line] = logs
     assert (line["file"], line["files"]) == ("app.log", 2)
+
+
+def test_a_week_of_history_is_kept_by_default() -> None:
+    """正式版默认个数只有 5 份、几个小时就能写满: 默认按 7 天留."""
+    assert LoggingConfig().app_log_keep_days == 7

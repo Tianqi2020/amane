@@ -2202,7 +2202,7 @@ class LoggingConfig(SettingsModel):
         description="日志保留天数: 日志总量超过「这个量以内全部保留」时, 删掉早于这么多天的任务日志与轮转出去的旧日志",
     )
     app_log_keep_days: int = Field(
-        default=0,
+        default=7,
         ge=0,
         le=3650,
         description=(

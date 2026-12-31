@@ -21,7 +21,7 @@ scrape 等 handler 只调用 `current()`; 其它代码仍可直接使用 `logger
 
 **轮转**: `app.log` 与 `request.log` 用 `RotatingFileHandler`, 大小与保留个数来自冷配置 `ColdSettings.log_max_mb` / `log_backups` (环境变量 `AMANE_LOG_MAX_MB` 默认 10、`AMANE_LOG_BACKUPS` 默认 5), 由 `bootstrap` 传给 `setup_logging(max_mb=, backups=)`; 超出保留个数的最早日志被丢弃.
 
-(fork) 处理器是 `observability/rotation.py::KeepingRotatingFileHandler`: 热设置 `logging.app_log_keep_days` (默认 0) 大于 0 时, 最后写入在这么多天以内的历史文件超过个数也不丢; 当前文件改不了名 (Windows 上别的进程开着) 时这次不轮转、不动历史 (标准库会每写一行把历史往后挪一次, 最后挤光); 丢掉历史文件记 `rotated logs removed`, 启动时记 `log files present` (个数、大小、最早写入时间). 日志保留清理的 `log retention round` 逐个列出删掉的日志文件、大小、新旧与规则, 任务目录记个数与字节.
+(fork) 处理器是 `observability/rotation.py::KeepingRotatingFileHandler`: 热设置 `logging.app_log_keep_days` (默认 7) 大于 0 时, 最后写入在这么多天以内的历史文件超过个数也不丢; 当前文件改不了名 (Windows 上别的进程开着) 时这次不轮转、不动历史 (标准库会每写一行把历史往后挪一次, 最后挤光); 丢掉历史文件记 `rotated logs removed`, 启动时记 `log files present` (个数、大小、最早写入时间). 日志保留清理的 `log retention round` 逐个列出删掉的日志文件、大小、新旧与规则, 任务目录记个数与字节.
 
 (fork) **写盘在单独线程** (`observability/log_queue.py`): 磁盘忙时写文件与 flush 会让记日志的线程停几秒. 服务启动 (`bootstrap`) 在 `setup_logging` 之后把 `app.log` / `request.log` / stderr 处理器换到一个队列后面, 由单一写线程写. 排版仍在记日志的线程, 所以 task_id、异常文本、时间和先后顺序与直接写一致; `task.log` 与界面实时日志不经过队列. 队列超过上限后丢弃 WARNING 以下的并补记一条 `log records dropped` (带 `count`), WARNING 及以上照样入队、不丢不等; ERROR 及以上等写完再返回 (最多 0.2 秒, 磁盘卡住时只等一次). 正常退出时写完队列; 进程被强杀时可能丢最后几条.
 
