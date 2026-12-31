@@ -5,6 +5,7 @@ from typing import cast
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from structlog.testing import capture_logs
 
 from amane.crawlers.sites.mgstage import MGStageCrawler
 from amane.crawlers.sites.mgstage_series import PAGE_SIZE, fetch_series_works, parse_series_page, series_url
@@ -105,6 +106,18 @@ async def test_fetch_pages(pages: dict[int, str | Exception], max_pages: int, ex
     assert len(works) == expected
     assert get_html.await_count == requests
     assert all(call.kwargs["cookies"] == {"adc": "1"} for call in get_html.await_args_list)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(("total", "truncated"), [(5000, True), (360, False)], ids=["超过上限", "刚好取完"])
+async def test_page_cap_is_logged(total: int, truncated: bool) -> None:
+    """到翻页上限还没取全要记下来."""
+    crawler, _ = _crawler({i: _page([f"AB-{i:03d}"], total) for i in range(1, 4)})
+
+    with capture_logs() as logs:
+        await fetch_series_works(crawler, "系列名_0", max_pages=3)
+
+    assert any(e["event"] == "mgstage series truncated" for e in logs) is truncated
 
 
 @pytest.mark.asyncio(loop_scope="function")
