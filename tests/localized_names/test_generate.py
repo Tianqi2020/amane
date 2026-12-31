@@ -224,6 +224,49 @@ async def test_recognized_survives_missing_source(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("output", ["凉森铃梦", None], ids=["machine_ok", "machine_failed"])
+async def test_manual_filled_during_machine_translation_stays(
+    repo: Repository, lineage: LineageStore, data_dir: Path, output: str | None
+) -> None:
+    """机翻进行中用户手动填了中文名: 机翻落库时手动值保留, 也不记机翻的留痕."""
+    await _seed(repo)
+
+    class ManualMeanwhile(FakeTranslator):
+        async def translate_name(
+            self, text: str, target: Language, field: MetadataField, *, use_cache: bool = True
+        ) -> str | None:
+            await repo.save_localized_names([_named("涼森れむ", "手填名", NameOrigin.MANUAL)])
+            return output
+
+    await _handler(repo, _hot(), ManualMeanwhile({}), data_dir).handle(
+        NameLocalizePayload(kinds=[NameKind.ACTOR], names=["涼森れむ"], machine=True)
+    )
+    actors = await _values(repo, NameKind.ACTOR)
+    assert actors["涼森れむ"] == ("手填名", NameOrigin.MANUAL, LocalizedNameStatus.OK)
+    conn = await lineage.connection()
+    assert await ao.history_rows(conn, LOCALIZED_NAMES, {"kind": "actor", "source_text": "涼森れむ"}) == []
+
+
+def _named(name: str, value: str, origin: NameOrigin) -> LocalizedName:
+    return LocalizedName(kind=NameKind.ACTOR, source_key="", source_text=name, target=ZH, value=value, origin=origin)
+
+
+@pytest.mark.asyncio
+async def test_save_never_lets_a_lower_origin_overwrite(repo: Repository) -> None:
+    """写入按来历等级比现值: 低的不盖高的, 同级与更高的照旧更新."""
+    order = [NameOrigin.MACHINE, NameOrigin.RULE, NameOrigin.RECOGNIZED, NameOrigin.MANUAL]
+    for i, held in enumerate(order):
+        for j, incoming in enumerate(order):
+            name = f"{held}-{incoming}"
+            await repo.save_localized_names([_named(name, "旧", held)])
+            changed = await repo.save_localized_names([_named(name, "新", incoming)])
+            row = (await repo.localized_names(NameKind.ACTOR, ZH, [name]))[name]
+            expected = ("新", incoming) if j >= i else ("旧", held)
+            assert (row.value, row.origin) == expected, name
+            assert len(changed) == (1 if j >= i else 0), name
+
+
+@pytest.mark.asyncio
 async def test_manual_wins_and_survives_target_switch(repo: Repository, lineage: LineageStore, data_dir: Path) -> None:
     await _seed(repo)
     manual = LocalizedName(

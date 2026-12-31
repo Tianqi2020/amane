@@ -38,6 +38,7 @@ from ..repo_types import (
     TagFilmRaw,
     TagTranslationChange,
     TagTranslationSnapshot,
+    UndoConflictError,
     _utcnow,
     parse_genre_codes,
 )
@@ -102,10 +103,10 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
             return set(rows)
 
     async def restore_tag_translation(
-        self, translation_id: int, translated: str, manual: bool
+        self, translation_id: int, translated: str, manual: bool, *, expect: str | None = None
     ) -> TagTranslationChange | None:
         """(fork) 撤销改译名: 库里标签与同名行一起改回, 手改标记恢复原值."""
-        change = await self.set_tag_translation(translation_id, translated)
+        change = await self.set_tag_translation(translation_id, translated, expect=expect)
         if change is None:
             return None
         async with self._write_session() as session:
@@ -445,11 +446,13 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
             await session.commit()
             return change
 
-    async def set_tag_translation(self, translation_id: int, translated: str) -> TagTranslationChange | None:
+    async def set_tag_translation(
+        self, translation_id: int, translated: str, *, expect: str | None = None
+    ) -> TagTranslationChange | None:
         """改一行的译名并置 ``manual``; 同语言里译名同为旧值的行一并跟着改 (库里只有一个旧译名实体).
 
         随后库里用旧译名的影片改成新译名: 新译名已存在则合并, 否则改名; 两者都会写旧名到新名的别名规则.
-        行不存在返回 ``None``; 新译名为空抛 ``ValueError``.
+        行不存在返回 ``None``; 新译名为空抛 ``ValueError``. ``expect`` (fork) 给了而现在的译名不是它时抛 ``UndoConflictError``, 什么都不写.
         """
         new_name = translated.strip()
         if not new_name:
@@ -459,16 +462,18 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
             row = await session.get(TagTranslation, translation_id)
             if row is None:
                 return None
-            old_name = row.translated
+            old_name, old_manual = row.translated, row.manual  # (fork) 「改前」值与写在同一事务里读
+            if expect is not None and old_name != expect:
+                raise UndoConflictError(f"译名之后又被改过 (现在是「{old_name}」), 没有撤回")
             if old_name == new_name:
                 row.manual = True
                 session.add(row)
                 await session.commit()
-                return TagTranslationChange(item=row, old=old_name)
+                return TagTranslationChange(item=row, old=old_name, old_manual=old_manual)
             scope = await _translation_scope(session, translation_id, old_name, new_name)  # (fork)
             moved = await _film_tags(session, scope.films)
             if await roll_back(session, scope):  # (fork) 改回上次的译名: 整个放回
-                return await self._rolled_back(translation_id, old_name, new_name, moved)
+                return await self._rolled_back(translation_id, old_name, old_manual, new_name, moved)
             siblings = (
                 await session.exec(
                     select(TagTranslation)
@@ -509,10 +514,10 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
                 rec.payload["stamp"] = _utcnow().isoformat()
                 await rec.commit()
             await session.refresh(row)
-            return TagTranslationChange(item=row, old=old_name, facet=facet)
+            return TagTranslationChange(item=row, old=old_name, old_manual=old_manual, facet=facet)
 
     async def _rolled_back(
-        self, translation_id: int, old_name: str, new_name: str, moved: dict[int, list[str]]
+        self, translation_id: int, old_name: str, old_manual: bool, new_name: str, moved: dict[int, list[str]]
     ) -> TagTranslationChange | None:
         """(fork) 放回之后按实际结果拼出这次改动 (同步 NFO 用)."""
         async with self._session() as session:
@@ -526,7 +531,8 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
             if film in now and now[film] != tags
         ]
         renames = [FacetRename(kind=FacetKind.TAG, old=old_name, new=new_name)]
-        return TagTranslationChange(item=row, old=old_name, facet=FacetChange(renames=renames, changes=changes))
+        facet = FacetChange(renames=renames, changes=changes)
+        return TagTranslationChange(item=row, old=old_name, old_manual=old_manual, facet=facet)
 
     async def sync_tag_translation_rename(self, old_name: str, new_name: str) -> int:
         """分类页把标签 ``old_name`` 改名 / 合并成 ``new_name`` 之后, 译名表里译名为旧名的行跟着改并置 ``manual``.

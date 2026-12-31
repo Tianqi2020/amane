@@ -72,7 +72,7 @@ async def update_tag_translation(
         LOG_TRANSLATION,
         request_actor(request),
         old.source,
-        {"id": translation_id, "translated": old.translated, "manual": old.manual},
+        {"id": translation_id, "translated": change.old, "manual": change.old_manual},
         {"id": translation_id, "translated": change.item.translated, "manual": change.item.manual},
     )
     sync: list[int] = []

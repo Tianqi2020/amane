@@ -826,3 +826,16 @@ def test_same_label_with_only_runtime_evidence_is_not_a_rule_reissue() -> None:
     assert out.verdicts == {}
     assert out.cases["PRED-127"].origin == "PRED-059"
     assert "PRED-148" not in out.cases
+
+
+def test_remaster_without_ai_is_not_called_ai() -> None:
+    """(fork) 标题只写リマスター、没写 AI 的重发, 理由里不写成 AI 重制."""
+    rows = [
+        _e("AAA-001", "作品名の例です。長めの題名の作品", "2015-01-01"),
+        _e("BBB-002", "作品名の例です。長めの題名の作品 リマスター版", "2024-01-01"),
+    ]
+
+    verdict = classify_kinds(rows, "").verdicts["BBB-002"]
+
+    assert (verdict.kind, verdict.of) == (SeriesWorkKind.REISSUE, "AAA-001")
+    assert verdict.reason == "リマスター, 与 AAA-001 同标题"
