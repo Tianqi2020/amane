@@ -11,6 +11,7 @@ import {
   listSeriesShelfOptions,
 } from "@/client/@tanstack/react-query.gen";
 import type { SeriesShelfSort } from "@/client/types.gen";
+import { QueryError } from "@/components/common/query-error";
 import { BrowsePageShell } from "@/components/common/browse-page-shell";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { InfiniteScrollSentinel } from "@/components/common/infinite-scroll-sentinel";
@@ -90,6 +91,14 @@ export function LibrarySeriesPage() {
   });
   const rows = useMemo(() => flattenUniquePages(rowsQuery.data?.pages), [rowsQuery.data]);
   const total = isList ? (listQuery.data?.total ?? 0) : (rowsQuery.data?.pages[0]?.total ?? 0);
+  // (fork) 读取失败且没有可显示的内容: 给错误和重试, 不当成「没有系列」.
+  const broken = isList
+    ? listQuery.isError && listQuery.data === undefined
+      ? listQuery
+      : null
+    : rowsQuery.isError && rows.length === 0
+      ? rowsQuery
+      : null;
   const emptyMessage = favorite ? t("libraryShelf.noFavoriteSeries") : t("libraryShelf.noSeries");
 
   function handleSearchChange(value: string) {
@@ -145,9 +154,11 @@ export function LibrarySeriesPage() {
       }
       tabs={<LibraryTabs active="series" />}
       summary={
-        <Text size="sm" c="dimmed">
-          {t("common:pagination.totalItems", { count: total })}
-        </Text>
+        broken ? undefined : (
+          <Text size="sm" c="dimmed">
+            {t("common:pagination.totalItems", { count: total })}
+          </Text>
+        )
       }
       search={
         <TextInput
@@ -187,7 +198,9 @@ export function LibrarySeriesPage() {
         ) : undefined
       }
     >
-      {isList ? (
+      {broken ? (
+        <QueryError error={broken.error} onRetry={() => void broken.refetch()} />
+      ) : isList ? (
         <SeriesShelfTable
           selectionScope={selectionScope}
           items={listQuery.data?.items ?? []}

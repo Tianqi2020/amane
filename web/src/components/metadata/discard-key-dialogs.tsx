@@ -109,6 +109,7 @@ export function RetirePacksModal({ keyId, onClose }: { keyId: string; onClose: (
 /** 主密钥输入: 粘贴或选文件; 只放在组件状态里, 不保存. */
 function MasterKeyInput({ value, onChange }: { value: string; onChange: (v: string) => void }) {
   const { t } = useTranslation("settings");
+  const readFailed = useReadFailed();
   return (
     <Stack gap={4}>
       <Group align="flex-end" gap="xs" wrap="nowrap">
@@ -119,7 +120,9 @@ function MasterKeyInput({ value, onChange }: { value: string; onChange: (v: stri
           value={value}
           onChange={(event) => onChange(event.currentTarget.value)}
         />
-        <FileButton onChange={(file) => void file?.text().then((text) => onChange(text.trim()))}>
+        <FileButton
+          onChange={(file) => void file?.text().then((text) => onChange(text.trim()), readFailed)}
+        >
           {(props) => (
             <Button variant="default" {...props}>
               {t("discardKeys.master.file")}
@@ -181,6 +184,18 @@ export function ExportKeysModal({ onClose }: { onClose: () => void }) {
   );
 }
 
+/** (fork) 读本地文件失败的提示. */
+function useReadFailed() {
+  const { t } = useTranslation("settings");
+  return (err: unknown) =>
+    notifications.show({
+      message: t("discardKeys.readFailed", {
+        reason: extractErrorMessage(err, t("discardKeys.readFailedUnknown")),
+      }),
+      color: "red",
+    });
+}
+
 function toBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -194,6 +209,7 @@ export function ImportKeysModal({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation("settings");
   const queryClient = useQueryClient();
   const onError = useErrorToast();
+  const readFailed = useReadFailed();
   const [master, setMaster] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const mutation = useMutation({
@@ -224,8 +240,9 @@ export function ImportKeysModal({ onClose }: { onClose: () => void }) {
       submitDisabled={master.trim() === "" || file === null}
       onSubmit={() => {
         if (file) {
-          void toBase64(file).then((encoded) =>
-            mutation.mutate({ body: { master_key: master, file_base64: encoded } }),
+          void toBase64(file).then(
+            (encoded) => mutation.mutate({ body: { master_key: master, file_base64: encoded } }),
+            readFailed,
           );
         }
       }}

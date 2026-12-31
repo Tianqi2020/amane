@@ -16,6 +16,7 @@ import { IconBellMinus, IconBellPlus, IconClockPlay, IconRefresh } from "@tabler
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useState, type ReactNode } from "react";
+import { QueryError } from "@/components/common/query-error";
 import { SortableTh } from "@/components/common/sortable-th";
 import { useFromHere } from "@/lib/origin";
 import { useSeriesListFilter } from "@/lib/series-list-filter";
@@ -154,7 +155,8 @@ export function SeriesSubscriptionsTab() {
   const [page, setPage] = useUrlPage();
   const { sortBy, order, onSort } = useUrlSort(SORT_FIELDS);
   const here = useFromHere();
-  const { data, isLoading } = useSeriesCatalogList(filter, page, sortBy, order);
+  const query = useSeriesCatalogList(filter, page, sortBy, order);
+  const { data, isLoading } = query;
 
   // 筛选与分页都在接口层: items 只是当前页, filtered_ids 是满足条件的全部清单 id (跨页选择用).
   const pageItems = data?.items ?? [];
@@ -236,7 +238,8 @@ export function SeriesSubscriptionsTab() {
           <Loader size="sm" />
         </Center>
       )}
-      {!isLoading && total === 0 && (
+      {query.isError && <QueryError error={query.error} onRetry={() => void query.refetch()} />}
+      {!isLoading && !query.isError && total === 0 && (
         <EmptyState
           variant={(data?.all_total ?? 0) > 0 ? "filtered" : "empty"}
           message={(data?.all_total ?? 0) > 0 ? undefined : t("subscriptions.empty")}

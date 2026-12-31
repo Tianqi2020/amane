@@ -41,7 +41,8 @@
       "disabled": "总开关关闭时不会搜索",
       "nextAuto": "下次自动搜索: {{time}}",
       "retryAt": "已推迟 (你在用电脑或屏幕已锁定; 手动搜索也要等你离开电脑才会跑), {{time}} 再试",
-      "failed": "提交失败"
+      "failed": "提交失败",
+      "confirm": "现在搜索论坛并下载找到的资源, 下载计入账号每日次数."
     },
     "tracking": "追踪 {{total}} 部, 还在找 {{active}}, 已找到 {{found}}",
     "lastRun": "最近一次任务 #{{id}} ({{status}}): 搜索 {{searched}}, 下载 {{downloaded}}, 新增链接 {{links}}",
@@ -181,7 +182,8 @@
       "canceled": "已取消下载",
       "researched": "已放回待搜状态, 由「马上开始」或定时任务再搜",
       "startedNow": "已排队, 马上去论坛搜索",
-      "scheduled": "已加入定时任务, 按设置的时间搜索"
+      "scheduled": "已加入定时任务, 按设置的时间搜索",
+      "startedWaiting": "已有论坛任务在排队或运行, 这几个番号没有单独排上, 会在下一次论坛任务里搜索"
     },
     "list": {
       "view": {
@@ -226,8 +228,9 @@
       "title": "开启论坛定时搜索?",
       "body": "论坛定时任务现在是关着的. 开启后「马上开始」会立刻搜索, 定时任务会按下面的时间每天搜索一次 (没找到的每周再搜).",
       "cronLabel": "定时搜索时间 (cron, UTC)",
-      "cronHint": "5 段 cron, 按 UTC 写; 默认 10 16 * * * = 北京时间每天 0:10",
-      "confirm": "开启并继续"
+      "cronHint": "5 段 cron, 按 UTC 写",
+      "confirm": "开启并继续",
+      "timeLabel": "定时搜索时间 (本机时间)"
     }
   }
 }

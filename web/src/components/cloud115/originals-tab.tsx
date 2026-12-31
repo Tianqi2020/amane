@@ -273,7 +273,19 @@ export function Cloud115OriginalsTab() {
                   size="xs"
                   variant="light"
                   disabled={actions.retry.isPending}
-                  onClick={() => actions.retry.mutate({ body: { problem } })}
+                  onClick={() => {
+                    const title = t("repack.retryAll", {
+                      count: status.data.problems[problem] ?? 0,
+                    });
+                    void confirm({
+                      title,
+                      message: t("repack.retryAllConfirm"),
+                      confirmLabel: title,
+                      danger: false,
+                    }).then((ok) => {
+                      if (ok) actions.retry.mutate({ body: { problem } });
+                    });
+                  }}
                 >
                   {t("repack.retryAll", { count: status.data.problems[problem] ?? 0 })}
                 </Button>

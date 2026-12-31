@@ -43,6 +43,7 @@ import type {
   TaskGroupItem,
   TaskGroupStatus,
 } from "@/client/types.gen";
+import { QueryError } from "@/components/common/query-error";
 import { TaskTree } from "@/components/task/task-tree";
 import { GroupCancelDialog } from "@/components/task/group-cancel-dialog"; // (fork)
 import { FilmCancelBar, useFilmSelection } from "@/components/task/group-film-selection"; // (fork)
@@ -98,7 +99,7 @@ function PhaseBadge({ label, counts }: { label: string; counts: TaskGroupCounts 
 const RETRANSLATE_FETCH_CONCURRENCY = 4;
 
 function GroupTasks({ group }: { group: TaskGroupItem }) {
-  const { t } = useTranslation("tasks");
+  const { t } = useTranslation(["tasks", "common"]);
   const queryClient = useQueryClient();
   const progressByTask = useProgressStore((s) => s.byTask);
   const [page, setPage] = useState(1);
@@ -114,7 +115,7 @@ function GroupTasks({ group }: { group: TaskGroupItem }) {
     setPage(1);
     films.setSelected(new Set());
   };
-  const { data, isLoading } = useQuery(
+  const tasksQuery = useQuery(
     listTaskGroupTasksOptions({
       path: { group_id: group.id },
       query: {
@@ -127,6 +128,7 @@ function GroupTasks({ group }: { group: TaskGroupItem }) {
       },
     }),
   );
+  const { data, isLoading } = tasksQuery;
   const batchMutation = useMutation({
     ...batchTasksMutation(),
     onSuccess: (res, vars) => {
@@ -139,13 +141,17 @@ function GroupTasks({ group }: { group: TaskGroupItem }) {
                 skipped: res.skipped_permanent,
               })
             : t(`batch.${action}`, { count: res.affected ?? 0 }),
-        color: "blue",
+        // (fork) 做完了用完成色, 只是排上队 (重试) 用已提交色.
+        color: notificationColor(action === "retry" ? "submitted" : "success"),
       });
       invalidateTaskQueries(queryClient);
       invalidateTaskGroupQueries(queryClient);
     },
     onError: (err) =>
-      notifications.show({ message: extractErrorMessage(err, t("listLoadFailed")), color: "red" }),
+      notifications.show({
+        message: extractErrorMessage(err, t("common:toast.operationFailed")),
+        color: "red",
+      }),
   });
   const retranslateMutation = useMutation({
     ...batchSubmitTasksMutation(),
@@ -158,9 +164,23 @@ function GroupTasks({ group }: { group: TaskGroupItem }) {
       invalidateTaskGroupQueries(queryClient);
     },
     onError: (err) =>
-      notifications.show({ message: extractErrorMessage(err, t("listLoadFailed")), color: "red" }),
+      notifications.show({
+        message: extractErrorMessage(err, t("common:toast.operationFailed")),
+        color: "red",
+      }),
   });
   const [collecting, setCollecting] = useState(false);
+
+  // (fork) 与列表视图一样, 删任务记录先确认.
+  async function handleDeleteTask(taskId: number) {
+    const ok = await confirm({
+      title: t("confirm.deleteTitle"),
+      message: t("confirm.deleteMessage"),
+      confirmLabel: t("common:actions.delete"),
+    });
+    if (!ok) return;
+    batchMutation.mutate({ body: { action: "delete", task_ids: [taskId] } });
+  }
 
   /** 重试本组里翻译失败的影片: 取出失败的刮削任务载荷, 确认件数后按原文件重新提交 (只复用缓存的站点快照, 失败的译文不在缓存里所以会重译). */
   async function retranslateFailed() {
@@ -307,12 +327,14 @@ function GroupTasks({ group }: { group: TaskGroupItem }) {
             batchMutation.mutate({ body: { action: "cancel", task_ids: [taskId] } }),
           onRetry: (taskId) =>
             batchMutation.mutate({ body: { action: "retry", task_ids: [taskId] } }),
-          onDelete: (taskId) =>
-            batchMutation.mutate({ body: { action: "delete", task_ids: [taskId] } }),
+          onDelete: (taskId) => void handleDeleteTask(taskId),
           pending: batchMutation.isPending,
         }}
       />
-      {!isLoading && total === 0 && <EmptyState message={t("empty")} />}
+      {tasksQuery.isError && (
+        <QueryError error={tasksQuery.error} onRetry={() => void tasksQuery.refetch()} />
+      )}
+      {!isLoading && !tasksQuery.isError && total === 0 && <EmptyState message={t("empty")} />}
       <ListPagination totalPages={pages} page={page} onChange={setPage} />
     </Stack>
   );
@@ -539,7 +561,8 @@ export function TaskGroupPanel() {
   async function handleClear() {
     const ok = await confirm({
       title: t("groups.clearTitle"),
-      message: t("groups.clearMessage"),
+      // (fork) 勾了「含失败」后端连失败记录和日志一起删, 文案要跟着换.
+      message: t(includeFailed ? "groups.clearMessageIncludeFailed" : "groups.clearMessage"),
       confirmLabel: t("common:actions.delete"),
     });
     if (!ok) return;

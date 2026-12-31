@@ -41,7 +41,8 @@
       "disabled": "Nothing is searched while the master switch is off",
       "nextAuto": "Next automatic search: {{time}}",
       "retryAt": "Postponed (you are using the computer or the screen is locked; a manual search also waits until you are away from the computer); will retry at {{time}}",
-      "failed": "Submit failed"
+      "failed": "Submit failed",
+      "confirm": "Search the forum now and download what is found; downloads count against the account's daily limit."
     },
     "tracking": "Tracking {{total}}, still looking for {{active}}, found {{found}}",
     "lastRun": "Last task #{{id}} ({{status}}): searched {{searched}}, downloaded {{downloaded}}, new links {{links}}",
@@ -186,7 +187,8 @@
       "canceled": "Download canceled",
       "researched": "Back to waiting for a search: Start now or the schedule will search it again",
       "startedNow": "Queued: searching the forum now",
-      "scheduled": "Added to the schedule: searched at the configured time"
+      "scheduled": "Added to the schedule: searched at the configured time",
+      "startedWaiting": "A forum task is already queued or running; these numbers were not queued separately and will be searched by the next forum task"
     },
     "list": {
       "view": {
@@ -234,8 +236,9 @@
       "title": "Turn on the forum schedule?",
       "body": "The forum schedule is off. Once on, Start now searches immediately and the schedule searches once a day at the time below (misses are retried weekly).",
       "cronLabel": "Search time (cron, UTC)",
-      "cronHint": "Five-field cron in UTC; default 10 16 * * * = 00:10 Beijing time daily",
-      "confirm": "Turn on and continue"
+      "cronHint": "5-field cron, in UTC",
+      "confirm": "Turn on and continue",
+      "timeLabel": "Scheduled search time (local time)"
     }
   }
 }

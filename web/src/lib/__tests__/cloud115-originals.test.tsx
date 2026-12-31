@@ -11,6 +11,7 @@ import type {
 import { videoFacts } from "@/components/cloud115/original-details";
 import { ConfirmHost } from "@/lib/confirm";
 import { Cloud115OriginalsTab } from "@/components/cloud115/originals-tab";
+import { ConfirmHost } from "@/lib/confirm";
 import { renderAt } from "./route-harness";
 
 globalThis.ResizeObserver ??= class {
@@ -108,6 +109,7 @@ describe("「原版核实」页", () => {
     renderAt(
       address,
       <QueryClientProvider client={new QueryClient()}>
+        <ConfirmHost />
         <Cloud115OriginalsTab />
       </QueryClientProvider>,
     );
@@ -122,6 +124,10 @@ describe("「原版核实」页", () => {
   it("没开始时可以先做几份; 缺条件时开始不了并写明缺什么", async () => {
     await open();
     await click(await button(/repack\.trial/));
+    expect(posts()).toEqual([]); // 开跑会改 115: 先问
+    await click(
+      within(await screen.findByRole("dialog")).getByRole("button", { name: /repack\.trial/ }),
+    );
     expect(posts()).toEqual([{ method: "POST", path: "/start", body: { trial: 3 } }]);
 
     status = { ...IDLE, blocker: { reason: "no_password", text: "没有设置密码" } };

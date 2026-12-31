@@ -22,7 +22,11 @@ export function CompilationCard() {
   const status = useQuery({ ...compilationStatusOptions(), refetchInterval: 10_000 });
   const latest = useQuery({
     ...listTasksOptions({ query: { type: ["compilation_sync"], limit: 1 } }),
-    refetchInterval: 3_000,
+    // (fork) 只在有任务在跑时快查, 否则和状态查询同频.
+    refetchInterval: (query) => {
+      const current = query.state.data?.items[0]?.status;
+      return current === "queued" || current === "running" ? 3_000 : 10_000;
+    },
   });
   const latestStatus = latest.data?.items[0]?.status;
   const running = latestStatus === "queued" || latestStatus === "running";

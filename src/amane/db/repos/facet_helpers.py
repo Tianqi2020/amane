@@ -278,7 +278,7 @@ LINK_FACETS: dict[FacetKind, _LinkFacetSpec] = {
         entity=UserTag,
         link=MetadataUserTag,
         link_fk=MetadataUserTag.user_tag_id,
-        label="标签",
+        label="用户标签",
     ),
 }
 
@@ -287,7 +287,7 @@ SCALAR_FACETS: dict[FacetKind, _ScalarFacetSpec] = {
         kind=FacetKind.STUDIO,
         entity=Studio,
         meta_col=col(Metadata.studio),
-        label="制作商",
+        label="片商",
     ),
     FacetKind.PUBLISHER: _ScalarFacetSpec(
         kind=FacetKind.PUBLISHER,
@@ -2452,8 +2452,12 @@ async def _locked_scalar_films(session: AsyncSession, spec: _ScalarFacetSpec, na
     locked = [mid for mid, fields in (await user_locked_facets(session)).items() if column in fields]
     if not locked:
         return set()
-    query = select(Metadata.id).where(col(Metadata.id).in_(locked), spec.meta_col.in_(sorted(set(names))))
-    return {int(mid) for mid in (await session.exec(query)).all() if mid is not None}
+    written = set(names)
+    found: set[int] = set()
+    for chunk in chunks(sorted(locked)):
+        query = select(Metadata.id, spec.meta_col).where(col(Metadata.id).in_(chunk))
+        found.update(int(mid) for mid, name in (await session.exec(query)).all() if mid is not None and name in written)
+    return found
 
 
 async def _scalar_changes(
@@ -2694,7 +2698,7 @@ async def _merge_user_tag_facets(session: AsyncSession, target_id: int, source_i
     target = await session.get(UserTag, target_id)
     if target is None:
         return None
-    sources = await _load_named_sources(session, UserTag, source_id_set, "标签")
+    sources = await _load_named_sources(session, UserTag, source_id_set, "用户标签")
     await move_user_tag_links(session, target_id, source_id_set)
     for src in sources:
         await session.delete(src)
@@ -2853,11 +2857,10 @@ async def merge_scalar_facets(
     change.changes = await _scalar_changes(session, spec, source_names, target.name)
     skipped = await _locked_scalar_films(session, spec, source_names)  # (fork)
     change.changes = [c for c in change.changes if c.metadata_id not in skipped]
-    still_used = {
-        name
-        for name in (await session.exec(select(spec.meta_col).where(col(Metadata.id).in_(sorted(skipped))))).all()
-        if name in source_names
-    }
+    still_used: set[str] = set()
+    for chunk in chunks(sorted(skipped)):
+        rows = await session.exec(select(spec.meta_col).where(col(Metadata.id).in_(chunk)))
+        still_used.update(name for name in rows.all() if name in source_names)
     await _bulk_set_scalar_field(session, spec.kind, source_names, target.name, skip_ids=skipped)
     await _carry_favorites_into_target(session, spec.kind, target_id, source_id_set)
     if spec.kind == FacetKind.SERIES:

@@ -198,7 +198,7 @@ export function UndoRecordsPanel({ scope, end }: { scope?: UndoScope; end?: Reac
           t("config.reverted", { value: data.reverted }),
           ...data.skipped.map(names.settingLine),
         ].join("\n"),
-        color: data.skipped.length > 0 ? "yellow" : "teal",
+        color: data.skipped.length > 0 ? toneColor("warning") : toneColor("success"),
         style: { whiteSpace: "pre-line" },
       });
       void queryClient.invalidateQueries();
@@ -314,12 +314,22 @@ export function UndoRecordsPanel({ scope, end }: { scope?: UndoScope; end?: Reac
                             </Button>
                           )}
                           {!item.restored_at && item.restored_note ? (
-                            <Badge size="sm" variant="light" color="gray" style={{ flexShrink: 0 }}>
+                            <Badge
+                              size="sm"
+                              variant="light"
+                              color={toneColor("neutral")}
+                              style={{ flexShrink: 0 }}
+                            >
                               {t("states.partial")}
                             </Badge>
                           ) : null}
                           {item.restored_at ? (
-                            <Badge size="sm" variant="light" color="gray" style={{ flexShrink: 0 }}>
+                            <Badge
+                              size="sm"
+                              variant="light"
+                              color={toneColor("neutral")}
+                              style={{ flexShrink: 0 }}
+                            >
                               {t("states.restored")}
                             </Badge>
                           ) : (
