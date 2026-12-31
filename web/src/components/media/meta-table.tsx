@@ -140,7 +140,7 @@ interface MetaTableRowProps {
   onScrape: (number: string, choice: ScrapeChoice) => void;
   onPickSites: (number: string) => void;
   onMerge: (item: MetadataListItem) => void;
-  onDelete: (id: number) => void;
+  onDelete: (id: number, number: string) => void;
 }
 
 const MetaTableRow = memo(function MetaTableRow({
@@ -196,9 +196,11 @@ const MetaTableRow = memo(function MetaTableRow({
               </Group>
             ) : field === "title" && item.compilation != null ? ( // (fork) 番号列放不下合集标记
               <Group gap={6} wrap="nowrap">
-                <Text size="sm" truncate title={value || undefined}>
-                  {value}
-                </Text>
+                <Tooltip label={value} disabled={!value}>
+                  <Text size="sm" truncate>
+                    {value}
+                  </Text>
+                </Tooltip>
                 <CompilationInlineBadge info={item.compilation} />
               </Group>
             ) : (
@@ -260,7 +262,7 @@ const MetaTableRow = memo(function MetaTableRow({
             variant="subtle"
             color="red"
             label={t("common:actions.delete")}
-            onClick={() => void onDelete(item.id)}
+            onClick={() => void onDelete(item.id, item.number)}
           >
             <IconTrash size={16} />
           </HintedActionIcon>
@@ -310,7 +312,7 @@ const MetaTableRow = memo(function MetaTableRow({
               <Menu.Item
                 color="red"
                 leftSection={<IconTrash size={14} />}
-                onClick={() => void onDelete(item.id)}
+                onClick={() => void onDelete(item.id, item.number)}
               >
                 {t("common:actions.delete")}
               </Menu.Item>
@@ -400,7 +402,17 @@ export function MetaTable({
     [queryClient],
   );
 
-  const scrapeOne = useMutation(submitTaskMutation());
+  // (fork) 行内重新刮削: 成功失败都要说.
+  const scrapeOne = useMutation({
+    ...submitTaskMutation(),
+    onSuccess: () =>
+      notifications.show({ message: t("common:toast.scrapeStarted"), color: "blue" }),
+    onError: (err) =>
+      notifications.show({
+        message: extractErrorMessage(err, t("common:toast.operationFailed")),
+        color: "red",
+      }),
+  });
   const sitesPicker = useScrapeSitesPicker();
   const pickSites = sitesPicker.pick;
   const deleteOne = useMutation({
@@ -499,10 +511,11 @@ export function MetaTable({
   }
 
   const handleDeleteOne = useCallback(
-    async (metadataId: number) => {
+    async (metadataId: number, number: string) => {
       const ok = await confirm({
         title: t("common:actions.delete"),
-        message: t("confirmDelete", { id: metadataId }),
+        // (fork) 显示认得出的番号, 不是内部 id.
+        message: t("confirmDelete", { name: number || `#${metadataId}` }),
         confirmLabel: t("common:actions.delete"),
       });
       if (!ok) return;

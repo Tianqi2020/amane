@@ -372,7 +372,7 @@ class DownloadsRepoMixin(RepositoryMixinBase):
                 metas = (
                     await session.exec(
                         select(Metadata.id, Metadata.number, Metadata.discarded_at).where(
-                            func.upper(col(Metadata.number)).in_(chunk)
+                            col(Metadata.number).collate("NOCASE").in_(chunk)
                         )
                     )
                 ).all()

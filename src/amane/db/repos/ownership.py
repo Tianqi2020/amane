@@ -13,11 +13,11 @@ from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlmodel.sql.expression import SelectOfScalar
 
-from ...crawlers.parsing import prefix_digits
+from ...crawlers.parsing import fold_number, prefix_digits
 from ..cloud115_models import Cloud115File
 from ..models import MediaFile, Metadata
+from ..sql_casefold import folded as folded_sql  # (fork)
 from .base import chunks
-from .cloud115 import library_key
 
 __all__ = ["owned_by_number", "owned_evidence"]
 
@@ -71,13 +71,22 @@ async def owned_evidence(
     return with_video, on_cloud
 
 
+async def library_numbers(session: AsyncSession) -> dict[str, list[str]]:
+    """库里的番号按 ``fold_number`` 归组 (折叠后的串 -> 库里的写法). 页面抄来的番号要和这里比:
+    短横线位置可能和库里不同, 拿写法去查索引拼不全. 只读番号一列, 一次调用读一次."""
+    out: dict[str, list[str]] = {}
+    for number in (await session.exec(select(col(Metadata.number)))).all():
+        out.setdefault(fold_number(number), []).append(number)
+    return out
+
+
 async def _written_differently(
     session: AsyncSession, cloud: SelectOfScalar[str | None], wanted: set[str] | None
 ) -> set[str]:
     """``wanted`` (缺省全部片库番号键) 里, 115 上以别的写法存在的那些."""
     from ...cloud115.classify import same_film  # classify 反过来引用本包, 顶层导入成环
 
-    library = {library_key(n) for n in (await session.exec(select(col(Metadata.number)))).all() if n}
+    library = set(await library_numbers(session))
     buckets: dict[tuple[str, int], list[str]] = {}
     for key in set((await session.exec(cloud.distinct())).all()):
         if key and key not in library and (bucket := prefix_digits(key)) is not None:
@@ -92,7 +101,7 @@ async def _written_differently(
 
 async def owned_by_number(session: AsyncSession, folded: str) -> bool:
     """这一个番号 (``fold_key``) 现在是否拥有; 口径同 ``owned_evidence``."""
-    number = func.replace(func.replace(func.lower(col(Metadata.number)), "-", ""), " ", "")
+    number = func.replace(func.replace(folded_sql(col(Metadata.number), folded), "-", ""), " ", "")
     ids = [i for i in (await session.exec(select(col(Metadata.id)).where(number == folded))).all() if i is not None]
     if not ids:
         return False

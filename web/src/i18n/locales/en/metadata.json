@@ -57,6 +57,7 @@
     "basesConflict": "Category basis (sources disagree)",
     "evidence": {
       "dmmCategory": "DMM original category: {{name}}",
+      "dmmCategoryNamed": "DMM original category: {{name}} ({{category}})",
       "sourceWork": "{{source}} lists {{actor}} in {{number}} ({{by}})",
       "by": {
         "name": "credit matches",
@@ -697,7 +698,7 @@
   },
   "notFound": "Film not found",
   "invalidId": "Invalid film ID",
-  "confirmDelete": "Delete film #{{id}}? You can restore it under Logs & data › Change history",
+  "confirmDelete": "Delete film {{name}}? You can restore it under Logs & data › Change history",
   "empty": "No films",
   "editor": {
     "title": {
@@ -906,7 +907,9 @@
       "action": "Restore from cache pack",
       "done": "Restored"
     },
-    "confirmClearAway": "The packs are on 115, not on this computer. Clearing the state does not bring the video back; the packs on 115 stay. Continue?"
+    "confirmClearAway": "The packs are on 115, not on this computer. Clearing the state does not bring the video back; the packs on 115 stay. Continue?",
+    "watchLost": "Checking task progress kept failing, so it is no longer being followed ({{reason}}). See the Tasks page for the result.",
+    "watchTimeout": "The task has not finished and is no longer being followed. See the Tasks page for the result."
   },
   "retranslate": {
     "selected": "Re-translate synopsis",
@@ -968,6 +971,8 @@
     "nothingToRestore_one": "Nothing to undo ({{count}} skipped)",
     "nothingToRestore_other": "Nothing to undo ({{count}} skipped)",
     "clearList": "Numbers that only get the state cleared: {{numbers}}{{more}}",
+    "clearListMore_one": " and {{count}} more",
+    "clearListMore_other": " and {{count}} more",
     "chunkFailed": "Batch {{batch}}/{{batches}} failed: {{reason}}. {{done}} film(s) were already submitted before it; retrying skips the ones already queued.",
     "selectSeriesNamed": "Select series \"{{name}}\"",
     "seriesFilmsLoading": "Loading the films of these series…",
@@ -1026,15 +1031,13 @@
       "source": "Source name",
       "target": "Display name",
       "task": "Sync task",
-      "time": "Written at",
-      "prev": "Previous",
-      "next": "Next"
+      "time": "Written at"
     },
     "syncIntro": "One brand (by r18dev maker_id / label_id, not by spelling) gets one name in the library: studios use the r18dev English name, labels the Japanese name, a manually added Chinese name wins. When the wanted spelling is taken by another brand the next free spelling is used; two brands that are one company's digital / retail id sets (enough dvd_id overlap) are merged into one. Names that do not match are looked up film by film by number in r18dev: a name-level rule is written only when at least 2 films (and at least half) resolve to the same brand; otherwise each film takes its own brand's name, and films that cannot be resolved keep their name. Only the database is changed; no NFO is written and nothing is organized. Preview first; the database is backed up before a run.",
     "preview": "Preview",
     "run": "Run",
     "runTitle": "Sync studio / label names",
-    "runBody": "Preview: rules +{{added}} / ~{{changed}} / -{{removed}}; of which per-film rules {{byFilm}}; library renames {{renamed}}, merges {{merged}}, films renamed one by one {{filmChanges}}, per-film conclusions to write about {{filmRules}} rows (an estimate from the same set, a real run can write more; {{films}} films changed in all). This updates the rule table (automatic rules only) and renames or merges library studios / labels spelled differently into the display name. No NFO is written. The database is backed up first. Continue?",
+    "runBody": "Preview: rules +{{added}} / ~{{changed}} / -{{removed}}; of which per-film rules {{byFilm}}; library renames {{renamed}}, merges {{merged}}, films renamed one by one {{filmChanges}}, per-film conclusions to write about {{filmRules}} rows (an estimate from the same set, a real run can write more; {{films}} films changed in all). This updates the rule table (automatic rules only) and renames or merges library studios / labels spelled differently into the display name. No NFO is written. The database is backed up first. These numbers come from the last preview; the run recalculates from the library as it is then, so the result differs if anything changed in between. Continue?",
     "previewFirst": "Click Preview first; Run is enabled once you have seen the preview (preview again after a run)",
     "submitted": "Task submitted",
     "running": "Running…",
@@ -1494,6 +1497,16 @@
       "reuse": "Stored page",
       "file": "Local file",
       "archive": "Web archive"
+    },
+    "resourceStatus": {
+      "unasked": "not asked yet",
+      "ok": "found",
+      "transient": "temporary failure",
+      "dead": "gone"
+    },
+    "resourceName": {
+      "wayback_stills": "Wayback stills",
+      "wayback_trailer": "Wayback trailer"
     }
   },
   "wanted": {
