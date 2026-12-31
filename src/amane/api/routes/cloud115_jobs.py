@@ -47,6 +47,7 @@ from .cloud115 import folder_url
 
 if TYPE_CHECKING:
     from ...cloud115.jobs.copies import CloudCopy
+    from ...cloud115.jobs.records import CloudProgress
     from ...cloud115.jobs.service import LiveJob
 
 router = APIRouter(prefix="/cloud115/jobs", tags=["cloud115"])
@@ -74,6 +75,13 @@ def _places(job: Cloud115Job, plan: JobPlan) -> list[str]:
     return list(dict.fromkeys(paths))
 
 
+def _detail(job: Cloud115Job, cloud: CloudProgress | None) -> str | None:
+    """(fork) 加上要用户到 115 确认的事: 件的状态变了也一直看得到."""
+    notes = cloud.notes if cloud is not None and job.kind == Cloud115JobKind.CLOUD else []
+    shown = job.detail or ""
+    return "; ".join(filter(None, [shown, *(note for note in notes if note not in shown)])) or None
+
+
 def job_item(
     job: Cloud115Job, live: LiveJob | None, versions: Versions, fetch: Cloud115Job | None = None
 ) -> Cloud115JobItem:
@@ -93,7 +101,7 @@ def job_item(
         post=(cloud.title or None) if cloud is not None else None,
         percent=cloud.percent if cloud is not None and job.kind == Cloud115JobKind.CLOUD and cloud.hashes else None,
         problem=job.problem,
-        detail=job.detail,
+        detail=_detail(job, cloud),
         size=job.size,
         moved=live.moved if live is not None else None,
         download_rate=live.download_rate if live is not None else 0,

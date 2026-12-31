@@ -501,7 +501,7 @@ class JobService:
                     self.wake()
                     return
                 await self._hub.adjust_slots(lease.connection, self._repo)
-                await drop_canceled(self._repo, lease.connection, self._board)
+                await drop_canceled(self._repo, self._hot().forum, lease.connection, self._board)
                 await self._queue_transcoded()  # 换进片库的不用等整队做完
                 while (job := await self._next_in_turn()) is not None:
                     assert job.id is not None

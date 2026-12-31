@@ -122,6 +122,10 @@ class CloudProgress(BaseModel):
     """番号对不上, 用户看过说照样要."""
     uncanceled: str = ""
     """(fork) 取消时有离线任务可能没撤掉的原因, 给用户看."""
+    checked: bool = False
+    """(fork) ``ours`` 是按「只认 115 明说新收下的」记的. 为假是以前按旧规则记的, 从不自动撤."""
+    notes: list[str] = Field(default_factory=list)
+    """(fork) 要用户自己到 115 上确认的事, 一直显示在这一件上."""
 
 
 class JobPlan(BaseModel):

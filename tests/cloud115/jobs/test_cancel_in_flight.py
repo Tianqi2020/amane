@@ -10,15 +10,17 @@ import pytest
 import pytest_asyncio
 
 from amane import failures
+from amane.api.routes.cloud115_jobs import job_item
 from amane.app.alerts import AlertBoard
 from amane.cloud115.api import LoginLost, Rejected, Throttled, Unreachable
 from amane.cloud115.classify import match_key
 from amane.cloud115.cloud_download.api import AddedLink, AddOutcome
 from amane.cloud115.cloud_download.board import CloudTaskBoard
-from amane.cloud115.cloud_download.links import content_key
+from amane.cloud115.cloud_download.links import content_key, film_link_sets
 from amane.cloud115.jobs import cloud as cloud_jobs
 from amane.cloud115.jobs.cloud import _CloudDownload, _see_through, drop_canceled
 from amane.cloud115.jobs.records import CloudProgress, JobPlan, plan_of
+from amane.cloud115.versions import Versions
 from amane.db.cloud115_models import Cloud115Job, Cloud115JobKind, Cloud115JobProblem, Cloud115JobStatus
 from amane.enums import ForumSource
 from tests.cloud115.jobs.bench import JobBench
@@ -28,6 +30,8 @@ from tests.cloud115.jobs.test_cloud import _rush
 pytestmark = pytest.mark.asyncio(loop_scope="function")
 
 _ALERT = "background_failure:cloud115_cancel"
+_MAYBE = "background_failure:cloud115_maybe"
+_LOST = "background_failure:cloud115_lost"
 _CD1, _CD2 = ed2k("ABC-123-cd1.mp4"), ed2k("ABC-123-cd2.mp4")
 _K1, _K2 = content_key(_CD1), content_key(_CD2)
 
@@ -39,8 +43,8 @@ async def alerts(bench: JobBench) -> AsyncGenerator[AlertBoard]:
     failures.bind(None)
 
 
-def _told(alerts: AlertBoard) -> str:
-    return "".join(alert.params.get("details", "") for alert in alerts.items() if alert.key == _ALERT)
+def _told(alerts: AlertBoard, key: str = _ALERT) -> str:
+    return "".join(alert.params.get("details", "") for alert in alerts.items() if alert.key == key)
 
 
 class Held:
@@ -116,7 +120,7 @@ async def _already_on_115(bench: JobBench, url: str, *, ours_before: bool) -> No
     bench.links.added.clear()
     if not ours_before:
         return
-    plan = JobPlan(cloud=CloudProgress(ours=[content_key(url)])).model_dump(mode="json")
+    plan = JobPlan(cloud=CloudProgress(ours=[content_key(url)], checked=True)).model_dump(mode="json")
     done = await bench.repo.cloud115_add_job(
         Cloud115Job(kind=Cloud115JobKind.CLOUD, number="ABC-123", match_key=match_key("ABC-123"), plan=plan)
     )
@@ -178,7 +182,7 @@ async def test_a_refused_submission_has_nothing_to_drop(
 async def test_only_what_115_newly_accepted_is_canceled(
     bench: JobBench, alerts: AlertBoard, monkeypatch: pytest.MonkeyPatch, ours_before: bool
 ) -> None:
-    """一组两条, 一条 115 上早就有: 只撤新收下的; 早就有而按旧记录算我们的, 要说一声."""
+    """一组两条, 一条 115 上早就有: 只撤新收下的; 早就有而以前记着是我们交过的 (编号相同不算数), 要说一声."""
     await _already_on_115(bench, _CD1, ours_before=ours_before)
     held = Held(bench, monkeypatch)
     await held.start((ForumSource.ED2K_115_VIDEO, _CD1), (ForumSource.ED2K_115_VIDEO, _CD2))
@@ -187,11 +191,12 @@ async def test_only_what_115_newly_accepted_is_canceled(
     row = await held.dropped()
 
     assert bench.links.canceled == [_K2] and _K1 in bench.links.tasks
+    assert _told(alerts) == "" and _progress(row).sent is None
     if ours_before:
-        assert row.detail is not None and "本来就有" in row.detail and _K1 in row.detail
-        assert "本来就有" in _told(alerts)
+        assert row.detail is not None and "请到 115 自己确认" in row.detail and _K1 in row.detail
+        assert _K1 in _told(alerts, _MAYBE) and _K2 not in _told(alerts, _MAYBE)
     else:
-        assert (row.detail, _told(alerts)) == (None, "")
+        assert (row.detail, _told(alerts, _MAYBE)) == (None, "")
 
 
 async def test_links_that_need_verification_still_drop_what_was_accepted(
@@ -236,7 +241,7 @@ async def test_resuming_a_job_right_after_cancel_still_follows_every_link(
 async def test_stopping_during_a_submission_keeps_the_record(
     bench: JobBench, alerts: AlertBoard, monkeypatch: pytest.MonkeyPatch, how: str
 ) -> None:
-    """暂停或程序退出不是取消: 应答照样记下, 按旧记录算我们的不收窄, 继续后不重交、不撤."""
+    """暂停或程序退出不是取消: 应答照样记下, 继续后不重交、不撤."""
     await _already_on_115(bench, _CD1, ours_before=True)
     held = Held(bench, monkeypatch)
     await held.start((ForumSource.ED2K_115_VIDEO, _CD1), (ForumSource.ED2K_115_VIDEO, _CD2))
@@ -246,8 +251,8 @@ async def test_stopping_during_a_submission_keeps_the_record(
     row = await bench.repo.cloud115_job(held.job_id)
     assert row is not None
     cloud = _progress(row)
-    assert sorted(cloud.ours) == sorted(cloud.hashes) == sorted([_K1, _K2])
-    assert cloud.uncanceled == ""
+    assert (sorted(cloud.hashes), cloud.ours, cloud.maybe) == (sorted([_K1, _K2]), [_K2], [_K1])
+    assert cloud.uncanceled == "" and cloud.sent is None and cloud.checked
 
     if how == "pause":
         await bench.service.resume()
@@ -366,20 +371,82 @@ async def test_a_task_of_unknown_owner_is_never_canceled(
 
     assert row is not None and _progress(row).maybe == []
     assert bench.links.canceled == [] and key in bench.links.tasks
-    told = "".join(a.params.get("details", "") for a in alerts.items() if a.key == "background_failure:cloud115_maybe")
+    told, notes = _told(alerts, _MAYBE), _progress(row).notes
     if lost:
         assert "ABC-123" in told and key in told
-        if end == "cancel":
-            assert row.detail is not None and "请到 115 自己确认" in row.detail
+        assert len(notes) == 1 and key in notes[0] and "请到 115 自己确认" in notes[0]
+        item = job_item(row, None, Versions((), {}))
+        assert item.detail is not None and notes[0] in item.detail and item.detail.count(notes[0]) == 1
     else:
-        assert told == ""
+        assert (told, notes) == ("", [])
+
+
+async def test_a_lost_reply_is_remembered_through_a_refused_resubmission(
+    bench: JobBench, alerts: AlertBoard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """应答丢了, 重交被风控拒, 再重交 115 说已有: 仍是认不准, 不当成原来就没交过."""
+    link = magnet("twice")
+    key = content_key(link)
+    bench.links.slow.add(key)
+    calls: list[int] = []
+    real_add = bench.links.add
+
+    async def add(urls: Sequence[str], folder_id: str) -> Any:
+        calls.append(1)
+        if len(calls) == 1:
+            await real_add(urls, folder_id)
+            raise Unreachable("timed out")
+        if len(calls) == 2:
+            raise Throttled("太频繁")
+        return await real_add(urls, folder_id)
+
+    monkeypatch.setattr(bench.links, "add", add)
+    await bench.post("ABC-123", "ABC-123", (ForumSource.MAGNET, link))
+    await bench.scan()
+    job = await bench.queue_download("ABC-123")
+    bench.service.start()
+    async with asyncio.timeout(20):
+        while not bench.service.offline:
+            await asyncio.sleep(0.01)
+    await bench.service.resume()
+    async with asyncio.timeout(20):
+        while (await bench.repo.cloud115_job_state()).stopped is None:
+            await asyncio.sleep(0.01)
+    await bench.service.resume()
+    row = await bench.settled(job)
+
+    cloud = _progress(row)
+    assert (len(calls), cloud.ours, cloud.maybe, cloud.sent) == (3, [], [key], None)
+
+
+async def test_giving_up_without_a_reply_tells_the_post_and_link(bench: JobBench, alerts: AlertBoard) -> None:
+    link = magnet("silent")
+    await bench.post("ABC-123", "ABC-123 4K", (ForumSource.MAGNET, link))
+    plan = JobPlan(cloud=CloudProgress(sent=(await _key_of(bench)), title="ABC-123 4K"))
+    job_id = await _canceled_plan(bench, plan)
+
+    row = await _drop(bench, job_id)
+
+    told = _told(alerts, _LOST)
+    assert "没收到应答" in told and "ABC-123 4K" in told and link[:60] in told
+    assert row.detail is not None and link in row.detail
+    assert _progress(row).sent is not None and link in _progress(row).notes[0]
+
+
+async def _key_of(bench: JobBench) -> str:
+    (links,) = await film_link_sets(bench.repo, bench.hot.forum, "ABC-123")
+    return links.key
 
 
 # --- drop_canceled ---
 
 
-async def _canceled_job(bench: JobBench, *ours: str, uncanceled: str = "") -> int:
-    plan = JobPlan(cloud=CloudProgress(hashes=list(ours), ours=list(ours), uncanceled=uncanceled))
+async def _canceled_job(bench: JobBench, *ours: str, uncanceled: str = "", checked: bool = True) -> int:
+    progress = CloudProgress(hashes=list(ours), ours=list(ours), uncanceled=uncanceled, checked=checked)
+    return await _canceled_plan(bench, JobPlan(cloud=progress))
+
+
+async def _canceled_plan(bench: JobBench, plan: JobPlan) -> int:
     job = await bench.repo.cloud115_add_job(
         Cloud115Job(
             kind=Cloud115JobKind.CLOUD,
@@ -397,7 +464,7 @@ async def _canceled_job(bench: JobBench, *ours: str, uncanceled: str = "") -> in
 
 async def _drop(bench: JobBench, job_id: int) -> Cloud115Job:
     connection: Any = SimpleNamespace(cloud=bench.links)
-    await drop_canceled(bench.repo, connection, CloudTaskBoard())
+    await drop_canceled(bench.repo, bench.hot.forum, connection, CloudTaskBoard())
     row = await bench.repo.cloud115_job(job_id)
     assert row is not None
     return row
@@ -475,6 +542,36 @@ async def test_a_task_already_gone_is_not_told(
     row = await _drop(bench, job_id)
 
     assert (len(asked), row.problem, row.detail, _told(alerts)) == (1, None, None, "")
+
+
+async def test_an_old_record_of_ours_is_never_canceled_when_canceled(bench: JobBench, alerts: AlertBoard) -> None:
+    """按旧规则记的「我们的」不可信: 只告诉用户. 编号多时告警写个数, 件上写全."""
+    await bench.links.add([_CD1], bench.cloud.add("/我的/"))
+    keys = [_K1, *(f"{n:040x}" for n in range(1, 6))]
+    job_id = await _canceled_job(bench, *keys, checked=False)
+
+    row = await _drop(bench, job_id)
+
+    assert bench.links.canceled == [] and _K1 in bench.links.tasks
+    assert "等 6 个" in _told(alerts, _MAYBE)
+    assert row.detail is not None and all(key in row.detail for key in keys)
+    assert all(key in _progress(row).notes[0] for key in keys)
+
+
+async def test_an_old_record_of_ours_is_never_canceled_when_given_up(bench: JobBench, alerts: AlertBoard) -> None:
+    link = magnet("old")
+    key = content_key(link)
+    bench.links.slow.add(key)
+    await bench.post("ABC-123", "ABC-123", (ForumSource.MAGNET, link))
+    await bench.scan()
+    job = await bench.download("ABC-123")
+    assert _progress(job).ours == [key]
+
+    row = await _rush(bench, job, checked=False, changed_at=datetime.now(UTC) - timedelta(hours=25))
+
+    assert row.problem == Cloud115JobProblem.LINKS_FAILED
+    assert bench.links.canceled == [] and key in bench.links.tasks
+    assert key in _told(alerts, _MAYBE) and "24 小时没有进度" in _progress(row).notes[0]
 
 
 # --- _see_through ---

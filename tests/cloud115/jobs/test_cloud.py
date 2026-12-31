@@ -263,7 +263,11 @@ async def test_a_film_deleted_from_115_can_be_downloaded_again(bench: JobBench) 
 
     failed = await bench.download("ABC-123")
     assert failed.problem == Cloud115JobProblem.LINKS_FAILED
-    assert bench.links.canceled == [content_key(url)]  # 上次是我们交的, 能取消
+    # 编号相同不等于是上次那个任务 (可能是用户后来自己加的): 不撤, 记在这一件上让他自己删
+    assert bench.links.canceled == []
+    cloud = plan_of(failed).cloud
+    assert cloud is not None and content_key(url) in cloud.notes[-1]
+    del bench.links.tasks[content_key(url)]
 
     assert (await bench.download("ABC-123")).status == Cloud115JobStatus.DONE
     assert f"{FOLDER}/ABC-123/ABC-123.mp4" in bench.on_cloud()
