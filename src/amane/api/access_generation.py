@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import secrets
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Final
@@ -62,7 +62,7 @@ class AccessGeneration:
             )
 
     @asynccontextmanager
-    async def change(self) -> AsyncIterator[str]:
+    async def change(self) -> AsyncGenerator[str]:
         """给出新代次; 块里把它随这次改动写进库, 出块后写标记文件. 一把锁包住两步, 并发时不交叉."""
         async with self._lock:
             value = secrets.token_hex(16)
