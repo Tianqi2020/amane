@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -37,7 +38,7 @@ from ..media.fetch_backoff import pending_backoff
 from ..media.rejections import NEW_PLACEHOLDER_DAYS, NEW_RELEASE_DAYS, RETRY_DAYS
 from ..parsing import ContentType
 from ..parsing.duration import MGS_RUNTIME_SITES
-from ..release_version.service import load_file_facts
+from ..release_version.service import load_file_facts_many
 from ..sources import gap_reads
 from ..sources import runtime as sources_runtime
 from ..sources.answered import load_movie_answers, miss_ttl
@@ -286,12 +287,11 @@ def _merge_row(
     return row
 
 
-async def _mgs_archive_wanted(repo: Repository, hot: HotSettings, meta: Metadata) -> bool:
+def _mgs_archive_wanted(hot: HotSettings, meta: Metadata, seconds: float | None) -> bool:
     """这部片现在请不请 ``wayback_mgstage``: 与引擎第三段同一个判定 (``runtime_unmatched``), 文件片长取条目绑定的文件、
     各来源片长取库里现行快照."""
     if meta.id is None or not is_mgs_number(meta.number):
         return False
-    seconds = (await load_file_facts(repo, meta.id)).seconds
     if not seconds:
         return False
     info = hot.video_info
@@ -324,6 +324,7 @@ async def load_facts(
     rescue: dict[int, dict[str, Any]] = {}
     for row in await repo.unresolved_rescue_failures(metadata_ids=ids):
         rescue.setdefault(row.metadata_id, {})[row.site] = row
+    files = await load_file_facts_many(repo, [m.id for m in metas if m.id is not None and is_mgs_number(m.number)])
     return [
         FilmFacts(
             meta,
@@ -333,7 +334,7 @@ async def load_facts(
             placeholders=placeholders,
             check=checks.get(meta.id),
             rescue=rescue.get(meta.id, {}),
-            mgs_archive=await _mgs_archive_wanted(repo, hot, meta),
+            mgs_archive=_mgs_archive_wanted(hot, meta, files[meta.id].seconds if meta.id in files else None),
         )
         for meta in metas
         if meta.id is not None
@@ -378,6 +379,7 @@ async def scan_source_gaps(
             meta = facts.meta
             assert meta.id is not None
             gaps = classify(facts, hot, downloaded=downloaded, backfill=backfill, now=stamp)
+            await asyncio.sleep(0)  # 归类是纯 CPU (一部几毫秒): 逐部让出事件循环, 全库盘点时接口照常应答
             old_rows = existing.get(meta.id, {})
             rows: dict[str, SourceGap] = {}
             for item, gap in gaps.items():

@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse
 
 from ...crawlers.series_facets import WorkFormat, WorkSource
 from ...crawlers.series_facts import sort_release  # (fork)
-from ...db.models import SeriesWorkKind, SeriesWorkStatus, TaskStatus, TaskType
+from ...db.models import SeriesWorkKind, SeriesWorkStatus, TaskType
 from ...db.repos import LibraryCover, LibraryInfo, SeriesCatalogDetail, SeriesCatalogSummary
 from ...db.repos.series_catalog_query import (
     SeriesCatalogQuery,
@@ -516,15 +516,10 @@ async def set_series_subscription(
         )
     if not req.subscribed:
         return SeriesSubscriptionResponse(changed=0)
-    active = await repo.find_tasks(
-        statuses=[TaskStatus.QUEUED, TaskStatus.RUNNING], task_types=[TaskType.SERIES_REFRESH]
-    )
-    for task in active:
-        if task.payload.get("series_id") == series_id and task.payload.get("subscribe"):
-            return SeriesSubscriptionResponse(changed=0, task_id=task.id)
-    task = await repo.create_task(
+    task = await repo.create_task_unless_same_active(  # (fork) 查与建同一事务
         TaskType.SERIES_REFRESH,
         SeriesRefreshPayload(series_id=series_id, subscribe=True),
+        same=("series_id", "subscribe"),
         priority=interactive_priority(config.hot, TaskType.SERIES_REFRESH),  # (fork) 交互任务提档
     )
     return SeriesSubscriptionResponse(changed=0, task_id=task.id)

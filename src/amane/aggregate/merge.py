@@ -43,7 +43,7 @@ def compute_merge_updates(
     field_sources_updates: dict[str, str] = {}
 
     for field, source in selections.items():
-        if source not in raw or is_identity_marked(raw[source]):
+        if source not in raw or is_identity_marked(raw[source]):  # (fork)
             # 被身份核对排除 / 身份未定的快照是另一部片的数据, 不能当来源选.
             raise ValueError(f"source '{source}' not found in raw data")
         if field not in raw[source]:
@@ -64,7 +64,7 @@ def compute_merge_updates(
 
     release_source = selections.get("release")
     if release_source is not None and updates.get("release") is not None:
-        # 实体日 / 配信日只读展示, 跟随被选中的发行日期来源; 旧快照没有这两个键时清空.
+        # (fork) 实体日 / 配信日只读展示, 跟随被选中的发行日期来源; 旧快照没有这两个键时清空.
         snapshot = raw[release_source]
         updates["release_physical"] = snapshot.get("release_physical")
         updates["release_digital"] = snapshot.get("release_digital")

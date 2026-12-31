@@ -1,5 +1,6 @@
 """/series-catalogs: 清单总览、按系列取清单 (含按番号现算的状态)、标为已看; 刷新经 /tasks 提交."""
 
+import asyncio
 import io
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -868,3 +869,26 @@ async def test_series_totals_and_latest_covers(client: AsyncClient, repo: Reposi
     owned = item["counts"]["owned"]
     assert single["series_owned"] == owned and single["series_owned"] <= single["series_total"]
     assert {r["id"]: r["owned_works"] for r in shelf} == {series_id: owned, unresolved_id: None}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_concurrent_series_subscriptions_queue_one_task(
+    client: AsyncClient, repo: Repository, stop_worker: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await repo.upsert_metadata("C-1", series="丙")
+    lone = next(ref.id for ref in await repo.list_series_without_catalog() if ref.name == "丙")
+    find = repo.find_tasks
+
+    async def slow_find(*args: Any, **kwargs: Any) -> Any:
+        found = await find(*args, **kwargs)
+        await asyncio.sleep(0.2)
+        return found
+
+    monkeypatch.setattr(repo, "find_tasks", slow_find)
+    url = f"series-catalogs/by-series/{lone}/subscription"
+    first, second = await asyncio.gather(
+        client.post(url, json={"subscribed": True}), client.post(url, json={"subscribed": True})
+    )
+
+    assert first.json()["task_id"] == second.json()["task_id"]
+    assert len(await repo.list_tasks(task_types=[TaskType.SERIES_REFRESH])) == 1

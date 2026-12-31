@@ -58,8 +58,9 @@ from .identity import (
     title_leads,
 )
 from .models import AggregatedMetadata
+from .name_strength import is_short_kana
 from .reconcile import norm_text
-from .stale import is_identity_marked
+from .stale import IDENTITY_MARK, is_identity_marked
 
 MIN_AGREE_DIMENSIONS = 2
 """兜底结果至少要在这么多个维度上与参照一致才算同一片."""
@@ -403,8 +404,6 @@ def _without_date_conflict(pair: PairComparison) -> PairComparison:
 
 def _short_names_of(ref_actors: Iterable[str], own_actors: Iterable[str]) -> bool:
     """参照名单里的每个人都只写了名 (短假名, 不超过 3 字), 并且各是对方名单里某人全名的一部分 (「ひなの」对「香椎ひなの」): 写的是同一批人, 只是没写姓."""
-    from .actor_dup import is_short_kana  # actor_dup 引用 actor_merge, 延迟导入避免循环
-
     refs = list(ref_actors)
     owns = list(own_actors)
     return bool(refs) and all(is_short_kana(r) and any(r in o and r != o for o in owns) for r in refs)
@@ -471,9 +470,7 @@ def _majority_excludes(pairs: Sequence[tuple[SiteView, PairComparison]]) -> bool
     return False
 
 
-def _reissue_date_refs(
-    view: SiteView, pairs: Sequence[tuple[SiteView, PairComparison]], known_male: Collection[str]
-) -> frozenset[str]:
+def _reissue_date_refs(view: SiteView, pairs: Sequence[tuple[SiteView, PairComparison]]) -> frozenset[str]:
     """日期冲突、但参照的日期都比兜底来源的晚、而别的独立站点组 (至少两个) 与兜底来源的日期一致: 这个参照是再发 / 再贩日期 (同片不同发行)."""
     if not view.dates:
         return frozenset()
@@ -572,7 +569,7 @@ def judge_rescue(
         return RescueVerdict(site, accepted=False, reason=RescueReason.NO_REFERENCE)
     view = _non_male_view(views[0], known_male)
     all_pairs = [(ref, compare_views(_non_male_view(ref, known_male), view)) for ref in references]
-    reissue = _reissue_date_refs(view, all_pairs, known_male)
+    reissue = _reissue_date_refs(view, all_pairs)
     softened: dict[str, list[str]] = {}
     adjusted: list[tuple[SiteView, PairComparison]] = []
     for ref, pair in all_pairs:
@@ -843,9 +840,16 @@ def written_raw(raw: Mapping[str, Mapping[str, Any]]) -> dict[str, dict[str, Any
     return {
         key: dict(snapshot)
         for key, snapshot in raw.items()
-        if key.split(":", 1)[0] != "local_nfo"
-        and not (is_identity_marked(snapshot) and snapshot["_identity"].get("state") != "held")
+        if key.split(":", 1)[0] != "local_nfo" and not _marked_not_held(snapshot)
     }
+
+
+def _marked_not_held(snapshot: Mapping[str, Any]) -> bool:
+    """带有效身份标记且不是「身份未定」(held) 的快照; 标记不是字典 (坏数据) 的按被排除处理."""
+    if not is_identity_marked(snapshot):
+        return False
+    mark = snapshot[IDENTITY_MARK]
+    return not (isinstance(mark, Mapping) and mark.get("state") == "held")
 
 
 def evidence_raw(
@@ -869,7 +873,7 @@ def evidence_raw(
     wanted = str(field) if field is not None else None
     out: dict[str, dict[str, Any]] = {}
     for key, snapshot in raw.items():
-        if is_identity_marked(snapshot) and snapshot["_identity"].get("state") != "held":
+        if _marked_not_held(snapshot):
             continue  # 被排除 (另一部片) 的快照不当证据; 身份未定 (held) 的仍参与旧 NFO 比对, 让「是不是这部」照常交给裁决
         if not is_rescue_snapshot(key, snapshot, rescue_ids):
             out[key] = dict(snapshot)

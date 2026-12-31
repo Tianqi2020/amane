@@ -50,6 +50,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
 
     from ..config import ForumConfig
+    from ..db.repos import LibraryInfo
     from ..db.repository import Repository
 
 logger = structlog.get_logger()
@@ -138,31 +139,44 @@ class DownloadService:
             if info is not None and info.has_video:
                 out.append(ActionResult(key, IN_LIBRARY))
                 continue
-            if old is not None and old.status == STATUS_ACTIVE:
+            # 读到行之后 WANT 可能改了状态: 条件写入, 没写上就重读再算, 不按旧值整行覆盖
+            while old is None or old.status != STATUS_ACTIVE:
+                row = self._added_row(key, info, old, source, jl_override, now)
+                if await self._repo.download_replace(row, now, old):
+                    logger.info("download added", number=key, kind=row.kind, source=source, jl_state=row.jl_state)
+                    out.append(ActionResult(key, ADDED))
+                    break
+                old = await self._repo.download_get(key)
+            else:
                 out.append(ActionResult(key, ALREADY))
-                continue
-            kind = KIND_REDOWNLOAD if info is not None and info.discarded else KIND_DOWNLOAD
-            new_state = jl_state_on_add(old.jl_state if old is not None else JL_NONE)
-            if jl_override is not None and new_state == JL_PENDING_ADD:
-                new_state = jl_override
-            row = DownloadRow(
-                number=key,
-                kind=kind,
-                status=STATUS_ACTIVE,
-                search_mode=MODE_LISTED,
-                metadata_id=info.metadata_id if info is not None else None,
-                source=source,
-                jl_state=new_state,
-                jl_intent=old.jl_intent if old is not None and new_state in {JL_WRITING, JL_PENDING_ADD} else None,
-                jl_video_code=old.jl_video_code if old is not None else None,
-                created_at=now,
-            )
-            await self._repo.download_save(row, now)
-            logger.info("download added", number=key, kind=kind, source=source, jl_state=row.jl_state)
-            out.append(ActionResult(key, ADDED))
         # 想要的片预先刮削 (只有资料, 不写 NFO)
         await queue_prescrape(self._repo, [r.number for r in out if r.result == ADDED])
         return out
+
+    def _added_row(
+        self,
+        key: str,
+        info: LibraryInfo | None,
+        old: DownloadRow | None,
+        source: str,
+        jl_override: str | None,
+        now: datetime,
+    ) -> DownloadRow:
+        new_state = jl_state_on_add(old.jl_state if old is not None else JL_NONE)
+        if jl_override is not None and new_state == JL_PENDING_ADD:
+            new_state = jl_override
+        return DownloadRow(
+            number=key,
+            kind=KIND_REDOWNLOAD if info is not None and info.discarded else KIND_DOWNLOAD,
+            status=STATUS_ACTIVE,
+            search_mode=MODE_LISTED,
+            metadata_id=info.metadata_id if info is not None else None,
+            source=source,
+            jl_state=new_state,
+            jl_intent=old.jl_intent if old is not None and new_state in {JL_WRITING, JL_PENDING_ADD} else None,
+            jl_video_code=old.jl_video_code if old is not None else None,
+            created_at=now,
+        )
 
     # --- 取消 ---
 
@@ -182,20 +196,29 @@ class DownloadService:
     async def _finish(self, row: DownloadRow, status: str, now: datetime, *, library: bool) -> None:
         """结束一个请求 (取消 / 入库): 请求置终态, 追踪项还原, JL 想要按状态撤."""
         await self._release_tracking(row)
-        released = jl_state_on_release(row.jl_state, library=library, resumed=row.jl_intent == INTENT_ADD_RESUME)
-        changes: dict[str, Any] = {
-            "status": status,
-            "jl_state": released,
-            "jl_intent": row.jl_intent if released == JL_WRITING else None,
-            "jl_next_at": None,
-            "prev_origin": None,
-            "search_mode": MODE_LISTED,
-        }
-        if status == STATUS_CANCELED:
-            changes["canceled_at"] = now
-        else:
-            changes["done_at"] = now
-        await self._repo.download_update(row.number, now, **changes)
+        current: DownloadRow | None = row
+        # 读到行之后 WANT 可能改了状态: 条件更新, 没改上就重读再算
+        while current is not None and current.status == row.status:
+            released = jl_state_on_release(
+                current.jl_state, library=library, resumed=current.jl_intent == INTENT_ADD_RESUME
+            )
+            changes: dict[str, Any] = {
+                "status": status,
+                "jl_state": released,
+                "jl_intent": current.jl_intent if released == JL_WRITING else None,
+                "jl_next_at": None,
+                "prev_origin": None,
+                "search_mode": MODE_LISTED,
+            }
+            if status == STATUS_CANCELED:
+                changes["canceled_at"] = now
+            else:
+                changes["done_at"] = now
+            if await self._repo.download_update(
+                row.number, now, expect_jl={current.jl_state}, expect_status={row.status}, **changes
+            ):
+                return
+            current = await self._repo.download_get(row.number)
 
     async def _release_tracking(self, row: DownloadRow) -> None:
         """把论坛追踪项还原: 来源还是 download 的, 之前有来源就改回去 (想要 / 手动), 没有就删 (已抽出的链接留在清单)."""

@@ -515,6 +515,7 @@
     "tagRepair": {
       "translationsDeleted": "删除译名 {{value}}",
       "rulesDeleted": "删除别名规则 {{value}}",
+      "manualRulesKept": "保留手动来路别名规则 {{value}}",
       "tagsChanged": "改名或并入标签 {{value}}",
       "metadataAffected": "影片 {{value}}",
       "nfoSyncTasks": "NFO 同步任务 {{value}}",

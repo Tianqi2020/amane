@@ -65,7 +65,7 @@ async def test_values_that_became_empty_are_superseded(store: LineageStore) -> N
 
 @pytest.mark.asyncio
 async def test_translation_batch_falls_back_to_per_item_and_skips_the_bad_one(store: LineageStore) -> None:
-    """一页里有一项写不进去 (值绑定不了): 整批回滚后逐项重写, 坏的那项按 0 行跳过, 其余照写."""
+    """一页里有一项写不进去 (值绑定不了): 整批回滚后逐项重写, 坏的那项返回 None, 其余照写."""
     good = {"item_index": 0, "output": "译", "output_sha256": "o", "model": "m"}
     bad = {"item_index": 0, "output": object(), "output_sha256": "o", "model": "m"}  # 绑定不了的值
     items = [
@@ -73,7 +73,7 @@ async def test_translation_batch_falls_back_to_per_item_and_skips_the_bad_one(st
         ("AAA-002", "", "title", [bad], None),
         ("AAA-003", "", "plot", [good], "多条候选"),
     ]
-    assert await store.record_translation_batch(items, source="backfill") == [1, 0, 1]
+    assert await store.record_translation_batch(items, source="backfill") == [1, None, 1]
     conn = await store.connection()
     done = {(r["number"], r["field"]) for r in await ao.current_rows(conn, TRANSLATIONS, {})}
     assert done == {("AAA-001", "title"), ("AAA-003", "plot")}

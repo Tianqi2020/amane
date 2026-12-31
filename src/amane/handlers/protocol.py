@@ -47,6 +47,7 @@ class TaskResult[R: BaseModel | dict]:
 
     warnings: list[TaskWarning] = field(default_factory=list)  # (fork) 「完成但有问题」, 见 ``amane/task_warnings.py``
     llm_unreachable: str | None = None  # (fork) 途中翻译 / 模型服务连不上 (``task_issues.run_collecting`` 填)
+    llm_fallbacks: str = ""  # (fork) 「改用备用型号 N 次（成功 M 次）」 (``task_issues.run_collecting`` 填)
     retry: RetryPlan | None = None  # (fork) 要不要过一会重做没做成的部分 (类型须在 ``transient.NETWORK_RETRY_TYPES``)
     no_retry: bool = False  # (fork) 处理器判过了: 这次不自动重试, 执行器不再按报错文字猜
     keep_followups: bool = False  # (fork) 处理器报的是成功、改判成失败的: 后继任务照建
@@ -64,6 +65,8 @@ class TaskResult[R: BaseModel | dict]:
             dumped = self.result
         elif isinstance(self.result, BaseModel):
             dumped = self.result.model_dump(mode="json")
+        if self.llm_fallbacks:  # (fork)
+            dumped = {**(dumped or {}), "llm_fallbacks": self.llm_fallbacks}
         return merge_into(dumped, self.warnings)  # (fork)
 
 

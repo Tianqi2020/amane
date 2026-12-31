@@ -34,8 +34,9 @@ from ..concurrency.priority import PrioritySemaphore
 from ..crawlers.queue_clock import queue_wait, queued_semaphore
 from .errors import FailureKind, FailureReason, RequestFailure
 from .exit_errors import ExitsUnavailable
-from .http import _DOMAIN_KEY_PREFIX
+from .http import _DOMAIN_KEY_PREFIX, HostPace
 from .limiter_book import LIMITER_BOOK_KEY, LimiterBook
+from .original_route import note_exit_use
 from .site_session import bound_session
 
 if TYPE_CHECKING:
@@ -742,6 +743,18 @@ class ExitLease:
             seconds = health.cool(spec, host, None, ladder=BLOCK_LADDER, cap=BLOCK_LADDER[-1], note=note)
             logger.warning("proxy exit account blocked", exit=self.name, host=host, pause_s=seconds, reason=note)
 
+    def rest_alone(self, seconds: float) -> bool:
+        """(fork, Q374) 只让这个出口休息 (正文里认出的人机验证页); 没有别的 IP 可用、指定出口或账号 / 粘性计划时不动, 返回假."""
+        if self.pinned or self.plan.sticky or self.plan.accounts:
+            return False
+        plan, health = self.router.plan_for(self.host), self.router.health
+        if plan is None or not any(
+            o.group != self.spec.group and health.available_in(o, self.host) <= 0 for o in plan.exits
+        ):
+            return False
+        health.cool(self.spec, self.host, seconds, note="challenge")
+        return True
+
     def release(self) -> None:
         if not self._released:
             self._released = True
@@ -1029,7 +1042,9 @@ class ExitRouter:
         self._occupy(spec)
         if host in EXIT_SINGLE_FLIGHT_HOSTS:  # (fork)
             self._host_busy[(host, spec.group)] = self._host_busy.get((host, spec.group), 0) + 1
-        return ExitLease(self, plan, spec, host, pinned=pinned)
+        lease = ExitLease(self, plan, spec, host, pinned=pinned)
+        note_exit_use(lease)  # (fork, Q374)
+        return lease
 
     def _occupy(self, spec: ExitSpec) -> None:
         use = self._use.setdefault(spec.key, _ExitUse())
@@ -1132,8 +1147,7 @@ class ExitRouter:
                 if pages:  # 填了 ``base_url`` 时请求发往它
                     own = httpx.URL(cfg.base_url).host if cfg.base_url else None
                     account_hosts[site] = own if own in pages else pages[0]
-                rate = cfg.rate_limit if cfg.rate_limit is not None else network.default_rate_limit
-                pace = (rate, cfg.jitter_seconds, cfg.max_concurrency or None)
+                pace = (cfg.rate_limit, cfg.jitter_seconds, cfg.max_concurrency)
                 for key in pages:
                     builders.setdefault(key, _PlanBuilder()).merge(site, specs, "exit", False, *pace, accounts=True)
                 # 图床不分账号: 与没有其他账号时一样
@@ -1156,10 +1170,9 @@ class ExitRouter:
                 continue
             scope: Scope = "site" if site in _ACCOUNT_SITES else cfg.rate_limit_scope
             sticky = True if site in _ACCOUNT_SITES else cfg.sticky_exit
-            rate = cfg.rate_limit if cfg.rate_limit is not None else network.default_rate_limit
             for key in keys:
                 builders.setdefault(key, _PlanBuilder()).merge(
-                    site, specs, scope, sticky, rate, cfg.jitter_seconds, cfg.max_concurrency or None
+                    site, specs, scope, sticky, cfg.rate_limit, cfg.jitter_seconds, cfg.max_concurrency
                 )
         shared = _merge_direct_and_default(  # (fork) 这些主机走直连加默认出口
             builders, hot, site_urls, asset_domains, defaulted, named, direct, global_spec
@@ -1173,12 +1186,11 @@ class ExitRouter:
             free = [key for key in keys if key not in reserved and key not in shared]
             if not specs or not free:
                 continue
-            rate = cfg.rate_limit if cfg.rate_limit is not None else network.default_rate_limit
             for key in free:
                 builders.setdefault(key, _PlanBuilder()).merge(
-                    site, specs, "exit", False, rate, cfg.jitter_seconds, cfg.max_concurrency or None
+                    site, specs, "exit", False, cfg.rate_limit, cfg.jitter_seconds, cfg.max_concurrency
                 )
-        plans = {key: b.build() for key, b in builders.items()}
+        plans = {key: b.build(network.default_rate_limit) for key, b in builders.items()}
         health.retain(spec for plan in plans.values() for spec in plan.exits)
         if not plans:
             return None
@@ -1267,9 +1279,8 @@ def _merge_direct_and_default(
             continue
         for site in users:
             cfg = configs[site]
-            rate = cfg.rate_limit if cfg.rate_limit is not None else network.default_rate_limit
             builders.setdefault(host, _PlanBuilder()).merge(
-                site, specs, "exit", False, rate, cfg.jitter_seconds, cfg.max_concurrency or None
+                site, specs, "exit", False, cfg.rate_limit, cfg.jitter_seconds, cfg.max_concurrency
             )
         done.add(host)
     return done
@@ -1459,9 +1470,7 @@ class _PlanBuilder:
         self._exits: dict[str, ExitSpec] = {}
         self._scope: Scope = "exit"
         self._sticky = False
-        self._rate: float | None = None
-        self._jitter = 0.0
-        self._conc: int | None = None
+        self._pace = HostPace()
         self._accounts = False
 
     def merge(
@@ -1470,7 +1479,7 @@ class _PlanBuilder:
         specs: list[ExitSpec],
         scope: Scope,
         sticky: bool,
-        rate: float,
+        rate: float | None,
         jitter: float,
         concurrency: int | None,
         *,
@@ -1484,17 +1493,16 @@ class _PlanBuilder:
         if scope == "site":
             self._scope = "site"
         self._sticky = self._sticky or sticky
-        if self._rate is None:
-            self._rate, self._jitter, self._conc = rate, jitter, concurrency
+        self._pace = self._pace.merged(rate, jitter, concurrency)
 
-    def build(self) -> SitePlan:
+    def build(self, default_rate: float) -> SitePlan:
         return SitePlan(
             sites=tuple(self._sites),
             exits=tuple(self._exits.values()),
             scope=self._scope,
             sticky=self._sticky,
-            rate=self._rate if self._rate is not None else 2.0,
-            jitter=self._jitter,
-            host_concurrency=self._conc,
+            rate=default_rate if self._pace.rate is None else self._pace.rate,
+            jitter=self._pace.jitter,
+            host_concurrency=self._pace.concurrency,
             accounts=self._accounts,
         )

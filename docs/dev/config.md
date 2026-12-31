@@ -81,6 +81,7 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 扩展键清单与类型见 `web/src/components/schema-form/schema/types.ts`; 下列两个键是前后端契约, 后端经 `ApplyTiming` / `_visible_when` 写入, 前端在 `FieldRouter` 与 `FieldChrome` 消费:
 
 - **`x-apply`**: 改动的生效时机, 取值 `restart` (观察器等只在启动时构造的对象读取, 须重启)、`next_import` (只在下一次 r18 导入时写入数据库角色)、`new_items` (只影响之后新处理的影片, 已整理、已刮削、已缓存的不重做). 只给叶子字段标注; 立即或经重建生效的字段不标. 设置页顶部的全局说明 (之后开始的任务用新设置, 在运行的任务接下来的步骤也用新设置) 对所有字段成立, 不用 `x-apply` 重复.
+- (fork) 模型名字段用 `x-widget: "ModelPicker"`; 备用型号另给 `x-fallback-of` (同一段里主用型号的字段名), 下拉多出「同档上一版」「不用备用」「上一版」几项. `nfo_import.task_models` 用 `x-widget: "TaskModelTable"`.
 - **`x-visible-when`**: `{"field": 兄弟字段名, "in": [取值...]}`, 同一父对象内该兄弟字段的取值 (按字符串比较) 在列表内才显示本字段; 隐藏的字段仍随表单提交, 值不被清空. 只用于对另一字段取值无意义的字段 (`nfo_import.cli_*` 只在 `provider=claude_cli` 时显示). 被其它功能共用的字段不得隐藏: `nfo_import.api_*` 同时供分类查重使用, 始终显示.
 
 ## 配置项增补规范
@@ -191,6 +192,21 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 数据库备份的保留规则: `enabled` (每日备份与自动清理的开关, 默认开; 不管手动清理)、`keep_last` (默认 3)、`keep_days` (4)、`keep_weeks` (3)、`max_total_gb` (20, 0 = 不限; 不含回收文件夹). 各项含义与取值范围见 `config/manager.py::BackupConfig`, 规则见 [database.md](database.md). 执行时现读, 改设置不需要 rebuild.
 
+## 大模型备用型号与按任务覆盖 (Hot, fork)
+
+主用型号拒答或出错时改用备用型号 (结果记在哪见 [data-model.md](data-model.md)「大模型裁决库与备用型号记录」). `nfo_import` 这一组是后台任务 (裁决、打码还原、查重、分类、系列种类) 的统一默认, `llm` 管翻译; 助理 (`agent`) 没有备用型号.
+
+| 键 | 默认 | 说明 |
+| --- | --- | --- |
+| `nfo_import.fallback_model` | `auto` | 备用型号. `auto` = 主用那一档的上一版 (主用不是 Claude 型号时等于不用备用); 空串 = 不用备用; 也可写具体型号或 `claude-<档>-previous`. 与主用写得一样时不换 (设置照常保存, 设置页提示) |
+| `nfo_import.fallback_skip_minutes` | 30 | 0 ~ 1440. 主用型号不存在 / 下线后, 这么多分钟内直接用备用 |
+| `nfo_import.task_models` | 空 | 按任务覆盖, 键只许 `config/manager.py::LlmTask` (`fields` / `unmask` / `review_suggest` / `facet_dedup` / `genre` / `series_kind`), 未知键 PATCH 422、从磁盘读时剔除. 值为 `TaskModel`: `provider` (缺省 = 跟随统一)、`model` (空 = 跟随统一)、`fallback_model` (缺省 = 跟随统一, 空串 = 这项不用备用, 其余同上). API 地址与密钥只有统一那一份. PATCH 按任务键合并, 删掉一项给 `null` |
+| `llm.fallback_model` | `auto` | 翻译的备用型号, 与 `llm.model` 同一服务地址与密钥, `english_model` 出问题时也按它; 取值同 `nfo_import.fallback_model` |
+
+这些字段都不进刮削来历的指纹 (`observability/provenance.py`), 改了不会让片子显示「设置已更改」. 旧配置文件没有这些键时取默认值; 默认值不写盘, 用户已存的值 (含固定型号) 不被默认值覆盖.
+
+设置页: 备用型号在「账号与密钥」的两块大模型接口里, 各项任务与跳过分钟数在「AI › 审核与裁决」.
+
 ## 本批新增设置 (fork)
 
 | 键 | 默认 | 说明 |
@@ -226,6 +242,7 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 | `scraping.placeholder_auto` | 开 | 占位图自动规则 (按数据校准图源、同片别站比封面、同一网址多个番号共用); 裁决留 `by`, `POST /api/placeholders/auto-undo` 按规则撤销 (`media/placeholder_auto.py`) |
 | `worker.fair_share` / `worker.fair_share_slots` | 开 / 2 | 工作位公平分配 (`scheduler/worker.py::_claim`): 优先级高于 0 的排队任务 (交互 / 管理任务) 照旧最先; 其余每种有排队任务的类型在跑个数不足 `fair_share_slots` 时先取它 (类型之间仍按优先级、创建时间), 再回到全局按优先级. 类型上限、`held_types`、互斥组、暂停照常生效; 关闭 = 严格按优先级 |
 | `worker.interactive_priority` | 10 | 用户手动提交的交互任务 (一次不超过 3 个) 入队优先级; 0 = 关闭; 只在路由入队处生效, 认领逻辑不变 (`scheduler/interactive.py`) |
+| `performer_flag.av_somurie_min_kept_ratio` | 0.5 | av-somurie 同步的缩水门槛 (0 ~ 1): 这次解析出的演员分类数少于库里现有的这个比例时整个来源不做; 全量对账重新见到的已登记出处少于这个比例时不标移除. 0 = 只挡一个都没拿到 (`performer_flag/sync.py`). 同步任务开跑时现读 |
 | `reviews.rejudge_frozen_scope` | 开 | 重审预估时冻结判过的行 (`review_rejudge_previews`, 保留 24 小时), 执行按行核对, 变动的行只跳过 (`reviews/rejudge/frozen.py`) |
 | `scraping.costar_gap_narrow` | 开 | 共演缺口只问完整名单站, 两站一致即停 |
 | `scraping.rescue_auto_retry` | 开 | 站点恢复后自动补抓兜底失败行 |

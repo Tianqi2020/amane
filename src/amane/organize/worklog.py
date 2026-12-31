@@ -36,6 +36,8 @@ class WorkResult(StrEnum):
     ORGANIZED = "已整理"
     MISFIT = "纠错移出"
     DUPLICATE = "重复待审"
+    REVIEW_HANDLED = "重复审核已处理"
+    """(fork) 查重期间那条重复审核已由用户处理: 本次不整理, 下次按最新状态重算."""
     SERIES_FOLDER = "系列文件夹待审"
     IDENTITY = "身份待审"
     UNRESOLVED = "待审项待处理"

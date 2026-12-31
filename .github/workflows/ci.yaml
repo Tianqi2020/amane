@@ -136,10 +136,27 @@ jobs:
       - name: Setup just
         uses: extractions/setup-just@v4
 
+      # (fork) 转码与声纹用例要真的 ffmpeg, 没有就跳过. 版本固定, 见脚本.
+      - name: Cache test ffmpeg
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/test-ffmpeg
+          key: test-ffmpeg-${{ runner.os }}-${{ hashFiles('scripts/ci_ffmpeg.py') }}
+
+      - name: Setup test ffmpeg
+        shell: bash
+        run: |
+          uv run --no-project python scripts/ci_ffmpeg.py "$RUNNER_TEMP/test-ffmpeg"
+          echo "$RUNNER_TEMP/test-ffmpeg" >> "$GITHUB_PATH"
+
       - name: just ci-test-shard
         env:
           FIXTURES_DEPLOY_KEY: ${{ secrets.FIXTURES_DEPLOY_KEY }}
         run: just ci-test-shard ${{ matrix.shard }}/${{ strategy.job-total }}
+
+      - name: Report crawler cases skipped for lack of fixtures
+        if: always()
+        run: uv run --no-project python scripts/report_fixtures.py junit.xml
 
       - name: Keep coverage data
         if: always()
@@ -234,8 +251,29 @@ jobs:
       - name: Setup just
         uses: extractions/setup-just@v4
 
+      # (fork) 转码与声纹用例要真的 ffmpeg, 没有就跳过. 版本固定, 见脚本.
+      - name: Cache test ffmpeg
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/test-ffmpeg
+          key: test-ffmpeg-${{ runner.os }}-${{ hashFiles('scripts/ci_ffmpeg.py') }}
+
+      - name: Setup test ffmpeg
+        shell: bash
+        run: |
+          uv run --no-project python scripts/ci_ffmpeg.py "$RUNNER_TEMP/test-ffmpeg"
+          echo "$RUNNER_TEMP/test-ffmpeg" >> "$GITHUB_PATH"
+
       - name: just ci-windows-shard
+        env:
+          # SMB 回环用例 (tests/library/test_test_mode_smb.py): 本机的 C$ 管理共享, runner 账号是管理员, 不要凭据.
+          AMANE_SMB_TEST_ROOT: \\localhost\C$\amane-smb-test
+          FIXTURES_DEPLOY_KEY: ${{ secrets.FIXTURES_DEPLOY_KEY }}
         run: just ci-windows-shard ${{ matrix.shard }}/${{ strategy.job-total }}
+
+      - name: Report crawler cases skipped for lack of fixtures
+        if: always()
+        run: uv run --no-project python scripts/report_fixtures.py junit.xml
 
       - name: Upload junit
         if: always()
@@ -252,6 +290,8 @@ jobs:
   changes:
     name: Detect changes
     runs-on: ubuntu-latest
+    # (fork) 只有检出和三段脚本, 实际约 20 秒; 不写时挂住要等 GitHub 默认的 6 小时.
+    timeout-minutes: 5
     outputs:
       changed: ${{ steps.filter.outputs.changed }}
       python: ${{ steps.python.outputs.changed }}
@@ -266,7 +306,10 @@ jobs:
         id: filter
         env:
           # PR 用 base 分支的提交; push 用推送前的提交 (新建分支时为全零, 那时一律跑).
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          # (fork) 手动运行没有这两个, 和 main 的分叉点比 (在 main 上手动运行时一律跑).
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || (github.ref_name != 'main' && 'origin/main') || '' }}
+        # (fork) APP 不用后端的接口描述或生成的客户端: 和服务端只约定 `/api/system/desktop`、cookie 与网页端的壳标记,
+        # 这个任务 (编译 + Kotlin 单测) 不碰服务端与网页端代码, 那两边的改动在这里查不出问题, 所以不列.
         run: |
           if [ -z "$BASE_SHA" ] || [ "$BASE_SHA" = "0000000000000000000000000000000000000000" ]; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
@@ -326,6 +369,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.changed == 'true' && github.event_name != 'schedule'
     runs-on: ubuntu-latest
+    # (fork) 实际一分钟上下, 冷缓存更久.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
 

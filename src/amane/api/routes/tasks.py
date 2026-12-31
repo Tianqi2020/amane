@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime
 from typing import Annotated
@@ -28,7 +29,7 @@ from ...handlers import DISABLED_MESSAGE, ActorScrapePayload, RefreshPayload, Sc
 from ...handlers.models import CacheKind, ScrapePart
 from ...handlers.rescue_backoff import next_auto_retry_at  # (fork)
 from ...observability import TaskLogPage, build_record_zip, read_task_log
-from ...operator_context import UI, classify  # (fork)
+from ...operator_context import UI, classify, current_operator  # (fork)
 from ...rescue_permanent import is_permanent_row  # (fork)
 from ...scheduler import pause_state  # (fork)
 from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
@@ -477,8 +478,12 @@ async def release_task_types(
 async def pause_task_worker(
     runtime: RuntimeDep,
     config: ConfigDep,
-    by: Annotated[TaskCancelBy, Query(description="(fork) 谁暂停的; 脚本与线程传 system")] = TaskCancelBy.USER,
+    by: Annotated[
+        TaskCancelBy | None, Query(description="(fork) 谁暂停的; 不给时界面记 user, 脚本与线程记 system")
+    ] = None,
 ) -> TaskWorkerResponse:
+    if by is None:  # (fork) 按请求来源认
+        by = TaskCancelBy.USER if current_operator() in (None, UI) else TaskCancelBy.SYSTEM
     pause_state.save(config.cold.data_dir, str(by))  # (fork) 重启后仍是暂停
     runtime.worker.set_paused(True)
     return _worker_state(runtime, config)
@@ -824,7 +829,7 @@ async def get_task_record(
         raise HTTPException(status_code=409, detail="只有已结束的任务才能导出任务记录")
 
     try:
-        data = build_record_zip(config.cold.log_dir, task_id)
+        data = await asyncio.to_thread(build_record_zip, config.cold.log_dir, task_id)  # (fork) 打包不占事件循环
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="该任务没有任务记录") from None
 

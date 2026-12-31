@@ -1,8 +1,9 @@
 from collections.abc import Collection
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
+import structlog
 from sqlmodel import col, func, select
 
 from ...parsing import ContentType
@@ -17,6 +18,16 @@ from ..repo_types import _utcnow
 from ..task_group_context import stamp_group
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 
+logger = structlog.get_logger()
+
+
+def _handled_since(review: DuplicateReview, since: datetime) -> bool:
+    """``since`` 之后结的案, 且不是程序记的「来源已变」(那种照常按新的查重结果拦下). 库里读回的时间不带时区, 按 UTC."""
+    if review.status is not DuplicateReviewStatus.RESOLVED or review.resolution is DuplicateResolution.SOURCE_CHANGED:
+        return False
+    at = review.updated_at
+    return (at if at.tzinfo is not None else at.replace(tzinfo=UTC)) >= since
+
 
 @dataclass(frozen=True)
 class DuplicateReviewRow:
@@ -29,6 +40,10 @@ class DuplicateReviewRow:
     """文件行已删除 (处理后移走, 或另一份被删) 时为 None, 显示用 ``review`` 里的路径快照."""
     raw: dict[str, dict[str, Any]] = field(default_factory=dict)
     """条目里各站的原始快照: 内容比对取其中的网上片长."""
+
+
+class DuplicateAlreadyResolved(Exception):
+    """(fork) 查重开始之后这条重复审核已被处理 (或被拦下的文件已不在库里), 按旧的查重结果拦下的写入作废."""
 
 
 class DuplicateReviewsRepoMixin(RepositoryMixinBase):
@@ -85,12 +100,29 @@ class DuplicateReviewsRepoMixin(RepositoryMixinBase):
         metadata_id: int,
         path: str,
         other_path: str,
+        *,
+        since: datetime | None = None,
     ) -> DuplicateReview:
-        """拦下一个文件: 新建或改回待确认, 刷新快照, 清掉上次的处理结果."""
+        """拦下一个文件: 新建或改回待确认, 刷新快照, 清掉上次的处理结果.
+
+        ``since`` 是本次查重开始的时刻: 写锁内复核, 在那之后用户处理过的不改回待确认, 被拦下的文件行已删掉的不写,
+        抛 ``DuplicateAlreadyResolved``. 查重开始之前就处理过的照常改回 (之后又出现了新的重复).
+        """
         async with self._write_session() as session:
             await acquire_write_lock(session)
             stmt = select(DuplicateReview).where(col(DuplicateReview.media_file_id) == media_file_id)
             review = (await session.exec(stmt)).first()
+            if since is not None:
+                handled = review is not None and _handled_since(review, since)
+                if handled or await session.get(MediaFile, media_file_id) is None:
+                    logger.info(
+                        "duplicate review handled during the check, not held again",
+                        media_file_id=media_file_id,
+                        review_id=review.id if review is not None else None,
+                        current_resolution=str(review.resolution) if review is not None else None,
+                        file_gone=not handled,
+                    )
+                    raise DuplicateAlreadyResolved(media_file_id)
             if review is None:
                 review = DuplicateReview(
                     media_file_id=media_file_id,
@@ -122,13 +154,25 @@ class DuplicateReviewsRepoMixin(RepositoryMixinBase):
         *,
         path: str | None = None,
         other_path: str | None = None,
+        only_pending: bool = False,
     ) -> DuplicateReview | None:
-        """记为已处理, 路径快照按给定值更新. 不存在返回 None."""
+        """记为已处理, 路径快照按给定值更新. 不存在返回 None.
+
+        ``only_pending`` 给程序路径用: 写锁内复核仍是待确认, 别处 (用户在审核页) 已处理的不改, 返回现状.
+        """
         async with self._write_session() as session:
             await acquire_write_lock(session)
             review = await session.get(DuplicateReview, review_id)
             if review is None:
                 return None
+            if only_pending and review.status is not DuplicateReviewStatus.PENDING:
+                logger.info(
+                    "duplicate review already resolved elsewhere, left as is",
+                    review_id=review_id,
+                    current_resolution=str(review.resolution),
+                    skipped_resolution=str(resolution),
+                )
+                return review
             review.status = DuplicateReviewStatus.RESOLVED
             review.resolution = resolution
             review.approved_other_ids = approved_other_ids

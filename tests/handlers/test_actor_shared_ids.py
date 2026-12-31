@@ -1,6 +1,7 @@
 """(fork) 一个外部编号只归一位; 别名只差大小写 / 全半角只留一个."""
 
 import dataclasses
+from contextlib import asynccontextmanager
 
 import pytest
 from sqlmodel import select
@@ -392,3 +393,39 @@ async def test_pages_of_the_same_entry_share_the_verdict(repo: Repository, qid: 
     )
     fixed = await fix_profile(repo, mine, AggregatedActor(), resolution, pages, RestoredValues())
     assert ("wikidata" in fixed.source_urls) is kept
+
+
+async def test_supersede_removals_skips_record_reverted_between_read_and_write(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(fork, Q380) 读到撤销记录之后用户还原了它: 不能再标成「已写回」, 否则这次还原不再受保护."""
+    url = "https://a.example/p/1"
+    async with repo._write_session() as session:
+        mine = Actor(name="架空丑子")
+        session.add(mine)
+        await session.commit()
+        assert mine.id is not None
+        session.add(
+            ActorCorrection(
+                batch_id="b1", actor_id=mine.id, kind="source_url", target="avbase", old_value={"value": url}
+            )
+        )
+        await session.commit()
+    write_session = repo._write_session
+    reverted: list[int] = []
+
+    @asynccontextmanager
+    async def user_reverts_first():
+        if not reverted:
+            reverted.append(1)
+            await repo.revert_actor_corrections("b1")
+        async with write_session() as session:
+            yield session
+
+    monkeypatch.setattr(repo, "_write_session", user_reverts_first)
+    await repo.supersede_removals(mine.id, {"avbase": url}, {})
+    async with repo._session() as session:
+        [row] = (await session.exec(select(ActorCorrection))).all()
+    assert row.reverted_at is not None
+    assert "rewritten" not in (row.evidence or {})
+    assert (await repo.restored_actor_values(mine.id)).source_urls

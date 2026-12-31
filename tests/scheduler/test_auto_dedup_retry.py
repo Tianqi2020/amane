@@ -67,11 +67,14 @@ async def test_queues_a_full_dedup_for_the_kind_with_model_failed_pending_rows(r
 async def test_waits_when_the_model_is_not_configured_or_the_backend_is_down(repo: Repository) -> None:
     await _review(repo, FacetKind.STUDIO, MODEL_FAILED_REASON)
     assert await _retry(repo, configured=False).tick() == 0
+    hot = HotSettings()
+    hot.nfo_import.llm_enabled, hot.nfo_import.api_key = True, "k"
+    hot.nfo_import.base_url = hot.llm.base_url  # 查重和翻译是同一个服务
     gate = translation_gate()
     gate.supervised = True
-    gate.set(Pause.MODEL_MISSING)
+    gate.set(Pause.SERVICE_DOWN)
     try:
-        assert await _retry(repo).tick() == 0
+        assert await AutoDedupRetry(repo, lambda: hot, _Clock()).tick() == 0
     finally:
         gate.clear()
         gate.supervised = False

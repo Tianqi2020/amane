@@ -129,7 +129,8 @@
       "transcodeQuality": "画质与大小",
       "transcodeQueue": "转什么、什么时候转",
       "transcodeLoad": "占用的资源",
-      "compilationSound": "声纹 (识别总集编用)"
+      "compilationSound": "声纹 (识别总集编用)",
+      "taskModels": "各项大模型任务用的模型"
     },
     "blockNotes": {
       "sourceOrder": "每类影片查哪些站、各字段先用哪个站的值.",
@@ -157,7 +158,8 @@
       "r18Account": "r18.dev 本地数据库的连接方式.",
       "discardPasswords": "弃置时打包用的密码. 填一个默认的就够; 三种包可以各用各的. 换了密码后, 已有的包仍能按下面的钥匙记录找到当时那一把.",
       "actorIdentity": "同名的人怎么区分, 哪些不算真人演员, 身高差多少要核对.",
-      "transcodeQuality": "每部片先试转几个片段, 按画质分 (VMAF, 满分 100) 选能达到目标的最小码率. 同样的码率在不同的片上画质差很多, 所以目标定的是「比这部片能达到的最好成绩低几分」, 不是固定的码率. 要求分档保存, 选一个档位来用."
+      "transcodeQuality": "每部片先试转几个片段, 按画质分 (VMAF, 满分 100) 选能达到目标的最小码率. 同样的码率在不同的片上画质差很多, 所以目标定的是「比这部片能达到的最好成绩低几分」, 不是固定的码率. 要求分档保存, 选一个档位来用.",
+      "taskModels": "留着「跟随统一」就用「账号与密钥 › 审核裁决的大模型接口」里的设置; API 地址和密钥只有那一份"
     },
     "advanced": "高级",
     "otherNote": "这些设置还没有分到具体页面 (通常是新版本新加的), 先放在这里, 照常可以修改和保存.",
@@ -2011,6 +2013,33 @@
         "label": "模型",
         "description": "裁决用的模型名, 两种裁决方式都用它, 分类查重也用它. 可选「最新 Opus」等, 出新型号后不用再改"
       },
+      "fallback_model": {
+        "label": "备用型号",
+        "description": "主用型号拒答或出错时, 用同样的提示词改问它一次. 订阅额度用完时不换, 等额度重置"
+      },
+      "fallback_skip_minutes": {
+        "label": "主用不可用时跳过 (分钟)",
+        "description": "主用型号不存在或下线后, 这么多分钟内直接用备用型号, 不再先问主用; 0 = 每次都先问主用"
+      },
+      "task_models": {
+        "label": "各项任务",
+        "description": "只改需要单独设的项; 其余留着跟随统一",
+        "$": {
+          "provider": {
+            "label": "方式",
+            "options": {
+              "api": "HTTP 接口",
+              "claude_cli": "本机 Claude Code"
+            }
+          },
+          "model": {
+            "label": "模型"
+          },
+          "fallback_model": {
+            "label": "备用型号"
+          }
+        }
+      },
       "rate_limit": {
         "label": "每秒请求上限",
         "description": "每秒请求数. 裁决方式为 API 时使用; 分类查重始终使用这组设置"
@@ -2778,6 +2807,10 @@
         "label": "英文原文用的模型",
         "description": "原文是英文等罗马字 (没有假名和汉字) 时改用的模型, 与上面的模型同一服务地址; 留空则都用上面的模型. 只会日译中的模型遇到英文常把原文吐回"
       },
+      "fallback_model": {
+        "label": "备用型号",
+        "description": "上面的模型拒答或出错时改用它, 同一服务地址与密钥; 英文原文用的模型出问题时也按这一项. 主模型不是 Claude 型号时, 「自动」等于不用备用"
+      },
       "rate_limit": {
         "label": "每秒请求上限",
         "description": "每秒最多发出的翻译请求数"
@@ -2943,7 +2976,7 @@
       },
       "read_password": {
         "label": "只读角色密码",
-        "description": "只读账号的密码. 导入不会修改已存在账号的密码: 只修改这里会让查询连接失败, 直到数据库里的账号同步更新"
+        "description": "只读账号的密码. 下一次导入时写进这个账号 (带超级用户、建角色或建库权限的账号, 以及连接串里登录用的账号不改); 在那之前查询连接会失败"
       },
       "read_timeout": {
         "label": "查询超时 (秒)",
@@ -3645,6 +3678,10 @@
       "nhpedia": {
         "label": "使用 NHpedia",
         "description": "取 NHpedia 的演员名单、别名与作品 (逐个演员页, 分批取)"
+      },
+      "av_somurie_min_kept_ratio": {
+        "label": "av-somurie 缩水门槛",
+        "description": "这次拿到的演员分类数、全量对账重新见到的作品出处数低于库里现有的这个比例时, 当作接口异常, 不标移除; 0 = 只挡一个都没拿到. 站点确实删了很多时调低"
       },
       "auto_sync": {
         "label": "定时同步",
@@ -5296,6 +5333,7 @@
       "cleared": "已清除 {{count}} 条",
       "error": {
         "already": "账号上已经是这样, 不用写",
+        "cancel_too_late": "清掉时写请求已经发出, 已写到账号",
         "local_changed": "批准后本地情况变了, 没有写",
         "no_request": "下载请求已不在或正在写账号, 没有执行",
         "not_found": "站点上没找到这部",
@@ -5448,7 +5486,28 @@
     "latest": "最新 {{line}}",
     "byClaudeCode": "总是用最新的 {{line}}, 由本机 Claude Code 决定是哪个型号; 出新型号后更新 Claude Code 即可",
     "byApi": "总是用最新的 {{line}}, 每 6 小时向 Anthropic 接口查一次是哪个型号",
-    "unsupported": "当前接口类型不认识这种写法: 改用 Anthropic 接口, 或填具体的模型名"
+    "unsupported": "当前接口类型不认识这种写法: 改用 Anthropic 接口, 或填具体的模型名",
+    "previous": "上一版 {{line}}",
+    "fallbackAuto": "同档上一版 (自动)",
+    "fallbackNone": "不用备用",
+    "noteAuto": "主用拒答或出错时改用同一档的上一版 (例如最新是 Opus 5.6 时用 Opus 5.5)",
+    "noteAutoOther": "主用不是 Claude 型号, 自动等于不用备用",
+    "notePrevious": "主用拒答或出错时改用最新 {{line}} 的上一版",
+    "noteNone": "不换型号, 拒答或出错照原有办法处理",
+    "sameAsPrimary": "和主用相同, 不会换"
+  },
+  "taskModels": {
+    "customFallback": "指定的备用型号",
+    "custom": "指定",
+    "followValue": "跟随统一: {{value}}",
+    "tasks": {
+      "fields": "旧 NFO 字段裁决",
+      "unmask": "打码还原",
+      "review_suggest": "共演与演员来源建议",
+      "facet_dedup": "分类重名查重",
+      "genre": "标签类别判定",
+      "series_kind": "系列种类判定"
+    }
   },
   "accounts": {
     "others": "其他账号与密码",

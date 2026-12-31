@@ -115,9 +115,11 @@ async def recompute_adopt(body: RecomputeAdoptRequest, repo: RepoDep, runtime: R
     payloads: list[ScrapePayload] = []
     skipped: list[int] = []
     stale: list[int] = []
-    for metadata_id in dict.fromkeys(body.metadata_ids):
+    wanted = list(dict.fromkeys(body.metadata_ids))
+    films = {m.id: m for m in await repo.get_metadata_by_ids(wanted)}  # (fork) 影片一次读完
+    for metadata_id in wanted:
         result = await store_api.get_result(store, metadata_id)
-        meta = await repo.get_metadata(metadata_id) if result is not None and result["status"] == "differs" else None
+        meta = films.get(metadata_id) if result is not None and result["status"] == "differs" else None
         if meta is None:  # (fork) 身份重判冲突的也采用: 结果是沿用站与站的旧标记算的, 没用到重判
             skipped.append(metadata_id)
             continue

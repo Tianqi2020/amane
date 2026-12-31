@@ -320,6 +320,8 @@ class TagTranslationChange(BaseModel):
 
     item: TagTranslation
     old: str
+    old_manual: bool = False
+    """(fork) 改动前的手改标记, 和 ``old`` 一样在写事务里读."""
     facet: FacetChange | None = None
 
 

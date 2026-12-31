@@ -69,9 +69,7 @@ def _violations() -> tuple[list[str], int]:
 
 def test_every_model_call_site_goes_through_the_gate() -> None:
     found, sites = _violations()
-    assert sites >= 8, (
-        "扫描器没认出已知的模型调用点 (translator / adjudicator / genre_judge / facet_dedup 的 API 与 CLI 两种)"
-    )
+    assert sites >= 3, "扫描器没认出已知的模型调用点 (translator, 以及 router 的 API 与 CLI 两种)"
     assert found == []
 
 

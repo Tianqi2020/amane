@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 import structlog
 
 from .. import failures  # (fork)
+from ..crawlers.r18dev_version import r18_fingerprint  # (fork)
 from ..utils.name_key import match_key
 from .judge import FlagRules, Judgment, LibraryActor, LibraryFilm, R18Works, candidate_names, judge
 from .library import film_from_row
@@ -146,11 +147,13 @@ async def recompute(
         works = await store.load_works()
         films = await _load_films(repo)
         actors = await repo.performer_flag_actors()
+        # (fork) r18dev 数据包的内容进摘要: 每次导入库指纹都会变. 指纹查不到时不跳过.
+        package = await r18_fingerprint(r18) if r18 is not None else None
         # (fork) 摘要与名字比对放线程 (输入都是本次刚读出的, 没有别处改它们): 在事件循环上算要停好几秒.
         digest = await asyncio.to_thread(
-            inputs_digest, entries, works, actors, films, rules or FlagRules(), r18 is not None
+            inputs_digest, entries, works, actors, films, rules or FlagRules(), r18 is not None, package
         )
-        if last_digest is not None and digest == last_digest:
+        if last_digest is not None and digest == last_digest and (r18 is None or package is not None):
             return RecomputeStats(films_judged=len(films), actors_judged=len(actors), digest=digest, unchanged=True)
         r18_map = await _r18_for(r18, await asyncio.to_thread(candidate_names, entries, actors))
         result = await asyncio.to_thread(judge, entries, works, actors, films, r18_map, rules)

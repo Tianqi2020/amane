@@ -43,6 +43,10 @@ from amane.secret_scrub import is_secret_key, looks_like_secret_value, redact_ds
 NOT_SECRET_PATHS: frozenset[str] = frozenset(
     {
         "agent.model",
+        "llm.fallback_model",  # (fork) 备用型号名
+        "nfo_import.fallback_model",  # (fork) 同上
+        "nfo_import.task_models.*.model",  # (fork) 按任务覆盖的型号名
+        "nfo_import.task_models.*.fallback_model",  # (fork) 按任务覆盖的备用型号名
         "transcode.profile",  # (fork) 画质档位的名字
         "logging.debug_modules[]",  # 模块名列表 (如 amane.net.http), 不是凭据
         "actor_scraping.profile_sites_seen[]",  # 站点名列表 (内部记录: 用户见过的默认资料来源), 不是凭据

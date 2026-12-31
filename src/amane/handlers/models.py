@@ -2380,6 +2380,10 @@ class TagTranslationRepairResult(BaseModel):
     """删除的「中文字形 → 非中文字形」别名规则数."""
     deleted_alias_rules: list[str] = Field(default_factory=list)
     """删掉的别名规则, 逐条写成「源 → 目标」."""
+    kept_manual_alias_rules: list[str] = Field(default_factory=list)
+    """(fork) 同样指向非中文字形、因来路记为手动 (含用户手建和程序合并写下的) 而保留的别名规则, 逐条写成「源 → 目标」."""
+    backup: str | None = None
+    """(fork) 删别名规则前做的数据库备份; 没有要删的规则时为空."""
     tags_changed: int = 0
     """改名或并入已有标签的标签数."""
     metadata_affected: int = 0
