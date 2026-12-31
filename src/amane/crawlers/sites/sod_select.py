@@ -33,7 +33,7 @@ from ...net.errors import SourceError
 from ...plugins.models import SourceTrait
 from ..base import Crawler, CrawlerProfile
 from ..models import FetchOptions, MediaMetadata, SearchQuery, film_actors
-from ..parsing import extract_all_texts, extract_text, prefix_digits
+from ..parsing import extract_all_texts, extract_text, is_listed_number, prefix_digits
 
 #: SOD 系番号前缀 (大写字母部分). **手工整理, 不是离线导出表**: 来源是 www.sod.co.jp 首页 / 新作页列出的 SOD 系作品 (2026-12-18) 与
 #: SOD select 详情页自报的品番; 漏掉的前缀用户经站点设置 ``extra_number_prefixes`` 补. 新增前缀只增不删.
@@ -182,6 +182,10 @@ class SodSelectCrawler(Crawler):
 
     def _detail_url(self, video_id: str) -> str:
         return f"{self.base_url}/video/{video_id}/"
+
+    def _matches_number(self, result: MediaMetadata, query: SearchQuery) -> bool:
+        """(fork) 特典版字母后缀不进番号."""
+        return is_listed_number(result.number, _base_number(query.number.upper()))
 
     async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
         number = page_number(query.number)

@@ -7,12 +7,18 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from amane.crawlers.base import Crawler
 from amane.crawlers.http import HttpClient
-from amane.crawlers.models import SearchQuery
+from amane.crawlers.models import MediaMetadata, SearchQuery
 from amane.crawlers.parsing import is_listed_number, matching_number_indexes
 from amane.crawlers.sites.getchu import GetchuCrawler
 from amane.crawlers.sites.giga import GigaCrawler
+from amane.crawlers.sites.javdb import JavDBCrawler
 from amane.crawlers.sites.javlibrary import JavLibraryCrawler
+from amane.crawlers.sites.kin8 import Kin8Crawler
+from amane.crawlers.sites.prestige import PrestigeCrawler
+from amane.crawlers.sites.sod_select import SodSelectCrawler
+from amane.crawlers.sites.waap import WaapCrawler
 
 
 @pytest.mark.parametrize(
@@ -127,3 +133,34 @@ async def test_giga_detail_must_match(page_number: str, kept: bool, monkeypatch:
     search: Any = '<div class="thumBox"><a href="/product/index.php?product_id=1"><img alt="THPA-17"></a></div>'
     monkeypatch.setattr(crawler, "_get_html", AsyncMock(side_effect=[search, _giga_detail(page_number)]))
     assert (await crawler._fetch(SearchQuery("THPA-17")) is not None) is kept
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("duration", [None, 3600.0])
+@pytest.mark.parametrize(("page_number", "kept"), [("ABC-021", False), ("ABC-020", True)])
+async def test_javdb_single_hit_is_checked(
+    monkeypatch: pytest.MonkeyPatch, duration: float | None, page_number: str, kept: bool
+) -> None:
+    """检索只给一条也核详情页番号 (有没有文件时长两条路都核)."""
+    crawler = JavDBCrawler(client=HttpClient(web=AsyncMock()))
+    url = "https://javdb.com/v/x"
+    monkeypatch.setattr(crawler, "_search", AsyncMock(return_value=url))
+    monkeypatch.setattr(crawler, "_search_all", AsyncMock(return_value=[url]))
+    page = MediaMetadata(number=page_number, title="t", source_url=url)
+    monkeypatch.setattr(crawler, "_scrape_hit", AsyncMock(return_value=page))
+    result = await crawler._fetch(SearchQuery("ABC-020", file_duration=duration))
+    assert (result is page) is kept
+
+
+@pytest.mark.parametrize(
+    ("crawler_type", "found", "query"),
+    [
+        (Kin8Crawler, "3908", "KIN8-3908"),
+        (PrestigeCrawler, "ABW-125", "TKTABW-125"),
+        (SodSelectCrawler, "START-511", "START-511-V"),
+        (WaapCrawler, "SWD-001", "1DT-SWD001"),
+    ],
+)
+def test_sites_with_their_own_number_spelling(crawler_type: type[Crawler], found: str, query: str) -> None:
+    crawler = crawler_type(client=HttpClient(web=AsyncMock()))
+    assert crawler._matches_number(MediaMetadata(number=found, title="t"), SearchQuery(query))
