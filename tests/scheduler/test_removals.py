@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 import pytest_asyncio
 
+from amane import failures
 from amane.app.alerts import AlertBoard
 from amane.db.models import MediaFileStatus, TaskType
 from amane.db.repository import Repository
@@ -399,6 +400,23 @@ class TestMoves:
         assert row is not None
         assert (row.path, row.number, row.metadata_id) == (str(moved), "ABC-001", meta_id)
         assert await repo.list_tasks() == []
+
+    async def test_rename_to_a_name_without_a_number_is_left_alone_and_reported(self, service, repo, root, alerts):
+        failures.bind(alerts)
+        lib_id, path, row_id, meta_id = await self._scraped(repo, root)
+        moved = path.with_name("最喜欢的一部.mp4")
+        path.rename(moved)
+
+        await service._on_file_moved(path, moved, lib_id)
+
+        row = await repo.get_media_file(row_id)
+        assert row is not None
+        assert (row.path, row.number, row.metadata_id) == (str(moved), "ABC-001", meta_id)
+        assert row.status == MediaFileStatus.SCRAPED
+        assert await repo.list_tasks() == []
+        [alert] = alerts.items()
+        assert "认不出番号" in alert.params["title"]
+        failures.bind(None)
 
     async def test_replaced_in_place_keeps_scraped_row(self, service, repo, root):
         """转封装或换版本: 先写临时文件 (已登记), 再改名盖掉原文件. 留下刮削过的原行, 排一次扫描更新大小."""

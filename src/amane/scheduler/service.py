@@ -49,6 +49,7 @@ from . import root_watch  # (fork)
 _WATCH_ALERT = "native_watch"  # (fork) 告警键; 单个库的后面加 ":库 id"
 _WATCH_HINT = "排除原因后重启程序; inotify 配额不够时调大, 或在设置里改用轮询监视"
 _REMEMBER_SECONDS = 60.0
+_UNRECOGNISED_RENAME = "rename_unrecognised"  # (fork) 告警组
 
 logger = structlog.get_logger()
 
@@ -898,6 +899,10 @@ class WatcherService:
             assert media.id is not None
             write = await self._repo.update_media_file_path(media.id, dest_str)
             number = self._new_number(media, src, dest) if write.updated is not None else None  # (fork)
+            # (fork) 文件名没命中任何番号规则时解析器拿清理后的文件名顶数: 不能据此解绑.
+            unrecognised = number is not None and not self._names_a_number(dest)
+            if unrecognised:
+                number = None
             if number is not None:
                 await self._repo.update_media_file(
                     media.id, number=number, metadata_id=None, status=MediaFileStatus.PENDING
@@ -914,7 +919,23 @@ class WatcherService:
         logger.info("file path updated", src=src_str, dest=dest_str, media_file_id=media.id)
         if updated is not None and number is not None:  # (fork)
             await self._scrape_renumbered(media, dest, number, library)
+        if unrecognised:  # (fork)
+            logger.warning("renamed file has no recognisable number, kept", path=dest_str, number=media.number)
+            failures.item(
+                _UNRECOGNISED_RENAME,
+                media.id,
+                "{n} 个文件改名后认不出番号, 没动",
+                f"{dest.name} (仍按 {media.number})",
+                hint="要换番号, 请把文件名改成带番号的写法",
+            )
+        elif updated is not None and self._names_a_number(dest):
+            failures.item_ok(_UNRECOGNISED_RENAME, media.id)
         return True
+
+    @staticmethod
+    def _names_a_number(path: Path) -> bool:
+        """(fork) 文件名本身命中番号规则 (不算父目录和拿文件名顶数的回退)."""
+        return parse_file_info(text=path.stem.strip()).number is not None
 
     @staticmethod
     def _new_number(media: MediaFile, src: Path, dest: Path) -> str | None:
