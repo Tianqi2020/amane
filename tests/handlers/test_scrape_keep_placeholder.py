@@ -22,6 +22,7 @@ from amane.handlers.scrape_keep import fields_left_without_images, restored_imag
 from amane.lineage import runtime as lineage_runtime
 from amane.lineage.store import LineageStore
 from amane.media import ResourceStore
+from amane.media.resource_store import META_PLACEHOLDER
 from amane.parsing import ContentType
 from amane.sources import runtime as sources_runtime
 from amane.sources.store import SourcesStore
@@ -306,3 +307,58 @@ async def test_only_a_trailer_of_this_film_is_kept(
     )
 
     assert found == ({MetadataField.TRAILER_URLS} if kept else set())
+
+
+FLAGGED = "https://img.example.test/cover/flagged.jpg"
+
+
+@pytest.mark.asyncio
+async def test_an_address_from_a_barred_site_is_not_restored(
+    repo: Repository, resource_store: ResourceStore, lineage: LineageStore
+) -> None:
+    await _run(repo, resource_store, OLD)
+    await _run(repo, resource_store, GONE)
+    await repo.upsert_metadata(number=NUMBER, thumb_urls=[GONE])
+    raw = {"javbus": {"thumb_urls": [OLD], "_identity": {"state": "excluded", "reason": "other_film"}}}
+
+    found = await restored_images(
+        resource_store, lineage, await _film(repo), raw, {MetadataField.THUMB_URLS: [GONE]}, _KINDS
+    )
+
+    assert found == {}
+
+
+@pytest.mark.asyncio
+async def test_a_flagged_row_the_user_judged_normal_is_no_placeholder(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    await _run(repo, resource_store, OLD)
+    await resource_store._patch_meta_locked(OLD, {META_PLACEHOLDER: {"sha256": "old"}}, ())
+    assert await resource_store.is_placeholder_address(OLD)
+    record = await resource_store.get_by_url(OLD)
+    assert record is not None
+
+    resource_store.ledger.confirm(record.content_hash, "normal")
+
+    assert not await resource_store.is_placeholder_address(OLD)
+
+
+@pytest.mark.asyncio
+async def test_a_flagged_new_address_with_a_local_file_keeps_the_cover(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    """新地址只带占位标记、本机却有文件: 仍是占位图, 现用好图不让位."""
+    await _run(repo, resource_store, OLD)
+    assert await resource_store.resolve_source(FLAGGED, cast("WebClient", _CoverWeb())) is not None
+    await resource_store._patch_meta_locked(FLAGGED, {META_PLACEHOLDER: {"sha256": "old"}}, ())
+    prior = Metadata(number=NUMBER, thumb_urls=[OLD])
+
+    found = await fields_left_without_images(
+        resource_store,
+        prior,
+        {"dmm": {"thumb_urls": [FLAGGED]}},
+        {MetadataField.THUMB_URLS: [FLAGGED]},
+        _KINDS,
+    )
+
+    assert found == {MetadataField.THUMB_URLS}

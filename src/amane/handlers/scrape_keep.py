@@ -145,7 +145,14 @@ async def fields_left_without_images(
         if kind not in kinds or current is None:
             continue
         fresh = _first(value)
-        if fresh == current or (fresh is not None and await _have(store, fresh) is not None):
+        if fresh == current:
+            continue
+        # 只带占位标记、本机却有文件的新地址也不算拿到了图
+        if (
+            fresh is not None
+            and not await store.is_placeholder_address(fresh)
+            and await _have(store, fresh) is not None
+        ):
             continue
         if not await _stands(store, field, current):
             continue
