@@ -25,6 +25,7 @@ from ..models.provenance import (
     StaleProvenanceResponse,
 )
 from ..support.provenance_redo import redo_stage, stale_fingerprints
+from ..support.seen import digest, require_seen
 from ..support.task_origin import task_origins
 
 router = APIRouter(prefix="/provenance", tags=["provenance"])
@@ -70,10 +71,12 @@ async def stale_provenance(
     rows, total = await repo.list_stale_provenance(
         stage.value, await stale_fingerprints(repo, judge, stage), limit=limit, offset=offset, sort=sort, order=order
     )
+    every = await repo.list_stale_provenance_ids(stage.value, await stale_fingerprints(repo, judge, stage))
     return StaleProvenanceResponse(
         stage=stage,
         fingerprint=judge.current[stage].fingerprint,
         total=total,
+        seen=digest(every),  # (fork)
         items=[
             StaleProvenanceItem(
                 metadata_id=row.metadata_id,
@@ -99,6 +102,7 @@ async def redo_provenance_stage(
     if body.all_stale:
         stale = await stale_fingerprints(repo, StageJudge(config.hot), body.stage)
         ids = await repo.list_stale_provenance_ids(body.stage.value, stale)
+        require_seen(body.seen, ids)  # (fork) 只重做看到的那一批
     else:
         ids = body.metadata_ids
     out = await redo_stage(repo, body.stage, ids)

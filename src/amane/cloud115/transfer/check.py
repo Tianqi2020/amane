@@ -17,6 +17,8 @@ from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+import structlog
+
 from ..api import ROOT_ID, Cloud115Error, LoginLost, Rejected, Throttled, Unreachable
 from ..scan import ensure_folder, list_all
 from ..scope import STAGING
@@ -33,6 +35,8 @@ if TYPE_CHECKING:
 
     from ..api import Cloud115Api, Entry
     from .api import TransferApi
+
+logger = structlog.get_logger()
 
 FOLDER = "传输自检"
 _GENERATED = re.compile(r"(?:自检|自检 \(另一份\)|测速\d*)(?:\(\d+\))?\.bin")
@@ -130,6 +134,8 @@ class TransferCheck:
     def _record(self, name: str, ok: bool, *detail: str) -> None:
         step = CheckStep(name, ok, "; ".join(detail))
         self.report.steps.append(step)
+        log = logger.info if ok else logger.warning  # (fork) Q491: 自检结果原来只在内存进度里
+        log("cloud115 transfer check step", step=name, ok=ok, detail=step.detail)
         if self._on_step is not None:
             self._on_step(step)
 

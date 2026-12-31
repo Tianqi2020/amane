@@ -96,6 +96,20 @@ async def _cancel_running(
     return affected
 
 
+async def task_batch_scope(
+    repo: Repository,
+    action: TaskBatchAction,
+    statuses: Sequence[TaskStatus] | None,
+    task_types: Sequence[TaskType] | None,
+) -> list[int]:
+    """(fork) 按状态 / 类型筛选的批量操作现在会涉及的任务 id."""
+    effective = _intersect_statuses(statuses, _ACTION_STATUSES[action])
+    if not effective:
+        return []
+    found = await repo.find_tasks(statuses=effective, task_types=task_types)
+    return [task.id for task in found if task.id is not None]
+
+
 async def execute_task_batch(
     *,
     action: TaskBatchAction,
@@ -108,6 +122,7 @@ async def execute_task_batch(
     cancel_error: str = CANCEL_ERROR,  # (fork) 系统取消时由路由传入「已由系统取消（原因）」
     group_id: int | None = None,  # (fork) 筛选时只动这个请求分组
     include_descendants: bool = False,  # (fork) 按 id 取消时连同排队 / 运行中的后续任务
+    seen_ids: Sequence[int] | None = None,  # (fork) 筛选时只动这些 (用户看到的那一批)
 ) -> TaskBatchResponse:
     """有 ``task_ids`` 则精确匹配, 否则按状态/类型筛选; CANCEL 区分 queued/running."""
     allowed = _ACTION_STATUSES[action]
@@ -135,7 +150,7 @@ async def execute_task_batch(
         return TaskBatchResponse()
 
     # CANCEL 区分 queued / running
-    if action == TaskBatchAction.CANCEL:
+    if action == TaskBatchAction.CANCEL and seen_ids is None:
         queued_n = 0
         if TaskStatus.QUEUED in effective:
             queued_n = await repo.fail_queued_tasks(error=cancel_error, task_types=task_types, group_id=group_id)
@@ -149,6 +164,9 @@ async def execute_task_batch(
         return TaskBatchResponse(affected=queued_n + running_n)
 
     found = await repo.find_tasks(statuses=effective, task_types=task_types, group_id=group_id)
+    if seen_ids is not None:  # (fork)
+        listed = set(seen_ids)
+        found = [task for task in found if task.id in listed]
     return await _apply_found(
         action=action,
         repo=repo,

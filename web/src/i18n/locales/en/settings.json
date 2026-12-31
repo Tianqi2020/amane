@@ -202,7 +202,7 @@
     "feature_tags": "Some features (such as favoriting movies and actors) are built on user tags; pick the tag they use here. Renaming only affects future marks — the existing tag and already marked entries stay unchanged",
     "completeness": "The library \"missing required\" and \"not in source\" filters and the marks on cards use the items selected here. Entries missing any of them while some source has not answered are checked online automatically (not when \"Retry fallback sites after recovery\" is off)",
     "sources": "Retention cleanup for the first-layer source store (site snapshot observations and detail-page originals). By default cleanup only runs by hand under Logs & data › Usage & cleanup (at most once a day automatically when auto cleanup is on); removed content is first packed into a recovery package that can be restored in one click for the number of days set under Trash. With the default scope (superseded old versions only) current snapshots are not removed; snapshots the second layer (field provenance) still references are kept; nothing is removed while test mode is on",
-    "backup": "Database backups: the main database is backed up daily, and before upgrades and bulk changes. Backups are only added for now; move old ones away yourself (backups subfolder of the data folder)",
+    "backup": "Database backups: the main database is backed up daily, and before upgrades and bulk changes; daily backups of other databases are off by default. Backups are only added for now; move old ones away yourself (backups subfolder of the data folder)",
     "facet_names": "One brand (by r18dev maker_id / label_id, regardless of spelling) gets exactly one name in the library. Policy: studios use the r18dev English name, labels (publishers) use the Japanese name (names DMM already writes in English stay as they are), and a Chinese name added manually wins. Series, directors and actors always stay Japanese and are not handled here. Names that cannot be matched, or match more than one brand, keep their original spelling and are listed under Unmapped in the Studio / Publisher pages. Requires the local r18dev database; does nothing without it. Database only: no NFO writes and no organizing",
     "performer_flag": "Flags films and actors that may involve newhalf / otokonoko / crossdresser performers, shows the evidence in the library and lets you filter by it. Flags only: nothing is deleted or discarded. Evidence comes from the av-somurie and NHpedia actor lists and DMM's original categories; requests are paced at 10 s or more per host and stop at once on 403 / 429 / a challenge page. A single-name actor (kana of 3 characters or fewer, or romaji only) who only shares a name is not shown",
     "compilation": "Finds clip collections, best-of compilations and re-edits in the library, and lists which films each one contains. Lists come from avbase and product descriptions; when neither says, sources are inferred from series, cast and release dates and marked as inferred. Films whose sources are stated or confirmed get a tag for their kind",
@@ -2233,7 +2233,7 @@
           },
           "egress_group": {
             "label": "Exit group",
-            "description": "Exits with the same public IP share a group name; their rate limits and cooldowns are counted together. Empty = independent"
+            "description": "Exits with the same public IP share a group name; their rate limits and cooldowns are counted together. Empty = grouped by proxy address (scheme, host, port)"
           }
         }
       },
@@ -2337,7 +2337,7 @@
       },
       "start_interval": {
         "label": "Start interval",
-        "description": "Seconds to wait after starting one task before claiming the next; 0 means no wait; offline scrapes are exempt"
+        "description": "Seconds to wait after starting one task before claiming the next; 2 by default, 0 means no wait; offline scrapes are exempt"
       },
       "held_types": {
         "label": "Held task types",
@@ -2746,9 +2746,17 @@
         "label": "Also Save Videos",
         "description": "When on, debug and failure captures also store video / segment bodies; by default only type and size are logged"
       },
+      "capture_body_max_mb": {
+        "label": "Kept response bodies per task (MB)",
+        "description": "Response bodies stay in memory until a task ends; beyond this size the oldest bodies are dropped and the capture record says so. The limit is per task, so concurrent tasks add up"
+      },
       "retention_days": {
         "label": "Log retention (days)",
         "description": "When logs exceed the keep-all size, task logs and old logs older than this are deleted"
+      },
+      "app_log_keep_days": {
+        "label": "Keep app.log / request.log for at least (days)",
+        "description": "Rotated log files written within this many days are kept even beyond the file count and are not expired by the retention days (the total size cap still applies). 0 = keep by file count only"
       },
       "keep_below_value": {
         "label": "Keep everything below",
@@ -2822,6 +2830,10 @@
       "timeout": {
         "label": "Request timeout (seconds)",
         "description": "Per request, a generous multiple of normal time; queueing for a concurrency slot is not counted; a timed-out request is retried once"
+      },
+      "refusal_english_max_chars": {
+        "label": "Longest English refusal (characters)",
+        "description": "An English reply that opens like a refusal counts as one only when it is at most this long and at most 4 sentences; a real refusal longer than this is saved as if it were a translation; raising it also treats longer normal English as a refusal. A change immediately affects how already saved translations are judged"
       },
       "translate_fields": {
         "label": "Fields to Translate",
@@ -3490,6 +3502,14 @@
       "max_gb": {
         "label": "Capacity limit (GB)",
         "description": "Per-library cap on deleted items in the trash; above it the oldest batches are purged for good. 0 disables capacity-based purging"
+      },
+      "clear_list_timeout_seconds": {
+        "label": "Empty: listing timeout (s)",
+        "description": "When emptying a library trash from the data page, how long to wait for the first directory listing; past that the share is treated as unresponsive and nothing is cleared"
+      },
+      "clear_entry_timeout_seconds": {
+        "label": "Empty: no-progress timeout (s)",
+        "description": "When emptying a library trash from the data page, stop after this many seconds without any progress (not a single file counted or deleted), treating the share as unresponsive"
       }
     },
     "legacy_cleanup": {
@@ -3580,6 +3600,14 @@
       "duration_tolerance_minutes": {
         "label": "Duration tolerance: minutes",
         "description": "A file matches when its duration is within this many minutes of the listed runtime; the larger of this and the percentage above applies. Helps short films"
+      },
+      "edition_tolerance_percent": {
+        "label": "Edition tolerance: percent (%)",
+        "description": "When telling editions apart, a file matches a source runtime within this percentage; the larger of this and the minutes below applies. Outside it, with no edition decided, the film goes to review"
+      },
+      "edition_tolerance_minutes": {
+        "label": "Edition tolerance: minutes",
+        "description": "When telling editions apart, a file matches within this many minutes; the larger of this and the percentage above applies"
       }
     },
     "facet_dedup": {
@@ -3833,9 +3861,13 @@
         "label": "Restore masked words",
         "description": "Restore words that source sites masked (e.g. 痴● → 痴漢) while scraping. Uses the plain text other sources of the same film give at the same position first (maker site, javbus, ...), then the word list (only mask patterns actually seen in r18dev's full title list); unclear cases go to review. The evidence for each restored word is kept on the film"
       },
+      "fallback_model": {
+        "label": "Backup model for unmasking",
+        "description": "Asked the same questions once when the adjudication model gives no usable answer (refusal or content filter, timeout, overload, server or API error, model unavailable, CLI error, a reply that is not the expected JSON, missed questions or nothing at all); not used when the quota is exhausted, on rate limits, when the service is unreachable, the login or key is rejected, the request is too large or the local claude cannot be run; leave empty for no backup. A backup set for unmasking in the model task table takes precedence"
+      },
       "lexicon_auto": {
-        "label": "Fill from the word list when no source has it",
-        "description": "When no other source has the plain text, fill it if only one word from the list fits (or a context rule decides); when off these go to review too"
+        "label": "Ask the model with the word-list pick when no source has it",
+        "description": "When no other source has the plain text, a pick by the word list (one word fits), context or a rule is passed to the model as a reference instead of being filled directly; when off, a single word-list pick is not sent to the model and goes straight to manual review; context and rule cases with several candidates are still sent to the model (without a recommendation), and so are picks from same-film evidence"
       },
       "maker_masks": {
         "label": "Also restore makers' own masks",
@@ -3843,11 +3875,15 @@
       },
       "min_confidence": {
         "label": "Confidence threshold for model answers",
-        "description": "The model scores every candidate: exactly one at or above this value is filled, two or more go to review, and if none reaches it the highest is filled (a tie for highest goes to review)"
+        "description": "The model scores every candidate: exactly one at or above this value is filled, two or more go to review; if none reaches it, the highest is filled only when it is at least the minimum fill confidence (a tie for highest goes to review)"
+      },
+      "min_fill_confidence": {
+        "label": "Minimum confidence to fill",
+        "description": "When no candidate reaches the direct-fill confidence, the highest score must still be at least this value to be filled; below it the spot goes to review (the model thinks none is right). Spots that already have an old character keep it while in review"
       },
       "tags": {
         "label": "Restore deleted sensitive genres",
-        "description": "DMM's Japanese genres no longer list rape, gangbang, molester, training, hypnosis and drunk (r18dev keeps only English names). Add them back when the maker site, DMM's own genres or archive sites give them; the evidence (which sources, how strong) is kept in the restore record, so ones given by a single archive site can be withdrawn by source later"
+        "description": "DMM's Japanese genres no longer list rape, gangbang, molester, training, hypnosis and drunk (r18dev keeps only English names). Added back when the maker site or DMM's own genres (DMM, r18dev, MGS) give them, or at least two archive sites do; a genre given by only one archive site is not added and goes to review (it can be added per item on the review page). The evidence (which sources, how strong) is kept in the restore record"
       },
       "minor_words": {
         "label": "Also restore words about minors",
@@ -3855,7 +3891,7 @@
       },
       "tag_exclude_sources": {
         "label": "Sources not trusted for restored genres",
-        "description": "When adding back deleted genres, do not use these sources as evidence: genres only they give are no longer added (withdraw by source, e.g. when an archive site's genres prove unreliable). Already scraped titles need a rescrape; the Unmask tab on the review page shows how many titles each source added alone",
+        "description": "When adding back deleted genres, do not use these sources as evidence (e.g. when an archive site's genres prove unreliable). Already scraped titles need a rescrape; the Unmask tab on the review page shows how many titles each source gave a genre alone, which was therefore not added",
         "options": {
           "airav": "airav",
           "aurora": "aurora",
@@ -4022,6 +4058,14 @@
       "enabled": {
         "label": "Daily automatic backup",
         "description": "Back up the main database once a day. Backups are only added for now; move old ones away yourself (backups subfolder of the data folder)"
+      },
+      "daily_other_max_gb": {
+        "label": "Size limit for daily backups of other databases (GB)",
+        "description": "0 (default) = off. Above 0, databases other than the main one (scrape records etc.) up to this size are also backed up daily; each day adds roughly their combined size (about 1-4 GB at a limit of 2). Backups before a schema upgrade are made regardless"
+      },
+      "daily_other_keep": {
+        "label": "Daily backups kept per other database",
+        "description": "0 (default) = never delete; daily backups of other databases only accumulate. N keeps the latest N per database and deletes older ones; only the daily copies made by this option are deleted, never main database or pre-upgrade backups"
       },
       "keep_last": {
         "label": "Latest backups to keep",
@@ -4455,6 +4499,10 @@
       "fetch_folder": {
         "label": "Folder for fetched movies",
         "description": "Movies fetched from 115 go into this local folder, one folder per number. Inside a watched library they are imported automatically; nothing can be fetched while it is empty"
+      },
+      "replace_blocking_tasks": {
+        "label": "Remove old offline tasks that block a re-download",
+        "description": "When 115 says the same task is already in its download list and that task's result cannot be used: on, the old task is removed and created again (only the list record is removed, downloaded files are kept; tasks you added yourself are included); off, the transfer waits for you to confirm"
       },
       "upload_discards": {
         "label": "Upload packs after discarding",
@@ -5485,6 +5533,11 @@
     "running": "Submitted; the task is on hold until you release it on the tasks page"
   },
   "discardKeys": {
+    "saved": {
+      "title": "Did you save the exported file?",
+      "body": "Once confirmed, these keys count as exported and the old files on 115 that were waiting for them get deleted. If the file was not saved (you cancelled the save dialog), choose Cancel.",
+      "confirm": "Saved"
+    },
     "title": "Keys",
     "note": "Every password used has an id; only ids are shown. Keys in use or still used by a pack cannot be deleted.",
     "kind": {

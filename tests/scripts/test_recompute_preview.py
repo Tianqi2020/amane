@@ -9,6 +9,7 @@ import subprocess
 import sys
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -57,6 +58,36 @@ def test_held_and_unchanged_films_are_not_listed() -> None:
 
     assert not rows
     assert not only_base
+
+
+def test_differences_waiting_on_the_model_are_listed_apart() -> None:
+    later = {"changed": ["tags"], "detail": {"tags": {"stored": ["甲"], "candidate": []}}, "extra": {}}
+    pr = film({}, adopted=False, status="needs_model", after_model=later)
+    base = film({"tags": (["甲"], []), "runtime": (100, 90)})
+
+    rows, _, only_base = preview.film_rows({"1": base}, {"1": pr}, {})
+
+    assert [(r["field"], r["category"]) for r in rows] == [("tags", preview.AFTER_MODEL)]
+    assert [r["field"] for r in only_base] == ["runtime"]
+
+
+def test_masked_text_fields_are_not_counted_as_waiting() -> None:
+    def comparison(changed: list[str]) -> SimpleNamespace:
+        names = ("identity_marks", "stale_costars", "legacy_reviews", "edition_reviews", "costar_changes")
+        return SimpleNamespace(
+            changed=changed,
+            detail={n: {"stored": "a", "candidate": "b"} for n in changed},
+            source_changes={},
+            unmask_missing={},
+            **{n: [] for n in names},
+        )
+
+    blocked, full = comparison([]), comparison(["title", "tags"])
+
+    assert preview.unblocked_changes(blocked, comparison(["title"]), ("title",)) == {}
+    assert preview.unblocked_changes(blocked, full, ("title",))["changed"] == ["tags"]
+    del blocked.edition_reviews, full.edition_reviews  # 基线代码的比对结果没有这一项
+    assert preview.unblocked_changes(blocked, full, ("title",))["changed"] == ["tags"]
 
 
 def test_image_rows_do_not_claim_the_result() -> None:
@@ -190,7 +221,7 @@ def test_base_copy_is_taken_before_the_branch_upgrades_the_data(
 ) -> None:
     """本分支带基线没有的迁移: 挑片升过 data 之后, 基线的副本仍是在用库的版本."""
     migrations = preview.REPO_ROOT / "src" / "amane" / "db" / "migrations"
-    in_use, newer = "a5e0c7b93d14", "b7e2f4a19c83"
+    in_use, newer = "b7e2f4a19c83", "b357e1c9a2f4"
     source = tmp_path / "source"
     _db_at(source / "amane.db", in_use)
     (source / "config.toml").write_text("", encoding="utf-8")

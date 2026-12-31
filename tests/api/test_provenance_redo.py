@@ -42,6 +42,9 @@ async def _seed(app: FastAPI, repo: Repository, number: str, stages: Iterable[S]
 
 
 async def _redo(client: AsyncClient, stage: S, **body: Any) -> dict[str, Any]:
+    if body.get("all_stale") and "seen" not in body:  # (fork) 带上看到的过期清单版本
+        listed = await client.get("provenance/stale", params={"stage": stage.value})
+        body["seen"] = listed.json()["seen"]
     resp = await client.post("provenance/redo", json={"stage": stage.value, **body})
     assert resp.status_code == 202, resp.text
     return resp.json()
@@ -241,3 +244,11 @@ async def test_queued_file_scrape_counts_for_the_files_own_entry(
     assert (main["dispatched"], main["already_queued"]) == (1, 0)
     other = await _redo(client, S.AGGREGATE, metadata_ids=[sibling.id])
     assert (other["dispatched"], other["already_queued"]) == (0, 1)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_all_stale_needs_the_listed_version(client: AsyncClient, stop_worker: None) -> None:
+    """(fork) 不带版本不当全部; 版本对不上什么都不做."""
+    body = {"stage": "translate", "all_stale": True}
+    assert (await client.post("provenance/redo", json=body)).status_code == 422
+    assert (await client.post("provenance/redo", json=body | {"seen": "old"})).status_code == 409

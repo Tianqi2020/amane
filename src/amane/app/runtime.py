@@ -19,6 +19,7 @@ from ..aggregate import tunables  # (fork)
 from ..aggregate.reconcile import FieldValue
 from ..cloud115.jobs.service import JobService  # (fork)
 from ..cloud115.repack.service import RepackService  # (fork)
+from ..concurrency.detached import LingeringWrites, SharedReads  # (fork)
 from ..concurrency.single_run import SingleRun  # (fork)
 from ..config import NfoConfig, R18Config, RatingConfig, VideoInfoConfig
 from ..crawlers import actor_registry, registry
@@ -625,6 +626,10 @@ class AppRuntime:
     """(fork) 数据占用页资源那一块的上一次结果."""
     task_log_usage: TaskLogUsageCache = field(default_factory=TaskLogUsageCache, repr=False)
     """(fork) 数据管理页记住的已结束任务日志大小."""
+    lingering: LingeringWrites = field(default_factory=LingeringWrites, repr=False)
+    """(fork) 请求先返回后还在写盘的线程: 关闭时让它们停下并等一等."""
+    library_reads: SharedReads = field(default_factory=SharedReads, repr=False)
+    """(fork) 数据管理页读媒体库 (多半在网络盘上) 的线程: 超时放下, 同一路径不重复起."""
     deleted_archive: DeletedArchive = field(default_factory=DeletedArchive)
     """(fork) JavLibrary 差异页读删除归档的缓存 (``javlibrary_sync/evidence.py``)."""
     legacy_cleanup_store: LegacyCleanupStore = field(default_factory=LegacyCleanupStore)
@@ -663,9 +668,9 @@ class AppRuntime:
     review_retry: ReviewRetryService | None = None
     """审核页「重试」的执行与进度; 首次使用时由 ``get_review_retry`` 创建 (接口层与冷却后自动重裁共用这一个)."""
     rescue_backoff: RescueBackoffScheduler | None = None
+    """兜底失败按退避自动重试 (``handlers/rescue_backoff.py``); 启动编排里挂上, 关闭时停."""
     budget_retry: BudgetRetryScheduler | None = None
     """请求预算用完被跳过的站, 预算恢复后自动补抓 (``handlers/budget_retry.py``)."""
-    """兜底失败按退避自动重试 (``handlers/rescue_backoff.py``); 启动编排里挂上, 关闭时停."""
     actor_retry: ActorRetryScheduler | None = None
     """演员站点请求失败后按理由定期重排 (``handlers/actor_retry.py``); 启动编排里挂上, 关闭时停."""
     translation_guard: TranslationServiceGuard | None = None
@@ -881,6 +886,7 @@ class AppRuntime:
         """
         hot = self.config.hot
         paused = self.worker.is_paused
+        claim_gate = self.worker.claim_gate  # (fork)
 
         # 日志级别即时生效, 无需重建
         self._apply_instant_settings()
@@ -986,6 +992,7 @@ class AppRuntime:
             unavailable_sites=self._unavailable_sites,  # (fork) 只补抓这些站的刮削任务留队等站点恢复
         )
         self.worker.set_paused(paused)
+        self.worker.claim_gate = claim_gate  # (fork) 正在清除数据时换上的 worker 一样不认领
         # 入队 / 取消等写入改变分组计数时, 经新 worker 的节流通知前端.
         self.repo.set_group_notifier(self.worker.notify_groups)
 
@@ -1224,6 +1231,7 @@ class AppRuntime:
                 return
             if closing:
                 self._closing = True
+                await self.lingering.aclose()  # (fork) 正在清回收目录的线程停在两个文件之间
             if self.dependencies is not None:  # (fork) 先停: 试运行新版时会让 115 的传输停下
                 await self.dependencies.aclose()
             if self.sound is not None:  # (fork) 先停: 正在读视频
@@ -1383,7 +1391,14 @@ def build_handlers(
             web_client,
             translator,
             plugin_manager.descriptors() if plugin_manager is not None else None,
-            adjudicator=build_adjudicator(hot.nfo_import, proxy=hot.network.proxy, store=ruling_store, router=models),
+            adjudicator=build_adjudicator(
+                hot.nfo_import,
+                proxy=hot.network.proxy,
+                store=ruling_store,
+                router=models,
+                unmask_fallback=hot.unmask.fallback_model,
+                unmask_min_fill=hot.unmask.min_fill_confidence,
+            ),
             hot_source=hot_source,
         ),
         TaskType.ACTOR_SCRAPE: ActorScrapeHandler(

@@ -28,7 +28,7 @@ from ...error_text import DETAIL_KEY as ERROR_DETAIL_KEY  # (fork)
 from ...handlers import DISABLED_MESSAGE, ActorScrapePayload, RefreshPayload, ScrapePayload
 from ...handlers.models import CacheKind, ScrapePart
 from ...handlers.rescue_backoff import next_auto_retry_at  # (fork)
-from ...observability import TaskLogPage, build_record_zip, read_task_log
+from ...observability import TaskLogPage, build_record_zip, network_hosts, read_task_log
 from ...operator_context import UI, classify, current_operator  # (fork)
 from ...rescue_permanent import is_permanent_row  # (fork)
 from ...scheduler import pause_state  # (fork)
@@ -37,7 +37,13 @@ from ...task_warnings import from_result as warnings_from_result  # (fork)
 from ...transient import RESULT_KEY as TRANSIENT_RESULT_KEY  # (fork)
 from ...utils.model import to_resp
 from ..deps import ConfigDep, RepoDep, RuntimeDep
-from ..human_only import GUARDED_TASK_TYPES, require_approval  # (fork)
+from ..human_only import (  # (fork)
+    GUARDED_TASK_TYPES,
+    NFO_SYNC_TASK_TYPES,
+    require_approval,
+    require_nfo_approval,
+    syncs_nfo,
+)
 from ..models import (
     ActorScrapeSubmission,
     LegacyCleanupSubmission,
@@ -55,9 +61,10 @@ from ..models import (
     TaskSubmission,
 )
 from ..models.tasks import (
-    TaskBatchAction,  # (fork)
+    TaskBatchAction,
     TaskBatchRequest,
     TaskBatchResponse,
+    TaskBatchScope,
     TaskCancelBy,  # (fork)
     TaskRescueFailure,  # (fork)
     TaskResumeRequest,
@@ -70,7 +77,7 @@ from ..models.tasks import (
 )
 from ..support.config_history import config_lock  # (fork)
 from ..support.site_dedupe import recent_ok_indexes
-from ..support.task_batch import execute_task_batch
+from ..support.task_batch import execute_task_batch, task_batch_scope
 from ..support.task_resolve import resolve_submission, submission_priority
 
 logger = structlog.get_logger()
@@ -345,6 +352,7 @@ async def submit_task(
     if isinstance(req, LegacyCleanupSubmission) and not config.hot.legacy_cleanup.enabled:
         raise HTTPException(status_code=409, detail=DISABLED_MESSAGE)
     task_type, payload = await resolve_submission(req, repo)
+    require_nfo_approval(request, config.hot.facet_dedup.sync_nfo, task_type, payload)  # (fork)
     if isinstance(payload, ScrapePayload) and not await _partial_scrape_has_entry(repo, payload, {}):
         _log_partial_skipped("tasks_submit", [payload.number])
         raise HTTPException(status_code=404, detail=f"番号 {payload.number} 还没刮过, 不能只重做一部分, 请整部刮削")
@@ -537,6 +545,17 @@ async def decide_task_resume(
     return TaskResumeResponse.model_validate(outcome.model_dump())
 
 
+@router.get("/batch/scope")
+async def batch_task_scope(
+    repo: RepoDep,
+    action: TaskBatchAction,
+    status: Annotated[list[TaskStatus] | None, Query()] = None,
+    type: Annotated[list[TaskType] | None, Query()] = None,
+) -> TaskBatchScope:
+    """(fork) 按筛选批量操作现在会涉及的任务; 提交时作 ``seen_ids`` 带回."""
+    return TaskBatchScope(ids=await task_batch_scope(repo, action, status, type))
+
+
 @router.post("/batch")
 async def batch_tasks(
     request: Request,
@@ -549,14 +568,24 @@ async def batch_tasks(
     # (fork) 重试受限类型的任务就是再排一次; 界面请求本来放行, 不必查
     if req.action == TaskBatchAction.RETRY and classify(request.headers) != UI:
         by_ids = req.task_ids is not None
-        types = [t for t in GUARDED_TASK_TYPES if by_ids or not req.type or t in req.type]
-        if types and await repo.find_tasks(
-            task_ids=req.task_ids,
-            statuses=[TaskStatus.FAILED],
-            task_types=types,
-            group_id=None if by_ids else req.group_id,
-        ):
+        enabled = config.hot.facet_dedup.sync_nfo
+        watched = GUARDED_TASK_TYPES | (NFO_SYNC_TASK_TYPES if enabled else frozenset())
+        types = [t for t in watched if by_ids or not req.type or t in req.type]
+        found = (
+            await repo.find_tasks(
+                task_ids=req.task_ids,
+                statuses=[TaskStatus.FAILED],
+                task_types=types,
+                group_id=None if by_ids else req.group_id,
+            )
+            if types
+            else []
+        )
+        if any(t.type in GUARDED_TASK_TYPES or syncs_nfo(t.type, t.payload) for t in found):
             require_approval(request)
+    if req.task_ids is None and req.group_id is None and req.seen_ids is None:  # (fork) 放在放行检查之后
+        raise HTTPException(status_code=422, detail="按筛选批量要带上看到的任务 (seen_ids)")
+    by = req.by or (TaskCancelBy.USER if classify(request.headers) == UI else TaskCancelBy.SYSTEM)  # (fork)
     result = await execute_task_batch(
         action=req.action,
         repo=repo,
@@ -565,9 +594,10 @@ async def batch_tasks(
         task_ids=req.task_ids,
         statuses=req.status,
         task_types=req.type,
-        cancel_error=system_cancel_error(req.reason) if req.by == TaskCancelBy.SYSTEM else TASK_CANCEL_ERROR,  # (fork)
+        cancel_error=system_cancel_error(req.reason) if by == TaskCancelBy.SYSTEM else TASK_CANCEL_ERROR,  # (fork)
         group_id=req.group_id,  # (fork)
         include_descendants=req.include_descendants,  # (fork)
+        seen_ids=req.seen_ids,  # (fork)
     )
     logger.info(
         "tasks batch",
@@ -712,6 +742,9 @@ async def batch_submit_tasks(
         entries[scrape_positions[offset]] = None
         skipped += 1
 
+    for entry in entries:  # (fork)
+        if entry is not None:
+            require_nfo_approval(request, config.hot.facet_dedup.sync_nfo, *entry)
     grouped: dict[TaskType, list[BaseModel]] = {}
     for entry in entries:
         if entry is not None:
@@ -781,6 +814,7 @@ async def redo_failed_items(request: Request, task_id: int, repo: RepoDep, confi
         require_approval(request)
     # 重做不带整理 (第一次跑时该整理的已经排过); 是用户按的, 不留记号、不告警.
     payload = without_organize(task.type, payload, mark=False) or payload
+    require_nfo_approval(request, config.hot.facet_dedup.sync_nfo, task.type, payload)  # (fork)
     if task.type is TaskType.SCRAPE and ScrapePart.images in (payload.get("parts") or ()):
         payload = {**payload, "refetch_images": True}  # 只重做图片: 没下到的现在就取
     created = await repo.retry_tasks([task], payloads={task.id: payload})
@@ -814,7 +848,10 @@ async def get_task_record(
         raise HTTPException(status_code=409, detail="只有已结束的任务才能导出任务记录")
 
     try:
-        data = await asyncio.to_thread(build_record_zip, config.cold.log_dir, task_id)  # (fork) 打包不占事件循环
+        # (fork) 媒体库在网络共享上的主机名也要遮; 打包不占事件循环
+        libraries = await repo.list_libraries()
+        hosts = network_hosts(path for lib in libraries for path in (lib.path, *lib.extra_paths, lib.cloud_path or ""))
+        data = await asyncio.to_thread(build_record_zip, config.cold.log_dir, task_id, hosts=hosts)
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="该任务没有任务记录") from None
 

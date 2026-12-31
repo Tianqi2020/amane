@@ -27,7 +27,7 @@ interface NetworkCheckStore {
 }
 
 const STORAGE_KEY = "amane-network-check";
-const STATUSES: readonly ConnectivityStatus[] = ["ok", "failed", "skipped"];
+const STATUSES: readonly ConnectivityStatus[] = ["ok", "failed", "skipped", "not_found"];
 
 /**
  * 存储里的形状校验.

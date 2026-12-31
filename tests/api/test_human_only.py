@@ -9,8 +9,17 @@ from fastapi.routing import iter_route_contexts
 from httpx2 import AsyncClient
 
 from amane.agent.external import build_registry
-from amane.api.human_only import E2E_ENV, HUMAN_ONLY, HUMAN_ONLY_TOOLS, REFUSAL, SCRIPT_ALLOWED, SCRIPT_TOOLS
-from amane.db.models import TaskType
+from amane.api.human_only import (
+    E2E_ENV,
+    GUARDED_TASK_TYPES,
+    HUMAN_ONLY,
+    HUMAN_ONLY_TOOLS,
+    REFUSAL,
+    SCRIPT_ALLOWED,
+    SCRIPT_TOOLS,
+)
+from amane.db.cloud115_models import Cloud115Job, Cloud115JobKind, Cloud115JobStatus
+from amane.db.models import RESULT_REDO_KEY, TaskType
 from amane.db.repository import Repository
 
 _WRITES = {"POST", "PUT", "PATCH", "DELETE"}
@@ -149,12 +158,12 @@ async def test_requeueing_a_failed_organize_task_is_refused(
 async def test_other_writes_stay_open_to_scripts(script: AsyncClient, repo: Repository) -> None:
     preview = await script.post("reviews/unresolved/requeue-organize")  # 预演: 只数不排
     assert preview.status_code == 200 and preview.json()["dry_run"] is True
-    assert (await script.post("tasks", json={"type": "cleanup"})).status_code == 202
+    assert (await script.post("tasks", json={"type": "r18_import"})).status_code == 202
     assert (await script.post("tools/sql_explore", json={"args": {"sql": "SELECT 1"}})).status_code == 200
 
 
 @pytest.mark.asyncio(loop_scope="function")
-@pytest.mark.parametrize("task_type", [TaskType.ORGANIZE, TaskType.DELETE, TaskType.LEGACY_CLEANUP])
+@pytest.mark.parametrize("task_type", sorted(GUARDED_TASK_TYPES))
 @pytest.mark.parametrize("as_sent", [int, str, float])  # ``"12"`` / ``12.0`` 过得了工具 schema, 一样要挡
 async def test_retrying_guarded_tasks_through_the_tool(
     script: AsyncClient, repo: Repository, stop_worker: None, task_type: TaskType, as_sent: type
@@ -167,6 +176,26 @@ async def test_retrying_guarded_tasks_through_the_tool(
     resp = await script.post("tasks/batch", json={"action": "retry", "type": [task_type], "status": ["failed"]})
     assert resp.status_code == 403, resp.text
     assert len(await repo.list_tasks()) == 1
+    body = {"args": {"task_id": as_sent(task.id), "confirm": True}}
+    resp = await script.post("tools/retry_task", json=body, headers=_APPROVED)
+    assert resp.status_code == 200, resp.text
+    assert len(await repo.list_tasks()) == 2
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("task_type", [TaskType.ORGANIZE, TaskType.NFO_FIELD_SYNC])
+async def test_redoing_guarded_tasks_needs_the_user(
+    script: AsyncClient, repo: Repository, stop_worker: None, task_type: TaskType
+) -> None:
+    task = await repo.create_task(task_type, {"library_id": 1})
+    assert task.id is not None
+    assert await repo.claim_next_task() is not None
+    await repo.complete_task_with_followups(task.id, {RESULT_REDO_KEY: {"library_id": 1}}, [])
+    resp = await script.post(f"tasks/{task.id}/redo-failed")
+    assert resp.status_code == 403 and resp.json()["detail"] == REFUSAL
+    assert len(await repo.list_tasks()) == 1
+    resp = await script.post(f"tasks/{task.id}/redo-failed", headers=_APPROVED)
+    assert resp.status_code == 202, resp.text
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -204,3 +233,167 @@ async def test_other_library_settings_stay_open_to_scripts(script: AsyncClient, 
     assert (await script.post("tools/update_library", json=body)).status_code == 200
     [after] = await repo.list_libraries()
     assert after.name == "再改名"
+
+
+_DATA_DESTROYING = [
+    ("POST", "data-usage/clear", {"keys": ["data_dir/image_cache"], "confirm_lossy": True}),
+    ("POST", "data-usage/clear", {"keys": ["data_dir/undo_records"], "confirm_lossy": True}),
+    ("POST", "cloud115/jobs/undiscard", {"metadata_ids": [1]}),
+    ("POST", "discard/keys/no-such-key/retire", {"all": True, "confirm": 1}),
+    ("DELETE", "discard/keys/no-such-key", None),
+    ("POST", "data-usage/backups/confirm", {}),
+    ("POST", "data-usage/backups/sealed/remove", {}),
+    ("POST", "media/batch/restore-nfo", {}),
+    ("POST", "media/batch/update-file-marks", {}),
+    ("POST", "media/batch/update-nfo-rating", {}),
+    ("POST", "metadata/discard/movie-nfo/backfill", {}),
+    ("POST", "metadata/discard/data-pack/backfill", {}),
+    ("POST", "downloads", {"numbers": ["ABC-001"]}),
+    ("POST", "cloud115/jobs/1/replace-old-task", {"old_tasks_token": "x"}),
+    ("POST", "downloads/cancel", {"numbers": ["ABC-001"]}),
+    ("POST", "downloads/research", {"numbers": ["ABC-001"]}),
+    ("DELETE", "downloads/ABC-001", None),
+    ("POST", "cloud115/repack/start", {}),
+    ("POST", "transcode/upload", {}),
+    ("POST", "plugins", {}),
+    ("POST", "dependencies/x/install", None),
+    ("POST", "test-mode/undo", {}),
+    ("POST", "test-mode/clear-residues", {}),
+]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(("method", "path", "body"), _DATA_DESTROYING)
+async def test_data_destroying_writes_need_the_user(
+    client: AsyncClient, method: str, path: str, body: dict[str, object] | None
+) -> None:
+    """脚本不带同意原话 403; 带上原话、或界面里点的, 过得了这道闸 (后面按各自的规则答复)."""
+    from_ui = await client.request(method, path, json=body)
+    assert from_ui.json() != {"detail": REFUSAL}
+    del client.headers["Origin"]
+    refused = await client.request(method, path, json=body, headers={"X-Amane-Operator": "sync-script"})
+    assert refused.status_code == 403 and refused.json()["detail"] == REFUSAL
+    approved = await client.request(method, path, json=body, headers=_APPROVED)
+    assert approved.status_code != 403
+
+
+_SYNCING = [
+    ("POST", "tasks", {"type": "nfo_tag_repair", "confirm_all": True}),
+    ("POST", "tasks", {"type": "tag_translation_repair", "confirm_all": True}),
+    ("POST", "tasks", {"type": "tag_translate_leftover", "confirm_all": True}),
+    ("POST", "tasks/batch/submit", {"submissions": [{"type": "nfo_tag_repair", "confirm_all": True}]}),
+    ("POST", "tools/submit_task", {"args": {"submission": {"type": "actor_scrape", "actor_id": 1}, "confirm": True}}),
+    ("POST", "localized-names/refresh-wiki", None),
+    ("POST", "actors/recompute", {}),
+]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(("method", "path", "body"), _SYNCING)
+async def test_syncing_nfo_from_a_script_needs_the_user(
+    script: AsyncClient, app: FastAPI, repo: Repository, stop_worker: None, method: str, path: str, body: object
+) -> None:
+    app.state.runtime.config.hot.facet_dedup.sync_nfo = True
+    refused = await script.request(method, path, json=body)
+    assert refused.status_code == 403 and refused.json()["detail"] == REFUSAL, refused.text
+    assert await repo.list_tasks() == []
+    approved = await script.request(method, path, json=body, headers=_APPROVED)
+    assert approved.status_code != 403, approved.text
+    app.state.runtime.config.hot.facet_dedup.sync_nfo = False  # 设置关着不写 NFO, 不必带原话
+    assert (await script.request(method, path, json=body)).status_code != 403
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_retrying_a_task_that_syncs_nfo_needs_the_user(
+    script: AsyncClient, app: FastAPI, repo: Repository, stop_worker: None
+) -> None:
+    app.state.runtime.config.hot.facet_dedup.sync_nfo = True
+    task = await repo.create_task(TaskType.NFO_TAG_REPAIR, {})
+    assert task.id is not None
+    await repo.fail_queued_tasks(error="boom", task_ids=[task.id])
+    body = {"action": "retry", "task_ids": [task.id]}
+    assert (await script.post("tasks/batch", json=body)).status_code == 403
+    args = {"args": {"task_id": task.id, "confirm": True}}
+    assert (await script.post("tools/retry_task", json=args)).status_code == 403
+    assert len(await repo.list_tasks()) == 1
+    assert (await script.post("tasks/batch", json=body, headers=_APPROVED)).status_code == 200
+
+
+def test_guarded_task_types_are_pinned() -> None:
+    """名单写死: 从里面去掉任何一类都要在这里改, 并说明为什么脚本可以不经用户同意排它."""
+    assert {t.value for t in GUARDED_TASK_TYPES} == {
+        "organize",
+        "delete",
+        "legacy_cleanup",
+        "discard",
+        "discard_restore",
+        "discard_movie_nfo",
+        "discard_data_pack",
+        "test_mode_undo",
+        "nfo_field_sync",
+        "file_marks",
+        "transcode_replace",
+        "cloud115_apply",
+        "genre_canonicalize",
+        "facet_names_sync",
+        "facet_dedup",
+        "actor_dup_merge",
+        "poster_upscale",
+        "upscale",
+        "actor_push",
+        "cleanup",
+    }
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_schedules_of_guarded_types_need_the_user(script: AsyncClient, repo: Repository) -> None:
+    body = {"cron": "0 3 * * *", "submission": {"type": "cleanup"}}
+    assert (await script.post("schedules", json=body)).status_code == 403
+    assert (await script.post("tools/create_schedule", json={"args": body | {"confirm": True}})).status_code == 403
+    assert (await repo.list_schedules()) == []
+    created = await script.post("schedules", json=body, headers=_APPROVED)
+    assert created.status_code == 201, created.text
+    path = f"schedules/{created.json()['id']}"
+    assert (await script.post(f"{path}/trigger")).status_code == 403
+    assert (await script.patch(path, json={"enabled": True})).status_code == 403
+    assert (await script.post(f"{path}/trigger", headers=_APPROVED)).status_code == 200
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("discard/keys/export", {"master_key": "x" * 32}),
+        ("discard/keys/export/saved", {"key_ids": []}),
+    ],
+)
+async def test_marking_keys_as_exported_needs_the_user(script: AsyncClient, path: str, body: object) -> None:
+    refused = await script.post(path, json=body)
+    assert refused.status_code == 403 and refused.json()["detail"] == REFUSAL
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_external_retry_with_the_users_words_still_needs_confirm(
+    script: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    task = await repo.create_task(TaskType.TRANSCODE_REPLACE, {})
+    assert task.id is not None
+    await repo.fail_queued_tasks(error="boom", task_ids=[task.id])
+    response = await script.post("tools/retry_task", json={"args": {"task_id": task.id}}, headers=_APPROVED)
+    assert response.status_code == 409, response.text
+    assert len(await repo.list_tasks()) == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_retrying_an_undiscard_job_needs_the_user(script: AsyncClient, repo: Repository) -> None:
+    job = await repo.cloud115_add_job(
+        Cloud115Job(kind=Cloud115JobKind.UNDISCARD, number="ABC-001", match_key="abc-001")
+    )
+    assert job.id is not None
+    await repo.cloud115_change_job(job.id, status=Cloud115JobStatus.CANCELED)
+    body = {"ids": [job.id]}
+    refused = await script.post("cloud115/jobs/retry", json=body)
+    assert refused.status_code == 403 and refused.json()["detail"] == REFUSAL
+    after = await repo.cloud115_job(job.id)
+    assert after is not None and after.status == Cloud115JobStatus.CANCELED
+    assert (await script.post("cloud115/jobs/retry", json=body, headers=_APPROVED)).status_code != 403

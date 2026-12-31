@@ -70,6 +70,18 @@ class AgentDeps:
     sql_timeout_ms: int
     sample_limit: int = 20
     bridge: AgentRuntimeBridge = field(default_factory=AgentRuntimeBridge)
+    external: bool = False
+    """(fork) 外部通道派发 (审批按请求头判). 不看 ``tool_call_id``: 那是模型服务给的字符串."""
+
+
+def nfo_sync_enabled(deps: AgentDeps) -> bool:
+    """(fork) 助理发起的事会不会同步 NFO (设置 ``facet_dedup.sync_nfo``)."""
+    probe = deps.bridge.nfo_sync_enabled
+    return probe() if probe is not None else True
+
+
+EXTERNAL_CALL_ID = "external"
+"""外部通道派发时的 ``tool_call_id``: 它的审批按请求头判 (``api/routes/tools.py``), 不弹批准框."""
 
 
 def require_approval(

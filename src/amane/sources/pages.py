@@ -21,7 +21,8 @@ from typing import TYPE_CHECKING, Any
 
 import aiosqlite
 
-from .safeopen import OpenBackoff, open_guarded
+from ..store_backup import backup_if_outdated
+from .safeopen import OpenBackoff, open_guarded, too_new
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -82,12 +83,13 @@ class RawPageStore:
     async def _open(self) -> aiosqlite.Connection:
         conn = await open_guarded(self._db_path, RAW_PAGES_DB_NAME, frozenset({"pages"}))
         try:
-            await conn.execute("PRAGMA journal_mode=WAL")
             async with conn.execute("PRAGMA user_version") as cur:
                 row = await cur.fetchone()
             version = int(row[0]) if row else 0
             if version > SCHEMA_VERSION:
-                raise RuntimeError(f"{RAW_PAGES_DB_NAME} 的表结构版本 {version} 比本程序认识的新")
+                raise too_new(RAW_PAGES_DB_NAME, version, SCHEMA_VERSION)
+            await asyncio.to_thread(backup_if_outdated, self._db_path, SCHEMA_VERSION)  # (fork) 做不成就不升级
+            await conn.execute("PRAGMA journal_mode=WAL")
             if version < SCHEMA_VERSION:
                 await conn.execute(_SCHEMA)
                 await conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")

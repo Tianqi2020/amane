@@ -53,7 +53,14 @@ from ..aggregate.birthday_slip import EARLY_DAY_SITES, SLIP_DAYS, days_apart
 from ..aggregate.cast_counter import MIN_NAME_PART
 from ..aggregate.cast_ruling import named_in, writing_key
 from ..aggregate.costar_gate import COMPLETE_CAST_SITES, weakly_supported
-from ..aggregate.edition_decision import evidence_snapshots, snapshot_kinds
+from ..aggregate.edition_decision import (
+    DEFAULT_TOLERANCE,
+    EditionFacts,
+    EditionTolerance,
+    conflicting_minutes,
+    evidence_snapshots,
+    snapshot_kinds,
+)
 from ..aggregate.engine import ARCHIVE_RESCUE_SITES, EDITION_COVER_SITES, void_rule_marks
 from ..aggregate.given_name import given_only
 from ..aggregate.identity import (
@@ -107,12 +114,14 @@ from ..lineage.rule_changes_movie import MOVIE_RULES_REPARSE
 from ..lineage.store import TRANSLATIONS, VALUES
 from ..lineage.translation_link import made_from_voided_text
 from ..llm.translator import echoes_source
-from ..media.cover_orient import digital_over_dvd_possible, is_dmm_dvd, is_dmm_normal, is_hd_host
+from ..media.cover_orient import hd_cover_group, is_dmm_dvd, is_hd_host
 from ..media.duga_cover import DIFFERENT_PICTURE_NOTE, UNREADABLE_NOTE, USED_NOTE
 from ..media.placeholders import is_placeholder_url
 from ..parsing.bio_template import figures_only  # (fork)
 from ..parsing.bio_text import not_intro_tagline
 from ..parsing.duration import MGS_RUNTIME_SITES
+from ..release_version.detect import usable_snapshots
+from ..release_version.service import load_file_facts
 from ..sources.reparse import films_reparse_would_change
 from ..sources.reparse_actor import OLD_FILM_LIST_CAP
 from ..utils.dates import date_precision
@@ -419,28 +428,22 @@ async def split_hd_cover_films(repo: Repository) -> tuple[set[int], set[int]]:
     现用是高清图而高清候选都下过的照挑 (正面与 DMM 普通图不是同一幅的会换回普通图).
     现用是配信版、候选里有 DMM DVD 商品图的也挑 (正面不同的换回 DVD 封套), DVD 图没下过的归第二组."""
     films = [
-        (metadata_id, [url for url in urls if url.startswith("http")])
+        (metadata_id, http)
         async for metadata_id, urls in repo.iter_cover_urls()
-        if (any(map(is_hd_host, urls)) and any(map(is_dmm_normal, urls))) or any(map(is_dmm_dvd, urls))
+        if hd_cover_group(http := [url for url in urls if url.startswith("http")], ()) is not None
+        or any(map(is_hd_host, http))  # 现用已是高清图、别的都下过的要读缓存才知道
     ]
-    films = [
-        (metadata_id, urls)
-        for metadata_id, urls in films
-        if (any(map(is_hd_host, urls)) and any(map(is_dmm_normal, urls))) or digital_over_dvd_possible(urls)
-    ]
-
-    def needed(urls: list[str]) -> list[str]:
-        dvd = digital_over_dvd_possible(urls)
-        return [u for u in urls if is_hd_host(u) or (dvd and is_dmm_dvd(u))]
-
-    cached = await repo.cached_resource_urls([url for _, urls in films for url in needed(urls)])
+    cached = await repo.cached_resource_urls(
+        [url for _, urls in films for url in urls if is_hd_host(url) or is_dmm_dvd(url)]
+    )
     offline: set[int] = set()
     download: set[int] = set()
     for metadata_id, urls in films:
-        if all(url in cached for url in needed(urls)):
-            offline.add(metadata_id)
-        elif not is_hd_host(urls[0]) or digital_over_dvd_possible(urls):
-            download.add(metadata_id)
+        match hd_cover_group(urls, cached):
+            case "offline":
+                offline.add(metadata_id)
+            case "download":
+                download.add(metadata_id)
     return offline, download
 
 
@@ -567,6 +570,37 @@ def _school_kept(rows: Sequence[tuple[int, str, Sequence[Mapping[str, object]]]]
                 found.add(metadata_id)
                 break
     return found
+
+
+_REFERENCE_METHODS = ("lexicon", "context", "rule", "evidence")
+
+
+def _reference_filled(rows: Sequence[tuple[int, str, Sequence[Mapping[str, object]]]]) -> set[int]:
+    return {
+        metadata_id
+        for metadata_id, _original, spans in rows
+        if any(span.get("status") == "applied" and span.get("method") in _REFERENCE_METHODS for span in spans)
+    }
+
+
+async def _unmask_reference_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(Q406) 现行打码还原记录里有按词表唯一 / 上下文 / 规则 / 同片证据直接填的处的片 (现在只作参考交大模型判)."""
+    rows = await repo.list_unmask_originals()
+    return await asyncio.to_thread(_reference_filled, rows)
+
+
+def _single_archive_tags(rows: Sequence[Mapping[str, object]]) -> bool:
+    return any(
+        item.get("status") == "applied" and item.get("grade") == "archive_single" and not item.get("manual")
+        for item in rows
+    )
+
+
+async def _single_archive_tag_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(Q500) 现行补回类别记录里有只凭一个第三方收录站补上的类别的片 (现在不补, 记待审)."""
+    rows = await repo.list_unmask_span_rows(tags=True)
+    found = {row.metadata_id for row in rows if _single_archive_tags(row.spans)}
+    return found & set(await repo.live_metadata_ids())
 
 
 async def _unmask_school_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
@@ -897,7 +931,7 @@ async def _figures_only_overviews(repo: Repository, actor_ids: Sequence[int]) ->
 
 
 async def _lone_new_year_birthdays(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
-    """(fork) 某个站单独写着 1 月 1 日, 库内生日是它、只有年份或为空的. 与运行时 (``_demote_birthdays``) 一样只看可用的页:
+    """(fork) 某个站单独写着 1 月 1 日, 库内生日是它、只有年份或为空的. 与运行时 (``demote_birthdays``) 一样只看可用的页:
     身份核对没采用的 (``FOREIGN`` / ``HELD`` 等) 页面不算."""
     wanted = set(actor_ids)
     unused: dict[int, set[str]] = {}
@@ -1766,6 +1800,22 @@ async def series_evidence_films(repo: Repository) -> list[tuple[str, ContentType
     return found
 
 
+async def _edition_conflict_films(
+    repo: Repository,
+    lineage: LineageStore,
+    sources: SourcesStore | None,
+    tolerance: EditionTolerance = DEFAULT_TOLERANCE,
+) -> set[int]:
+    """(fork) 文件片长与网上每个来源都对不上的片 (``conflicting_minutes``): 要记版次待审."""
+    found: set[int] = set()
+    async for metadata_id, _tags, raw in repo.iter_live_raws():
+        facts = await load_file_facts(repo, metadata_id)
+        edition = EditionFacts(seconds=facts.seconds, height=facts.height, name=facts.name, tolerance=tolerance)
+        if conflicting_minutes(usable_snapshots(raw), edition) is not None:
+            found.add(metadata_id)
+    return found
+
+
 MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None], Awaitable[set[int]]]] = {
     "PR425-cast2": _costar_pages,
     "lineage-sources": _unmatched_records,
@@ -1790,10 +1840,13 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "cast-b23": _single_source_films,
     "series-title-a21": _shared_series_films,
     "unmask-option-scores": _unmask_scored_films,
+    "unmask-ask-reference": _unmask_reference_films,
+    "tag-single-archive": _single_archive_tag_films,
     "nfo-tags-unused": _nfo_sourced_tags,
     "mgstage-version-a08": _mgstage_films,
     "cast-page-seat": _single_page_films,
     "cast-page-entry-mismatch": _single_page_films,
+    "edition-file-conflict": _edition_conflict_films,
     "disc-before-streaming": _disc_before_streaming_films,
     "dmm-catalog-dvd-cid": _catalog_dvd_missed,
     "rejudge-void-stale-marks": _void_marked_films,
@@ -1883,14 +1936,22 @@ ACTOR_TARGETS["actor-id-vote"] = _split_page_ids
 
 
 async def movie_targets(
-    rule_ids: Collection[str], repo: Repository, lineage: LineageStore, sources: SourcesStore | None
+    rule_ids: Collection[str],
+    repo: Repository,
+    lineage: LineageStore,
+    sources: SourcesStore | None,
+    *,
+    edition_tolerance: EditionTolerance = DEFAULT_TOLERANCE,
 ) -> set[int]:
     """这几条影片登记影响的影片 id."""
     if unknown := set(rule_ids) - MOVIE_TARGETS.keys():
         raise ValueError(f"这些登记没有写怎么挑受影响的影片: {'、'.join(sorted(unknown))}")
     found: set[int] = set()
     for rule_id in rule_ids:
-        found |= await MOVIE_TARGETS[rule_id](repo, lineage, sources)
+        if MOVIE_TARGETS[rule_id] is _edition_conflict_films:  # 按设置里的版次容差挑
+            found |= await _edition_conflict_films(repo, lineage, sources, edition_tolerance)
+        else:
+            found |= await MOVIE_TARGETS[rule_id](repo, lineage, sources)
     return found
 
 
@@ -1999,6 +2060,17 @@ async def _followed_avatars(repo: Repository, actor_ids: Sequence[int]) -> set[i
 
 
 ACTOR_TARGETS["actor-avatar-follows-link"] = _followed_avatars
+
+
+async def _q319_conflicts(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 编号与采用页给的值不全相同的、有认领页记录的、有没采用但网址还链着的页的演员."""
+    found: set[int] = set()
+    for pick in (_split_page_ids, _claim_held_actors, _unadopted_page_links):
+        found |= await pick(repo, actor_ids)
+    return found
+
+
+ACTOR_TARGETS["actor-q319-conflicts"] = _q319_conflicts
 
 
 async def _hmv_cast_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:

@@ -44,9 +44,10 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
-from .. import failures  # (fork)
+from .. import failures, task_issues  # (fork)
 from ..build_info import code_version
-from ..sources.safeopen import DatabaseUnavailable, OpenBackoff, precheck, sqlite_uri
+from ..sources.safeopen import DatabaseTooNew, DatabaseUnavailable, OpenBackoff, precheck, sqlite_uri, too_new
+from ..store_backup import backup_if_outdated
 from ..utils.path import link_target, path_key, strip_extended_prefix
 from .journal import HASH_LIMIT_BYTES, MTIME_TOLERANCE_NS, get_journal
 from .rules import RESERVED_DIRNAMES
@@ -620,6 +621,8 @@ class OutputsStore:
 
     def note_failure(self, path: Path | str, action: str, exc: BaseException) -> None:
         """记一次「没记进清单」: ERROR 日志 (前 10 次逐条, 之后每 100 次一条, 免得一批写盘刷屏)、计数加一、追加备忘行."""
+        if isinstance(exc, DatabaseTooNew):
+            task_issues.fail(f"成果清单没记下: {exc}")  # (fork)
         with self._lock:
             self._new_failures += 1
             n = self._new_failures
@@ -687,7 +690,9 @@ class OutputsStore:
                         f"{OUTPUTS_DB_NAME} 的表结构版本是 0 却有不认识的表 {sorted(unknown)}: 不是本程序建的库, 拒绝打开"
                     )
             if version > SCHEMA_VERSION:
-                raise RuntimeError(f"{OUTPUTS_DB_NAME} 的表结构版本 {version} 比本程序认识的新")
+                raise too_new(OUTPUTS_DB_NAME, version, SCHEMA_VERSION)
+            if exists:
+                backup_if_outdated(self._path, SCHEMA_VERSION)  # (fork) 做不成就不升级
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA synchronous=NORMAL")
             conn.execute(f"PRAGMA busy_timeout={int(self._busy_timeout_s * 1000)}")

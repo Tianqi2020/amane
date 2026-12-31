@@ -2,7 +2,15 @@
 
 import pytest
 
-from amane.aggregate.edition_decision import EditionFacts, decide, snapshot_kinds
+from amane.aggregate.edition_decision import (
+    EditionFacts,
+    EditionTolerance,
+    conflicting_minutes,
+    decide,
+    snapshot_kinds,
+    special_by_deluxe_title_only,
+)
+from amane.config.manager import VideoInfoConfig
 from amane.crawlers.editions import (
     EditionBasis,
     EditionKind,
@@ -322,3 +330,39 @@ def test_standard_product_picked_by_the_source_from_the_file_duration_is_not_com
         "r18dev:zh_cn": _snap("タイトル", runtime=75, edition=picked),
     }
     assert set(snapshot_kinds(snaps).values()) == {K.STANDARD}
+
+
+@pytest.mark.parametrize(
+    ("percent", "seconds", "gap"),
+    [(5.0, 141 * 60, None), (3.0, 141 * 60, 6), (5.0, 150 * 60, 15)],
+)
+def test_edition_tolerance_percent_decides(percent: float, seconds: int, gap: int | None) -> None:
+    """版次冲突与引擎共用设置里的容差: 135 分的片, 141 分的文件在 5% 内、超出 3%."""
+    config = VideoInfoConfig(edition_tolerance_percent=percent)
+    facts = EditionFacts(seconds=seconds, tolerance=EditionTolerance.from_settings(config))
+    assert conflicting_minutes({"dmm": _snap("タイトル", 135)}, facts) == gap
+
+
+@pytest.mark.parametrize(("minutes", "gap"), [(3.0, 5), (5.0, None)])
+def test_edition_tolerance_minutes_decides(minutes: float, gap: int | None) -> None:
+    config = VideoInfoConfig(edition_tolerance_minutes=minutes, edition_tolerance_percent=0)
+    facts = EditionFacts(seconds=65 * 60, tolerance=EditionTolerance.from_settings(config))
+    assert conflicting_minutes({"dmm": _snap("タイトル", 60)}, facts) == gap
+
+
+def test_no_edition_conflict_when_the_engine_decided_from_the_file() -> None:
+    """引擎已按文件名标记定了版次: 即使片长超出每个来源的容差也不算冲突."""
+    snaps = {"dmm": _snap("タイトル", 100), "javbus": _snap("タイトル 特典版", 110)}
+    named = EditionFacts(seconds=130 * 60, name="ABC-123-SP.mp4")
+    assert decide(snaps, named).basis == "filename_marker"
+    assert conflicting_minutes(snaps, named) is None
+    assert conflicting_minutes(snaps, EditionFacts(seconds=130 * 60)) == 20
+
+
+def test_deluxe_title_check_ignores_the_old_nfo() -> None:
+    snaps = {
+        "dmm": _snap("タイトル 豪華版", 200),
+        "javbus": _snap("タイトル", 120),
+        "local_nfo": _snap("タイトル", 120),
+    }
+    assert special_by_deluxe_title_only("dmm", snaps)

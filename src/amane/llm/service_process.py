@@ -17,11 +17,14 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 import structlog
+
+from .. import log_relay  # (fork) 放在顶层包里: 转写进程不必跟着导入 amane.llm
 
 logger = structlog.get_logger()
 
@@ -328,6 +331,8 @@ def spawn_detached(
             )
     except (OSError, ValueError) as exc:
         raise SpawnError(str(exc)) from exc
+    # (fork) 服务退出后要有人回收, 否则一直是僵尸进程
+    threading.Thread(target=proc.wait, name="service-reaper", daemon=True).start()
     return SpawnedProcess(proc.pid, lambda: proc.poll() is None)
 
 
@@ -375,10 +380,10 @@ def build_windows_command_line(
 
 
 def _log_relay() -> tuple[str, ...]:
-    """(fork) 日志转写进程的命令; 打包成单个可执行文件时没有解释器可用, 退回直接重定向."""
+    """(fork) 日志转写进程的命令; 打包版里没有单独的解释器, 由主程序自己带 ``--log-relay`` 运行 (``scripts/pyinstaller_entry.py``)."""
     if getattr(sys, "frozen", False):
-        return ()
-    return (sys.executable, "-I", str(Path(__file__).with_name("log_relay.py")))
+        return (sys.executable, log_relay.FLAG)
+    return (sys.executable, "-I", str(Path(log_relay.__file__)))
 
 
 def _b64_utf16(value: str) -> str:

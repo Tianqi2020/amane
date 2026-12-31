@@ -11,6 +11,7 @@ from enum import StrEnum
 
 from pydantic import ValidationError
 
+# (fork)
 # 浏览器 wait_for 选择器等待超时的消息前缀: 页面已渲染, 换后端结果一样, 浏览器后端据此不切换.
 SELECTOR_TIMEOUT = "browser selector timeout"
 
@@ -41,6 +42,7 @@ class RequestFailure:
     """截断后的失败响应正文, 拦截判定用."""
     reason: FailureReason | None = None
     """失败语义已知时直接给出, 跳过正文启发式. 浏览器后端用它表达挑战未解决等下游无法从正文判定的失败."""
+    # (fork)
     permanent: bool = False
     """重试也不会好的失败 (TLS 证书校验失败、重定向超限、出站策略拒绝); 调用方据此不必按瞬时失败重试."""
     retry_after: float | None = None
@@ -68,6 +70,7 @@ class FailureReason(StrEnum):
     AGE_VERIFICATION = "age_verification"
     LOGIN_REQUIRED = "login_required"
     """站点要求登录而凭据缺失或已失效; 受限页面被重定向到登录页."""
+    # (fork)
     ACCOUNT_SUSPENDED = "account_suspended"
     """站点把账号临时停用 (多为请求过快被判为异常采集): 到恢复时间前该站不再请求, 见 ``net.site_session``."""
     EMPTY_RESPONSE = "empty_response"
@@ -82,6 +85,18 @@ class FailureReason(StrEnum):
 
 class SendWithdrawn(Exception):
     """(fork) 写请求发出前的最后一次核对返回假 (用户取消了): 这次没有发."""
+
+
+UNSENT_MARKS = frozenset({"exits_cooling", "exits_down", "cooldown", "queue_timeout"})
+"""(fork) 程序自己拦下、请求没发出的几种 ``SourceError.detail``."""
+
+
+def attempt_marks(detail: str | None, http_status: int | None) -> tuple[int | None, str | None]:
+    """(fork, Q487) 记进第一层 ``fetch_attempts`` 的 (状态码, 备注): 没发出的不记状态码 (``exits_cooling`` 在内存里是 429),
+    备注写 ``unsent: <原因>``; 质询页是真应答, 保留状态码并记 ``challenge_page``. 这样能和站点真回的 429 分开."""
+    if detail in UNSENT_MARKS:
+        return None, f"unsent: {detail}"
+    return http_status, detail if detail == "challenge_page" else None
 
 
 class SourceError(Exception):
@@ -127,6 +142,7 @@ class EgressRejected(RequestError):
     (fork) ``permanent``: 默认是确定性拒绝; 主机名经 DNS 解析到内网时传 False (见 ``egress.EgressPolicy.ensure_allowed``).
     """
 
+    # (fork)
     def __init__(self, url: str, message: str, *, detail: str = "URL 不受支持", permanent: bool = True) -> None:
         super().__init__(url, RequestFailure(kind=FailureKind.UNEXPECTED, message=message, permanent=permanent))
         self.detail = detail
@@ -191,6 +207,7 @@ _GEO_PHRASES = (
 
 def _classify_text(text: str) -> FailureReason | None:
     lower = text.lower()
+    # (fork)
     if any(phrase in lower for phrase in _GEO_PHRASES):
         return FailureReason.GEO_RESTRICTED
     if "banned your access" in lower:
@@ -206,6 +223,7 @@ def _classify_text(text: str) -> FailureReason | None:
         return FailureReason.CLOUDFLARE_BLOCKED
     if "driver-verify" in lower:
         return FailureReason.AGE_VERIFICATION
+    # (fork)
     # 正常页面也会在 HTML 注释、脚本、noscript 里写「年齢認証」(GloryQuest、WAAP 的 ``<!--年齢認証JS-->``,
     # 年龄确认弹窗的脚本), 只看浏览器显示的正文 (Q106).
     visible = _visible_text(text)

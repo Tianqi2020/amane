@@ -92,8 +92,16 @@ class TaskOverviewResponse(BaseModel):
 class TaskGroupClearRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")  # (fork) 写错键名回 422, 不按「没给」执行
 
-    group_ids: list[int] | None = Field(default=None, description="None = 全部分组")
+    group_ids: list[int] = Field(
+        min_length=1, description="(fork) 只清这些 (用户看到的; 全部清除时先取 ``GET /task-groups/clear/scope``)"
+    )
     include_failed: bool = Field(default=False, description="同时清掉失败的任务 (默认只清已完成与已取消的, 失败的留下)")
+
+
+class TaskGroupClearScope(BaseModel):
+    """(fork) 全部清除现在会涉及的分组."""
+
+    group_ids: list[int]
 
 
 class TaskGroupClearGroup(BaseModel):

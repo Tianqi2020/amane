@@ -154,7 +154,7 @@ def _offline_app(monkeypatch: pytest.MonkeyPatch) -> None:
 @asynccontextmanager
 async def _running(tmp_path: Path) -> AsyncIterator[tuple[AsyncClient, AppRuntime]]:
     """起一次应用; 同一个 ``tmp_path`` 再起一次就是重启."""
-    settings = HotSettings(worker=WorkerConfig(shutdown_timeout=0, resume_on_start="continue"))
+    settings = HotSettings(worker=WorkerConfig(shutdown_timeout=0, resume_on_start="continue", start_interval=0))
     app = api_conftest.make_app(settings, tmp_path / "data", tmp_path / "logs", tmp_path / "files")
     async with app.router.lifespan_context(app):
         transport = ASGITransport(app=app)

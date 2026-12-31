@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 from collections.abc import Iterable, Sequence
@@ -18,6 +19,7 @@ from typing import Any
 
 import aiosqlite
 
+from ..store_backup import backup_if_columns_missing
 from .kinds import CategoryBasis, ListSource, PerformerCategory, SourceActor, SourceWork
 
 LIST_DB_NAME = "performer-lists.db"
@@ -92,6 +94,8 @@ class ListStore:
     async def _db(self) -> aiosqlite.Connection:
         if self._conn is None:
             self._path.parent.mkdir(parents=True, exist_ok=True)
+            wanted = {"list_actors": ("removed_at",), "list_pages": ("target",)}  # (fork) 下面要补的列
+            await asyncio.to_thread(backup_if_columns_missing, self._path, wanted)
             conn = await aiosqlite.connect(self._path)
             conn.row_factory = aiosqlite.Row
             await conn.execute("PRAGMA journal_mode=WAL")

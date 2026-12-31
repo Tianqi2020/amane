@@ -1,7 +1,7 @@
 """115 网盘整理 (fork): 账号密码与扫码登录、盘点、文件索引、整理清单预览、执行与撤销、影片详情的「115 原档」.
 
 登录不经任务: 账号密码取自设置 (请求与应答都不带它们); 扫码由前端轮询 ``/login/status``. 得到的 cookie 写进数据目录的会话文件. 盘点与整理都是任务 (CLOUD115_SCAN / CLOUD115_APPLY).
-清单预览与执行用同一个 ``handlers.cloud115.current_plan``, 预览只是参考, 执行时按当时的索引重算.
+清单预览与执行用同一个 ``handlers.cloud115.current_plan``; 执行时按当时的索引重算, 只做提交时用户看到过的项.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ from ...cloud115.api import (
 from ...cloud115.classify import Cloud115Category, JunkRule, match_key
 from ...cloud115.jobs.copies import one_of_each
 from ...cloud115.password_login import has_credentials, password_login, send_sms, sms_login
-from ...cloud115.plan import FILM_CATEGORIES, Cloud115PlanKind, DeleteStep, Plan, locate
+from ...cloud115.plan import FILM_CATEGORIES, Cloud115PlanKind, DeleteStep, Plan, locate, seen_digest
 from ...cloud115.scan import list_all
 from ...cloud115.scope import Scope
 from ...cloud115.session_store import clear_session, load_session, save_session
@@ -494,15 +494,26 @@ async def cloud115_scan_stop(
 
 @router.post("/apply", status_code=202)
 async def cloud115_apply(req: Cloud115ApplyRequest, repo: RepoDep, config: ConfigDep) -> Cloud115TaskSubmitted:
-    """执行整理清单里选中的几类 (删除只进 115 回收站; 每一步记账, 可按批撤销)."""
+    """执行整理清单里选中的几类 (删除只进 115 回收站; 每一步记账, 可按批撤销).
+
+    ``seen`` 是预览给的摘要: 看过以后清单变了就 409, 重新看过再提交. 提交后才多出来的项执行时不做, 在结果里列出.
+    """
     latest = await repo.cloud115_latest_scan()
     if latest is None or not latest.completed:
         raise HTTPException(status_code=409, detail="盘点还没做完: 先把盘点做完再整理")
-    payload = Cloud115ApplyPayload(
-        kinds=list(dict.fromkeys(req.kinds)),
-        until_done=req.until_done,
-        archive_mode=config.hot.cloud115.archive_mode,
-    )
+    await require_idle(repo, config)
+    cfg = config.hot.cloud115
+    kinds = list(dict.fromkeys(req.kinds))
+    films = await repo.cloud115_library_films()
+    plan = await current_plan(repo, cfg, films, config.hot.compilation.folder_kinds)
+    seen: list[str] = []
+    # 清单有几万项时算指纹要一阵, 不在事件循环里做.
+    keys_of = await asyncio.to_thread(lambda: {kind: plan.seen({kind}) for kind in kinds})
+    for kind, keys in keys_of.items():
+        if seen_digest(keys) != req.seen[kind]:
+            raise HTTPException(status_code=409, detail="清单和你看到的不一样了: 重新看过清单再执行")
+        seen += keys
+    payload = Cloud115ApplyPayload(kinds=kinds, until_done=req.until_done, archive_mode=cfg.archive_mode, seen=seen)
     return await submit(repo, config, TaskType.CLOUD115_APPLY, payload)
 
 
@@ -681,7 +692,7 @@ async def cloud115_plan(
     sort: Annotated[Cloud115PlanSortField | None, Query()] = None,
     order: Annotated[SortOrder | None, Query()] = None,
 ) -> Cloud115PlanPreview:
-    """整理清单预览 (按当前索引与设置算; 执行时会再算一次)."""
+    """整理清单预览 (按当前索引与设置算). ``digests`` 在提交执行时带回; 执行时会再算一次, 只做看到过的项."""
     cfg = config.hot.cloud115
     finished = await repo.cloud115_latest_scan(finished=True)
     if finished is None:
@@ -695,10 +706,20 @@ async def cloud115_plan(
     kept = sum(step.kept for step in plan.deletes)
     counts.update(blocked=len(plan.blocked), in_place=plan.in_place, copied=plan.copied, kept=kept)
     counts.update(unreturned=plan.unreturned, restore_held=plan.restore_held)
+    counts["key_held"] = await repo.cloud115_count_key_held(  # (fork) 执行时会留着、要先导出钥匙或确认的
+        [(s.file, s.keeper.id) for s in plan.deletes if s.in_pack and s.keeper is not None and not s.kept]
+    )
     items, total = _plan_items(plan, view, lookup, offset, limit)
     copying = cfg.archive_mode == "copy"
     return Cloud115PlanPreview(
-        ready=True, counts=counts, sizes=sizes, view=view, items=items, total=total, copying=copying
+        ready=True,
+        counts=counts,
+        sizes=sizes,
+        view=view,
+        items=items,
+        total=total,
+        copying=copying,
+        digests=await asyncio.to_thread(plan.digests),
     )
 
 

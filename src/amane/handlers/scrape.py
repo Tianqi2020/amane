@@ -44,6 +44,7 @@ from ..aggregate.barred import barred_fields, conflict_barred, withdrawn_images,
 from ..aggregate.cast_explain import annotate_from_result  # (fork, Q336)
 from ..aggregate.content_retype import retyped  # (fork)
 from ..aggregate.costar_gate import unasked_cast_sites  # (fork)
+from ..aggregate.edition_decision import FILE_CONFLICT_TEXT, EditionTolerance  # (fork)
 from ..aggregate.engine import (
     ACTORS_UNKNOWN_NOTE,
     FEMALE_UNKNOWN_NOTE,
@@ -109,7 +110,7 @@ from ..aggregate.unmask import (
     swap_masked_sources,
     unmask_metadata,
 )
-from ..aggregate.unmask_llm import UnmaskAsker, resolve_with_llm
+from ..aggregate.unmask_llm import UnmaskAsker, count_askable, reopen_held, resolve_with_llm
 from ..aggregate.unmask_tags import TagRestore, restore_censored_tags, source_tags
 from ..aggregate.unmask_word import apply_word_decisions, keep_filled
 from ..compilation.covers import defer_offer, stored_covers  # (fork)
@@ -127,6 +128,7 @@ from ..crawlers.sites.local_nfo import find_legacy_nfo, is_own_output, nfo_sourc
 from ..db.facet_rules import RulesByKind
 from ..db.models import (
     RULE_REASON_PREFIX,
+    RULE_REVIEW_EDITION,
     DuplicateResolution,
     DuplicateReviewStatus,
     FacetDedupSource,
@@ -167,6 +169,7 @@ from ..lineage.first_layer import FirstLayer, held_in_current, match_first_layer
 from ..lineage.guard import lineage_write
 from ..lineage.image_drift import (
     covers_digest,
+    duga_was_compared,
     hd_digest,
     image_drift,
     inputs_digest,
@@ -246,6 +249,7 @@ from ..parsing import ContentType
 from ..parsing.actor_scrub import scrub_actor_name
 from ..parsing.placeholder import is_placeholder
 from ..plugins.models import SourceDescriptor, SourceTrait
+from ..release_version.service import pending_duration_review  # (fork)
 from ..sources import runtime as sources_runtime
 from ..sources.answered import known_misses_scope, misses_in  # (fork)
 from ..sources.resource_context import ResourceSites, resource_context
@@ -629,6 +633,11 @@ class _CastRecord:
         if not self.unexplained:
             return []
         return [f"演员表改动有对不上原因的 (unexplained): {'、'.join(dict.fromkeys(self.unexplained))}"]
+
+
+def _edition_review(review: NfoFieldReview) -> bool:
+    """(fork) 「版次待定」规则行."""
+    return review.reason.startswith(f"{RULE_REASON_PREFIX} {RULE_REVIEW_EDITION}")
 
 
 class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
@@ -1126,6 +1135,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     series_census=census,  # (fork)
                     mixed_credits=mixed_credits,  # (fork)
                     split_pairs=split_pairs,  # (fork)
+                    edition_tolerance=EditionTolerance.from_settings(start_hot.video_info),  # (fork)
                     rescue_sites=rescue_sites,
                     rescue_fields=aggregate_rescue_fields,
                     load_actor_identity=partial(
@@ -2059,7 +2069,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 images_hot,
                 web_client,
                 unverified_cids(result.field_notes.get(str(MetadataField.THUMB_URLS), ())),
-                swapped=any(n.startswith(USED_NOTE) for n in result.field_notes.get("thumb_urls", ())),  # (fork)
+                swapped=any(n.startswith(USED_NOTE) for n in result.field_notes.get("thumb_urls", ()))  # (fork)
+                or bool(
+                    meta.thumb_urls
+                    and is_duga(meta.thumb_urls[0])
+                    and await duga_was_compared(lineage_runtime.get_store(), meta.id, meta.thumb_urls[0])
+                ),
             )
         # 锁定的字段库里仍是旧值, 它的还原记录不留.
         locked = set(meta.locked_fields)
@@ -2134,7 +2149,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         if payload.offline and payload.no_organize and sb is None and meta.id is not None:  # (fork) 采用重算结果
             # 图片没重新核对过的 (范围不含图片) 传 None: 说不清要不要重做, 照旧记着
             await self._settle_recompute(meta.id, images_queued=set(image_drifted) if scope.images else None)
-        if bound is not None and bound.id is not None and not ambiguous:
+        # 绑定前这个文件挂的影片: 改番号重刮后文件换了影片, 旧影片那边少了一段, 也要重判 (撤掉或改判旧副本的审核).
+        before = await self._repo.get_media_file(payload.media_file_id) if payload.media_file_id is not None else None
+        previous_metadata_id = before.metadata_id if before is not None else None
+        # (fork) 刮削进行中文件名换了番号 (监控改了行上的番号): 不记身份待审、不把行挂回这次按旧番号刮到的影片, 也不按它整理.
+        renumbered = file is not None and before is not None and before.number != file.number
+        if bound is not None and bound.id is not None and not ambiguous and not renumbered:
             # 区分不了是哪部片时没有核对任何站点: 不碰这个文件已有的身份待审 (否则站级存疑会被当作「没被查询」清掉).
             # 按条目重刮时记在条目已绑定的文件上 (``bound``).
             await update_identity(
@@ -2148,10 +2168,15 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 # 用户放行过的站后来换成了另一部片 (比对维度冲突): 放行失效, 「是网上那部」的选择不再成立, 转回待确认.
                 await self._reopen_invalid_release(bound.id, result.released_invalid)
 
-        # 绑定前这个文件挂的影片: 改番号重刮后文件换了影片, 旧影片那边少了一段, 也要重判 (撤掉或改判旧副本的审核).
-        before = await self._repo.get_media_file(payload.media_file_id) if payload.media_file_id is not None else None
-        previous_metadata_id = before.metadata_id if before is not None else None
-        await finalize_media_file(self._repo, payload.media_file_id, meta.id)
+        if renumbered:
+            current().warning(
+                "file renumbered during scrape, not linked",
+                media_file_id=payload.media_file_id,
+                metadata_id=meta.id,
+                number=before.number if before is not None else None,
+            )
+        else:
+            await finalize_media_file(self._repo, payload.media_file_id, meta.id)
         duration_checked = True
         try:
             # 标称片长可能刚变: 按库里已存的文件时长核对一次 (只读库, 不碰磁盘). 刮到的这个文件的整理由下面的后继负责.
@@ -2174,7 +2199,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     current().info("duplicate copies registered for review", number=meta.number, media_file_ids=held)
             except Exception:
                 current().error("duplicate registration failed", metadata_id=meta.id, exc_info=True)
-        if duration_checked and payload.media_file_id is not None and not payload.no_organize:
+        if duration_checked and not renumbered and payload.media_file_id is not None and not payload.no_organize:
             try:
                 # 多段副本的最后一段刮完、核对通过: 先刮完、被自动整理暂缓的其余分段补排整理.
                 await release_completed_copy(self._repo, payload.media_file_id)
@@ -2232,7 +2257,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             retried=payload.translation_retry,
         )
         # 库开启自动整理时为本次刮削的文件扇出 ORGANIZE.
-        organize_followups = await self._auto_organize_followups(payload, file) if duration_checked else []
+        organize_followups = (
+            await self._auto_organize_followups(payload, file) if duration_checked and not renumbered else []
+        )
 
         await self.report_progress(progress_total, progress_total, "done")
 
@@ -2967,7 +2994,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         候选里的大模型答案直接沿用, 不再重问 (重刮结果不会来回变).
         """
         asker = self._adjudicator
-        if not (hot.unmask.enabled and unmasked and isinstance(asker, UnmaskAsker)):
+        if not (hot.unmask.enabled and unmasked):
+            return unmasked
+        if not isinstance(asker, UnmaskAsker):
+            # 没配大模型: 离线里记下仍要模型 (采用时不写打码值, 自动补算等模型配好), 库里已填的旧字保留
+            if count_askable(reopen_held(unmasked, fresh)):  # 沿用着旧字、待模型复核的处也算
+                _note_unmask_needed()
             return unmasked
         try:
             prior = await self._prior_unmask(metadata_id)
@@ -2979,6 +3011,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 unmasked,
                 hot.unmask.min_confidence,
                 prior,
+                min_fill=hot.unmask.min_fill_confidence,
                 fresh=fresh,
                 reask=scope is not None and scope.force,
             )
@@ -3335,6 +3368,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 return
             from .recompute import (  # 该模块引用本模块
                 _legacy_review_fields_of,
+                _missing_edition_review,
                 _pending_costars_of,
                 _stale_costar_names_of,
                 _stale_hashes,
@@ -3345,6 +3379,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 store,
                 stored,
                 legacy_reviews=await _legacy_review_fields_of(self._repo, metadata_id),
+                missing_edition_reviews=await _missing_edition_review(self._repo, stored, self.edition_tolerance()),
                 stale_costars=await _stale_costar_names_of(self._repo, metadata_id),
                 pending_costars=await _pending_costars_of(self._repo, metadata_id),  # (fork)
                 stale_hashes=None if sources is None else await _stale_hashes(self._repo, stored, sources),
@@ -3354,6 +3389,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             )
         except Exception:
             current().exception("recompute result not settled", metadata_id=metadata_id)
+
+    def edition_tolerance(self) -> EditionTolerance:
+        """(fork) 现行设置里的版次容差."""
+        return EditionTolerance.from_settings(self._hot().video_info)
 
     async def _sync_rule_reviews(
         self,
@@ -3391,6 +3430,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             )
             for item in result.rule_reviews
         ]
+        if any(MetadataField(item["field"]) is MetadataField.TITLE for item in result.rule_reviews):
+            # (fork) 用户手动选过版本的不再建版次待审; 版次冲突那一类, 已有待处理的「片长不符」审核时也不建.
+            if await self._repo.get_release_version_choice(meta.id) is not None:
+                reviews = [r for r in reviews if not _edition_review(r)]
+            elif await pending_duration_review(self._repo, meta.id):
+                reviews = [r for r in reviews if not (_edition_review(r) and FILE_CONFLICT_TEXT in r.reason)]
         await self._repo.sync_rule_reviews(
             meta.id,
             reviews,

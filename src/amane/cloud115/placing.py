@@ -27,14 +27,15 @@ class PackOnCloud:
     cd: int | None = None
 
 
-def staged_row(pack: PackOnCloud, staging_id: str, staging_path: str) -> FileRow:
-    """还在「打包暂存」里的包 (那里不盘点, 索引里没有行)."""
+def staged_row(pack: PackOnCloud, staging_id: str, staging_path: str, name: str | None = None) -> FileRow:
+    """还在「打包暂存」里的包 (那里不盘点, 索引里没有行). ``name``: 它在那里现在叫什么, 不传就是包名."""
+    name = name or pack.name
     return FileRow(
         id=pack.remote_id,
         parent_id=staging_id,
         is_dir=False,
-        name=pack.name,
-        path=f"{staging_path}/{pack.name}",
+        name=name,
+        path=f"{staging_path}/{name}",
         size=pack.size,
         sha1=pack.sha1,
         pick_code=None,

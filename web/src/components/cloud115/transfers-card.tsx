@@ -37,6 +37,7 @@ export function TransfersCard({ status }: { status: Cloud115JobsStatus }) {
   });
   const paused = status.phase === "paused";
   const askUpload = () => {
+    const seen = status.unsent_seen;
     void confirm({
       title: t("transfers.upload"),
       message: t("transfers.uploadConfirm", {
@@ -46,18 +47,19 @@ export function TransfersCard({ status }: { status: Cloud115JobsStatus }) {
       confirmLabel: t("transfers.upload"),
       danger: false,
     }).then((ok) => {
-      if (ok) upload.mutate({ body: {} });
+      if (ok) upload.mutate({ body: { seen } });
     });
   };
   const askMoveCloud = () => {
     const films = cloudLeft.data?.films ?? 0;
+    const seen = cloudLeft.data?.seen ?? "";
     void confirm({
       title: t("cloudFolder.moveTitle"),
       message: t("cloudFolder.moveConfirm", { count: films, folder: status.cloud_folder }),
       confirmLabel: t("fetchFolder.move"),
       danger: false,
     }).then((ok) => {
-      if (ok) moveCloud.mutate({});
+      if (ok) moveCloud.mutate({ body: { seen } });
     });
   };
   return (
@@ -141,7 +143,7 @@ export function TransfersCard({ status }: { status: Cloud115JobsStatus }) {
           left={left.data}
           message="fetchFolder.staying"
           moving={relocate.isPending}
-          onMove={() => relocate.mutate({})}
+          onMove={() => relocate.mutate({ body: { seen: left.data?.seen ?? "" } })}
         />
         <Group gap="xs">
           <Text size="sm" style={{ overflowWrap: "anywhere" }}>

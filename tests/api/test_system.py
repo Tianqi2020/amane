@@ -69,7 +69,7 @@ async def test_restart_unavailable_without_supervisor(client: HttpxClient) -> No
 async def test_restart_sets_exit_code_when_supervised(tmp_path: Path) -> None:
     assert EXIT_RESTART == SERVER_EXIT_RESTART
     async with _supervised_app(tmp_path) as (app, client):
-        resp = await client.post("system/restart")
+        resp = await client.post("system/restart", headers={"Origin": "http://test"})  # (fork) 只认界面或带原话
         assert resp.status_code == 202
         assert app.state.exit_code == EXIT_RESTART
 

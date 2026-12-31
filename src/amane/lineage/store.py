@@ -28,6 +28,7 @@ import structlog
 from .. import failures, task_issues  # (fork)
 from ..build_info import code_version
 from ..db import raw_archive
+from ..store_backup import backup_if_columns_missing
 from . import append_only as ao
 from . import cast_changes as cc
 from .recompute import RESULT_COLUMNS, RESULT_INDEXES, RESULTS, RUN_COLUMNS, RUN_INDEXES, RUNS
@@ -295,6 +296,8 @@ class LineageStore:
                     await conn.execute("PRAGMA query_only=ON")
                     self._conn = conn
                 if self._conn is None:
+                    # (fork) 旧库要补列: 先备份, 做不成就不打开
+                    await asyncio.to_thread(backup_if_columns_missing, self._db_path, _APPENDED_COLUMNS)
                     conn = await aiosqlite.connect(self._db_path)
                     await conn.execute("PRAGMA journal_mode=WAL")
                     await ao.ensure_table(
@@ -550,6 +553,25 @@ class LineageStore:
                 await conn.rollback()
                 raise
         return len(rows)
+
+    async def repair_applied(self, name: str) -> bool:
+        """(fork) ``lineage_repairs`` 里有没有这个名字的记录 (一次性补正做过没有)."""
+        conn = await self.connection()
+        async with self._lock:
+            await conn.execute(_REPAIRS_DDL)
+            async with conn.execute("SELECT 1 FROM lineage_repairs WHERE name = ? LIMIT 1", (name,)) as cur:
+                return await cur.fetchone() is not None
+
+    async def record_repair(self, name: str, rows: int, detail: Mapping[str, Any]) -> None:
+        """(fork) 记一次补正: 名字、时间、行数、代码版本与明细."""
+        conn = await self.connection()
+        async with self._lock:
+            await conn.execute(_REPAIRS_DDL)
+            await conn.execute(
+                "INSERT INTO lineage_repairs (name, applied_at, rows, code_version, detail) VALUES (?, ?, ?, ?, ?)",
+                (name, ao.now_iso(), rows, code_version(), json.dumps(detail, ensure_ascii=False)),
+            )
+            await conn.commit()
 
     async def repair_group_payload_sha(self) -> int:
         """W15 存量: 按组记的字段 (``item_group`` 形如 ``r18dev:jp``) 来源行的快照哈希漏写了: 取同一判定里 ``site_key = item_group`` 的逐站结论上的哈希补回.

@@ -589,6 +589,9 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/cloud115/jobs/test_service.py::test_discards_are_queued_once_when_the_setting_is_on",
     ),
     "cloud115.fetch_folder": ("tests/cloud115/jobs/test_relocate.py::test_fetched_films_follow_the_folder",),
+    "cloud115.replace_blocking_tasks": (
+        "tests/cloud115/jobs/test_cloud.py::test_a_blocking_old_task_is_replaced_only_when_allowed",
+    ),
     "cloud115.cloud_folder": ("tests/cloud115/jobs/test_cloud.py::test_downloaded_films_follow_the_cloud_folder",),
     "cloud115.repack_line_city": (
         "tests/cloud115/repack/test_service.py::test_transfers_go_through_the_dedicated_line",
@@ -882,6 +885,9 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         f"{_TRANSLATOR}::test_max_concurrency_caps_in_flight_requests",
         f"{_TRANSLATOR}::test_build_translator_uses_configured_timeout_and_concurrency",
     ),
+    "llm.refusal_english_max_chars": (
+        f"{_BEHAVIOR_NEW}::test_refusal_english_max_chars_decides_what_counts_as_refusal",
+    ),
     "llm.timeout": (f"{_TRANSLATOR}::test_build_translator_uses_configured_timeout_and_concurrency",),
     "llm.english_model": (f"{_TRANSLATOR}::test_build_translator_english_model_routes_romanized_text",),
     "llm.fallback_model": (
@@ -961,6 +967,8 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "test_mode.enabled": ("tests/api/test_test_mode.py::test_config_switch_toggles_journal_and_status",),
     "trash.retention_days": ("tests/library/test_trash_janitor.py::test_janitor_retention_days_setting",),
     "trash.max_gb": ("tests/library/test_trash_janitor.py::test_janitor_max_gb_setting",),
+    "trash.clear_list_timeout_seconds": ("tests/api/test_data_usage.py::test_trash_clear_list_timeout_setting",),
+    "trash.clear_entry_timeout_seconds": ("tests/api/test_data_usage.py::test_trash_clear_entry_timeout_setting",),
     "undo.retention_days": (f"{_UNDO}_drives_cleanup",),
     "undo.max_gb": ("tests/undo/test_core.py::test_cleanup_drops_old_records_and_their_files",),
     "backup.auto_cleanup": ("tests/db/test_backup_off.py::test_forty_days_with_cleanup_off_keep_every_backup",),
@@ -969,6 +977,8 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "backup.keep_days": ("tests/db/test_backup_retention.py::test_settings_change_what_is_deleted",),
     "backup.keep_weeks": ("tests/db/test_backup_retention.py::test_settings_change_what_is_deleted",),
     "backup.max_total_gb": ("tests/db/test_backup_retention.py::test_settings_change_what_is_deleted",),
+    "backup.daily_other_max_gb": ("tests/db/test_store_upgrade_backup.py::test_daily_other_settings",),
+    "backup.daily_other_keep": ("tests/db/test_store_upgrade_backup.py::test_daily_other_settings",),
     "sources.retention_days": ("tests/sources/test_purge.py::test_retention_days_setting_moves_the_cutoff",),
     "sources.purge_scope": (
         "tests/sources/test_purge.py::test_all_scope_can_purge_current_rows_but_layer_two_still_protects",
@@ -997,7 +1007,12 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     ),
     "logging.debug_capture_images": (f"{_RECORDER}::test_capture_binary_switches",),
     "logging.debug_capture_videos": (f"{_RECORDER}::test_capture_binary_switches",),
+    "logging.capture_body_max_mb": (f"{_RECORDER}::test_record_http_body_cap_drops_oldest",),
     "logging.retention_days": ("tests/observability/test_log_retention.py::test_apply_follows_settings",),
+    "logging.app_log_keep_days": (
+        "tests/observability/test_rotation.py::test_keeping_days_holds_more_files_than_the_count",
+        "tests/observability/test_log_retention.py::test_rotated_logs_within_the_keep_days_are_not_expired",
+    ),
     "logging.keep_below_value": ("tests/observability/test_log_retention.py::test_apply_follows_settings",),
     "logging.keep_below_unit": ("tests/observability/test_log_retention.py::test_size_bytes",),
     "logging.max_total_value": ("tests/observability/test_log_retention.py::test_apply_follows_settings",),
@@ -1090,6 +1105,12 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         f"{_VIDEO_DURATION}::test_judge_reason_and_settings",
         f"{_VIDEO_DURATION}::test_settings_change_recheck_withdraws_and_adds",
     ),
+    "video_info.edition_tolerance_percent": (
+        "tests/aggregate/test_edition_decision.py::test_edition_tolerance_percent_decides",
+    ),
+    "video_info.edition_tolerance_minutes": (
+        "tests/aggregate/test_edition_decision.py::test_edition_tolerance_minutes_decides",
+    ),
     "schedule.payload.poster_upscale": (f"{_BEHAVIOR_NEW}::test_schedule_payload_reaches_enqueued_task",),
     "sr.min_short_side": ("tests/handlers/test_poster_upscale.py::test_selection_missed_failed_done_and_force",),
     "sr.outscale": ("tests/handlers/test_poster_upscale.py::test_selection_missed_failed_done_and_force",),
@@ -1106,7 +1127,11 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/handlers/test_actor_refresh.py::test_queue_actor_refresh_picks_actors_with_works_and_skips_queued",
     ),
     "unmask.min_confidence": ("tests/aggregate/test_unmask_llm.py::test_pick",),
+    "unmask.min_fill_confidence": ("tests/aggregate/test_unmask_llm.py::test_pick_has_a_floor",),
     "unmask.enabled": (f"{_SCRAPER}::TestScrapeUnmask::test_restores_and_records",),
+    "unmask.fallback_model": (
+        "tests/llm/test_router.py::test_unmask_refusal_asks_the_unmask_backup_once_and_records_it",
+    ),
     "unmask.lexicon_auto": (f"{_UNMASK}::test_options",),
     "unmask.maker_masks": (f"{_UNMASK}::test_options",),
     "unmask.minor_words": (f"{_UNMASK}::test_minor_words",),

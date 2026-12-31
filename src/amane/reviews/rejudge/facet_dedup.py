@@ -612,7 +612,8 @@ class FacetDedupRejudger(RowRejudger):
         if merged is None:
             return ApplyResult(applied=False)
         follow_ups: list[dict[str, Any]] = [{"merged_review": verdict.row_id}]
-        if ctx.sync_nfo:  # 用户在确认框里勾选了「合并后同步 NFO」才排; 默认不排
+        # 确认框里勾了「合并后同步 NFO」、设置也开着同步才排; 否则只把这些 NFO 标成需要重写
+        if ctx.sync_nfo and ctx.hot.facet_dedup.sync_nfo:
             payload = nfo_sync_payload(merged.change.renames, merged.change.metadata_ids)
             if payload is not None:
                 task = await ctx.repo.create_task(TaskType.NFO_FIELD_SYNC, payload, priority=-1)

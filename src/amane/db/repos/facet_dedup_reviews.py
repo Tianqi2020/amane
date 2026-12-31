@@ -1438,7 +1438,9 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
             await session.refresh(row)
             return FacetGroupMerge(review=row, change=change)
 
-    async def reject_facet_dedup(self, review_id: int) -> FacetDedupReview | None:
+    async def reject_facet_dedup(
+        self, review_id: int, *, names: Collection[str] | None = None
+    ) -> FacetDedupReview | None:
         """记为「不是同一个」. 不存在返回 None; 不是待审抛 ``ValueError``."""
         async with self._write_session() as session, reviewing(session, "review_facet") as keep:  # (fork)
             await acquire_write_lock(session)
@@ -1447,6 +1449,8 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                 return None
             if review.status is not FacetDedupStatus.PENDING:
                 raise ValueError("该项已处理")
+            if names is not None and set(names) != set(review.names):  # (fork) id 重新查重后会复用
+                raise ValueError("这一组已经变了, 请刷新后再看")
             await keep.watch("facet_dedup_reviews", review_id)
             review.status = FacetDedupStatus.REJECTED
             review.decided_at = _utcnow()

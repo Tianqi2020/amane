@@ -72,13 +72,13 @@ class EventBus:
             return
 
         dead: list[WebSocket] = []
-        for ws in self._connections:
+        for ws in list(self._connections):  # (fork) 发送期间列表会变
             try:
                 await ws.send_json(payload)
             except Exception:
                 dead.append(ws)
         for ws in dead:
-            self._connections.remove(ws)
+            self.disconnect(ws)  # (fork) 别处可能已经移掉了
 
     async def emit(self, event_type: EventType, data: dict | None = None) -> None:
         event = Event(type=event_type, data=data or {})

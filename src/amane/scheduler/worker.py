@@ -27,6 +27,7 @@ from ..secret_scrub import scrub_text
 from ..task_warnings import TaskWarning  # (fork)
 from ..transient import NETWORK_RETRY_TYPES, RETRY_DELAYS_S, network_reason, transient_reason  # (fork)
 from ..transient import RESULT_KEY as TRANSIENT_KEY
+from .claim_gate import ClaimGate  # (fork)
 from .offline_lane import OfflineLane, is_offline_scrape  # (fork)
 from .post_batch_dedup import chain_after  # (fork)
 from .site_hold import BROWSER_PAUSED_HOLD_S, SiteHolds, holds_from_result, merge_blocked
@@ -146,7 +147,7 @@ REQUEUE_REASONS: dict[TaskType, str] = {
     TaskType.SEMANTIC_BENCHMARK: "本机抽样测速, 不写向量库, 重跑只是再测一次",
     TaskType.TRANSCODE_REPLACE: "(fork) 每个文件动手前先把几个位置写库, 重跑按磁盘上还有哪些文件接着做 (transcode/replace.py)",
     TaskType.CLOUD115_SCAN: "(fork) 只读 115, 每列完一个目录写一次索引, 重跑接着列没列完的目录",
-    TaskType.CLOUD115_APPLY: "(fork) 每一步先记账再改 115, 重跑先核实停在半路的那一步, 再按现在的清单接着做, 做完的不重做 (cloud115/settle.py); 中途改过归档方式就不执行",
+    TaskType.CLOUD115_APPLY: "(fork) 每一步先记账再改 115, 重跑先核实停在半路的那一步, 再接着做提交时看过、还没做完的项 (cloud115/settle.py); 中途改过归档方式就不执行",
     TaskType.RESCRAPE: "(fork) 只挑条目排后继, 后继与完成同一事务, 被打断时一个后继也没建",
     TaskType.RECOMPUTE: "(fork) 按当前规则和已存快照重算, 不动媒体库文件, 重跑结果相同",
     TaskType.LINEAGE_BACKFILL: "(fork) 只补第二层记录, 已记过的跳过",
@@ -297,6 +298,7 @@ class AsyncWorker:
         self._active_recorders: dict[int, Recorder] = {}  # 未 finalize 的 Recorder, shutdown 时关闭
         self._cleanup_tasks: set[asyncio.Task[bool]] = set()  # 取消兜底写入, 保持引用
         self._paused = False
+        self.claim_gate = ClaimGate()  # (fork)
         # shutdown_active 开始后为真: 此后的取消是关停所致; REQUEUE_ON_SHUTDOWN 类型不写终态, 留给关停清扫放回队列.
         self._shutting_down = False
 
@@ -608,20 +610,26 @@ class AsyncWorker:
 
             # 未暂停且有空闲容量时认领; (fork) 类型全被排除时认领不到任何东西, 不查库, 照旧往下等
             if not self._paused and self._has_capacity() and not exclude.issuperset(TaskType):
-                task = await self._claim(exclude, fair_slots=fair_slots, payload_filters=payload_filters)
-                failures.ok("worker_loop")  # (fork) 认领恢复了
+                async with self.claim_gate.claiming:  # (fork) 认领到登记为执行中是一段, 挡认领的一方能等它做完
+                    task = (
+                        None
+                        if self.claim_gate.held
+                        else await self._claim(exclude, fair_slots=fair_slots, payload_filters=payload_filters)
+                    )
+                    failures.ok("worker_loop")  # (fork) 认领恢复了
+                    if task is not None:
+                        offline = is_offline_scrape(task.type, task.payload)  # (fork)
+                        if self._start_interval > 0 and task.type not in exempt and not offline:
+                            self._next_claim_at = time.monotonic() + self._start_interval
+                        task_id = task.id
+                        assert task_id is not None
+                        if offline:  # (fork)
+                            self._offline.started(task_id)
+                        claimed = asyncio.create_task(self._execute(task))
+                        self._active_tasks[task_id] = claimed
+                        self._active_types[task_id] = task.type
+                        claimed.add_done_callback(lambda done, tid=task_id: self._on_task_done(tid, done))
                 if task is not None:
-                    offline = is_offline_scrape(task.type, task.payload)  # (fork)
-                    if self._start_interval > 0 and task.type not in exempt and not offline:
-                        self._next_claim_at = time.monotonic() + self._start_interval
-                    task_id = task.id
-                    assert task_id is not None
-                    if offline:  # (fork)
-                        self._offline.started(task_id)
-                    claimed = asyncio.create_task(self._execute(task))
-                    self._active_tasks[task_id] = claimed
-                    self._active_types[task_id] = task.type
-                    claimed.add_done_callback(lambda done, tid=task_id: self._on_task_done(tid, done))
                     continue  # 立即检查更多任务, 不等待 poll_interval
 
             # 可被 retire() 或任务结束立刻唤醒, 不必等满 poll_interval; 间隔期间没领到时, 间隔一满就回来认领受限任务.

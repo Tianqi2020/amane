@@ -91,6 +91,9 @@ class Cloud115RepackStatus(BaseModel):
     counts: dict[Cloud115OriginalStatus, int]
     sizes: dict[Cloud115OriginalStatus, int] = Field(description="旧文件的字节数")
     problems: dict[Cloud115OriginalProblem, int]
+    problems_seen: dict[Cloud115OriginalProblem, str] = Field(
+        default_factory=dict, description="(fork) 每种问题的清单版本, 按问题全部重试时带回"
+    )
     check: Cloud115TransferCheck | None = None
 
 
@@ -104,6 +107,7 @@ class Cloud115OriginalRetry(BaseModel):
     ids: list[int] | None = Field(default=None, min_length=1, max_length=1000)
     problem: Cloud115OriginalProblem | None = Field(default=None, description="有这个问题的全部")
     accept: bool = Field(default=False, description="看过了, 照样做下去; 只对能照样做的问题有效")
+    seen: str | None = Field(default=None, description="(fork) 按 problem 时必填: ``status.problems_seen``")
 
     @model_validator(mode="after")
     def _one_way(self) -> Self:
@@ -122,3 +126,33 @@ class Cloud115OriginalNumber(BaseModel):
 
 class Cloud115OriginalsChanged(BaseModel):
     changed: int
+
+
+class Cloud115KeyHoldItem(BaseModel):
+    """一个钥匙没导出、留着没删的旧文件."""
+
+    file_id: str
+    number: str | None = None
+    name: str
+    path: str
+    size: int
+    key_id: str = Field(description="新包用的钥匙; 查不到时为空")
+    held_at: datetime
+    background: bool = Field(description="确认后由后台重新打包删; 否则要再执行一次整理")
+
+
+class Cloud115KeyHoldList(BaseModel):
+    items: list[Cloud115KeyHoldItem]
+
+
+class Cloud115KeyHoldRef(BaseModel):
+    """待确认清单里的一行: 同一个文件可能挂在两把钥匙下, 分别确认."""
+
+    file_id: str
+    key_id: str = Field(description="清单里给的钥匙编号, 可能为空串")
+
+
+class Cloud115KeyHoldConfirm(BaseModel):
+    """确认这些旧文件不等钥匙导出也删."""
+
+    holds: list[Cloud115KeyHoldRef] = Field(min_length=1, max_length=1000)

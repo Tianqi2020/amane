@@ -8,7 +8,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -58,6 +58,7 @@ class AskResult:
 class ConfirmResult:
     done: list[int] = field(default_factory=list)
     failed: dict[int, str] = field(default_factory=dict)
+    skipped: list[int] = field(default_factory=list)
 
 
 class ReviewSuggestService:
@@ -213,16 +214,19 @@ class ReviewSuggestService:
             ),
         )
 
-    async def confirm(self, kind: ReviewSuggestionKind, ids: Sequence[int] | None) -> ConfirmResult:
+    async def confirm(self, kind: ReviewSuggestionKind, picks: Mapping[int, str]) -> ConfirmResult:
         result = ConfirmResult()
-        items = [i for i in await self.suggested(kind) if i.applies and (ids is None or i.ref_id in set(ids))]
+        # (fork) 结论和用户看到的不一样 (之后重问过) 的也跳过
+        items = [i for i in await self.suggested(kind) if i.applies and picks.get(i.ref_id) == i.choice]
+        found = {i.ref_id for i in items}
+        result.skipped = [i for i in picks if i not in found]
         for item in items:
             try:
                 if kind is ReviewSuggestionKind.COSTAR:
                     status = CostarStatus.ADOPTED if item.choice == "adopt" else CostarStatus.REVOKED
-                    row = await self._repo.set_costar_decision(item.ref_id, status)
+                    row = await self._repo.set_costar_decision(item.ref_id, status, pending_only=True)
                     if row is None:
-                        result.failed[item.ref_id] = "记录已不存在"
+                        result.failed[item.ref_id] = "记录已处理过或已不存在"
                         continue
                 elif item.choice == "same":
                     review = await self._repo.adopt_actor_source(item.ref_id)

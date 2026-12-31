@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any
 from ..aggregate.media_urls import is_bare_host
 from ..enums import MetadataField
 from ..media.cover_orient import HD_COMPARE_VERSION, is_dmm_digital, is_dmm_dvd, is_dmm_normal, is_hd_host
-from ..media.duga_cover import COMPARE_NOTES, COMPARE_VERSION, RULE_SENSITIVE_RESULTS, cover_identity
+from ..media.duga_cover import COMPARE_NOTES, COMPARE_VERSION, RULE_SENSITIVE_RESULTS, USED_NOTE, cover_identity
 from . import append_only as ao
 
 if TYPE_CHECKING:
@@ -249,6 +249,22 @@ async def _rule_sensitive(conn: aiosqlite.Connection, number: str, variant: str)
     )
 
 
+async def duga_was_compared(store: LineageStore | None, metadata_id: int | None, url: str) -> bool:
+    """(fork, Q550) 这张 DUGA 主选是否和原封面比对过、换上来的: 第二层这部片的封面取值记录里有没有带 ``duga_cover:used`` 的一行 (含旧行).
+
+    比对只在换上那一次做, 之后的重刮 (按部分重取图片、离线采用) 不再比也不再留这个记号, 所以要看记录, 不能只看这一次."""
+    if store is None or metadata_id is None:
+        return False
+    conn = await store.connection()
+    if not await _has_table(conn, "field_values"):
+        return False
+    async with conn.execute(
+        "SELECT 1 FROM field_values WHERE metadata_id = ? AND field = ? AND value = ? AND steps LIKE ? LIMIT 1",
+        (metadata_id, str(MetadataField.THUMB_URLS), json.dumps(url, ensure_ascii=False), f"%{USED_NOTE}%"),
+    ) as cursor:
+        return await cursor.fetchone() is not None
+
+
 async def last_materialized(store: LineageStore | None, number: str, variant: str) -> Materialized | None:
     """这部片最近一次联网物化的记录; 没启用第二层、没建表 (只读打开时不建)、没有记录都是 ``None``."""
     if store is None:
@@ -320,6 +336,17 @@ def image_drift(
             and _made_under_older_rules(compared, candidate)
         )
     )
+    # (fork, Q550) 现用的就是最优先的版次官网 / DUGA 封面, 而且上次就是按这些候选物化出它并留用的: 不比也不记新的比对
+    # 记录, 再算差异只会反复重做同一件事. 比对规则升版仍照常重比; 出现更优先的官网封面时现用的不再排第一, 也照常比.
+    if (
+        untried
+        and materialized is not None
+        and current_cover == extra_covers[0]
+        and materialized.inputs == inputs_digest(candidate)
+        and materialized.outputs == outputs_digest(stored)
+        and not (compared is not None and _made_under_older_rules(compared, candidate))
+    ):
+        untried = False
     # 高清大图 (``cover_orient.hd_first``) 还没拿现在的候选取舍过: 能不能换上要下载比对才知道
     hd_covers: list[str] = []
     if current_cover is not None:

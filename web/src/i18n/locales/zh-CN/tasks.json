@@ -9,6 +9,7 @@
     "previewExpired": "请重新扫描或生成预览"
   },
   "batch": {
+    "nothing": "没有符合的任务",
     "retrySkippedPermanent": "已重试 {{count}} 个, 跳过 {{skipped}} 个（对象已删除, 重试必然再失败）",
     "cancel": "已取消 {{count}} 个",
     "retry": "已重试 {{count}} 个",
@@ -32,13 +33,13 @@
     "deleteTitle": "删除任务",
     "deleteMessage": "确定删除此任务记录？",
     "cancelTitle": "取消任务",
-    "cancelFilterMessage": "取消当前筛选中的排队和运行中任务？",
+    "cancelFilterMessage": "取消当前筛选中的 {{count}} 个排队和运行中任务？",
     "retryFilterTitle": "重试失败",
-    "retryFilterMessage": "重试当前筛选中的失败任务？",
+    "retryFilterMessage": "重试当前筛选中的 {{count}} 个失败任务？",
     "clearDoneTitle": "清除已完成",
-    "clearDoneMessage": "删除当前筛选中的已完成任务？",
+    "clearDoneMessage": "删除当前筛选中的 {{count}} 个已完成任务？",
     "clearFailedTitle": "清除失败",
-    "clearFailedMessage": "删除当前筛选中的失败任务？"
+    "clearFailedMessage": "删除当前筛选中的 {{count}} 个失败任务？"
   },
   "detail": {
     "status": "状态",
@@ -1365,6 +1366,10 @@
       "confirm_all": {
         "label": "确认全库真跑",
         "description": "范围为空会改全库: 真跑须开启; 只预览时不需要"
+      },
+      "sync_nfo": {
+        "label": "收敛后同步 NFO",
+        "description": "改写标签有变化的影片的 NFO (还要看设置里的「合并、改名、删除分类后同步改写 NFO」); 关掉只改库, 相关 NFO 标成「需要重写」"
       }
     },
     "video_info_backfill": {
@@ -1543,6 +1548,7 @@
     "pausedBySystem": "程序在 {{time}} 暂停了任务队列（重启后仍是暂停）"
   },
   "groups": {
+    "clearNothing": "没有可清除的请求",
     "kind": {
       "scan": "扫描",
       "batch_submit": "批量提交",
@@ -1595,8 +1601,8 @@
     "organizeWaiting": "整理等待放行",
     "taskTotal": "共 {{count}} 项",
     "clearTitle": "清除已完成",
-    "clearMessage": "清除各请求里已完成和已取消的任务记录（失败后重试成功的原记录也一并清除）？其余失败的、排队中和运行中的任务不动；清空后请求一并移除。",
-    "clearMessageIncludeFailed": "清除各请求里已完成、已取消和失败的任务记录？失败记录连同日志一起删除, 撤不回；翻译失败的任务记录按规则保留, 排队中和运行中的任务不动；清空后请求一并移除。",
+    "clearMessage": "清除 {{count}} 个请求里已完成和已取消的任务记录（失败后重试成功的原记录也一并清除）？其余失败的、排队中和运行中的任务不动；清空后请求一并移除。",
+    "clearMessageIncludeFailed": "清除 {{count}} 个请求里已完成、已取消和失败的任务记录？失败记录连同日志一起删除, 撤不回；翻译失败的任务记录按规则保留, 排队中和运行中的任务不动；清空后请求一并移除。",
     "clearDone": "已清除 {{deleted}} 个任务, {{cleared}} 个请求已清空, {{skipped}} 个请求保留",
     "viewGroups": "按请求",
     "viewTasks": "全部任务",

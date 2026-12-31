@@ -12,6 +12,7 @@ import pytest_asyncio
 from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import ModelMessage, ModelResponse, SystemPromptPart, TextPart, UserPromptPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
+from structlog.testing import capture_logs
 
 from amane import task_issues
 from amane.aggregate.reconcile import compare_field
@@ -62,6 +63,7 @@ def claude(monkeypatch: pytest.MonkeyPatch) -> Any:
     def install(**answers: subprocess.CompletedProcess[bytes]) -> _Claude:
         fake = _Claude({name.replace("_", "-"): answer for name, answer in answers.items()})
         monkeypatch.setattr(claude_cli.subprocess, "run", fake)
+        monkeypatch.setattr(claude_cli, "_run_tree", fake)
         return fake
 
     monkeypatch.setattr(claude_cli.shutil, "which", lambda name: f"/fake/{name}")
@@ -312,3 +314,75 @@ async def test_old_rulings_table_gets_the_new_columns(tmp_path: Path) -> None:
     columns = {row[1] for row in connection.execute("PRAGMA table_info(rulings)")}
     connection.close()
     assert {"fallback_from", "primary_failure"} <= columns
+
+
+# ── (fork, Q539 / Q540) 打码还原的备用型号与失败类别 ──────────────────────────
+
+_PRIMARY, _BACKUP = "claude-opus-5-5", "claude-sonnet-5-5"
+
+
+def _unmask_adjudicator(tmp_path: Path, store: RulingStore | None = None, fallback: str = _BACKUP) -> Any:
+    adjudicator = build_adjudicator(_config(tmp_path, model=_PRIMARY), store=store, unmask_fallback=fallback)
+    assert adjudicator is not None
+    return adjudicator
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_unmask_refusal_asks_the_unmask_backup_once_and_records_it(
+    claude: Any, store: RulingStore, tmp_path: Path
+) -> None:
+    fake = claude(
+        claude_opus_5_5=_ok("I can't help with this one.", _PRIMARY),
+        claude_sonnet_5_5=_ok(_unmask_answer(1, 2), _BACKUP),
+    )
+
+    got = await _unmask_adjudicator(tmp_path, store).adjudicate_unmask("ABC-123", "片名", _questions([1, 2]))
+
+    assert got is not None and {i: r.model for i, r in got.items()} == {1: _BACKUP, 2: _BACKUP}
+    assert [model for model, *_ in fake.calls] == [_PRIMARY, _BACKUP]
+    assert fake.calls[0][2:] == fake.calls[1][2:]  # 不带上一次的回答
+    [kept] = _rows(tmp_path, "rulings")
+    assert kept["model_resolved"] == _BACKUP
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    "answer", [_ok(_unmask_answer(1, 2), _PRIMARY), _error("usage limit reached")], ids=["答全", "额度到顶"]
+)
+async def test_unmask_backup_is_not_asked(claude: Any, tmp_path: Path, answer: Any) -> None:
+    fake = claude(claude_opus_5_5=answer)
+    await _unmask_adjudicator(tmp_path).adjudicate_unmask("ABC-123", "片名", _questions([1, 2]))
+    assert [model for model, *_ in fake.calls] == [_PRIMARY]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_blank_unmask_fallback_means_no_backup(claude: Any, tmp_path: Path) -> None:
+    fake = claude(claude_opus_5_5=_ok("I can't help with this one.", _PRIMARY))
+    adjudicator = _unmask_adjudicator(tmp_path, fallback="")
+    assert await adjudicator.adjudicate_unmask("ABC-123", "片名", _questions([1])) is None
+    assert [model for model, *_ in fake.calls] == [_PRIMARY]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    ("text", "cause", "missing"),
+    [
+        ("I can't help with this one.", "拒答", [1, 2]),
+        ("好的, 第一题选痴漢", "答复无法解析", [1, 2]),
+        (_unmask_answer(1), "少答 1 题", [2]),
+    ],
+)
+async def test_unmask_failures_are_logged_by_category_without_the_answer(
+    claude: Any, tmp_path: Path, text: str, cause: str, missing: list[int]
+) -> None:
+    claude(claude_opus_5_5=_ok(text, _PRIMARY), claude_sonnet_5_5=_ok(text, _BACKUP))
+
+    with capture_logs() as logs:
+        await _unmask_adjudicator(tmp_path).adjudicate_unmask("ABC-123", "片名", _questions([1, 2]))
+
+    failed = [entry for entry in logs if entry["event"] == "打码还原裁决答复没通过检查"]
+    assert [(e["role"], e["model"], e["cause"], e["questions"]) for e in failed] == [
+        ("主用", _PRIMARY, cause, missing),
+        ("备用", _BACKUP, cause, missing),
+    ]
+    assert all(text not in str(entry) and "痴●" not in str(entry) for entry in failed)

@@ -757,6 +757,12 @@ async def retry_stopped_checks(repo: Repository) -> int:
     """次数用完停下的记录清零次数; 返回条数."""
     rows = [row for row in (await repo.online_checks()).values() if row.checked_at is None]
     stopped = [row for row in rows if row.attempts >= MAX_ATTEMPTS]
+    if stopped:  # Q491: 清零前的次数记下来
+        logger.info(
+            "online check attempts cleared",
+            count=len(stopped),
+            previous=[f"{row.metadata_id}:{row.attempts}" for row in stopped],
+        )
     for row in stopped:
         row.attempts, row.queued_at = 0, None
     await repo.save_online_checks(stopped)

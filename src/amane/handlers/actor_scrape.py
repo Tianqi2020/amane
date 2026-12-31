@@ -123,8 +123,9 @@ from ..media.images import probe_oriented_size  # (fork)
 from ..media.placeholders import size_policy_from_config
 from ..media.rejections import retry_scope  # (fork)
 from ..net.anon_wall import SKIP_DETAILS_ALL as SKIP_DETAILS
-from ..net.errors import BROWSER_PAUSED_DETAIL, FailureReason, SourceError
+from ..net.errors import BROWSER_PAUSED_DETAIL, FailureReason, SourceError, attempt_marks
 from ..net.proxy_pool import ExitRouter  # (fork)
+from ..net.recording import clear_exit, last_exit
 from ..net.site_session import backfill_share_scope  # (fork)
 from ..net.urls import normalize_detail_url
 from ..observability import current, get_task_id, invoke_source
@@ -236,11 +237,12 @@ def _not_configured(crawler: object | None) -> str | None:
 
 
 def _same_profile(page: ActorMetadata, actor: Actor | None, aliases: Sequence[str]) -> bool:
-    """(fork) 页面资料和她逐项吻合: 身高不冲突, 且完整生日一样, 或页面列着她的另一个名字 (主名与通用名不算)."""
+    """(fork) 页面资料和她逐项吻合: 身高不冲突, 且页面列着她的另一个名字 (主名与通用名不算), 或完整生日一样并且两边身高都有、相同
+    (生日不能单独认人)."""
     if actor is None or (page.height and actor.height and page.height != actor.height):
         return False
     day = str(page.birthday or "")
-    if len(day) == 10 and "-00" not in day and str(actor.birthday or "") == day:
+    if page.height and actor.height and len(day) == 10 and "-00" not in day and str(actor.birthday or "") == day:
         return True
     main = identity_key(page.name or "")
     listed = {identity_key(n) for n in page.aliases if n and not is_generic_name(n)} - {"", main}
@@ -1223,7 +1225,11 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             existing_aliases=existing_aliases,
         )
         merged = merge_actor_scrape_result(site_agg, current_agg)
-        merged = settle_provider_ids(merged, site_agg, current_agg, resolution.kept)  # (fork) 编号按来源组计票
+        tied_ids: set[str] = set()  # (fork) 不同来源组打平、不采用的编号键
+        signed_ids = await self._repo.get_actor_dmm_ids(payload.actor_id)
+        merged = settle_provider_ids(
+            merged, site_agg, current_agg, resolution.kept, tied_ids, signed_ids
+        )  # (fork) 编号按来源组计票
         # AUTO 写入: 锁定字段保留库内值; 下载与任务结果同以过滤后集合为准, 不为注定丢弃的新图下载.
         merged = filter_locked_person_data(merged, locked=locked_fields_of(actor), current=actor_to_aggregated(actor))
         restored = await self._repo.restored_actor_values(payload.actor_id)
@@ -1339,6 +1345,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             restored,
             fill_only=fill_only_sites,
             keep_image_sites=keep_image_sites,
+            tied_ids=tied_ids,
         )
         old_tagline = actor.tagline  # (fork)
         apply_aggregated_to_actor(actor, merged)
@@ -2530,7 +2537,12 @@ async def _fetch_site(
     attempted: list[bool] = []
     skipped: list[bool] = []
 
-    def _attempt(outcome: str, reason: str | None = None, http_status: int | None = None) -> None:
+    exits: list[str | None] = [None]  # (fork, Q487) 查找可能跑在子任务里, 出口名要带回来
+    clear_exit()
+
+    def _attempt(
+        outcome: str, reason: str | None = None, http_status: int | None = None, mark: str | None = None
+    ) -> None:
         attempted.append(True)
         if attempts is not None:
             attempts.append(
@@ -2548,7 +2560,8 @@ async def _fetch_site(
                         asked_keys(str(site), names, known_site_ids.get() or {}, known_url, current_person().birthday)
                     )
                     if outcome == "miss"
-                    else None,
+                    else mark,
+                    exit=exits[0],  # (fork)
                 )
             )
 
@@ -2556,6 +2569,12 @@ async def _fetch_site(
     searched_urls.set(
         searched
     )  # (fork, Q230) 爬虫搜索阶段把拿到的详情页网址追加进来 (任务上下文是拷贝, 共享列表带得出来)
+
+    async def _tracked_lookup() -> ActorMetadata | None:
+        try:
+            return await _lookup_names()
+        finally:
+            exits[0] = last_exit()  # (fork)
 
     async def _by_lookup_name() -> ActorMetadata | None:
         # (fork) 沿用「没有」放在 try 之前: 没发请求, 不记尝试, 「没有」的期限从真问的那次算
@@ -2565,8 +2584,8 @@ async def _fetch_site(
         try:
             async with crawler.visit() if isinstance(crawler, ActorCrawler) else nullcontext():  # (fork)
                 if queue is not None:  # (fork)
-                    return await fetch_with_queue_cap(_lookup_names, queue.clock, queue.cap)
-                return await _lookup_names()
+                    return await fetch_with_queue_cap(_tracked_lookup, queue.clock, queue.cap)
+                return await _tracked_lookup()
         except SourceError as exc:
             # (fork) 来源被失败暂停 = 没发请求: 第一层不记尝试 (同影片). 几个 IP 接连被限而整站暂停的来源同样处理 (引起暂停的
             # 那个请求也算), 任务留到暂停结束
@@ -2588,7 +2607,8 @@ async def _fetch_site(
             ):  # 熔断 / 停用 / 预算 / 闸门拦下 = 没真发请求, 第一层不记尝试 (后面也不补记 miss)
                 skipped.append(True)
             else:
-                _attempt("miss" if exc.reason is FailureReason.NOT_FOUND else "error", str(exc.reason), exc.http_status)
+                status, mark = attempt_marks(exc.detail, exc.http_status)  # (fork, Q487)
+                _attempt("miss" if exc.reason is FailureReason.NOT_FOUND else "error", str(exc.reason), status, mark)
             raise
         except Exception as exc:
             _attempt("error", type(exc).__name__)

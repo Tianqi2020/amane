@@ -48,7 +48,8 @@ CHECK_COLUMNS = (
 )
 
 CHECK_INDEXES = (f"CREATE INDEX IF NOT EXISTS ix_{CHECKS}_actor ON {CHECKS}(actor_id, site_key)",)
-URL_INDEX = f"CREATE INDEX IF NOT EXISTS ix_{PAGE_FETCHES}_url ON {PAGE_FETCHES}(url) WHERE page_sha256 IS NOT NULL"
+URL_INDEX_NAME = f"ix_{PAGE_FETCHES}_url"
+URL_INDEX = f"CREATE INDEX IF NOT EXISTS {URL_INDEX_NAME} ON {PAGE_FETCHES}(url) WHERE page_sha256 IS NOT NULL"
 """没带网页的快照按网址找原文: 没有索引时每位演员扫一遍全表."""
 
 Entry = Callable[[ActorCrawler, str, Mapping[str, Any]], Awaitable[ActorMetadata | None]]
@@ -251,9 +252,13 @@ async def reparse_actor(
     checks = await lineage.connection()
     await ao.ensure_table(checks, CHECKS, CHECK_COLUMNS, indexes=CHECK_INDEXES)
     conn = await sources.connection()
-    async with sources.write_lock:
-        await conn.execute(URL_INDEX)
-        await conn.commit()
+    # (fork) Q413: 索引建过就不再为每位演员占写锁、提交一次
+    async with conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?", (URL_INDEX_NAME,)) as cur:
+        indexed = await cur.fetchone() is not None
+    if not indexed:
+        async with sources.write_lock:
+            await conn.execute(URL_INDEX)
+            await conn.commit()
     missing: list[str] = []
     for site in sites:
         old = (actor.raw or {}).get(site)

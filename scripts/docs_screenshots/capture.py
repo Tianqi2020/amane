@@ -119,6 +119,7 @@ def _emit_logs(ids: SeedResult) -> Action:
     """日志页只显示打开后经 WebSocket 推送的条目; 发几次不改变数据的更新请求, 让后端写出真实日志."""
 
     async def action(page: Page) -> None:
+        # (fork) 设置页归组后日志页在 /system
         api, base = page.request, page.url.partition("/system")[0] + "/api"
         await api.post(f"{base}/facets/user_tag", data={"names": ["用户标签 1"]})
         await api.patch(f"{base}/libraries/{ids.library_id}", data={"name": "媒体库 1"})
@@ -154,6 +155,7 @@ def build_shots(ids: SeedResult) -> list[Shot]:
         Shot("saved-queries", "/saved-queries"),
         # 展开的工具参数与结果较高, 加高视口让最终回复同屏.
         Shot("agent", "/", _expand_tool_calls, viewport=(1440, 1200)),
+        # (fork) 设置页归组改了计划任务与日志两页的路由
         Shot("schedules", "/tasks?tab=schedules"),
         Shot("logs", "/system?tab=logs", _emit_logs(ids)),
         # 类型路由与字段优先级列出内置刮削站点名, 截图止于其上方.

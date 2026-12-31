@@ -142,6 +142,21 @@ def digital_over_dvd_possible(urls: Sequence[str]) -> bool:
     return bool(urls) and is_dmm_digital(urls[0]) and any(map(is_dmm_dvd, urls[1:]))
 
 
+def hd_cover_group(urls: Sequence[str], cached: Collection[str]) -> str | None:
+    """(fork) 这组封面网址 (首个是现用封面) 要不要做高清取舍: ``offline`` 要比的图都在缓存里; ``download`` 得联网下载才知道换不换;
+    ``None`` 不用做 —— 没有可比的, 或现用已经是高清图、另外的高清图还没下过 (高清图之间不改先后, 下了也换不掉; Q543).
+
+    挑重做对象 (``rule_targets.split_hd_cover_films``) 与判「没取舍过」(``settled_hd_covers`` -> ``image_drift``) 共用这一处."""
+    if not urls:
+        return None
+    dvd = digital_over_dvd_possible(urls)
+    if not ((any(map(is_hd_host, urls)) and any(map(is_dmm_normal, urls))) or dvd):
+        return None
+    if all(url in cached for url in urls if is_hd_host(url) or (dvd and is_dmm_dvd(url))):
+        return "offline"
+    return "download" if dvd or not is_hd_host(urls[0]) else None
+
+
 class Tier(StrEnum):
     """高清比较与排序的「同一档」."""
 
@@ -443,6 +458,11 @@ async def settled_hd_covers(
             continue
         if (tier in normal and max(size) <= normal[tier]) or (tier not in normal and all_normal_known):
             settled.add(url)
+    cached = {
+        url for url in sizes if await store.resolve(url) is not None
+    }  # 与挑重做对象同一口径: 缓存里有文件就算下过
+    if current is not None and hd_cover_group([current, *candidates], cached) is None:
+        settled |= {url for url in candidates if is_hd_host(url)}  # 挑重做对象时不挑的, 这里同样不算没取舍过
     if current is not None:
         settled |= await _kept_over(store, current, candidates, sizes, front_ratio=front_ratio, tolerance=tolerance)
     if current is None or not is_dmm_digital(current):

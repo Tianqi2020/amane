@@ -22,12 +22,20 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import ValidationError
 
 from ...agent.external import ToolCallContext, catalog, dispatch, validated_args
-from ...agent.external_guard import CONFIRM_ARG, needs_confirm, targets
+from ...agent.external_guard import CONFIRM_ARG, needs_confirm, submission_syncs_nfo, targets
 from ...agent.schema_docs import build_schema_docs
-from ...agent.tools import AgentDeps
+from ...agent.tools import (
+    AgentDeps,
+    nfo_sync_enabled,  # (fork)
+)
 from ...version import get_version
 from ..deps import AgentDep, ConfigDep
-from ..human_only import GUARDED_TASK_TYPES, require_approval, touches_library_guard  # (fork)
+from ..human_only import (  # (fork)
+    GUARDED_TASK_TYPES,
+    require_approval,
+    syncs_nfo,
+    touches_library_guard,
+)
 from ..models.tools import (
     RuntimePaths,
     ToolCallRequest,
@@ -107,6 +115,7 @@ async def call_tool(name: str, body: ToolCallRequest, agent: AgentDep, request: 
         session_id=None,
         sql_timeout_ms=agent.config.sql_timeout_ms,
         bridge=agent.bridge,
+        external=True,
     )
     args = dict(body.args)
     confirmed = args.pop(CONFIRM_ARG, False) is True
@@ -154,12 +163,29 @@ async def _check_approval(name: str, args: dict[str, Any], deps: AgentDeps, requ
     match name:
         case "submit_task":
             submission = args.get("submission")
-            if isinstance(submission, dict) and str(submission.get("type")) in GUARDED_TASK_TYPES:
+            if isinstance(submission, dict) and (
+                str(submission.get("type")) in GUARDED_TASK_TYPES
+                or (nfo_sync_enabled(deps) and await submission_syncs_nfo(submission, deps.repo))
+            ):
+                require_approval(request)
+        case "enqueue_actor_scrape":
+            if nfo_sync_enabled(deps):
                 require_approval(request)
         case "retry_task":
             task_id = args.get("task_id")
             task = await deps.repo.get_task(task_id) if isinstance(task_id, int) else None
-            if task is not None and task.type in GUARDED_TASK_TYPES:
+            if task is not None and (
+                task.type in GUARDED_TASK_TYPES or (nfo_sync_enabled(deps) and syncs_nfo(task.type, task.payload))
+            ):
+                require_approval(request)
+        case "create_schedule":
+            submission = args.get("submission")
+            if isinstance(submission, dict) and str(submission.get("type")) in GUARDED_TASK_TYPES:
+                require_approval(request)
+        case "update_schedule" | "trigger_schedule":
+            schedule_id = args.get("schedule_id")
+            schedule = await deps.repo.get_schedule(schedule_id) if isinstance(schedule_id, int) else None
+            if schedule is not None and str(schedule.task_type) in GUARDED_TASK_TYPES:
                 require_approval(request)
         case "update_library":
             patch = args.get("patch")

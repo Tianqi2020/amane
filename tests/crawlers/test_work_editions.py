@@ -190,3 +190,19 @@ def test_limited_marker_without_base(entry: CatalogEntry, base: str | None) -> N
     assert {number: (e.base, e.form) for number, e in found.items()} == {entry.number: (base, FORM_LIMITED)}
     groups = editions_of(found)
     assert all(base_number is not None for base_number in groups)
+
+
+@pytest.mark.parametrize(
+    ("other", "folded"),
+    [
+        pytest.param(_e("T-28523", "55t28523r", BASE_TITLE), True, id="rental"),
+        pytest.param(_e("T-28523", "55t28523", BASE_TITLE), False, id="not-rental"),
+        pytest.param(_e("T-28523", "55t28523r", "まったく別の内容を持つ作品の名前"), False, id="other-title"),
+        pytest.param(_e("T-28524", "55t28524r", BASE_TITLE), False, id="other-digits"),
+    ],
+)
+def test_rental_whose_number_differs_only_by_hyphen_position(other: CatalogEntry, folded: bool) -> None:
+    """(fork) Q476: ``T-28523`` (租赁 cid) 与普通版 ``T28-523`` 是同一部."""
+    found = classify_editions([_e("T28-523", "55t2800523", BASE_TITLE), other])
+    expected = {"T-28523": ("T28-523", FORM_RENTAL)} if folded else {}
+    assert {number: (e.base, e.form) for number, e in found.items()} == expected

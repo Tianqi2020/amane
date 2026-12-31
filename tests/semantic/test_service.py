@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import threading
 import time
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -530,6 +531,61 @@ async def test_auto_maintain_skips_encoding_when_model_missing(repo: Repository,
     model = await _embeddings(repo).ensure_model("siglip2-base", "v1", DIM)
     assert await _embeddings(repo).signatures(model.id, metadata.id) == {}
     assert service.fake.encoded == encoded
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["update_unvisited", "delete_visited", "insert"])
+async def test_index_keeps_vectors_when_library_changes_midway(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    """建索引分批遍历时有影片被更新、删除或新增: 仍在库的影片向量一条不少, 也不漏扫."""
+    monkeypatch.setattr(service_module, "PAGE", 2)
+    store = ResourceStore(engine=repo._engine, base_dir=tmp_path / "resources")
+    films: list[Metadata] = []
+    for index in range(6):
+        url = f"http://example.com/{index}.jpg"
+        film = await repo.upsert_metadata(number=f"MID-{index:03d}", poster_urls=[url])
+        await _seed_image(repo, store, film, url, 10)
+        films.append(film)
+    service = _service(repo, store)
+    assert (await service.build_index()).indexed == 6
+    model = await _embeddings(repo).ensure_model("siglip2-base", "v1", DIM)
+    visited: list[int] = []
+    changed = False
+    resolve = service._resolve_images
+
+    async def _record(metadata: Metadata):
+        assert metadata.id is not None
+        visited.append(metadata.id)
+        return await resolve(metadata)
+
+    async def _change(_current: int, _total: int, _message: str) -> None:
+        nonlocal changed
+        if changed:
+            return
+        changed = True
+        if change == "delete_visited":
+            assert await repo.delete_metadata(visited[0])
+        elif change == "insert":
+            await repo.upsert_metadata(number="MID-900")
+        else:
+            later = next(film for film in films if film.id not in visited)
+            async with repo._session() as session:
+                row = await session.get(Metadata, later.id)
+                assert row is not None
+                row.updated_at = datetime.now(UTC) + timedelta(days=1)
+                session.add(row)
+                async with lineage_write("test"):
+                    await session.commit()
+
+    monkeypatch.setattr(service, "_resolve_images", _record)
+    await service.build_index(progress=_change)
+
+    alive = {film.id for film in films}
+    if change == "delete_visited":
+        alive.discard(visited[0])
+    assert alive <= set(visited)
+    assert set(await _embeddings(repo).signatures(model.id)) == alive
 
 
 @pytest.mark.asyncio

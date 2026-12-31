@@ -352,7 +352,9 @@
       "confirmTitle": "批量确认建议",
       "confirmMessage": "把大模型把握度不低于 {{threshold}}% 的 {{total}} 组按各自的建议名合并. 每组都写入记录, 可在「已处理」里单独撤销.",
       "confirm": "全部合并",
-      "done": "已合并 {{merged}} 组, {{failed}} 组没能合并 (留在待审)"
+      "done": "已合并 {{merged}} 组, {{failed}} 组没能合并 (留在待审)",
+      "skipped": "{{skipped}} 组已不是建议确认项, 没动",
+      "confirmRest": "另有 {{rest}} 组不在本次范围, 合并完可再点一次."
     }
   },
   "retry": {
@@ -441,7 +443,8 @@
       "count": "{{num}} 部",
       "adoptAll": "全部采纳",
       "revokeAll": "全部驳回",
-      "done": "已处理 {{num}} 条"
+      "done": "已处理 {{num}} 条",
+      "doneSkipped": "已处理 {{num}} 条, {{skipped}} 条已不是待审, 没动"
     }
   },
   "unmask": {
@@ -481,6 +484,7 @@
     "scoreItem": "{{option}} {{percent}}%",
     "modelReason": "模型理由: {{reason}}",
     "scoredBy": "打分型号: {{model}}",
+    "currentValue": "现值: 旧字 {{value}}",
     "noScore": "{{option}} 无分",
     "seen": "r18dev 全库 {{num}} 部出现过这个打码样式",
     "actions": {
@@ -488,12 +492,13 @@
       "customPlaceholder": "自己填 {{num}} 个字",
       "fillCustom": "填入",
       "keep": "保留打码",
+      "applyCategory": "补上这类",
       "skipCategory": "这类不补",
       "undo": "撤销人工判定"
     },
     "tagSources": {
-      "title": "只有一个收录站给的补回分类",
-      "hint": "按来源统计. 发现某个来源的分类不可靠时, 在 「设置 › 名称 › 打码还原」的「补分类时不采信的来源」 里加上它, 重刮后只靠它补的分类就不再补.",
+      "title": "只有一个收录站给的、没补的分类",
+      "hint": "按来源统计 (这些分类没有补进标签, 待审; 可逐条「补上这类」). 发现某个来源的分类不可靠时, 在 「设置 › 名称 › 打码还原」的「补分类时不采信的来源」 里加上它, 重刮后只靠它给的分类就不再列出.",
       "item": "{{source}}: {{titles}} 部 / {{categories}} 个分类",
       "excluded": "已不采信"
     },
@@ -510,6 +515,7 @@
       "keepAll": "保留打码",
       "filmState": "{{fill}}（{{state}}）",
       "done": "已处理 {{spans}} 处 ({{records}} 条记录)",
+      "doneSkipped": "{{skipped}} 处在你看过之后变了, 没动.",
       "decidedWord": "全库: {{word}}",
       "decidedKeep": "全库: 保留打码",
       "block": {
@@ -685,7 +691,7 @@
     "samples": "{{outcome}}样例 (共 {{num}} 条, 最多显示 20 条)",
     "reducesBlockers": "这些片的挡落盘条件将减少",
     "rescrape": "需重刮 {{films}} 部影片 ({{num}} 条待审): 排带缓存的重刮 (缺的站会联网, 重刮可能调用大模型翻译, 不整理)",
-    "syncNfo": "合并后同步 NFO (会写库目录)",
+    "syncNfo": "合并后同步 NFO (会写库目录; 设置里关了 NFO 同步时不生效)",
     "submitted": "已提交后台处理",
     "stale": "预估已过期, 已重新预估",
     "done": "重审完成: 自动处理 {{auto}}, 撤回 {{withdraw}}, 改写理由 {{retag}}, 跳过 {{skipped}}",
@@ -719,6 +725,8 @@
     "unavailable": "没有配置大模型, 无法出建议",
     "asked": "问了 {{asked}} 条, 给出建议 {{suggested}} 条, {{failed}} 条请求失败",
     "done": "已处理 {{done}} 条, {{failed}} 条没能处理 (留在待审)",
+    "skipped": "{{skipped}} 条已不在建议清单里, 没动",
+    "confirmRest": "另有 {{rest}} 条不在本次范围, 确认完可再点一次.",
     "confirmTitle": "批量确认建议",
     "confirm": "全部确认",
     "confirmMessage": {

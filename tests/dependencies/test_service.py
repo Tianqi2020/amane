@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from amane import failures
 from amane.config import HotSettings
 from amane.config.manager import AutoUpdatable, DependenciesConfig
 from amane.dependencies.base import (
@@ -300,3 +301,28 @@ def test_journal_keeps_the_latest_and_skips_broken_lines(tmp_path: Path) -> None
     entries = journal.read("x", 3)
     assert [entry.text.split(",")[0] for entry in entries] == ["第 8999 条", "最后"]
     assert journal.path("x").stat().st_size < 1024 * 1024
+
+
+@pytest.mark.asyncio
+async def test_rollback_waits_until_it_is_not_in_use(bench: Bench) -> None:
+    item = bench.add()
+    item.in_use = "正在用"
+    with pytest.raises(DependencyBusy, match="正在用"):
+        await bench.service.run("mihomo", DependencyAction.ROLLBACK)
+    assert (await bench.service.overview()).rows[0].operation is None
+
+
+@pytest.mark.asyncio
+async def test_failed_operation_raises_an_alert(bench: Bench, monkeypatch: pytest.MonkeyPatch) -> None:
+    noted: list[str] = []
+    cleared: list[str] = []
+    monkeypatch.setattr(failures, "note", lambda key, *args, **kwargs: noted.append(key))
+    monkeypatch.setattr(failures, "ok", cleared.append)
+    item = bench.add("mihomo", "2.0")
+    bench.settings.auto_update = [AutoUpdatable.MIHOMO]
+    item.fails = FetchError("HTTP 503")
+    await bench.tick()
+    assert noted == ["dependency_operation:mihomo"]
+    item.fails = None
+    await bench.tick(days=7)
+    assert "dependency_operation:mihomo" in cleared

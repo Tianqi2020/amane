@@ -139,6 +139,15 @@ class Cloud115ScanStopRequest(BaseModel):
 class Cloud115ApplyRequest(BaseModel):
     kinds: list[Cloud115PlanKind] = Field(min_length=1)
     until_done: bool = Field(default=False, description="一直做到清单做完, 不在每次的步数上限停下")
+    seen: dict[Cloud115PlanKind, str] = Field(
+        description="看到的清单: ``GET /plan`` 应答 ``digests`` 里所选各类的值. 清单和它对不上就 409"
+    )
+
+    @model_validator(mode="after")
+    def _seen_every_kind(self) -> Self:
+        if missing := [kind.value for kind in self.kinds if kind not in self.seen]:
+            raise ValueError(f"seen 里缺少要执行的类别: {', '.join(missing)}")
+        return self
 
 
 class Cloud115TaskSubmitted(BaseModel):
@@ -230,13 +239,16 @@ class Cloud115PlanItem(BaseModel):
 class Cloud115PlanPreview(BaseModel):
     ready: bool = Field(description="有做完的盘点 (清单按它算)")
     counts: dict[str, int] = Field(
-        description="各类可执行的项数 + blocked + in_place + copied (已复制过) + kept (不复制) + unreturned (要先复制回原文件夹) 及其中不列的 restore_held"
+        description="各类可执行的项数 + blocked + in_place + copied (已复制过) + kept (不复制) + key_held (装在新包里的副本中, 钥匙没导出、没确认过、执行时会留着的) + unreturned (要先复制回原文件夹) 及其中不列的 restore_held"
     )
     sizes: dict[str, int] = Field(description="各类涉及的文件总大小 (字节)")
     view: Cloud115PlanView
     items: list[Cloud115PlanItem]
     total: int = Field(description="当前这一类的项数 (分页用)")
     copying: bool = Field(default=False, description="现在按复制归档方式算的清单")
+    digests: dict[str, str] = Field(
+        default_factory=dict, description="各类现在内容的摘要; 执行时原样带回 (``POST /apply`` 的 ``seen``)"
+    )
 
 
 class Cloud115VersionChoice(BaseModel):

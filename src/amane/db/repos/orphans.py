@@ -6,7 +6,7 @@
 用户标签 (``UserTag``) 是用户自建的, 不在范围内.
 """
 
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Final
 
@@ -849,6 +849,7 @@ class OrphansRepoMixin(RepositoryMixinBase):
         blocking: Collection[TaskType] | None = None,  # (fork)
         held: Collection[TaskType] = (),  # (fork)
         retry_sites: RetrySites | None = None,  # (fork)
+        expect: Callable[[list[OrphanKindScan]], None] | None = None,  # (fork)
     ) -> list[OrphanKindScan]:
         """单个写事务内: 先确认没有任何排队 / 运行中的任务 (有则 ``OrphanCleanupBusy``; (fork) 定期清理用 ``blocking`` / ``held``
         只挡会改分类引用的任务), 再重新扫描并删除孤儿
@@ -862,6 +863,8 @@ class OrphansRepoMixin(RepositoryMixinBase):
             if await _active_task_exists(session, blocking, held):
                 raise OrphanCleanupBusy
             scans = await scan_orphans(session, kinds, retry_sites=retry_sites)
+            if expect is not None:  # (fork) 与用户看到的不一样就抛, 事务回滚
+                expect(scans)
             async with staged(session) as records:
                 await _delete_recorded(session, scans, records, origin)
                 await records.commit()

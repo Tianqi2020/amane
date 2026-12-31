@@ -27,7 +27,7 @@
 /* 数字块始终三列: 每块只有图标 + 两个短标签, 窄屏也不需要换行。 */
 .stats {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr)); /* (fork) */
   gap: var(--mantine-spacing-sm);
   flex: 1 1 16rem;
   min-width: 0;
@@ -71,6 +71,11 @@
 
 .stat[data-status="failed"] {
   --stat-accent: light-dark(var(--mantine-color-red-8), var(--mantine-color-red-3));
+}
+
+/* (fork) */
+.stat[data-status="not_found"] {
+  --stat-accent: light-dark(var(--mantine-color-yellow-9), var(--mantine-color-yellow-3));
 }
 
 .stat[data-status="skipped"] {
@@ -149,11 +154,17 @@
   --row-accent: light-dark(var(--mantine-color-red-6), var(--mantine-color-red-5));
 }
 
+/* (fork) */
+.row[data-status="not_found"] {
+  --row-accent: light-dark(var(--mantine-color-yellow-6), var(--mantine-color-yellow-5));
+}
+
 .row[data-status="skipped"] {
   --row-accent: light-dark(var(--mantine-color-gray-5), var(--mantine-color-dark-3));
 }
 
 .row[data-status="failed"] .cellSource::before,
+.row[data-status="not_found"] .cellSource::before,
 .row[data-status="skipped"] .cellSource::before {
   opacity: 1;
   transform: scaleY(1);
@@ -218,6 +229,11 @@
 
 .card[data-status="failed"] {
   --row-accent: light-dark(var(--mantine-color-red-6), var(--mantine-color-red-5));
+}
+
+/* (fork) */
+.card[data-status="not_found"] {
+  --row-accent: light-dark(var(--mantine-color-yellow-6), var(--mantine-color-yellow-5));
 }
 
 .card[data-status="skipped"] {

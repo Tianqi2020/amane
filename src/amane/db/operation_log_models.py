@@ -22,4 +22,5 @@ class OperationLog(SQLModel, table=True):
     client: str | None = None
     """别的设备来的请求记来源地址, 本机为空 (同访问日志)."""
     approval: str | None = None
-    """脚本带用户同意原话 (``X-Amane-Approval``) 通过「标记 / 人工判定」类接口时记下原话."""
+    """脚本带用户同意原话 (``X-Amane-Approval``) 通过「标记 / 人工判定」类接口时记下原话. ``method="SCRIPT"`` 的行
+    (直接写库的脚本, ``db/script_writes.py``) 记命令行原样的原话, 其 ``path`` 是脚本名、参数与结果摘要, ``status`` 102 表示进行中."""

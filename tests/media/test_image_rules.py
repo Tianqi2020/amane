@@ -410,8 +410,8 @@ class TestUpkeep:
         path.write_bytes(path.read_bytes()[:-200])  # 库里存着的坏图
         await repo.upsert_metadata(number="ZZAB-012", thumb_urls=[url], extrafanart_urls={"dmm": urls("one", 2)})
 
-        await run_image_upkeep(repo, resource_store, web(fake), HotSettings(), tmp_path, delay=0)
-        await run_image_upkeep(repo, resource_store, web(fake), HotSettings(), tmp_path, delay=0)
+        await run_image_upkeep(repo, resource_store, web(fake), HotSettings, tmp_path, delay=0)
+        await run_image_upkeep(repo, resource_store, web(fake), HotSettings, tmp_path, delay=0)
 
         assert fake.requested == [url, url]  # 坏图重取一次
         assert quick_defect(path) is None
@@ -479,7 +479,7 @@ class TestReviewFixes:
         old = {"version": 1, "cursor": 7, "scanned": True, "queued": False, "queue_cursor": first.id}
         path.write_text(json.dumps({**old, "day": "2026-01-01", "queued_today": 200}), encoding="utf-8")
 
-        await run_image_upkeep(repo, resource_store, web(FakeWeb({})), HotSettings(), tmp_path, delay=0)
+        await run_image_upkeep(repo, resource_store, web(FakeWeb({})), HotSettings, tmp_path, delay=0)
 
         tasks = await repo.list_tasks(task_types=[TaskType.SCRAPE])
         assert [t.payload["number"] for t in tasks] == ["ZZAB-021"]
@@ -496,7 +496,7 @@ class TestReviewFixes:
         assert path is not None
         path.write_bytes(HTML)
 
-        await run_image_upkeep(repo, resource_store, web(fake), HotSettings(), tmp_path, delay=0)
+        await run_image_upkeep(repo, resource_store, web(fake), HotSettings, tmp_path, delay=0)
 
         assert path.read_bytes() == video
 

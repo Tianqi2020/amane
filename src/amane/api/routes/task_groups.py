@@ -15,6 +15,7 @@ from ..models.task_groups import (
     TaskGroupClearGroup,
     TaskGroupClearRequest,
     TaskGroupClearResponse,
+    TaskGroupClearScope,
     TaskGroupCounts,
     TaskGroupItem,
     TaskGroupListResponse,
@@ -208,6 +209,12 @@ async def _clear_groups(
         deleted_tasks=response.deleted_tasks,
     )
     return response
+
+
+@router.get("/clear/scope")
+async def clear_task_groups_scope(repo: RepoDep) -> TaskGroupClearScope:
+    """(fork) 全部清除现在会涉及的分组; 提交时作 ``group_ids`` 带回."""
+    return TaskGroupClearScope(group_ids=await repo.groups_with_tasks())
 
 
 @router.post("/clear")

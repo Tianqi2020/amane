@@ -84,6 +84,10 @@ class TranslationServiceGuard:
         self._restarted = False
         """本轮等待里已按正确环境重启过一次 (重启过仍没有 = 模型确实不在, 之后只等; 开闸后清零)."""
         self._blocked_at: float | None = None
+        self._failed_starts = 0
+        """连续起了几次都没起来."""
+        self._next_attempt = float("-inf")
+        """起不来时下一次允许起进程的时刻: 间隔逐次加倍, 最长 ``unmanaged_retry_seconds``; 探测照常."""
 
     def start(self) -> None:
         if self._task is None:
@@ -136,13 +140,20 @@ class TranslationServiceGuard:
             return
         if not probe.running:
             gate.set(Pause.SERVICE_DOWN)
+            if self._clock() < self._next_attempt:
+                return
             ok = await self._backend.start()
             logger.info("translation service start requested", ok=ok)
             if probe.models_dir:
                 self._restarted = True  # 刚带着模型目录起的: 模型不在列表里不是环境的问题, 不必再重启一次
             probe = await self._backend.probe()
             if not probe.running:
+                self._failed_starts += 1
+                # 指数封顶 16: 间隔早已到上限, 不让它无限长大
+                delay = self._poll * 2 ** min(self._failed_starts - 1, 16)
+                self._next_attempt = self._clock() + min(delay, max(self._unmanaged_retry, self._poll))
                 return
+        self._failed_starts, self._next_attempt = 0, float("-inf")
         if probe.listed:
             self._open("model listed")
             return

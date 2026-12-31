@@ -1126,3 +1126,32 @@ async def test_backfill_links_across_owned_and_unowned_rows(stores) -> None:
     await write_snapshots(store, [item("无归属新", None, 3)])  # 键里只剩别的片名下的当前行: 另起一行, 不取代它
     assert (await _rows(store))[1:] == [new, (new[0] + 1, None, None)]
     await store.close()
+
+
+@pytest.mark.asyncio
+async def test_new_sibling_does_not_claim_an_old_row_it_only_sees_again(stores) -> None:
+    """S6: 旧片的存量没归属行, 新同号片首刮看到同一份内容, 不认给新片; 它自己新写的行照认."""
+    store, _ = stores
+    await _record(store, [_obs(title="旧")])  # 旧片的存量行
+    first: list[int] = []
+    await _record(store, [_obs(title="旧")], unowned=first, siblings=True)  # 新片条目还没建
+    await _record(store, [_obs(key="javbus", title="新站")], unowned=first, siblings=True)
+    await store.claim_movie_snapshots(2, first)
+    assert [(r["site_key"], r["metadata_id"]) for r in await _all(store, "snapshots")] == [("dmm", None), ("javbus", 2)]
+    assert (await store.current_movie_raw(1, "AAA-001", by_number=True))["dmm"]["title"] == "旧"
+    await store.close()
+
+
+@pytest.mark.asyncio
+async def test_claim_logs_each_row_once(stores) -> None:
+    store, _ = stores
+    first: list[int] = []
+    await _record(store, [_obs(title="甲")], unowned=first, siblings=False)
+    with structlog.testing.capture_logs() as logs:
+        await store.claim_movie_snapshots(1, first)
+        await store.claim_movie_snapshots(1, first)  # 归属只填一次
+    claimed = [e for e in logs if e["event"] == "sources snapshot claimed"]
+    assert [(e["number"], e["site"], e["snapshot"], e["metadata_id"]) for e in claimed] == [
+        ("AAA-001", "dmm", first[0], 1)
+    ]
+    await store.close()

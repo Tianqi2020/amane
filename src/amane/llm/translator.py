@@ -479,7 +479,7 @@ class _Translated:
     system_prompt: str | None = None
     """(fork) 本次请求实际发出的 system 提示词; 没有请求模型 (缓存 / 第二层) 时为 ``None``."""
     model: str | None = None
-    """(fork) 备用型号作答时它的型号名; 主用作答为 ``None``."""
+    """(fork) 实际出译文的模型: 备用型号作答, 或沿用已有译文 (缓存 / 第二层); 为 ``None`` 时记当前型号."""
     fallback_from: str | None = None
     """(fork) 备用型号作答时的主用型号名."""
 
@@ -829,7 +829,7 @@ class LLMTranslator:
     def _answered_name(self, done: _Translated, text: str) -> str:
         """(fork) 写进记录的型号: 备用答的记备用, 别的照旧记这段原文配的主用; 顺带交给 ``answering_models``."""
         if done.fallback_from is None or done.model is None:
-            return self.model_name_for(text)
+            return done.model or self.model_name_for(text)  # 沿用的已有译文记当时出它的型号
         if (round_ := _ROUND.get()) is not None:
             round_.answered.add(text.strip())
         if (answered := _ANSWERED.get()) is not None:
@@ -934,7 +934,7 @@ class LLMTranslator:
                         True,
                         cached.model_basis or "unknown",
                         at,
-                        model=cached.model if cached.fallback_from else None,  # (fork)
+                        model=cached.model,  # (fork)
                         fallback_from=cached.fallback_from,
                     )
         prior = (_PRIOR.get() or {}).get((str(field), _sha256(text))) if use_cache else None
@@ -962,7 +962,7 @@ class LLMTranslator:
                 True,
                 BASIS_INFERRED,
                 at,
-                model=prior.model if prior.fallback_from else None,  # (fork)
+                model=prior.model,  # (fork)
                 fallback_from=prior.fallback_from,
             )
         model = self._model_for(text)  # (fork) 按原文的文字选模型

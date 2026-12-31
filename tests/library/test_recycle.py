@@ -583,6 +583,41 @@ class TestStoreEscapes:
         assert not os.path.lexists(junction)
         assert keep.read_bytes() == b"precious"
 
+    def _junction_in_a_batch(self, tmp_path: Path) -> tuple[Path, Path, Path, Path]:
+        """批次里头一项是指向库内目录的 junction: 清理整个批次时由 ``remove_any`` 处理它."""
+        lib, keep = self._library(tmp_path)
+        dropped = delete_target.sync(_write(lib / "Movies" / "old.mp4", b"x"), library_root=lib)
+        assert dropped.moved is not None
+        batch = next(p for p in dropped.moved[1].parents if p.parent == lib / TRASH_DIRNAME)
+        junction = batch / "0jump"
+        _junction_into(junction, lib / "Movies")
+        return lib, keep, batch, junction
+
+    def test_junction_in_a_batch_that_is_a_volume_mount_is_kept(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        lib, keep, batch, _junction = self._junction_in_a_batch(tmp_path)
+
+        def refuse(path: Path) -> None:
+            raise OSError(errno.EBUSY, "是卷挂载点", str(path))
+
+        monkeypatch.setattr(fsops, "refuse_volume_mount", refuse)
+
+        assert delete_target.sync(batch, library_root=lib).status == "failed"
+        assert list((lib / TRASH_DIRNAME).glob("*/0jump")) and keep.read_bytes() == b"precious"
+
+    def test_junction_in_a_batch_asks_before_it_is_removed(self, tmp_path: Path) -> None:
+        lib, keep, batch, _junction = self._junction_in_a_batch(tmp_path)
+
+        def stop_at_the_first_removal() -> None:
+            if not batch.exists():  # 批次改名以后的第一次就是要删头一项了
+                raise OSError("停")
+
+        outcome = delete_target.sync(batch, library_root=lib, on_file=stop_at_the_first_removal)
+
+        assert outcome.status == "failed"
+        assert list((lib / TRASH_DIRNAME).glob("*/0jump")) and keep.read_bytes() == b"precious"
+
     def test_store_root_that_is_a_junction_is_refused(self, tmp_path: Path) -> None:
         lib = tmp_path / "lib"
         keep = _write(lib / "Movies" / "keep.mp4", b"precious")

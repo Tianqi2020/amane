@@ -340,11 +340,14 @@ def ensure_movie_nfo(
     库根 (平铺) 一律不写. ``video`` 是弃置片原来的视频路径 (已不在磁盘上); ``source`` 给了就直接用它作为 NFO.
     已有的 ``movie.nfo``: Amane 写的照常更新; 别人写的不覆盖也不收编.
     """
-    from ..organize.legacy_assets import title_key, title_keys  # organize 包会反过来引用 media
+    from ..organize.legacy_assets import title_key, title_keys_of  # organize 包会反过来引用 media
 
     folder = video.parent
-    files = _scan(folder)
-    if files is None:
+    try:  # (fork) 只读一次目录: 文件清单和别的片的痕迹用同一份, 某一项读不出按整个读不了
+        with os.scandir(folder) as scanned:
+            entries = list(scanned)
+        files = [folder / entry.name for entry in entries if entry.is_file()]
+    except OSError:
         return MirrorResult(outcome=MirrorOutcome.NO_NFO, reason="影片文件夹不存在或读不了")
     emby = sorted(p.name for p in files if _is_nfo(p) and is_emby_nfo(p, trailer_pattern))
     nfo = source if source is not None else _locate_source(video, files, trailer_pattern)
@@ -383,7 +386,7 @@ def ensure_movie_nfo(
             outcome=MirrorOutcome.SKIPPED_MULTI, path=nfo, reason="文件夹里还有别的影片的视频", emby_nfos=emby
         )
     own = {title_key(video.stem)} | ({title_key(number)} if number else set())
-    others = sorted(title_keys(folder, video_extensions) - own)
+    others = sorted(title_keys_of(entries, video_extensions) - own)
     if others:
         return MirrorResult(
             outcome=MirrorOutcome.SKIPPED_MULTI,

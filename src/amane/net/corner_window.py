@@ -138,11 +138,6 @@ def corner_code_of(failure: RequestFailure | None) -> CornerCode | None:
     return None
 
 
-def is_deferral(failure: RequestFailure | None) -> bool:
-    """没发请求的推迟 (不计入失败暂停)."""
-    return failure is not None and failure.message == BROWSER_PAUSED_DETAIL
-
-
 class _Unresolved(Exception):
     """到时限页面仍是挑战页."""
 
@@ -161,6 +156,7 @@ def default_launcher(profile_dir: Path, proxy: str | None, corner: CornerSpec) -
 
     关窗后把配置目录 ``xulstore.json`` 里的窗口位置清掉、大小写回 1280x800, 否则之后的登录窗口会开成这个小窗.
     """
+    # 函数内导入: ``forum.launcher`` 顶层导入 net 的浏览器与登录窗口模块, 顶层导入会成环
     from ..forum.launcher import launch_camoufox, startup_window, write_window_position
     from ..forum.profile import ForumLaunchOptions
 
@@ -502,7 +498,7 @@ class CornerWindowBackend:
     ) -> str:
         deadline = self._monotonic() + budget_s
         async with self._launcher(self._profile_dir_for(scope), proxy, self._settings.corner) as context:
-            pages = list(getattr(context, "pages", None) or [])
+            pages = list(context.pages)
             page = pages[0] if pages else await context.new_page()
             if cookies:
                 await context.add_cookies([{"name": n, "value": v, "url": url} for n, v in cookies.items()])

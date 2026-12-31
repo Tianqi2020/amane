@@ -308,3 +308,18 @@ def test_new_trailer_candidates_alone_do_not_redo_other_images(poster: str, expe
     after = replace(before, trailer_urls=["https://s/t.mp4"], poster_urls=[poster])
 
     assert set(image_drift(stored, after, materialized=record)) == expected
+
+
+def test_a_kept_extra_cover_does_not_drift_again_from_the_same_candidates() -> None:
+    """(fork, Q550) 现用的就是最优先的 DUGA / 版次官网封面, 上次按这些候选留用了它: 没记比对也不再算差异."""
+    duga = "https://pic.duga.jp/unsecure/maker/0001/noauth/jacket.jpg"
+    official = "https://official.invalid/jacket.jpg"
+    stored = Metadata(number="X-1", thumb_urls=[duga, PICS])
+    candidate = AggregatedMetadata(number="X-1", thumb_urls=[PICS], duga_covers=[duga])
+    record = Materialized(inputs=inputs_digest(candidate), outputs=outputs_digest(stored), covers="other")
+
+    assert image_drift(stored, candidate, materialized=record) == {}
+    stale = Materialized(inputs="old", outputs=outputs_digest(stored), covers="other")
+    assert "thumb_urls" in image_drift(stored, candidate, materialized=stale)
+    preferred = AggregatedMetadata(number="X-1", thumb_urls=[PICS], duga_covers=[duga], edition_covers=[official])
+    assert "thumb_urls" in image_drift(stored, preferred, materialized=record)

@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from ... import failures  # (fork)
 from ...db.task_group_context import as_system_origin
 from ...dependencies.fetch import WebFetch
 from ...dependencies.programs import ProgramError
@@ -181,7 +182,9 @@ class SoundService:
         while True:
             again = False
             try:
-                again = await self.step()
+                # (fork) 连着几轮出错进告警栏, 做成一轮自动撤掉.
+                with failures.watch("compilation_sound", "合集声纹比对一直出错"):
+                    again = await self.step()
             except Exception:
                 logger.exception("sound print step failed")
                 self.phase = SoundPhase.IDLE
@@ -240,11 +243,11 @@ class SoundService:
                 id=row.id,
                 number=row.number,
                 title=row.judging_title,
-                release=row.release,
-                runtime=row.runtime,
-                studio=row.studio or "",
+                release=row.judging_release,
+                runtime=row.judging_runtime,
+                studio=row.judging_studio,
                 series=row.series or "",
-                actors=row.actors,
+                actors=row.judging_actors,
             )
             async for page in self._repo.compilation_film_pages(with_raw=False)
             for row in page

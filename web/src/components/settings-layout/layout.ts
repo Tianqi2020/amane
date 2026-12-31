@@ -521,7 +521,7 @@ export const SETTINGS_LAYOUT = [
           {
             section: "cloud115",
             title: "cloud115Fetch",
-            fields: ["fetch_folder", "cloud_folder", "upload_discards"],
+            fields: ["fetch_folder", "cloud_folder", "replace_blocking_tasks", "upload_discards"],
           },
           {
             section: "cloud115",
@@ -646,6 +646,7 @@ export const SETTINGS_LAYOUT = [
               "rate_limit",
               "max_concurrency",
               "timeout",
+              "refusal_english_max_chars",
             ],
             advanced: [
               "system_prompt",
@@ -653,6 +654,7 @@ export const SETTINGS_LAYOUT = [
               "rate_limit",
               "max_concurrency",
               "timeout",
+              "refusal_english_max_chars",
             ],
           },
           {
@@ -736,7 +738,12 @@ export const SETTINGS_LAYOUT = [
           { section: "backup" },
           {
             section: "logging",
-            advanced: ["debug_modules", "debug_capture_images", "debug_capture_videos"],
+            advanced: [
+              "debug_modules",
+              "debug_capture_images",
+              "debug_capture_videos",
+              "capture_body_max_mb",
+            ],
           },
         ],
       },

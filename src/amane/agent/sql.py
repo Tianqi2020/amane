@@ -10,6 +10,8 @@ from typing import Any
 
 import aiosqlite
 
+from ..sources.safeopen import sqlite_uri
+
 # 安全边界由数据库层构成, 不需要词法校验 (正则既冗余又会误伤字面量):
 # - ``mode=ro`` + ``PRAGMA query_only``: SQLite 拒绝主库与临时表的一切写语句;
 # - ``sqlite3.execute`` 硬性单语句, 多语句直接报错;
@@ -104,7 +106,7 @@ class ReadonlySqlSandbox:
         normalized = sql.strip().rstrip(";").strip()
         if not normalized:
             raise SqlSandboxError("SQL 为空")
-        uri = self._db_path.resolve().as_uri() + "?mode=ro"
+        uri = sqlite_uri(self._db_path, "ro")
 
         try:
             return await self._run(uri, normalized, timeout_ms=timeout_ms, max_rows=max_rows)

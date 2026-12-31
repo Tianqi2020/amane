@@ -639,7 +639,21 @@ async def test_watched_new_files_recheck_once_per_batch(
     """(fork) 库监控新登记的文件也要提醒同番号 (用户 12-12); 一批到达只重算一次."""
     lib = await _library(repo, tmp_path / "scan", "只扫描")
     assert lib.id is not None
-    monkeypatch.setattr(scan_duplicates, "SCAN_ALERT_BATCH_SECONDS", 0.2)
+    # 批次定时器由用例放行, 不按真实时间到点: 机器慢时三个文件还没登记完, 短窗口就先到点了
+    window = 1234.5
+    monkeypatch.setattr(scan_duplicates, "SCAN_ALERT_BATCH_SECONDS", window)
+    release = asyncio.Event()
+    waits: list[float] = []
+    real_sleep = asyncio.sleep
+
+    async def gated(delay: float, result: Any = None) -> Any:
+        if delay != window:
+            return await real_sleep(delay, result)
+        waits.append(delay)
+        await release.wait()
+        return result
+
+    monkeypatch.setattr(asyncio, "sleep", gated)
     real = scan_duplicates.refresh_scan_only_alerts
     rebuilds: list[int] = []
 
@@ -651,8 +665,12 @@ async def test_watched_new_files_recheck_once_per_batch(
     service = WatcherService(repo, EventBus(), use_polling=True)
     for rel in (f"a/{NUMBER}.mp4", f"b/{NUMBER} 2.mp4", "c/AIAV-002.mp4"):
         await service._on_file_found(_video(tmp_path / "scan", rel), lib.id)
+    await asyncio.sleep(0.05)
+    assert waits == [window]  # 一批只起一个定时器
+    assert rebuilds == []
     assert _alerts(board) == []
 
+    release.set()
     for _ in range(200):
         if _alerts(board):
             break

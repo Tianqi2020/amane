@@ -25,7 +25,13 @@ async def test_revert_reopens_filled_elsewhere_rows(client: AsyncClient, repo: R
     )
     assert await resolve_filled_elsewhere(repo, HotSettings()) == 1
     assert await repo.unresolved_rescue_failures() == []
-    resp = await client.post("maintenance/rescue-filled/revert")
+    assert (await client.post("maintenance/rescue-filled/revert")).status_code == 422
+    listed = (await client.get("maintenance/rescue-filled")).json()
+    assert listed["count"] == 1
+    stale = await client.post("maintenance/rescue-filled/revert", json={"seen": "old"})
+    assert stale.status_code == 409
+    resp = await client.post("maintenance/rescue-filled/revert", json={"seen": listed["seen"]})
     assert resp.status_code == 200 and resp.json() == {"reopened": 1}
     assert len(await repo.unresolved_rescue_failures()) == 1
-    assert (await client.post("maintenance/rescue-filled/revert")).json() == {"reopened": 0}
+    seen = (await client.get("maintenance/rescue-filled")).json()["seen"]
+    assert (await client.post("maintenance/rescue-filled/revert", json={"seen": seen})).json() == {"reopened": 0}

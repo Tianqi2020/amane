@@ -23,5 +23,5 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    with op.batch_alter_table("task_groups") as batch_op:
-        batch_op.drop_column("archived_at")
+    # (fork) 原生 DROP COLUMN, 不用 batch 整表重建: 重建靠反射, 会丢掉 ``task_groups.id`` 的 AUTOINCREMENT
+    op.drop_column("task_groups", "archived_at")

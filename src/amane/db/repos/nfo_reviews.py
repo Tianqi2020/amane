@@ -365,6 +365,24 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
                     session.add(other)
             await session.commit()
 
+    async def drop_pending_edition_reviews(self, metadata_id: int) -> None:
+        """(fork) 用户已经回答了版次 (手动选了版本): 删掉还在待审的「版次待定」规则行."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            rows = (
+                await session.exec(
+                    select(NfoFieldReview).where(
+                        col(NfoFieldReview.metadata_id) == metadata_id,
+                        col(NfoFieldReview.field) == MetadataField.TITLE,
+                        col(NfoFieldReview.status) == NfoReviewStatus.PENDING,
+                    )
+                )
+            ).all()
+            stale = [r for r in rows if r.reason.startswith(f"{RULE_REASON_PREFIX} {RULE_REVIEW_EDITION}")]
+            if stale:
+                await _replace_rows(session, stale, [])
+                await session.commit()
+
     async def clear_stale_field_reviews(
         self,
         metadata_ids: Collection[int],

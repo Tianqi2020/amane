@@ -1,6 +1,6 @@
 // (fork) 数据占用: 首次统计写明在做什么, 再回来先显示上次结果和统计时间.
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
 import { getDataUsageQueryKey } from "@/client/@tanstack/react-query.gen";
 import { client as apiClient } from "@/client/client.gen";
@@ -227,5 +227,53 @@ describe("数据占用的加载", () => {
       ["data_dir", 2],
       ["library:1", 5],
     ]);
+  });
+});
+
+const json = (body: unknown) =>
+  new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
+
+describe("数据占用的清除", () => {
+  it("请求带上打开确认框时看到的内容 (snapshots)", async () => {
+    const snapshot = { undo: { through_id: 3, through_at: "2026-01-01T00:00:00Z" } };
+    const records: DataUsageResponse["items"][number] = {
+      ...item("data_dir", "undo_records"),
+      level: "lossy",
+      clearable: true,
+      snapshot,
+    };
+    const sent: unknown[] = [];
+    apiClient.setConfig({
+      baseUrl: "http://localhost",
+      fetch: (async (input: Request) => {
+        const url = new URL(input.url);
+        if (url.pathname === "/api/data-usage/clear") {
+          sent.push(await input.json());
+          return json({ results: [], freed_bytes: 0 });
+        }
+        if (url.pathname !== "/api/data-usage") return new Promise<Response>(() => {});
+        const part = url.searchParams.get("part");
+        return json({ ...usage([["data_dir", 1]]), items: part === "small" ? [records] : [] });
+      }) as typeof fetch,
+    });
+    await show(new QueryClient());
+
+    fireEvent.click(
+      await screen.findByRole("checkbox", {
+        name: i18n.t("dataUsage:types.undo_records.name"),
+      }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: i18n.t("dataUsage:selection.clear") }));
+    fireEvent.click(
+      await screen.findByRole("checkbox", { name: i18n.t("dataUsage:confirm.acknowledge") }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: i18n.t("dataUsage:confirm.confirm") }));
+
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toEqual({
+      keys: ["data_dir/undo_records"],
+      confirm_lossy: true,
+      snapshots: { "data_dir/undo_records": snapshot },
+    });
   });
 });

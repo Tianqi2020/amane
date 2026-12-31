@@ -356,7 +356,9 @@
       "confirmTitle": "Confirm suggested merges",
       "confirmMessage": "Merge {{total}} groups the model is at least {{threshold}}% sure about, each under its suggested name. Every merge is recorded and can be undone one by one from Processed.",
       "confirm": "Merge all",
-      "done": "Merged {{merged}} groups, {{failed}} could not be merged (left pending)"
+      "done": "Merged {{merged}} groups, {{failed}} could not be merged (left pending)",
+      "skipped": "{{skipped}} groups were no longer suggested and were left alone.",
+      "confirmRest": "{{rest}} more groups are not included; click again afterwards."
     }
   },
   "retry": {
@@ -445,7 +447,8 @@
       "count": "{{num}} films",
       "adoptAll": "Adopt all",
       "revokeAll": "Revoke all",
-      "done": "Handled {{num}} records"
+      "done": "Handled {{num}} records",
+      "doneSkipped": "Handled {{num}} records; {{skipped}} were no longer pending and were left alone"
     }
   },
   "unmask": {
@@ -485,6 +488,7 @@
     "scoreItem": "{{option}} {{percent}}%",
     "modelReason": "Model's reason: {{reason}}",
     "scoredBy": "Scored by: {{model}}",
+    "currentValue": "Current value: earlier fill {{value}}",
     "noScore": "{{option}} no score",
     "seen": "This mask pattern appears in {{num}} r18dev titles",
     "actions": {
@@ -492,12 +496,13 @@
       "customPlaceholder": "Type {{num}} chars",
       "fillCustom": "Fill",
       "keep": "Keep masked",
+      "applyCategory": "Add this genre",
       "skipCategory": "Do not add",
       "undo": "Undo decision"
     },
     "tagSources": {
-      "title": "Restored genres given by a single archive site",
-      "hint": "Counted by source. If a source's genres prove unreliable, add it under Settings › Names › Unmasking › Sources not trusted for restored genres; after a rescrape, genres only it gave are no longer added.",
+      "title": "Genres given by a single archive site and not added",
+      "hint": "Counted by source (pending, not added). If a source's genres prove unreliable, add it under Settings › Names › Unmasking › Sources not trusted for restored genres; after a rescrape, genres only it gave are no longer listed. These genres were not added to the tags; use “Add this genre” per item.",
       "item": "{{source}}: {{titles}} titles / {{categories}} genres",
       "excluded": "Not trusted"
     },
@@ -514,6 +519,7 @@
       "keepAll": "Keep masked",
       "filmState": "{{fill}} ({{state}})",
       "done": "Handled {{spans}} spots ({{records}} records)",
+      "doneSkipped": "{{skipped}} changed after you looked and were left alone.",
       "title_one": "Grouped by word ({{count}})",
       "title_other": "Grouped by word ({{count}})",
       "count_one": "{{count}} spot",
@@ -703,7 +709,7 @@
     "samples": "{{outcome}} samples ({{num}} total, up to 20 shown)",
     "reducesBlockers": "Fewer organize-blocking conditions will remain for these films",
     "rescrape": "{{films}} films need a re-scrape ({{num}} pending rows): queue cached re-scrapes (missing sites go online, the re-scrape may call the LLM for translation, no organizing)",
-    "syncNfo": "Sync NFO after merging (writes to the library folder)",
+    "syncNfo": "Sync NFO after merging (writes to the library folder; no effect when NFO sync is off in settings)",
     "submitted": "Submitted, processing in the background",
     "stale": "The estimate was out of date and has been refreshed",
     "done": "Re-judge done: auto-handled {{auto}}, withdrawn {{withdraw}}, reason rewritten {{retag}}, skipped {{skipped}}",
@@ -743,6 +749,8 @@
     "unavailable": "No LLM configured, cannot make suggestions",
     "asked": "Asked {{asked}}, {{suggested}} suggestions, {{failed}} failed requests",
     "done": "{{done}} done, {{failed}} could not be done (left pending)",
+    "skipped": "{{skipped}} were no longer suggested and were left alone.",
+    "confirmRest": "{{rest}} more are not included; click again afterwards.",
     "confirmTitle": "Confirm suggestions in batch",
     "confirm": "Confirm all",
     "confirmMessage": {

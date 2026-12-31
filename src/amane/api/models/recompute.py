@@ -2,7 +2,7 @@
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from ...handlers import RecomputePayload
 from ...lineage.cast_changes import ChangeKind, Reason
@@ -138,6 +138,10 @@ class RecomputeResultDetail(RecomputeResultItem):
         default_factory=list,
         description="库里还留着旧 NFO 判定行的字段 (非人工处理): 旧 NFO 不再参与判断, 采用后这些行结案",
     )
+    edition_reviews: list[str] = Field(
+        default_factory=list,
+        description="该新增「版次待定」待审行而库里没有的字段: 文件片长与网上来源冲突, 采用后建行",
+    )
     unmask_records: list[str] = Field(
         default_factory=list,
         description="打码字没有被库里的还原记录完整覆盖的字段 (标题 / 系列 / 简介): 采用后补记每一处的判定 (保留 / 待审)",
@@ -149,6 +153,8 @@ class RecomputeResultDetail(RecomputeResultItem):
 
 
 class RecomputeAdoptRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # (fork) 写错键名回 422, 不按「没给」执行
+
     metadata_ids: list[int] = Field(min_length=1, max_length=2000)
     digests: dict[int, str] | None = Field(
         default=None,

@@ -316,6 +316,7 @@ class RepackService:
                     )
         except (Cloud115Error, LineError) as exc:
             progress.error = str(exc)
+            logger.warning("cloud115 transfer check stopped", error=str(exc), steps=len(progress.steps))
         except Exception as exc:
             logger.exception("cloud115 transfer check failed")
             progress.error = f"{type(exc).__name__}: {exc}"
@@ -417,7 +418,7 @@ class RepackService:
 
     async def _count(self, report: RepackReport) -> None:
         """试做做完一份就记一份: 中途让给盘点或重启, 不会从头数起."""
-        if (finished := report.done.total() - self._counted) > 0:
+        if (finished := report.done.total() - report.recounted - self._counted) > 0:
             self._counted += finished
             await self._repo.cloud115_count_trial(finished)
 

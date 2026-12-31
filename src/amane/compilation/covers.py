@@ -14,6 +14,7 @@ import structlog
 
 from ..media.duga_cover import is_duga
 from ..media.resource_store import unscaled_size
+from ..sources.safeopen import sqlite_uri
 from .numbers import number_key
 from .store import COMPILATION_DB_NAME, now_iso
 
@@ -101,7 +102,7 @@ def _defer(path: Path, metadata_id: int) -> None:
 def _read(path: Path, key: str) -> list[str]:
     if not path.exists():
         return []
-    with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=10)) as db:
+    with closing(sqlite3.connect(sqlite_uri(path, "ro"), uri=True, timeout=10)) as db:
         if db.execute("SELECT 1 FROM pragma_table_info('avbase_works') WHERE name='covers'").fetchone() is None:
             return []
         rows: Sequence[tuple[str]] = db.execute(

@@ -43,20 +43,14 @@ class GetchuCrawler(Crawler):
         # (fork) 列表只给标题, 多半不写品番: 取首条作候选, 由 ``_fetch`` 按详情页核对, 对不上当没找到.
         return urls[0] if urls else None
 
-    async def _fetch(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
-        """(fork) 详情页的品番、标题首词、整个标题 (拿标题当番号的里番目录) 都对不上时丢弃."""
-        result = await super()._fetch(query, options)
-        if result is None:
-            return None
+    def _matches_number(self, result: MediaMetadata, query: SearchQuery) -> bool:
+        """(fork) 详情页的品番、标题首词、整个标题 (拿标题当番号的里番目录) 有一个对得上即可."""
         title = result.title or ""
-        if (
+        return (
             is_listed_number(result.number, query.number)
             or is_listed_number(leading_token(title), query.number)
             or fold_number(title) == fold_number(query.number)
-        ):
-            return result
-        self.logger.warning("number mismatch", wanted=query.number, found=result.number, url=result.source_url)
-        return None
+        )
 
     async def _scrape(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:
         text = await self.client.get_html(url, cookies=self.cookies)

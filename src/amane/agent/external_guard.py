@@ -7,9 +7,18 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from .tools import AgentDeps
+from fastapi import HTTPException
+from pydantic import ValidationError
+
+from ..api.human_only import GUARDED_TASK_TYPES, syncs_nfo
+from ..api.support.task_resolve import resolve_submission  # (fork)
+from .payload_schema import TASK_SUBMISSION
+from .tools import AgentDeps, nfo_sync_enabled
+
+if TYPE_CHECKING:
+    from ..db.repository import Repository
 
 CONFIRM_ARG = "confirm"
 
@@ -27,8 +36,8 @@ ALWAYS_CONFIRM = frozenset(
         "batch_delete_facet_rules",
     }
 )
-_DESTRUCTIVE_TASKS = frozenset({"organize", "cleanup", "upscale", "delete"})
-_DESTRUCTIVE_ROUTINES = frozenset({"cleanup", "upscale"})
+_DESTRUCTIVE_TASKS = frozenset(str(t) for t in GUARDED_TASK_TYPES) | {"cleanup", "upscale"}
+_DESTRUCTIVE_ROUTINES = _DESTRUCTIVE_TASKS  # (fork) 定时任务同直接提交
 
 
 def _mapping(value: object) -> Mapping[str, Any]:
@@ -43,6 +52,15 @@ def _task_is_destructive(submission: object) -> bool:
     return kind in _DESTRUCTIVE_TASKS
 
 
+async def submission_syncs_nfo(submission: object, repo: Repository) -> bool:
+    """(fork) 这份提交做下去会不会同步 NFO. 解析不了的不建任务, 错误由工具自己报."""
+    try:
+        task_type, payload = await resolve_submission(TASK_SUBMISSION.validate(dict(_mapping(submission))), repo)
+    except ValidationError, HTTPException, ValueError:
+        return False
+    return syncs_nfo(task_type, payload)
+
+
 async def needs_confirm(name: str, args: Mapping[str, Any], deps: AgentDeps) -> bool:
     """这一次调用会不会删除记录或改动文件. 看不清入参时交给工具自己的校验, 不在这里猜."""
     if name in ALWAYS_CONFIRM:
@@ -51,7 +69,12 @@ async def needs_confirm(name: str, args: Mapping[str, Any], deps: AgentDeps) -> 
         case "batch_feed_items":
             return str(_mapping(args.get("request")).get("action")) == "delete"
         case "submit_task":
-            return _task_is_destructive(args.get("submission"))
+            submission = args.get("submission")
+            return _task_is_destructive(submission) or (
+                nfo_sync_enabled(deps) and await submission_syncs_nfo(submission, deps.repo)
+            )
+        case "enqueue_actor_scrape":
+            return nfo_sync_enabled(deps)
         case "enqueue_library_refresh":
             return bool(args.get("scan_remove"))
         case "create_schedule":
@@ -63,7 +86,9 @@ async def needs_confirm(name: str, args: Mapping[str, Any], deps: AgentDeps) -> 
         case "retry_task":
             task_id = args.get("task_id")
             task = await deps.repo.get_task(task_id) if isinstance(task_id, int) else None
-            return task is not None and str(task.type) in _DESTRUCTIVE_TASKS
+            return task is not None and (
+                str(task.type) in _DESTRUCTIVE_TASKS or (nfo_sync_enabled(deps) and syncs_nfo(task.type, task.payload))
+            )
         case _:
             return False
 

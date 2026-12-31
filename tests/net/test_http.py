@@ -88,6 +88,8 @@ _JAVBUS = frozenset({"www.javbus.com"})
 
 
 class _StubResponse:
+    http_version = 0
+
     def __init__(
         self,
         *,

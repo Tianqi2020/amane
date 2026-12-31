@@ -50,7 +50,7 @@ import {
   pauseTaskWorkerMutation,
   resumeTaskWorkerMutation,
 } from "@/client/@tanstack/react-query.gen";
-import { batchSubmitTasks } from "@/client/sdk.gen";
+import { batchSubmitTasks, batchTaskScope } from "@/client/sdk.gen";
 import type { TaskBatchAction, TaskStatus, TaskType } from "@/client/types.gen";
 import { notificationColor, toneColor } from "@/lib/ui-colors";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
@@ -650,12 +650,26 @@ function TasksPage() {
     action: TaskBatchAction,
     body: { status: TaskStatus[]; type?: TaskType[] },
     title: string,
-    message: string,
+    message: (count: number) => string,
     confirmLabel: string,
   ) {
-    const ok = await confirm({ title, message, confirmLabel });
+    // 点按钮时符合条件的任务: 之后新进的不在这一批里.
+    const listed = await batchTaskScope({ query: { action, ...body }, throwOnError: true }).catch(
+      (err: unknown) =>
+        void notifications.show({
+          message: extractErrorMessage(err, t("common:toast.operationFailed")),
+          color: "red",
+        }),
+    );
+    if (!listed?.data) return;
+    const ids = listed.data.ids;
+    if (ids.length === 0) {
+      notifications.show({ message: t("batch.nothing"), color: "blue" });
+      return;
+    }
+    const ok = await confirm({ title, message: message(ids.length), confirmLabel });
     if (!ok) return;
-    batchMutation.mutate({ body: { action, ...body } });
+    batchMutation.mutate({ body: { action, ...body, seen_ids: ids } });
   }
 
   function toggleStatus(status: TaskStatus) {
@@ -720,7 +734,7 @@ function TasksPage() {
       "cancel",
       cancelFilter,
       t("confirm.cancelTitle"),
-      t("confirm.cancelFilterMessage"),
+      (count) => t("confirm.cancelFilterMessage", { count }),
       t("actions.cancelTask"),
     );
   }
@@ -731,7 +745,7 @@ function TasksPage() {
       "retry",
       retryFilter,
       t("confirm.retryFilterTitle"),
-      t("confirm.retryFilterMessage"),
+      (count) => t("confirm.retryFilterMessage", { count }),
       t("common:actions.retry"),
     );
   }
@@ -742,7 +756,7 @@ function TasksPage() {
       "delete",
       deleteDoneFilter,
       t("confirm.clearDoneTitle"),
-      t("confirm.clearDoneMessage"),
+      (count) => t("confirm.clearDoneMessage", { count }),
       t("common:actions.delete"),
     );
   }
@@ -753,7 +767,7 @@ function TasksPage() {
       "delete",
       deleteFailedFilter,
       t("confirm.clearFailedTitle"),
-      t("confirm.clearFailedMessage"),
+      (count) => t("confirm.clearFailedMessage", { count }),
       t("common:actions.delete"),
     );
   }

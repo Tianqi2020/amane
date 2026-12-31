@@ -10,10 +10,12 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
+from urllib.parse import quote
 
 import pytest
-from sqlmodel import delete
+from sqlmodel import delete, select
 
+from amane.db.cloud115_models import DiscardKeyExport
 from amane.db.discard import DiscardedArchive, DiscardedMember, DiscardRecord, PackFile
 from amane.db.models import DiscardPack
 
@@ -272,3 +274,28 @@ async def test_delete_refuses_a_key_that_became_current_while_it_was_checking(
 
     assert (await client.delete(f"discard/keys/{unused}")).status_code == 409
     assert config.hot.discard.key_id_for("FAKE-1") == unused
+
+
+@needs_rar
+@pytest.mark.asyncio(loop_scope="function")
+async def test_only_a_confirmed_or_approved_export_counts_as_exported(client: AsyncClient, repo: Repository) -> None:
+    """界面导出可能在「另存为」时取消: 确认存好才记; 带同意原话的脚本导出当场记."""
+    assert REAL_RAR is not None
+    old, new = await _two_keys(client, repo, rar_path=REAL_RAR)
+
+    async def recorded() -> set[str]:
+        async with repo._session() as session:
+            return {row.key_id for row in (await session.exec(select(DiscardKeyExport))).all()}
+
+    shown = await client.post("discard/keys/export", json={"master_key": MASTER})
+    assert shown.status_code == 200, shown.text
+    ids = shown.headers["x-amane-key-ids"].split(",")
+    assert {old, new} <= set(ids) and await recorded() == set()
+
+    saved = await client.post("discard/keys/export/saved", json={"key_ids": [old, "no-such-key"]})
+    assert saved.status_code == 204 and await recorded() == {old}
+
+    del client.headers["Origin"]
+    approved = {"X-Amane-Operator": "backup-script", "X-Amane-Approval": quote("同意导出钥匙备份")}
+    scripted = await client.post("discard/keys/export", json={"master_key": MASTER}, headers=approved)
+    assert scripted.status_code == 200 and await recorded() == set(ids)

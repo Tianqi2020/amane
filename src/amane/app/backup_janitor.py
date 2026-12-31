@@ -12,7 +12,7 @@ import structlog
 
 from .. import failures
 from ..db import backup_trash
-from ..db.backup_daily import daily_backup
+from ..db.backup_daily import daily_backup, daily_backup_others
 from ..db.backup_retention import (
     AutoSettings,
     CleanupRunner,
@@ -25,7 +25,7 @@ from ..db.backup_retention import (
 )
 from ..db.models import TaskStatus
 from ..db.sqlite_migrate import BackupSpaceError
-from .alerts import CODE_BACKUP_CLEANUP, CODE_BACKUP_DISK
+from .alerts import CODE_BACKUP_CLEANUP, CODE_BACKUP_DISK, CODE_DAILY_BACKUP
 
 logger = structlog.get_logger(__name__)
 
@@ -117,15 +117,26 @@ async def run_daily_backup(config: ConfigManager, repo: Repository, alerts: Aler
     """做一次当天的备份 (不到时间、没变化、任务在跑都跳过); 失败告警, 下一轮再试. 磁盘不足的提醒不看开关."""
     try:
         await report_backup_disk(config, alerts)
-    except Exception:  # 提醒算不出来不能耽误备份
+    except Exception as exc:  # 提醒算不出来不能耽误备份
         logger.warning("backup disk check failed", exc_info=True)
+        failures.note("backup_disk_check", "备份占用磁盘的提醒没算出来", exc, threshold=1)
+    else:
+        failures.ok("backup_disk_check")
     if not config.hot.backup.enabled:
         alerts.clear("daily_backup")
         failures.ok("daily_backup_space")
         return
     try:
         running = await repo.list_tasks(statuses=[TaskStatus.RUNNING], limit=1)
-        await asyncio.to_thread(daily_backup, config.cold.data_dir, busy=bool(running))
+        outcome = await asyncio.to_thread(daily_backup, config.cold.data_dir, busy=bool(running))
+        settings = config.hot.backup  # (fork) 主库以外的库; 自动清理开着时删旧的归保留规则
+        others = await asyncio.to_thread(
+            daily_backup_others,
+            config.cold.data_dir,
+            busy=bool(running),
+            max_bytes=int(settings.daily_other_max_gb * 1024**3),
+            keep=0 if settings.auto_cleanup else settings.daily_other_keep,
+        )
     except BackupSpaceError as exc:  # (fork) 没写任何东西, 下一轮只是再看一眼空间
         logger.warning("daily database backup skipped, not enough space")
         failures.note(
@@ -138,11 +149,13 @@ async def run_daily_backup(config: ConfigManager, repo: Repository, alerts: Aler
         return
     except Exception as exc:
         logger.error("daily database backup failed", exc_info=True)
-        alerts.raise_alert(
-            CODE_BACKUP_CLEANUP, "daily_backup", "error", reason="daily_failed", count="1", detail=str(exc)
-        )
+        alerts.raise_alert("daily_backup", CODE_DAILY_BACKUP, "error", detail=failures.reason_of(exc))
         return
-    alerts.clear("daily_backup")
+    if "busy" not in (
+        outcome,
+        *others.values(),
+    ):  # (fork) 每个库都要看; 有任务在跑而顺延: 上次的失败还没有被成功的一次盖过
+        alerts.clear("daily_backup")
     failures.ok("daily_backup_space")
 
 
@@ -159,8 +172,11 @@ async def run_backup_cleanup_daily(
         if daily is not None:
             try:
                 await daily()
-            except Exception:  # 循环停了就再也不备份、不清理, 到重启为止
+            except Exception as exc:  # 循环停了就再也不备份、不清理, 到重启为止
                 logger.error("daily database backup check failed", exc_info=True)
+                failures.note("daily_backup_check", "每日备份检查出错", exc, threshold=1)
+            else:
+                failures.ok("daily_backup_check")
         if upkeep is not None:
             await upkeep()  # 它自己接住各步的异常
         if waited >= RUN_INTERVAL_SECONDS:

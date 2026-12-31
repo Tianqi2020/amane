@@ -31,7 +31,7 @@ from .strm_content import (
     render_strm_content,
     validate_strm_content_template,
 )
-from .subtitles import SubtitleConflict, discover_subtitles, place_subtitles
+from .subtitles import SubtitleConflict, SubtitleFailure, discover_subtitles, place_subtitles  # (fork) SubtitleFailure
 
 __all__ = [
     "EXTRAFANART_NAME_TEMPLATE_DEFAULT",
@@ -44,6 +44,7 @@ __all__ = [
     "ResolvedPaths",
     "StrmContentTemplate",
     "SubtitleConflict",
+    "SubtitleFailure",
     "TargetCheck",
     "TargetState",
     "create_video_link",

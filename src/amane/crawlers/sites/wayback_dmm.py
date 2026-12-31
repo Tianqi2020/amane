@@ -217,6 +217,11 @@ class WaybackDmmCrawler(Crawler):
         raise SourceError(FailureReason.NOT_FOUND, detail="没有网页存档快照")
 
     @override
+    def _matches_number(self, result: MediaMetadata, query: SearchQuery) -> bool:
+        """(fork) 这里不按番号串丢弃: 解析时页面品番已与网址 cid 核对, 店铺前缀 cid 拆出的写法与查询番号不同."""
+        return True
+
+    @override
     async def _fetch(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
         result = await super()._fetch(query, options)
         if result is None or canonical_number(result.number) == canonical_number(query.number):

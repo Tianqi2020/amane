@@ -42,13 +42,29 @@ class CompilationFilmRow:
     field_sources: dict[str, str]
     raw: str | None
 
+    def from_old_nfo(self, field: str) -> bool:
+        """(fork) 库里这个字段的值取自旧 NFO (含它的译文): 合集判定不用 (清单 A-16)."""
+        return self.field_sources.get(field, "").split(":", 1)[0] == SiteName.LOCAL_NFO
+
     @property
     def judging_title(self) -> str:
-        """(fork) 合集判定能用的库内片名: 来源是旧 NFO 的 (含它的译文) 不给 (清单 A-16)."""
-        source = self.field_sources.get("title", "")
-        if source.split(":", 1)[0] == SiteName.LOCAL_NFO:
-            return ""
-        return self.title or ""
+        return "" if self.from_old_nfo("title") else self.title or ""
+
+    @property
+    def judging_release(self) -> str | None:
+        return None if self.from_old_nfo("release") else self.release
+
+    @property
+    def judging_runtime(self) -> int | None:
+        return None if self.from_old_nfo("runtime") else self.runtime
+
+    @property
+    def judging_studio(self) -> str:
+        return "" if self.from_old_nfo("studio") else self.studio or ""
+
+    @property
+    def judging_actors(self) -> tuple[str, ...]:
+        return () if self.from_old_nfo("actors") else self.actors
 
 
 @dataclass(frozen=True, slots=True)

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from amane.connections.log import (
     HISTORY_GAP_S,
     HISTORY_LEN,
@@ -13,6 +15,7 @@ from amane.connections.log import (
     TRIGGER_MANUAL,
     TRIGGER_PAGE,
     TRIGGER_REQUEST,
+    UNKNOWN,
     ConnectionLog,
     note_key_failure,
 )
@@ -80,3 +83,12 @@ def test_key_failure_only_counts_auth_rejections() -> None:
         assert latest is not None and (latest.state, latest.trigger) == (KEY_INVALID, TRIGGER_REQUEST)
     finally:
         log.reset()
+
+
+@pytest.mark.parametrize(("state", "kept"), [(LOGGED_OUT, False), (UNKNOWN, True), (KEY_INVALID, True)])
+def test_new_cookie_only_forgets_a_logged_out_observation(state: str, kept: bool) -> None:
+    """(fork) Q509 复核建议."""
+    log = ConnectionLog()
+    log.observe("s", TRIGGER_PAGE, state, "x", at=1000.0)
+    log.forget_failure("s")
+    assert (log.latest("s") is not None) is kept

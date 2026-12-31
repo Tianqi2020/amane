@@ -846,8 +846,14 @@ class CostarsRepoMixin(RepositoryMixinBase):
             )
             return list(rows.all())
 
-    async def set_costar_decision(self, record_id: int, decision: CostarStatus) -> CostarRecord | None:
-        """用户对一条记录的决定: ``REVOKED`` 撤回 / ``ADOPTED`` 采纳 (记 ``reason=approved``, 下次重刮补进名单). 记录不存在返回空."""
+    async def set_costar_decision(
+        self, record_id: int, decision: CostarStatus, *, pending_name: str | None = None, pending_only: bool = False
+    ) -> CostarRecord | None:
+        """用户对一条记录的决定: ``REVOKED`` 撤回 / ``ADOPTED`` 采纳 (记 ``reason=approved``, 下次重刮补进名单). 记录不存在返回空.
+
+        (fork) 批量处理在写锁内复核: ``pending_only`` 时记录不是待审就不动; ``pending_name`` (整组处理) 还要求在这个名字下.
+        不动时返回空.
+        """
         if decision is CostarStatus.PENDING:
             raise ValueError("pending is not a decision")
         async with self._write_session() as session:
@@ -855,6 +861,10 @@ class CostarsRepoMixin(RepositoryMixinBase):
             row = await session.get(CostarRecord, record_id)
             if row is None:
                 return None
+            if (pending_only or pending_name is not None) and row.status is not CostarStatus.PENDING:
+                return None  # (fork)
+            if pending_name is not None and row.name != pending_name:
+                return None  # (fork)
             before = (str(row.status), row.reason, row.basis)  # (fork, Q336)
             row.status = decision
             row.reason = APPROVED if decision is CostarStatus.ADOPTED else None

@@ -181,6 +181,10 @@ class SeriesWorkItem(BaseModel):
     """(fork) 出现过这部作品的网站系列一览; 与清单 ``sources.shown`` 没有交集的页面不显示 (``unlisted`` 的除外)."""
     discarded: bool = False
     """(fork) 片库里这部片已弃置 (``Metadata.discarded_at``): 状态仍是「只有资料」, 角标另标「弃置」, 按钮是「重新下载」."""
+    archived: bool = False
+    """(fork) 弃置了且 115 上有存档: 算已拥有, 不能加入下载 (用撤销弃置取回)."""
+    cloud_only: bool = False
+    """(fork) 没弃置, 库里没有视频而 115 上有视频或压缩包: 算已拥有, 不能加入下载."""
     download: DownloadBrief | None = None
     """(fork) 加入下载的请求摘要 (没有请求为空; 已取消 / 已完成的也给, ``status`` 区分)."""
 
@@ -255,7 +259,7 @@ class SeriesSeenRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")  # (fork) 写错键名回 422, 不按「没给」执行
 
     catalog_ids: list[int] | None = Field(
-        default=None, min_length=1, description="要标为已看的清单; 与 work_ids 都不给表示全部"
+        default=None, min_length=1, description="要标为已看的清单; 与 work_ids 二选一"
     )
     work_ids: list[int] | None = Field(default=None, min_length=1, description="要标为已看的作品 id (见新片提醒的 id)")
 

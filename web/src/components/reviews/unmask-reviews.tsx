@@ -119,6 +119,7 @@ export function SpanRow({
   const [custom, setCustom] = useState("");
   const decided = decisionOf(record.decisions, span.start, span.masked);
   const width = span.masked.length;
+  const current = record.restored.slice(span.start, span.end);
   const options = span.options ?? [];
   const sources = Object.entries(span.sources ?? {});
   // 旧记录只有填上的那个字有分
@@ -148,6 +149,11 @@ export function SpanRow({
         <Text size="sm" ff="monospace">
           {span.context}
         </Text>
+        {span.status === "review" && current !== span.masked && (
+          <Text size="xs" c="dimmed">
+            {t("unmask.currentValue", { value: current })}
+          </Text>
+        )}
       </Group>
       {(sources.length > 0 || span.word != null || span.seen != null || span.reason) && (
         <Text size="xs" c="dimmed">
@@ -266,14 +272,26 @@ function TagRow({
         })}
       </Text>
       {decided == null ? (
-        <Button
-          size="compact-xs"
-          variant="default"
-          disabled={busy}
-          onClick={() => decide(record, -1, item.code, "skip_category")}
-        >
-          {t("unmask.actions.skipCategory")}
-        </Button>
+        <>
+          {item.status === "review" && (
+            <Button
+              size="compact-xs"
+              variant="light"
+              disabled={busy}
+              onClick={() => decide(record, -1, item.code, "apply_category")}
+            >
+              {t("unmask.actions.applyCategory")}
+            </Button>
+          )}
+          <Button
+            size="compact-xs"
+            variant="default"
+            disabled={busy}
+            onClick={() => decide(record, -1, item.code, "skip_category")}
+          >
+            {t("unmask.actions.skipCategory")}
+          </Button>
+        </>
       ) : (
         <Button
           size="compact-xs"
@@ -380,6 +398,14 @@ export function UnmaskGroupRow({
         scope: scope === "all" || scope === "films" ? scope : "state",
         state: scope === "all" || scope === "films" ? null : scope,
         metadata_ids: scope === "films" ? chosen : [],
+        // 只带此刻列出的处: 之后新进的不会被这一下带上.
+        spans: group.films
+          .filter((film) =>
+            scope === "films"
+              ? chosen.includes(film.metadata_id)
+              : scope === "all" || (film.state ?? "pending") === scope,
+          )
+          .flatMap((film) => film.spans ?? []),
       },
       // 勾选只管这一次: 留着的话, 再勾别的片时会把刚定的一起改掉.
       () => setChosen([]),
@@ -476,11 +502,18 @@ function UnmaskGroups() {
   );
   const resolve = useMutation({
     ...resolveUnmaskGroupMutation(),
-    onSuccess: (res) =>
+    onSuccess: (res) => {
+      const skipped = res.skipped ?? 0;
       notifications.show({
-        message: t("unmask.groups.done", { spans: res.spans, records: res.records }),
-        color: Object.keys(res.failed).length > 0 ? "yellow" : "teal",
-      }),
+        message: [
+          t("unmask.groups.done", { spans: res.spans, records: res.records }),
+          skipped > 0 ? t("unmask.groups.doneSkipped", { skipped }) : null,
+        ]
+          .filter(Boolean)
+          .join(" "),
+        color: skipped > 0 || Object.keys(res.failed).length > 0 ? "yellow" : "teal",
+      });
+    },
     onError: (err) =>
       notifications.show({
         message: extractErrorMessage(err, t("common:toast.operationFailed")),

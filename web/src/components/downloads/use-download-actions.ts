@@ -43,14 +43,20 @@ export function useDownloadActions(source: AddSource = "list") {
       color: notificationColor("error"),
     });
   const refresh = () => invalidateDownloadQueries(queryClient);
-  // 加入 / 取消会写 JavLibrary 账号的「我想要」, 不进测试模式记账、无法一键还原: 测试模式开着时先确认
+  // 加入 / 取消会写 JavLibrary 账号的「我想要」(真实账号, 测试模式也一样, 且不进记账、无法一键还原): 都先确认
   const { data: config } = useConfig();
   const confirmExternalWrite = async (): Promise<boolean> => {
-    if (!config?.test_mode?.enabled) return true;
+    const testMode = config?.test_mode?.enabled;
     return confirm({
-      title: t("forum:download.testModeConfirm.title"),
-      message: t("forum:download.testModeConfirm.body"),
-      confirmLabel: t("forum:download.testModeConfirm.confirm"),
+      title: testMode
+        ? t("forum:download.testModeConfirm.title")
+        : t("forum:download.accountConfirm.title"),
+      message: testMode
+        ? t("forum:download.testModeConfirm.body")
+        : t("forum:download.accountConfirm.body"),
+      confirmLabel: testMode
+        ? t("forum:download.testModeConfirm.confirm")
+        : t("forum:download.accountConfirm.confirm"),
       danger: false,
     });
   };
@@ -60,7 +66,23 @@ export function useDownloadActions(source: AddSource = "list") {
     onSuccess: (res: DownloadActionResponse) => {
       const inLibrary = res.results.filter((r) => r.result === "in_library").length;
       const added = res.results.filter((r) => r.result === "added").length;
-      if (inLibrary > 0 && added === 0) {
+      const archived = res.results.filter((r) => r.result === "archived").length;
+      const onCloud = res.results.filter((r) => r.result === "on_cloud").length;
+      if (added === 0 && (onCloud > 0 || archived > 0)) {
+        // 同一批里两种都有时两样都提示 (取回的办法不同)
+        if (onCloud > 0) {
+          notifications.show({
+            message: t("forum:download.toast.onCloud"),
+            color: notificationColor("warning"),
+          });
+        }
+        if (archived > 0) {
+          notifications.show({
+            message: t("forum:download.toast.archived"),
+            color: notificationColor("warning"),
+          });
+        }
+      } else if (inLibrary > 0 && added === 0) {
         notifications.show({
           message: t("forum:download.toast.inLibrary"),
           color: notificationColor("warning"),

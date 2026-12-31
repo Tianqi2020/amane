@@ -346,6 +346,10 @@ class TagFilmRaw:
     """``raw.javlibrary.genre_codes``: 作品页的 (类别代码, 名字); 老数据没有这个字段时为空."""
     makers: list[str] = field(default_factory=list)
     """这部片的片商与发行商 (有值的): 标签与它们同名 (站点把厂牌写进分类) 的不是影片类型, 见 ``parsing/generated_tags.is_maker_tag``."""
+    online_raw_tags: list[str] = field(default_factory=list)
+    """(fork) ``raw_tags`` 里去掉旧 NFO 快照 (``local_nfo``) 的部分: 旧 NFO 不能当判定依据."""
+    source_raw_tags: list[str] = field(default_factory=list)
+    """(fork) 标签字段当前取的那一站 (``field_sources["tags"]``) 快照里的原文; 来源是旧 NFO / 手改时为空."""
 
 
 @dataclass(frozen=True)
