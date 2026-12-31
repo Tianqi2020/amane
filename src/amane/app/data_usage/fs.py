@@ -8,7 +8,8 @@ import stat
 from collections.abc import Callable
 from pathlib import Path
 
-from ...utils.path import is_name_surrogate_dir, path_is_under
+from ...library.fsops import rmtree_nofollow
+from ...utils.path import path_is_under
 
 
 def walk_usage(
@@ -79,18 +80,11 @@ def files_usage(paths: list[Path]) -> tuple[int, int]:
 def remove_entry(path: Path, root: Path) -> None:
     """删除 ``root`` 之下的一个文件或目录; 路径必须字面落在 ``root`` 内且不是 ``root`` 自身.
 
-    符号链接与目录链接只删链接自身. 失败抛 ``OSError``, 不吞.
+    符号链接与目录链接只删链接自身. (fork) 卷挂载点拒绝删除, 与媒体库同一套 (``fsops.rmtree_nofollow``). 失败抛 ``OSError``, 不吞.
     """
     if not path_is_under(path, root) or path_is_under(root, path):
         raise OSError(f"路径不在允许的范围内: {path}")
-    if path.is_symlink():
-        path.unlink()
-    elif is_name_surrogate_dir(path):
-        path.rmdir()
-    elif path.is_dir():
-        shutil.rmtree(path)
-    else:
-        path.unlink()
+    rmtree_nofollow(path)
 
 
 def disk_free(path: Path) -> int | None:
