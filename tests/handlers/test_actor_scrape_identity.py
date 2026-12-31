@@ -8,12 +8,21 @@ from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
 
 import pytest
+from sqlmodel import col, select
 
 from amane.aggregate.actor_basis import parse_basis
 from amane.aggregate.actor_identity import LibraryValue, library_values
 from amane.config import ActorScrapingConfig, HotSettings
 from amane.crawlers.actor import ActorFetcher, ActorMetadata
-from amane.db.models import ActorFieldReviewKind, ActorFieldReviewStatus, FacetKind
+from amane.db.models import (
+    ActorCorrection,
+    ActorFieldReviewKind,
+    ActorFieldReviewStatus,
+    FacetDedupSource,
+    FacetDedupStatus,
+    FacetKind,
+)
+from amane.db.repo_types import FacetGroupDraft
 from amane.db.repos import ActorFieldReviewDraft
 from amane.enums import ActorGender, SiteName
 from amane.handlers.actor_scrape import ActorScrapeHandler
@@ -659,3 +668,64 @@ async def test_name_only_pages_keep_backing_the_stored_id(repo: Repository) -> N
     )
     after = await repo.get_actor(actor_id)
     assert after is not None and after.provider_ids["twitter"] == "stored_one"
+
+
+@pytest.mark.parametrize("merged", [True, False])
+async def test_id_brought_by_a_merge_survives_the_other_page_link(repo: Repository, merged: bool) -> None:
+    """(fork, Q319) 并进来的实体经作品核对的资料页带来的编号算本人的: 库里链着的是另一页 (只凭名字采用) 也不撤;
+    没有合并来历的同样情形照撤 (AAA 芹奈りく / 芹那りく)."""
+    numbers = ["AAA-001", "AAA-002", "AAA-003"]
+    other = ["BBB-001", "BBB-002", "BBB-003"]
+    actor_id = await _actor_with_films(repo, "甲野花", numbers)
+
+    def confirmed(name: str, films: list[str]) -> ActorMetadata:
+        return ActorMetadata(name=name, film_numbers=films, films_complete=True, films_oldest="2019-01-01")
+
+    name_only = ActorMetadata(
+        name="甲野花",
+        provider_ids={"av_league": "33729"},
+        source_url="https://www.av-league.com/actress/33729.html",
+    )
+    if merged:
+        source_id = await _actor_with_films(repo, "甲埜花", other)
+        page = confirmed("甲埜花", other).model_copy(
+            update={
+                "provider_ids": {"av_league": "35393"},
+                "source_url": "https://www.av-league.com/actress/35393.html",
+            }
+        )
+        await _scrape(repo, source_id, {SiteName.AV_LEAGUE: page})
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None
+    actor.source_urls = {"av_league": "https://www.av-league.com/actress/33729.html"}
+    actor.provider_ids = {} if merged else {"av_league": "35393"}
+    await repo.save_actor(actor)
+    if merged:
+        draft = FacetGroupDraft(
+            kind=FacetKind.ACTOR,
+            names=["甲野花", "甲埜花"],
+            suggested_canonical="甲野花",
+            confidence=None,
+            reason="",
+            source=FacetDedupSource.SITE_ID,
+        )
+        assert await repo.merge_facet_group(
+            FacetKind.ACTOR, ["甲野花", "甲埜花"], "甲野花", review=(draft, FacetDedupStatus.AUTO_MERGED)
+        )
+        after_merge = await repo.get_actor(actor_id)
+        assert after_merge is not None and after_merge.provider_ids["av_league"] == "35393"
+
+    await _scrape(repo, actor_id, {SiteName.MINNANO: confirmed("甲野花", numbers), SiteName.AV_LEAGUE: name_only})
+
+    after = await repo.get_actor(actor_id)
+    assert after is not None
+    assert after.provider_ids.get("av_league") == ("35393" if merged else None)
+    async with repo._session() as session:
+        removals = (
+            await session.exec(
+                select(ActorCorrection).where(
+                    col(ActorCorrection.kind) == "provider_id", col(ActorCorrection.target) == "av_league"
+                )
+            )
+        ).all()
+    assert len(removals) == (0 if merged else 1)

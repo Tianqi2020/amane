@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from sqlalchemy import func
 from sqlmodel import col, select
 
+from ...aggregate.actor_dup import normalize_id
 from ...undo import recording  # (fork)
 from ..actor_trust_models import ActorTrustedSite
-from ..models import ActorCorrection
+from ..models import ActorCorrection, FacetDedupReview, FacetDedupStatus, FacetKind
+from ..repo_types import MergeRecord
 from .actor_field_reviews import ActorCorrectionResult, ActorFieldReviewsRepoMixin
 from .base import acquire_write_lock
 
@@ -15,6 +18,40 @@ WITHDRAW_APPLIED_BY = "actor_scrape.withdraw"
 
 
 class ActorTrustRepoMixin(ActorFieldReviewsRepoMixin):
+    async def merged_page_ids(self, actor_id: int) -> set[tuple[str, str]]:
+        """(fork, Q319) 并进这位演员的实体各自经作品核对采用的资料页编号: (站, 归一后的编号).
+
+        合并时两边同一个站只能留一个网址, 被并方那一页的编号带过来了、网址没带, 之后重刮核对不到它; 它仍是本人的页.
+        取自合并存档 (``ActorMergeArchive``); 撤销过的合并不算, 被并方名下只凭名字采用的页不算."""
+        target = func.json_extract(col(FacetDedupReview.affected), "$.actor_archive.target_row.id")
+        async with self._session() as session:
+            rows = await session.exec(
+                select(col(FacetDedupReview.affected)).where(
+                    col(FacetDedupReview.kind) == FacetKind.ACTOR,
+                    col(FacetDedupReview.status).in_((FacetDedupStatus.MERGED, FacetDedupStatus.AUTO_MERGED)),
+                    target == actor_id,
+                )
+            )
+            affected = [MergeRecord.model_validate(item) for item in rows.all()]
+        found: set[tuple[str, str]] = set()
+        for record in affected:
+            if record.actor_archive is None:
+                continue
+            for source in record.actor_archive.sources:
+                ids = source.row.get("provider_ids") or {}
+                for row in source.identity_records:
+                    site = str(row.get("site"))
+                    page = (row.get("detail") or {}).get("page_ids", {}).get(site)
+                    norm = normalize_id(site, ids.get(site))
+                    if (
+                        str(row.get("status")).casefold() == "accepted"
+                        and str(row.get("evidence")).casefold() == "confirmed"
+                        and norm is not None
+                        and norm == normalize_id(site, page)
+                    ):
+                        found.add((site, norm))
+        return found
+
     async def trusted_actor_sites(self, actor_id: int) -> set[str]:
         async with self._session() as session:
             rows = await session.exec(select(ActorTrustedSite.site).where(col(ActorTrustedSite.actor_id) == actor_id))

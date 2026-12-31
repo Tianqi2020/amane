@@ -211,8 +211,10 @@ async def fix_profile(
             ids[key] = value
         else:
             removed("provider_id", key, value, "不同来源组打平, 现值只有只凭名字采用的页给过: 不采用编号")
-    for key, value in _contradicted_own_ids(actor, ids, resolution):
-        if (key, normalize_id(key, value)) not in restored.provider_ids:
+    contradicted = _contradicted_own_ids(actor, ids, resolution)
+    merged_own = await repo.merged_page_ids(actor.id) if contradicted and actor.id is not None else set()  # (fork)
+    for key, value in contradicted:
+        if (key, normalize_id(key, value)) not in restored.provider_ids | merged_own:
             del ids[key]
             removed("provider_id", key, value, "只凭名字采用的页不写编号; 现值与库里链着的那一页自己的编号不一致")
     disowned = await _disowned_ids(repo, actor, resolution, results)  # (fork)
