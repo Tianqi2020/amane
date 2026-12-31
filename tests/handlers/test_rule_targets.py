@@ -804,14 +804,16 @@ async def test_films_with_masks_that_have_no_usable_candidate(
 async def test_films_whose_masked_series_has_unequal_plain_text(
     repo: Repository, layers: tuple[LineageStore, SourcesStore]
 ) -> None:
-    """(Q524) 当泛指占位保留的 ●●, 同片别的来源在这处写了字数不同的明文: 挑; 没有别的来源、来源写法对不上的不挑."""
+    """(Q524) 当泛指占位保留的 ●●, 同片别的来源在这处写了字数不同的明文: 非官方站给的进审核, 官方站 (prestige、mgstage) 给的直接
+    取用, 各归一条登记; 没有别的来源、来源写法对不上的都不挑."""
     lineage, sources = layers
     masked = "●●は、僕達の性処理ペット。"
     plain = "女子マネージャーは、僕達の性処理ペット。"
     raws: list[dict[str, dict[str, object]]] = [
-        {"dmm": {"series": masked}, "prestige": {"series": plain}},
+        {"dmm": {"series": masked}, "javbus": {"series": plain}},
         {"dmm": {"series": masked}},
         {"dmm": {"series": masked}, "prestige": {"series": "別のシリーズ"}},
+        {"dmm": {"series": masked}, "mgstage": {"series": plain}},
     ]
     ids: list[int] = []
     for i, raw in enumerate(raws):
@@ -824,6 +826,7 @@ async def test_films_whose_masked_series_has_unequal_plain_text(
         ids.append(meta.id)
 
     assert await movie_targets(["unmask-unequal-source"], repo, lineage, sources) == {ids[0]}
+    assert await movie_targets(["unmask-official-series"], repo, lineage, sources) == {ids[3]}
 
 
 @pytest.mark.asyncio

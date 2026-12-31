@@ -70,6 +70,11 @@ const STATUS_COLOR: Record<string, string> = {
   legacy: toneColor("neutral"),
 };
 
+/** 这一处在还原值里的结束下标: 系列名取官方写法的处 (值里唯一一处打码), 填的字数与打码不同. */
+function restoredEnd(span: UnmaskSpan): number {
+  return span.status === "applied" && span.fill != null ? span.start + span.fill.length : span.end;
+}
+
 /** 原文里把打码处标出来: 已还原的显示填的字, 其余显示打码字. */
 function MarkedText({ record }: { record: UnmaskRecordItem }) {
   const spans = (record.spans ?? []).toSorted((a, b) => a.start - b.start);
@@ -86,10 +91,10 @@ function MarkedText({ record }: { record: UnmaskRecordItem }) {
         c={STATUS_COLOR[span.status] ?? "dimmed"}
         style={{ textDecoration: span.status === "review" ? "underline wavy" : undefined }}
       >
-        {record.restored.slice(span.start, span.end)}
+        {record.restored.slice(span.start, restoredEnd(span))}
       </Text>,
     );
-    at = span.end;
+    at = restoredEnd(span);
   }
   parts.push(record.restored.slice(at));
   return (

@@ -3,20 +3,30 @@
 DMM 把系列「女子マネージャーは、僕達の性処理ペット。」打成「●●は、僕達の性処理ペット。」, prestige、mgstage 写的是明文. 明文与打码字数不同,
 不能按位直接填 (A-32 只有等长、非打码位逐字相同的来源明文才直接用), 以前当「连着两个以上打码字, 片商写的泛指占位」保留, 不交模型也不进审核.
 片商自己写的 ○○ 空位照旧保留.
+
+(用户 12-31) 只限系列名、只限同片官方站 (prestige、mgstage): 它们给了字数不同的明文时直接取官方写法.
 """
 
 from __future__ import annotations
 
+import pytest
+
 from amane.aggregate.unmask import (
+    OFFICIAL_SERIES_REASON,
     UNEQUAL_SOURCE_REASON,
     UNRECOGNIZED_GENERIC,
     UNRECOGNIZED_PLACEHOLDER,
+    FieldUnmask,
     SourceGrade,
+    UnmaskMethod,
     UnmaskOptions,
     UnmaskStatus,
     unmask_text,
+    unmask_value,
 )
 from amane.aggregate.unmask_llm import askable
+from amane.aggregate.unmask_word import keep_filled
+from amane.enums import MetadataField
 
 SERIES = "●●は、僕達の性処理ペット。"
 PLAIN = "女子マネージャーは、僕達の性処理ペット。"
@@ -60,3 +70,43 @@ def test_lexicon_candidates_keep_their_own_path() -> None:
     """词表有候选的打码 (「女子●生」) 照旧按候选交模型判, 别的来源的不等长写法不改它的判定."""
     _, [span] = unmask_text("女子●生と", {"prestige": "女子高校生と"}, UnmaskOptions())
     assert span.options == ["中", "校", "高"] and span.reason != UNEQUAL_SOURCE_REASON
+
+
+@pytest.mark.parametrize("site", ["prestige", "mgstage"])
+def test_official_series_writing_is_taken_directly(site: str) -> None:
+    raw = {"dmm": {"series": SERIES}, site: {"series": PLAIN}}
+    restored, [span] = unmask_value(SERIES, raw, MetadataField.SERIES, "dmm", UnmaskOptions())
+    assert restored == PLAIN
+    assert (span.status, span.method, span.reason) == (
+        UnmaskStatus.APPLIED,
+        UnmaskMethod.SOURCE,
+        OFFICIAL_SERIES_REASON,
+    )
+    assert span.fill == "女子マネージャー" and span.sources == {site: span.fill} and (span.start, span.end) == (0, 2)
+
+
+@pytest.mark.parametrize(
+    ("field", "raw"),
+    [
+        (MetadataField.SERIES, {"javbus": {"series": PLAIN}}),  # 非官方站
+        (
+            MetadataField.SERIES,
+            {"prestige": {"series": PLAIN}, "mgstage": {"series": "後輩ちゃんは、僕達の性処理ペット。"}},
+        ),
+        (MetadataField.TITLE, {"prestige": {"title": PLAIN}}),  # 只限系列名
+    ],
+)
+def test_other_unequal_writings_still_go_to_review(field: MetadataField, raw: dict[str, dict[str, object]]) -> None:
+    restored, [span] = unmask_value(SERIES, raw, field, "dmm", UnmaskOptions())
+    assert restored == SERIES and (span.status, span.reason) == (UnmaskStatus.REVIEW, UNEQUAL_SOURCE_REASON)
+
+
+def test_official_series_fill_is_sustained_when_the_source_goes_away() -> None:
+    """库里已填的不因来源快照没了退回打码 (与别的自动填字一样)."""
+
+    def judged(raw: dict[str, dict[str, object]]) -> FieldUnmask:
+        restored, spans = unmask_value(SERIES, raw, MetadataField.SERIES, "dmm", UnmaskOptions())
+        return FieldUnmask(field=MetadataField.SERIES, original=SERIES, restored=restored, spans=spans)
+
+    [merged] = keep_filled([judged({})], [judged({"prestige": {"series": PLAIN}})], {})
+    assert merged.restored == PLAIN and merged.spans[0].status is UnmaskStatus.APPLIED

@@ -189,7 +189,11 @@ def keep_filled(
                 )
                 and span.fill is not None
                 and span.method is not UnmaskMethod.MANUAL
-                and span.end - span.start == len(span.fill)
+                # 系列名取官方写法的处字数与打码不同 (Q524), 它是值里唯一一处打码, 换进去不影响别处下标
+                and (
+                    span.end - span.start == len(span.fill)
+                    or (span.method is UnmaskMethod.SOURCE and len(record.spans) == 1)
+                )
             )
             or _model_kept(span)  # (Q568) 模型判为保留原样的处: 规则又判成待审时照旧保留 (没配模型也保住)
         )

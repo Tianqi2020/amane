@@ -86,6 +86,7 @@ from ..aggregate.special_edition import SPECIAL_EDITION_TAG
 from ..aggregate.stale import IDENTITY_MARK, STALE_MARK, retry_decision
 from ..aggregate.tunables import actor_settings, llm_settings, scraping_settings, unmask_settings  # (fork)
 from ..aggregate.unmask import (
+    OFFICIAL_SERIES_REASON,
     UNEQUAL_SOURCE_REASON,
     UNRECOGNIZED_COUNT,
     UNRECOGNIZED_GENERIC,
@@ -672,6 +673,36 @@ async def _unmask_unequal_films(repo: Repository, lineage: LineageStore, sources
             if any(span.reason == UNEQUAL_SOURCE_REASON for span in spans):
                 found.add(metadata_id)
                 break
+    return found
+
+
+async def _unmask_official_series_films(
+    repo: Repository, lineage: LineageStore, sources: SourcesStore | None
+) -> set[int]:
+    """(Q524) 系列名的打码还原记录里还没填上、按库里快照重判能取官方站字数不同明文的片."""
+    rows = await repo.list_unmask_originals()
+    candidates = {
+        metadata_id
+        for metadata_id, _original, spans in rows
+        if any(
+            span.get("status") != UnmaskStatus.APPLIED.value and set(str(span.get("masked") or "")) == {"●"}
+            for span in spans
+        )
+    }
+    options = UnmaskOptions()
+    lexicon = load_lexicon()
+    found: set[int] = set()
+    records = await repo.list_unmask_records_map(sorted(candidates))
+    for metadata_id in sorted(candidates):
+        series = [r for r in records.get(metadata_id, []) if r.field is MetadataField.SERIES]
+        meta = await repo.get_metadata(metadata_id) if series else None
+        if meta is None:
+            continue
+        for record in series:
+            own = (meta.field_sources or {}).get(str(record.field))
+            _, spans = unmask_value(record.original, meta.raw or {}, record.field, own, options, lexicon=lexicon)
+            if any(span.reason == OFFICIAL_SERIES_REASON for span in spans):
+                found.add(metadata_id)
     return found
 
 
@@ -1951,6 +1982,7 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "translate-echo": _echoed_translation_films,
     "unmask-keep-exit": _unmask_keep_films,
     "unmask-unequal-source": _unmask_unequal_films,
+    "unmask-official-series": _unmask_official_series_films,
     "unmask-pending-reask": _unmask_pending_films,
 }
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {

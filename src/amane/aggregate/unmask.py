@@ -774,6 +774,12 @@ def _unequal_fills(
     return found
 
 
+def _official_writing(unequal: Mapping[str, str]) -> dict[str, str]:
+    """``unequal`` 里官方站给的写法; 官方站之间写法不一时为空 (照旧进审核)."""
+    official = {source: text for source, text in unequal.items() if base_site(source) in _OFFICIAL_SERIES_SITES}
+    return official if len(set(official.values())) == 1 else {}
+
+
 def _aligned(matcher: difflib.SequenceMatcher[str], base: str, other: str) -> bool:
     if matcher.ratio() >= _MIN_ALIGN_RATIO:
         return True
@@ -837,12 +843,15 @@ def unmask_text(
     lexicon: Lexicon | None = None,
     decisions: FieldDecisions | None = None,
     pool: Mapping[str, str] | None = None,
+    *,
+    official_series: bool = False,
 ) -> tuple[str, list[UnmaskSpan]]:
     """还原 ``value`` 里的打码, 返回 (还原后的值, 每处判定). ``others`` = 来源 → 同一字段的值 (不含旧 NFO 与本值的来源).
     ``pool`` = 标签 (``站.字段``) → 同一部片别的字段 / 来源的原始文本, 候选不止一个时找同一处上下文的未打码写法 (见模块说明第 5 条).
 
     词表里没有、也没有来源的打码 (人名品牌伏字、× 分隔符) 也记一条判定 (``_unrecognized``: 保留或判不出待审). 原值里的空白与全角半角原样保留, 只替换打码字.
     ``decisions`` 是这份原文上的人工判定 (见 ``SpanDecision``), 对上的那处按人工的来.
+    ``official_series`` (这个值是系列名) 时, 唯一的一处 ● 可以取官方站字数不同的明文 (``OFFICIAL_SERIES_REASON``).
     """
     lex = lexicon or load_lexicon()
     base = _compact(value)
@@ -857,7 +866,12 @@ def unmask_text(
     for s, e in runs:
         start, end = base.index[s], base.index[e - 1] + 1
         where = _Where(start, end, base.text[s:e], value[max(0, start - _CONTEXT_CHARS) : end + _CONTEXT_CHARS])
-        span = _judge(base, s, e, where, fills.get((s, e), {}), options, lex, compact_pool, unequal.get((s, e), {}))
+        official: Mapping[str, str] = {}
+        if official_series and len(runs) == 1 and end - start == e - s and set(where.masked) == {"●"}:
+            official = _official_writing(unequal.get((s, e), {}))
+        span = _judge(
+            base, s, e, where, fills.get((s, e), {}), options, lex, compact_pool, unequal.get((s, e), {}), official
+        )
         if span is not None:
             judged.append((s, e, span))
     chars = list(value)
@@ -868,8 +882,13 @@ def unmask_text(
         if decisions:
             span = _manual(span, decisions.get((span.start, span.masked)), e - s)
         if span.status is UnmaskStatus.APPLIED and span.fill is not None:
-            for k, ch in zip(range(s, e), span.fill, strict=True):
-                chars[base.index[k]] = ch
+            if len(span.fill) != e - s and span.reason == OFFICIAL_SERIES_REASON:  # 整段换成官方写法
+                chars[base.index[s]] = span.fill
+                for k in range(s + 1, e):
+                    chars[base.index[k]] = ""
+            else:
+                for k, ch in zip(range(s, e), span.fill, strict=True):
+                    chars[base.index[k]] = ch
         spans.append(span)
     return "".join(chars), spans
 
@@ -1039,6 +1058,9 @@ UNEQUAL_SOURCE_REASON = (
     "同片别的来源在这一处写的是字数不同的明文 (见来源写法), 是站点打码、不是片商的泛指占位; 字数不同不能按位填, 进审核"
 )
 """(Q524) 进审核, 没有候选: 来源写法记在 ``sources``."""
+OFFICIAL_SERIES_REASON = "系列名被打码, 同片官方站 (prestige、mgstage) 给了字数不同的明文, 直接取官方写法"
+"""(Q524, 用户 12-31) 只限系列名、只限这两个官方站、值里只有这一处打码: 填的字数与打码不同 (``end - start != len(fill)``)."""
+_OFFICIAL_SERIES_SITES = frozenset({SiteName.PRESTIGE, SiteName.MGSTAGE})
 
 _COUNTERS = tuple("万円人回発分")
 _MARKS_AT_LEAST = 3
@@ -1111,10 +1133,11 @@ def _judge(
     lexicon: Lexicon,
     pool: Mapping[str, str] | None = None,
     unequal: Mapping[str, str] | None = None,
+    official: Mapping[str, str] | None = None,
 ) -> UnmaskSpan | None:
     # (fork) 项目符号: 先看来源明文 (段首打码两处以上也像项目符号). 来源在这处写的是别的符号而不是字的, 仍按项目符号.
     bullet = guards.is_bullet(base.text, base.breaks, s, e)
-    if bullet and not (fills and all(fill.isalpha() for fill in fills.values())):
+    if bullet and not official and not (fills and all(fill.isalpha() for fill in fills.values())):
         symbol = where.masked[0] in "■□◎"
         return where.span(UnmaskStatus.KEPT, reason=UNRECOGNIZED_MARK if symbol else guards.BULLET_REASON)
     if fills:
@@ -1142,6 +1165,15 @@ def _judge(
                 sources=dict(fills),
             )
         return where.span(UnmaskStatus.REVIEW, sources=dict(fills), options=distinct, reason="来源之间写法不一")
+    if official:  # (Q524, 用户 12-31) 系列名: 官方站字数不同的明文直接取
+        return where.span(
+            UnmaskStatus.APPLIED,
+            fill=next(iter(official.values())),
+            method=UnmaskMethod.SOURCE,
+            grade=_source_grade(sorted(official)),
+            sources=dict(official),
+            reason=OFFICIAL_SERIES_REASON,
+        )
     if guards.in_symbol_name(base.text, s):
         return where.span(UnmaskStatus.KEPT, reason=guards.NAME_REASON)
     decision = _decide(base.text, s, e, lexicon, base.breaks)
@@ -1459,7 +1491,7 @@ def unmask_value(
     if own is not None and base_site(own) in _NOT_A_SOURCE:
         return _unmask_legacy(value, others, options, lex, decisions, pool)
     others |= _whole_witnesses(value, raw, field, own)
-    return unmask_text(value, others, options, lex, decisions, pool)
+    return unmask_text(value, others, options, lex, decisions, pool, official_series=field is MetadataField.SERIES)
 
 
 def reference_picks(restored: str, spans: Sequence[UnmaskSpan]) -> tuple[str, bool]:
