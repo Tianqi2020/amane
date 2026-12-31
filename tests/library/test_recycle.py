@@ -733,6 +733,19 @@ class TestPurge:
         assert summary.batches == 0
         assert [b.name for b in _trash_batches(lib)] == ["ancient"]
 
+    def test_manual_purge_keeps_the_content_while_test_mode_is_on(
+        self, tmp_path: Path, test_mode_journal: ChangeJournal
+    ) -> None:
+        """手动清理回收站在测试模式下不真删: 内容挪进存放处."""
+        lib = tmp_path / "lib"
+        _old_batch(lib, "drop", age_days=1, size=7)
+
+        summary = purge_batches.sync(lib, ["drop"], reason="手动清理")
+
+        assert (summary.batches, summary.failed) == (1, [])
+        assert _trash_batches(lib) == []
+        assert [p.read_bytes() for p in (lib / ".amane_undo").rglob("a.bin")] == [b"z" * 7]
+
     @pytest.mark.parametrize("name", ["", "..", "a/b", "a\\b", "no-such", "legacy"])
     def test_purge_batches_rejects_bad_names(self, tmp_path: Path, name: str) -> None:
         lib = tmp_path / "lib"

@@ -250,6 +250,30 @@ def _is_link_or_junction(path: Path) -> bool:
     return path.is_symlink() or path.is_junction()
 
 
+def _unregistered_files(root_dir: Path, root: Path, known: set[Path], min_age_seconds: float) -> list[tuple[Path, int]]:
+    """(fork) 遍历 ``root_dir``, 返回够旧、不在 ``known`` 里的文件与字节数. 整树 ``os.walk``, 在线程里调用."""
+    now = datetime.now(UTC).timestamp()
+    candidates: list[tuple[Path, int]] = []
+    for dirpath, dirnames, filenames in os.walk(root_dir, followlinks=False):
+        here = Path(dirpath)
+        dirnames[:] = [d for d in dirnames if not _is_link_or_junction(here / d)]
+        for name in filenames:
+            path = here / name
+            try:
+                if _is_link_or_junction(path):
+                    continue
+                real = path.resolve()
+                if not real.is_relative_to(root) or real in known:
+                    continue
+                stat = real.stat()
+                if now - stat.st_mtime < min_age_seconds:
+                    continue
+            except OSError:
+                continue
+            candidates.append((real, stat.st_size))
+    return candidates
+
+
 def is_user_import(record: Resource) -> bool:
     """用户手动导入的原件 (本 fork)."""
     return (record.meta or {}).get("op") == USER_IMPORT_OP
@@ -2339,10 +2363,13 @@ class ResourceStore:
 
     async def derived_dependents(self, src_url: str) -> list[Resource]:
         """以 ``src_url`` 为源的裁切派生资源."""
+        # (fork) locator 以源网址的哈希开头 (``derived_locator``), 按 url 索引取这一段, 不读整张表
+        prefix = derived_locator(src_url, "crop", "")
+        stmt = select(Resource).where(col(Resource.url) >= prefix, col(Resource.url) < f"{prefix[:-1]};")
+        async with self._session() as session:
+            rows = list((await session.exec(stmt)).all())
         return [
-            r
-            for r in await self.list_all()
-            if isinstance(r.meta, dict) and r.meta.get("op") == "crop" and r.meta.get("src") == src_url
+            r for r in rows if isinstance(r.meta, dict) and r.meta.get("op") == "crop" and r.meta.get("src") == src_url
         ]
 
     async def rebuild_derived(self, url: str, producer: Callable[[Path], Awaitable[bool]]) -> str | None:
@@ -2709,25 +2736,7 @@ class ResourceStore:
             return 0, 0
         root = root_dir.resolve()
         known = {p for r in await self.list_all() for p in self.registered_products(r)}
-        now = datetime.now(UTC).timestamp()
-        candidates: list[tuple[Path, int]] = []
-        for dirpath, dirnames, filenames in os.walk(root_dir, followlinks=False):
-            here = Path(dirpath)
-            dirnames[:] = [d for d in dirnames if not _is_link_or_junction(here / d)]
-            for name in filenames:
-                path = here / name
-                try:
-                    if _is_link_or_junction(path):
-                        continue
-                    real = path.resolve()
-                    if not real.is_relative_to(root) or real in known:
-                        continue
-                    stat = real.stat()
-                    if now - stat.st_mtime < min_age_seconds:
-                        continue
-                except OSError:
-                    continue
-                candidates.append((real, stat.st_size))
+        candidates = await asyncio.to_thread(_unregistered_files, root_dir, root, known, min_age_seconds)  # (fork)
         removed = freed = 0
         for real, size in candidates:
             if await self._sr_registered(real):

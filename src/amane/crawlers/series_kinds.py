@@ -250,7 +250,7 @@ def _has_keyword(title: str) -> bool:
 
 
 def has_compilation_keyword(title: str) -> bool:
-    """(fork) 标题带合集字样, 且不是重制版或无剪辑版 (供 ``compilation.infer`` 用)."""
+    """(fork) 标题带合集字样, 且不是重制版或无剪辑版 (供 ``compilation.infer`` 与聚合的合集标签用)."""
     return _EXCLUDED.search(unicodedata.normalize("NFKC", title)) is None and _has_keyword(title)
 
 
