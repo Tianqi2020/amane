@@ -488,6 +488,7 @@ _NAMED_READING = re.compile(
 )
 
 
+_LONG_TITLE = re.compile("[『《][^』》]{8,}[』》]")
 _NOT_NAME = re.compile(r"[0-9０-９：:－\-&＆]|[にはがをのでと]\s?[一-鿿ァ-ヺ]")
 """(fork) 行首抓到的常带着前面的话 (「2003年に伊沢涼子」「旧芸名は前田 優希」): 含这些的不当名字."""
 
@@ -598,7 +599,7 @@ def _name_issues(translated: str, source: str, keep: list[str]) -> list[Issue]:
     known = zhconv.convert(source, "zh-cn") + source
     if all(match in known for match in _ZH_NICKNAME.findall(translated)):
         return found  # 没有冒出原文没有的「某某小姐 / 酱」
-    for name in dict.fromkeys(_KANA_NAME.findall(source)):
+    for name in dict.fromkeys(_KANA_NAME.findall(_LONG_TITLE.sub(" ", source))):  # (fork) 作品名里的不算人名
         if (
             name.endswith("っ")
             or name in _NOT_NAMES

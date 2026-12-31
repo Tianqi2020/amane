@@ -221,3 +221,11 @@ def test_voided_text_recorded_before_the_term_table_grew() -> None:
     voided, now = "架空花子は駅へ。旧。", "架空花子は駅へ。"
     outputs = {hashlib.sha256(voided.encode("utf-8")).hexdigest(): "旧译文"}
     assert made_from_voided_text("旧译文", now, [voided], outputs, ["架空花子"], [])
+
+
+def test_nickname_inside_a_work_title_is_not_a_rewritten_name() -> None:
+    """285: 作品名『セフレちゃん かすみ …』译成「炮友小妹」是对的."""
+    assert "name_rewritten" not in _codes(
+        "『炮友小妹 香澄』上榜。", "『セフレちゃん かすみ ー会えば』がランクイン。", bio=True
+    )
+    assert "name_rewritten" in _codes("炮友小妹来了。", "セフレちゃんが来た。", bio=True)
