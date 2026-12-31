@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import cast
 
 __all__ = ["bind", "live"]
 
@@ -23,4 +24,4 @@ def live[T](path: str, constant: T) -> T:
     value: object = _source()
     for part in path.split("."):
         value = getattr(value, part)
-    return value  # type: ignore[return-value]
+    return cast("T", value)

@@ -57,7 +57,8 @@ def swap_start_stamp(data_dir: Path, now: datetime) -> datetime | None:
 
     时钟倒退: 上一笔早于再上一笔, 或晚于这次. 这时失败时刻和启动时刻比不出先后, 按没有记录处理 (不放回, 只告警)."""
     path = data_dir / START_FILE
-    previous = earlier = None
+    previous: datetime | None = None
+    earlier: datetime | None = None
     try:
         saved = json.loads(path.read_text(encoding="utf-8"))
         previous = datetime.fromisoformat(saved["started_at"])
@@ -72,7 +73,7 @@ def swap_start_stamp(data_dir: Path, now: datetime) -> datetime | None:
         partial.replace(path)
     except OSError:  # 记不下: 下次按更早的那笔或没有处理
         logger.warning("start time not recorded", exc_info=True)
-    if previous is not None and (previous > now or (earlier is not None and previous < earlier)):
+    if previous is not None and (previous > now or (earlier is not None and previous.timestamp() < earlier.timestamp())):
         logger.warning("system clock went backwards since the last start", previous=previous.isoformat())
         return None
     return previous

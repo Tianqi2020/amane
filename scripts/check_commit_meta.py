@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import io
 import subprocess
 import sys
 
@@ -64,5 +65,6 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.stderr.reconfigure(encoding="utf-8")  # type: ignore[union-attr]
+    if isinstance(sys.stderr, io.TextIOWrapper):
+        sys.stderr.reconfigure(encoding="utf-8")
     sys.exit(main(sys.argv[1:]))
