@@ -2092,6 +2092,8 @@ class NfoFieldSyncResult(BaseModel):
     not_found: int = 0
     """找不到 NFO (含目录里有多个视频无法确定、库设置了链接模板)."""
     failed: int = 0
+    problems: list[str] = Field(default_factory=list)
+    """(fork, Q395) 没改成的逐项 (番号、路径、原因), 最多记 200 条; 全部记在任务日志里."""
     skipped_unorganized: int = 0
     """跳过: 影片所在库设了整理去向 (源库, 尚未整理); 不改源库的 NFO, 整理时会写新的."""
     reorganize_tasks: int = 0
