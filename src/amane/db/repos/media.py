@@ -292,6 +292,12 @@ class MediaRepoMixin(RepositoryMixinBase):
             result = await session.exec(stmt)
             return list(result.all())
 
+    async def list_media_files_by_size(self, library_id: int, size: int) -> list[MediaFile]:
+        """(fork) 这个库里大小正好是 ``size`` 字节的行 (认移动用)."""
+        async with self._session() as session:
+            stmt = select(MediaFile).where(col(MediaFile.library_id) == library_id, col(MediaFile.size) == size)
+            return list((await session.exec(stmt)).all())
+
     async def list_media_files_under(self, library_id: int, root: str) -> list[MediaFile]:
         """返回 path 为 root 自身或其后代的该库媒体行; root 须为绝对路径, 不必仍在磁盘上.
 
