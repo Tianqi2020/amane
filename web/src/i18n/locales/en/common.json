@@ -39,7 +39,8 @@
     "previous": "Previous",
     "next": "Next",
     "expand": "Expand",
-    "collapse": "Collapse"
+    "collapse": "Collapse",
+    "selectValue": "Select {{label}}"
   },
   "showAllFilms": "Show all {{num}} films",
   "imageNotFound": "Image not found",
@@ -255,7 +256,8 @@
     "tokenPlaceholder": "Paste token",
     "serverSettings": "Server settings",
     "invalidToken": "Invalid token. Please check and retry",
-    "connectionFailed": "Cannot reach the server. Make sure it is running"
+    "connectionFailed": "Cannot reach the server. Make sure it is running",
+    "serverError": "Server error ({{status}}), try again later"
   },
   "errorBoundary": {
     "crashed": "Something went wrong",
@@ -384,7 +386,8 @@
       "title": "Interrupted file operations were handled",
       "body": "Discard, delete or trash operations that were running when the app stopped: {{finished}} finished, {{reverted}} rolled back, {{kept}} left untouched (no original file was removed). {{detail}} After you press Got it, this list is no longer kept (items on unreadable drives excepted), so note down anything you need first.",
       "dismiss": "Got it",
-      "retry": "Retry"
+      "retry": "Retry",
+      "dismissConfirm": "Clear the list of uncertain items (only the records are removed, no files are touched; items on unreadable drives are kept). This cannot be undone."
     },
     "backupCleanup": {
       "title": "Database backup cleanup needs attention",
@@ -404,6 +407,10 @@
     "backupDisk": {
       "title": "The disk is almost full",
       "body": "{{value}} backups take {{size}} ({{percent}}% of the disk); {{free}} left. Automatic cleanup is paused, so move old backups away yourself when needed. Backups are in the data folder and its backups subfolder."
+    },
+    "unknown": {
+      "title": "System notice",
+      "body": "No description for this notice yet (code {{code}}); see the logs"
     }
   },
   "dictField": {

@@ -29,6 +29,7 @@ import type {
   LibraryResponse,
 } from "@/client/types.gen";
 import { useConfig } from "@/hooks/use-config";
+import { QueryError } from "@/components/common/query-error";
 import { extractErrorMessage } from "@/lib/api-error";
 import { formatFileSize } from "@/lib/utils";
 
@@ -195,7 +196,9 @@ function DialogBody({ library, onClose }: { library: LibraryResponse; onClose: (
               </Badge>
             ) : null}
           </Group>
-          {preview.films === 0 ? (
+          {cleanable.isError ? (
+            <QueryError error={cleanable.error} onRetry={() => void cleanable.refetch()} />
+          ) : preview.films === 0 ? (
             <Text size="sm" c="dimmed">
               {t("legacyCleanup.nothing")}
             </Text>
@@ -229,6 +232,9 @@ function DialogBody({ library, onClose }: { library: LibraryResponse; onClose: (
               ) : null}
             </ScrollArea.Autosize>
           )}
+          {reported.isError && (
+            <QueryError error={reported.error} onRetry={() => void reported.refetch()} />
+          )}
           {(reported.data?.items.length ?? 0) > 0 ? (
             <Stack gap={4}>
               <Text size="sm" fw={600}>
@@ -241,6 +247,13 @@ function DialogBody({ library, onClose }: { library: LibraryResponse; onClose: (
                   ))}
                 </Stack>
               </ScrollArea.Autosize>
+              {reported.data && reported.data.total > reported.data.items.length && (
+                <Text size="xs" c="dimmed">
+                  {t("legacyCleanup.moreReported", {
+                    count: reported.data.total - reported.data.items.length,
+                  })}
+                </Text>
+              )}
             </Stack>
           ) : null}
           <Text size="xs" c="dimmed">

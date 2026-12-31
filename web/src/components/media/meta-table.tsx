@@ -140,7 +140,7 @@ interface MetaTableRowProps {
   onScrape: (number: string, choice: ScrapeChoice) => void;
   onPickSites: (number: string) => void;
   onMerge: (item: MetadataListItem) => void;
-  onDelete: (id: number) => void;
+  onDelete: (id: number, number: string) => void;
 }
 
 const MetaTableRow = memo(function MetaTableRow({
@@ -260,7 +260,7 @@ const MetaTableRow = memo(function MetaTableRow({
             variant="subtle"
             color="red"
             label={t("common:actions.delete")}
-            onClick={() => void onDelete(item.id)}
+            onClick={() => void onDelete(item.id, item.number)}
           >
             <IconTrash size={16} />
           </HintedActionIcon>
@@ -310,7 +310,7 @@ const MetaTableRow = memo(function MetaTableRow({
               <Menu.Item
                 color="red"
                 leftSection={<IconTrash size={14} />}
-                onClick={() => void onDelete(item.id)}
+                onClick={() => void onDelete(item.id, item.number)}
               >
                 {t("common:actions.delete")}
               </Menu.Item>
@@ -499,10 +499,11 @@ export function MetaTable({
   }
 
   const handleDeleteOne = useCallback(
-    async (metadataId: number) => {
+    async (metadataId: number, number: string) => {
       const ok = await confirm({
         title: t("common:actions.delete"),
-        message: t("confirmDelete", { id: metadataId }),
+        // (fork) 显示认得出的番号, 不是内部 id.
+        message: t("confirmDelete", { name: number || `#${metadataId}` }),
         confirmLabel: t("common:actions.delete"),
       });
       if (!ok) return;
