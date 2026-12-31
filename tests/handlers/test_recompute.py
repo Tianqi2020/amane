@@ -1353,7 +1353,7 @@ async def test_edition_conflict_review_is_not_listed_when_already_answered(
         )
         await repo.replace_nfo_reviews(metadata_id, [handled])
     elif case == "locked_title":
-        await repo.update_metadata(metadata_id, locked_fields=["title"])
+        await repo.set_metadata_locks(metadata_id, [MetadataField.TITLE])
     elif case == "chosen_version":
         await repo.set_release_version_choice(metadata_id, "DOD")
     elif case == "duration_review":
