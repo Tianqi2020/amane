@@ -3843,7 +3843,7 @@
       },
       "fallback_model": {
         "label": "Backup model for unmasking",
-        "description": "Asked the same questions once when the adjudication model refuses, replies with something other than the expected JSON, misses questions or returns nothing; not used when the quota is exhausted, on rate limits or when the service is unreachable; leave empty for no backup. A backup set for unmasking in the model task table takes precedence"
+        "description": "Asked the same questions once when the adjudication model gives no usable answer (refusal or content filter, timeout, overload, server or API error, model unavailable, CLI error, a reply that is not the expected JSON, missed questions or nothing at all); not used when the quota is exhausted, on rate limits, when the service is unreachable, the login or key is rejected, the request is too large or the local claude cannot be run; leave empty for no backup. A backup set for unmasking in the model task table takes precedence"
       },
       "lexicon_auto": {
         "label": "Ask the model with the word-list pick when no source has it",
