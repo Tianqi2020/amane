@@ -394,11 +394,26 @@ type FieldLanguage = Mapping[MetadataField, Language]
 type SourceKey = str
 
 
+class CompiledPriority(defaultdict[MetadataField, list[str]]):
+    """(fork) 编译好的字段链; 另记用户在各字段明确剔除的站 (链上没有某个站不等于用户剔除了它, 比如兜底来源)."""
+
+    excluded: Mapping[MetadataField, frozenset[str]]
+
+    def __init__(
+        self,
+        default: Callable[[], list[str]],
+        overrides: Mapping[MetadataField, list[str]],
+        excluded: Mapping[MetadataField, frozenset[str]],
+    ) -> None:
+        super().__init__(default, overrides)
+        self.excluded = excluded
+
+
 def compile_priority(
     route: Sequence[SourceName],
     prefer: Mapping[MetadataField, Sequence[SourceName]],
     exclude: Mapping[MetadataField, Sequence[SourceName]] | None = None,
-) -> defaultdict[MetadataField, list[str]]:
+) -> CompiledPriority:
     """content_routes[type] 是资格真值: 链上只会出现 route 内的站.
 
     prefer 与 route 求交后前置, 其余 route 站点保序接上. exclude 从该字段链上剔除;
@@ -429,7 +444,7 @@ def compile_priority(
         for field in fields
         if prefer.get(field) or field in banned
     }
-    return defaultdict(lambda: list(route_list), overrides)
+    return CompiledPriority(lambda: list(route_list), overrides, banned)
 
 
 def anchor_priority(
@@ -653,6 +668,7 @@ async def aggregate(
         state.result,
         state.usable,
         allowed_sites=field_priority.get(MetadataField.TAGS),
+        excluded_sites=getattr(field_priority, "excluded", {}).get(MetadataField.TAGS, ()),
         kinds=state.edition.kinds if state.edition is not None else None,
         demoted=state.demoted_keys,
     )
