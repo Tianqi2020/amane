@@ -51,7 +51,7 @@ scrape 等 handler 只调用 `current()`; 其它代码仍可直接使用 `logger
 
 密钥: **任务目录不存任何密钥原值**, 旧版本写过的 `.secrets.hot.json` 见下.
 
-导出: `GET /api/tasks/{id}/record` → `task-{id}-record.zip` (永远是脱敏记录, 没有带密钥导出; 旧的 `include_secrets` 参数已移除, 传了也被忽略), 仅终态可导出. (fork) 打包时文本文件里的个人信息换成占位 (`observability/export_redact.py`): 用户目录里的用户名、局域网 IP 与主机名、UNC 主机名、本机名; 路径与网址的其余结构保留, 磁盘上的记录不改. 界面读任务结果的 JSON: 站点明细在任务结束时经 `Recorder.site_outcomes()` 写进 SCRAPE / ACTOR_SCRAPE 的结果 (失败侧来自 handler 的失败返回, 或 worker 崩溃 / 取消时 `TaskHandler.failure_result` 的补交; 边界见 [task-system.md](task-system.md) 的结果侧), 与 summary.json 是**同一结构** (`SiteOutcomeRecord`) 的不同序列化, `detail` 在入结果前截断并置 `detail_truncated`, 完整文本只留在记录里; 结果不解析任何文本. 出站 HTTP (含 ORGANIZE 缺资源时的 `acquire`) 只写入 `http/`, **不是**站点 outcome.
+导出: `GET /api/tasks/{id}/record` → `task-{id}-record.zip` (永远是脱敏记录, 没有带密钥导出; 旧的 `include_secrets` 参数已移除, 传了也被忽略), 仅终态可导出. (fork) 打包时文本文件里的个人信息换成占位 (`observability/export_redact.py`): 本机盘符路径的盘符 (任意盘符含映射盘, 换成 `[盘N]`, 同一次导出同一盘符同一编号, 后面的目录与文件名保留)、用户目录里的用户名、局域网 IP 与主机名、UNC 主机名、本机名; 路径与网址的其余结构保留, 磁盘上的记录不改. 界面读任务结果的 JSON: 站点明细在任务结束时经 `Recorder.site_outcomes()` 写进 SCRAPE / ACTOR_SCRAPE 的结果 (失败侧来自 handler 的失败返回, 或 worker 崩溃 / 取消时 `TaskHandler.failure_result` 的补交; 边界见 [task-system.md](task-system.md) 的结果侧), 与 summary.json 是**同一结构** (`SiteOutcomeRecord`) 的不同序列化, `detail` 在入结果前截断并置 `detail_truncated`, 完整文本只留在记录里; 结果不解析任何文本. 出站 HTTP (含 ORGANIZE 缺资源时的 `acquire`) 只写入 `http/`, **不是**站点 outcome.
 
 `GET /api/tasks/{id}/log?limit=` 读取 `task.log` 尾部 (默认与上限 5000 行), 逐行解析为与 WS `log` 事件同形的条目 (`context` 承接额外字段); 坏行跳过, 文件缺失返回空页. 记录导出包含完整 `task.log`.
 
