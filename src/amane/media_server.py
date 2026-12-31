@@ -14,7 +14,7 @@ from base64 import b64encode
 from typing import TYPE_CHECKING, Any, Protocol, Self
 
 import structlog
-from httpx2 import AsyncClient, HTTPError, InvalidURL, Timeout
+from httpx2 import URL, AsyncClient, AsyncHTTPTransport, HTTPError, InvalidURL, Request, Timeout  # (fork)
 from pydantic import BaseModel, Field
 
 if TYPE_CHECKING:
@@ -205,9 +205,32 @@ class MediaServerClient:
         self._base = config.url.rstrip("/")
         self._api_key = config.api_key or ""
         self._playback_page_size = config.playback_page_size  # (fork)
+        # (fork) 客户端 trust_env=False: 不读 HTTP_PROXY 一类环境变量与系统代理, 密钥不经代理.
+        # 传输层 trust_env=True: 仍认 SSL_CERT_FILE / SSL_CERT_DIR; 传了 transport, verify 须给它.
         self._client = client or AsyncClient(
-            timeout=Timeout(_TIMEOUT_S), verify=config.verify_tls, follow_redirects=True
+            timeout=Timeout(_TIMEOUT_S),
+            follow_redirects=True,
+            trust_env=False,
+            transport=AsyncHTTPTransport(verify=config.verify_tls, trust_env=True),
         )
+        self._client.event_hooks["request"].append(self._refuse_off_origin)  # (fork)
+
+    async def _refuse_off_origin(self, request: Request) -> None:
+        """(fork) 重定向离开配置的地址 (协议 / 主机 / 端口任一不同) 时不发请求, 直接报错.
+
+        httpx2 跨源只去掉 ``Authorization``, ``X-Emby-Token`` 与 307/308 的正文照带. 例外与 httpx2 保留
+        ``Authorization`` 的范围相同: 同主机 ``http`` 80 升到 ``https`` 443.
+        """
+        if request.url.is_relative_url:  # 配置的地址缺主机: 交给传输层报连接失败
+            return
+        base, target = URL(self._base).origin, request.url.origin
+        https_upgrade = (base.scheme, base.port, target.scheme, target.port) == ("http", 80, "https", 443)
+        if target != base and not (https_upgrade and base.host == target.host):
+            host = f"[{target.host}]" if ":" in target.host else target.host
+            raise MediaServerError(
+                f"媒体服务器把请求重定向到 {target.scheme}://{host}:{target.port}, "
+                "与 media_server.url 不同, 请改成重定向后的地址"
+            )
 
     async def __aenter__(self) -> MediaServerClient:
         return self
