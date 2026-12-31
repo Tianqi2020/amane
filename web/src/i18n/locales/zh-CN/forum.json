@@ -168,7 +168,7 @@
     },
     "accountConfirm": {
       "title": "写到 JavLibrary 账号",
-      "body": "这会在你真实 JavLibrary 账号的「我想要」清单里加上或撤掉这部片. 确定继续?",
+      "body": "这会在你真实 JavLibrary 账号的「我想要」清单里加上或撤掉所选影片. 确定继续?",
       "confirm": "继续写入"
     },
     "writeHint": {

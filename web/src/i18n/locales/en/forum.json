@@ -172,7 +172,7 @@
     },
     "accountConfirm": {
       "title": "Write to your JavLibrary account",
-      "body": "This adds the film to or removes it from the Wanted list of your real JavLibrary account. Continue?",
+      "body": "This adds or removes the selected films on the Wanted list of your real JavLibrary account. Continue?",
       "confirm": "Continue"
     },
     "writeHint": {
