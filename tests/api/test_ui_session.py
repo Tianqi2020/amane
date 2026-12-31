@@ -378,6 +378,24 @@ async def test_a_link_reused_while_the_session_is_being_issued(app: FastAPI, cli
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_releasing_organize_is_refused_to_scripts(app: FastAPI, client: AsyncClient, script: AsyncClient) -> None:
+    organize = {"types": ["organize"]}
+    await client.post("tasks/worker/hold", json=organize)
+    spoofed = {**_APPROVED, **_FORGED}
+    for method, path, body in (
+        ("POST", "tasks/worker/release", organize),
+        ("PATCH", "config", {"worker": {"held_types": []}}),
+        ("PATCH", "config", {"worker": None}),
+        ("POST", "agent/sessions/1/agui", {}),
+    ):
+        refused = await script.request(method, path, json=body, headers=spoofed)
+        assert refused.status_code == 403, (method, path, body)
+    assert TaskType.ORGANIZE in _held(app)
+    assert (await client.post("tasks/worker/release", json={"types": ["scrape"]})).status_code == 200
+    assert TaskType.ORGANIZE in _held(app)
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_organize_entrances_are_not_part_of_unattended(client: AsyncClient, script: AsyncClient) -> None:
     await client.post("unattended/enable", json={})
     organize = {"type": "organize", "library_id": 1}
