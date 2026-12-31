@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from amane.db.models import Metadata
 from amane.library import (
     TRASH_DIRNAME,
     RestoreItem,
@@ -21,6 +22,7 @@ from amane.library import (
 )
 from amane.library.journal import ChangeJournal
 from amane.library.undo import UndoStatus, undo_fs_entry
+from amane.organize.legacy_assets import UNREAD_TITLES, find_legacy_assets, snapshot_titles
 from amane.organize.legacy_cleanup import (
     FilmInputs,
     LegacyFile,
@@ -29,6 +31,7 @@ from amane.organize.legacy_cleanup import (
     _prune_dir,
     classify_name,
     execute_film,
+    other_version_present,
     plan_film,
     retain_nfo,
 )
@@ -732,3 +735,144 @@ def test_unreadable_source_blocks_the_whole_film(tmp_path: Path, monkeypatch: py
     again = plan_film(_inputs(root, d, stem="AARM-165-C"))
     assert again.film_skip is LegacySkipReason.OTHER_VERSION_UNKNOWN
     assert again.files == []
+
+
+def test_a_late_read_failure_never_lists_shared_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """(fork, Q421) 目录后面某一次读失败时, 有别的片痕迹的目录里的共用文件不进清单."""
+    root = tmp_path / "lib"
+    d = _legacy_folder(root)
+    shared = [_write(d / "poster.jpg"), _write(d / "movie.nfo")]
+    _write(d / "XYZ-999.nfo")
+    real, reads = os.scandir, []
+
+    def flaky(path: object = ".") -> object:
+        if Path(str(path)) == d:
+            reads.append(path)
+            if len(reads) == 4:
+                raise PermissionError("offline")
+        return real(path)  # type: ignore[call-overload]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "scandir", flaky)
+        plan = plan_film(_inputs(root, d))
+    assert not {item.path for item in plan.files} & set(shared)
+
+
+def test_plan_skips_the_film_when_a_parent_cannot_be_checked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """(fork, Q421) 上级某一级 lstat 失败: 没查成不是「没有链接」."""
+    root = tmp_path / "lib"
+    d = _legacy_folder(root)
+    real = Path.lstat
+
+    def lstat(self: Path) -> os.stat_result:
+        if self == root / "src":
+            raise PermissionError("offline")
+        return real(self)
+
+    monkeypatch.setattr(Path, "lstat", lstat)
+    plan = plan_film(_inputs(root, d))
+    assert plan.film_skip is LegacySkipReason.OTHER_VERSION_UNKNOWN
+    assert plan.files == []
+
+
+def test_plan_keeps_shared_files_when_the_snapshot_could_not_read(tmp_path: Path) -> None:
+    """(fork, Q421) 整理开始时没读出目录: 共用文件不清, 记成没查成."""
+    root = tmp_path / "lib"
+    d = _legacy_folder(root)
+    _write(d / "poster.jpg", b"shared")
+    plan = plan_film(_inputs(root, d, known_titles=frozenset({UNREAD_TITLES})))
+    assert d / "poster.jpg" not in {item.path for item in plan.files}
+    assert (LegacySkipReason.OTHER_VERSION_UNKNOWN, d / "poster.jpg") in {(s.reason, s.path) for s in plan.skips}
+
+
+@pytest.mark.parametrize(("error", "winerror"), [(PermissionError, None), (FileNotFoundError, 53)])
+def test_unreadable_source_dir_is_not_reported_vanished(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: type[OSError], winerror: int | None
+) -> None:
+    """(fork) 目录读不出 (含报成「不存在」的网络错误) 不算已经不在: 整理记录不能标成清干净."""
+    root = tmp_path / "lib"
+    d = _legacy_folder(root)
+    real = Path.stat
+
+    def stat(self: Path, **kwargs: object) -> os.stat_result:
+        if self == d:
+            exc = error("offline")
+            if winerror is not None:
+                exc.winerror = winerror  # type: ignore[attr-defined]
+            raise exc
+        return real(self, **kwargs)  # type: ignore[arg-type]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "stat", stat)
+        plan = plan_film(_inputs(root, d))
+    assert plan.film_skip is LegacySkipReason.SOURCE_DIR_MISSING
+    assert "offline" in plan.film_skip_detail
+
+
+def test_a_removed_source_dir_is_still_vanished(tmp_path: Path) -> None:
+    root = tmp_path / "lib"
+    root.mkdir()
+    plan = plan_film(_inputs(root, root / "gone"))
+    assert plan.film_skip is LegacySkipReason.SOURCE_DIR_MISSING
+    assert plan.film_skip_detail == ""
+
+
+def test_unreachable_share_is_not_no_other_version(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / "lib"
+    d = _legacy_folder(root)
+    inputs = _inputs(root, d)
+
+    def scan(*_args: object) -> object:
+        exc = FileNotFoundError("offline")
+        exc.winerror = 67  # type: ignore[attr-defined]
+        raise exc
+
+    monkeypatch.setattr("amane.organize.legacy_cleanup._scan", scan)
+    with pytest.raises(FileNotFoundError):
+        other_version_present(inputs)
+
+
+def test_execution_skip_says_why_the_parent_is_unreadable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / "lib"
+    d = _legacy_folder(root)
+    plan = plan_film(_inputs(root, d))
+    assert plan.files
+    real = Path.lstat
+
+    def lstat(self: Path) -> os.stat_result:
+        if self == root / "src":
+            raise PermissionError("offline")
+        return real(self)
+
+    monkeypatch.setattr(Path, "lstat", lstat)
+    outcome = _run(plan, tmp_path)
+    assert outcome.moved == []
+    assert outcome.skipped
+    assert all("上级目录读不出" in item.detail and "offline" in item.detail for item in outcome.skipped)
+
+
+def test_unread_snapshot_keeps_shared_files_after_the_other_title_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(fork, Q421) 开始时源目录读不出、后来能读, 同目录的另一部已挪走且痕迹清掉: 共用文件不认领、不进回收目录."""
+    root = tmp_path / "lib"
+    d = root / "src" / "flat"
+    first = _write(d / "AAA-001.mp4")
+    second = _write(d / "BBB-002.mp4")
+    shared = _write(d / "poster.jpg")
+
+    def broken(*_args: object) -> object:
+        raise PermissionError("offline")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "scandir", broken)
+        snapshot = snapshot_titles({d}, [".mp4"])
+    first.unlink()
+    meta = Metadata(number="BBB-002")
+    assert find_legacy_assets(second, meta, None, known_titles=snapshot).poster is None
+    second.unlink()
+    known = snapshot[path_key(d)] | {"bbb-002"}
+    plan = plan_film(_inputs(root, d, stem="BBB-002", number="BBB-002", known_titles=known))
+    assert shared not in {item.path for item in plan.files}
+    _run(plan, tmp_path)
+    assert shared.is_file()

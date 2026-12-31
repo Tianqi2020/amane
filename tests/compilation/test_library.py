@@ -1,5 +1,6 @@
 """合集结果落库、标签、用户修改与任务 (真实 SQLite)."""
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -8,7 +9,9 @@ from typing import Any
 import pytest
 from PIL import Image
 
+from amane import failures
 from amane.aggregate.models import AggregatedMetadata
+from amane.app.alerts import AlertBoard
 from amane.compilation.auto import CompilationAuto
 from amane.compilation.avbase import AvbaseWork, WorkRef
 from amane.compilation.kinds import CompilationKind, LinkLevel, SourcePresence
@@ -26,6 +29,7 @@ from amane.db.repository import Repository
 from amane.enums import SiteName, TaskType
 from amane.handlers.compilation_sync import LAST_FULL, CompilationSyncHandler, CompilationSyncPayload
 from amane.media.resource_store import ResourceStore
+from tests.helpers import LOAD_TOLERANT_TIMEOUT
 
 from .fakes import FakeClient, page
 
@@ -395,3 +399,29 @@ async def test_tags_held_by_a_user_lock_are_counted(repo: Repository) -> None:
     stats = await recompute(repo, await load_library(repo), [merged("BAZX-268", "ETQR-1", "ETQR-2")])
     assert (stats.tags_changed, stats.locked_skipped) == (0, 1)
     assert await tags_of(repo, clips) == ["人妻"]
+
+
+async def test_auto_check_that_keeps_failing_reaches_the_alert_board(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(fork, Q422) 定时检查连着出错: 告警栏要看得到."""
+    board = AlertBoard()
+    failures.bind(board)
+    monkeypatch.setattr("amane.compilation.auto.FIRST_DELAY", 0.0)
+    monkeypatch.setattr("amane.compilation.auto.CHECK_INTERVAL", 0.01)
+    auto = CompilationAuto(repo, SimpleNamespace(hot=HotSettings()), tmp_path)  # type: ignore[arg-type]
+
+    async def broken() -> int | None:
+        raise OSError("disk")
+
+    monkeypatch.setattr(auto, "tick", broken)
+    loop = asyncio.create_task(auto.run_forever())
+    try:
+        async with asyncio.timeout(LOAD_TOLERANT_TIMEOUT):
+            while not board.items():
+                await asyncio.sleep(0.01)
+        assert [a.key for a in board.items()] == ["background_failure:compilation_auto"]
+    finally:
+        loop.cancel()
+        await asyncio.wait({loop})
+        failures.bind(None)

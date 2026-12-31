@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from ... import failures  # (fork)
 from ...db.task_group_context import as_system_origin
 from ...dependencies.fetch import WebFetch
 from ...dependencies.programs import ProgramError
@@ -181,7 +182,9 @@ class SoundService:
         while True:
             again = False
             try:
-                again = await self.step()
+                # (fork) 连着几轮出错进告警栏, 做成一轮自动撤掉.
+                with failures.watch("compilation_sound", "合集声纹比对一直出错"):
+                    again = await self.step()
             except Exception:
                 logger.exception("sound print step failed")
                 self.phase = SoundPhase.IDLE
