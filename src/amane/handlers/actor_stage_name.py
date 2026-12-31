@@ -493,7 +493,8 @@ class StageNameUpdater:
         if (two := await self._repo.two_official_records([first.name, second.name])) is not None:
             hard.append(two)
         held = (await self._held_pages(first), await self._held_pages(second))
-        same = tuple(pages_listing_both(side_a, side_b, held, weak_names=weak))
+        own_ids = (first.provider_ids or {}, second.provider_ids or {})
+        same = tuple(pages_listing_both(side_a, side_b, held, weak_names=weak, own_ids=own_ids))
         settled, apart_settled = await self._settled(first, second, side_a, side_b, evidence, weak, far, same)
         return PairCheck(evidence, hard, settled, apart, same_page=same, apart_settled=apart_settled)
 

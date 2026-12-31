@@ -96,13 +96,17 @@ def pages_listing_both(
     held: tuple[Mapping[str, ActorMetadata], Mapping[str, ActorMetadata]],
     *,
     weak_names: Collection[str] = (),
+    own_ids: tuple[Mapping[str, str], Mapping[str, str]] = ({}, {}),
 ) -> list[str]:
     """站点把两人列在同一页的站: 两人手里的快照是同一个外部页 (站点编号或网址相同), 页上 (主名、现名、别名) 列着两人的展示名,
     至少一方采用着这一页 (``Side.snapshots``, 只填空的不算).
 
     另一方没采用也算: 多半是这一页判给了对方 (``handlers/actor_borrowed_name.py`` 的 ``borrowed_pages``、合并审核未结的共有页),
     这正是两人是不是同一人要人看的地方. ``held``: 两人手里的快照 (``Actor.raw``), 调用方先去掉作品比对判定不是本人的站;
-    展示名是弱名 (``weak_names``) 的、按罗马字归页的站不算."""
+    展示名是弱名 (``weak_names``) 的、按罗马字归页的站不算.
+
+    ``own_ids`` (两人库里的外部编号): 没采用这一页的一方在同一站另有自己的编号的也不算 (用户 12-30): 这一站给她另立了页,
+    页上的名字只是另一位用过的名字."""
     keys = {match_key(a.name), match_key(b.name)}
     if "" in keys or len(keys) < 2 or keys & {match_key(n) for n in weak_names}:
         return []
@@ -115,9 +119,22 @@ def pages_listing_both(
         if adopted is None or not (ref := page_ref(site, one)) or ref != page_ref(site, two):
             continue
         names = {match_key(n) for n in (adopted.name, adopted.current_name, *adopted.aliases) if n}
-        if keys <= names:
+        if keys <= names and not _has_own_page(site, ref, (a, b), own_ids):
             found.append(site)
     return found
+
+
+def _has_own_page(
+    site: str, ref: str, sides: tuple[Side, Side], own_ids: tuple[Mapping[str, str], Mapping[str, str]]
+) -> bool:
+    """(fork) 恰好一方采用着 ``ref`` 这一页, 另一方库里在同一站记着别的编号."""
+    key = SPLIT_ID_KEYS.get(site, site)
+    for side, ids, other in zip(sides, own_ids, reversed(sides), strict=True):
+        if site not in side.snapshots and site in other.snapshots:
+            own = normalize_id(key, ids.get(key))
+            if own is not None and own != ref:
+                return True
+    return False
 
 
 def settle_pair(
