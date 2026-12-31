@@ -60,6 +60,9 @@ type Decide = (
   fill?: string,
 ) => void;
 
+/** 模型打分里「保留原样」的键 (后端 ``unmask_llm.KEEP_OPTION``). */
+const KEEP_SCORE = "保留原样";
+
 const STATUS_COLOR: Record<string, string> = {
   applied: toneColor("success"),
   review: toneColor("warning"),
@@ -180,7 +183,11 @@ export function SpanRow({
       )}
       {known != null && (
         <UnmaskScores
-          scores={Object.fromEntries(options.map((option) => [option, known[option] ?? null]))}
+          scores={Object.fromEntries([
+            ...options.map((option) => [option, known[option] ?? null]),
+            // 问过「保留原样」(模型判是不是审查打码) 的处, 分数一并列出
+            ...(known[KEEP_SCORE] == null ? [] : [[t("unmask.keepOption"), known[KEEP_SCORE]]]),
+          ])}
         />
       )}
       <Group gap={4} wrap="wrap">

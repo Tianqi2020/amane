@@ -484,6 +484,7 @@
     "scoreItem": "{{option}} {{percent}}%",
     "modelReason": "模型理由: {{reason}}",
     "scoredBy": "打分型号: {{model}}",
+    "keepOption": "保留原样",
     "currentValue": "现值: 旧字 {{value}}",
     "noScore": "{{option}} 无分",
     "seen": "r18dev 全库 {{num}} 部出现过这个打码样式",
