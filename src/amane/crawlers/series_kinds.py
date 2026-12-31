@@ -870,7 +870,7 @@ def classify_kinds(entries: Sequence[KindEntry], series_name: str = "") -> RuleO
         evidence = None if same_number else _same_content(entry, origin)
         if _REMASTER.search(unicodedata.normalize("NFKC", entry.title)):
             out.verdicts[entry.number] = KindVerdict(
-                SeriesWorkKind.REISSUE, f"AI リマスター, 与 {origin.number} 同标题", origin.number
+                SeriesWorkKind.REISSUE, f"リマスター, 与 {origin.number} 同标题", origin.number
             )
         elif evidence == "片长相同" and _same_label(entry, origin):
             # (fork) 固定标题的系列里, 同一字母段的另一部新片片长也相近
