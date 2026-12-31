@@ -481,6 +481,30 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
             False,
         )
 
+    async def _pending_file_marks(
+        self, media: MediaFile, state: ExternalSubtitleState, library: Library
+    ) -> FileMarksPayload | None:
+        """(fork, Q556) 上次该改的文件标记没改成 (任务失败、取消、扫描或任务被强杀): 按库里现在的值补排."""
+        config = self._file_marks
+        if config is None or not config.auto_update or media.id is None:
+            return None
+        if subtitle_detection_disabled(state.judgement):
+            return None
+        if await auto_marks_ineligible_reason(self._repo, media, library) is not None:
+            return None
+        if await self._repo.active_exclusive_ids((TaskType.FILE_MARKS,), "media_file_id", [media.id]):
+            return None
+        current = media.has_subtitle
+        files = chinese_subtitle_files(media.subtitle_judgement)
+        logger.info("auto file marks queued again", media_file_id=media.id, path=media.path, current=current)
+        return FileMarksPayload(
+            media_file_id=media.id,
+            previous=not current,
+            current=current,
+            subtitle_files=files,
+            reason="上次的文件标记没更新成, 补做",
+        )
+
     async def _sync_media_file(
         self,
         media: MediaFile,
@@ -506,6 +530,11 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
                 marks.deferred += 1
             else:
                 updates.update(changes)
+                if mark is not None:  # (fork, Q556) 和新值一起落库: 任务没做成时下次扫描看得出要补
+                    updates["file_marks_pending"] = True
+                elif media.file_marks_pending and (mark := await self._pending_file_marks(media, state, library)):
+                    marks.payloads.append(mark)
+                    mark = None
         if media.size != hit.size and (hit.size is not None or hit.path.suffix.lower() in POINTER_EXTENSIONS):
             updates["size"] = hit.size
         if media.video_height is None or "size" in updates:

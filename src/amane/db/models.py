@@ -3,7 +3,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, NoReturn
 
-from sqlalchemy import BigInteger, Column, Index, String, Text, UniqueConstraint, event, exists, func, text
+from sqlalchemy import BigInteger, Column, Index, String, Text, UniqueConstraint, event, exists, false, func, text
 from sqlalchemy.engine import Connection
 from sqlalchemy.orm import Mapped, Mapper
 from sqlalchemy.sql.elements import ColumnElement
@@ -284,6 +284,8 @@ class MediaFile(SQLModel, table=True):
     #: `has_external_subtitle`. 判定依据与结论在 `subtitle_judgement`.
     chinese_subtitle: bool | None = Field(default=None, index=True)
     subtitle_judgement: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON, nullable=True))
+    #: (fork, Q556) 中字生效值变了、NFO 与图片上的文件标记还没校正成 (任务失败 / 没跑成): 库扫描据此补排.
+    file_marks_pending: bool = Field(default=False, sa_column_kwargs={"server_default": false()})
     #: 实测的视频画面宽高 (像素), 读不出为空. 登记时读取, 库扫描只对空值补读.
     video_width: int | None = None
     video_height: int | None = None
