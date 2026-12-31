@@ -985,6 +985,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     agent_service.bridge.safe_dirs = None if safe_dirs is None else list(safe_dirs)
     agent_service.bridge.watcher = watcher_service
     agent_service.bridge.cancel_running_task = runtime.cancel_task
+    agent_service.bridge.nfo_sync_enabled = lambda: config.hot.facet_dedup.sync_nfo  # (fork)
     agent_service.bridge.poll_feed = feed_service.poll_one
 
     # 启动时清一次到期的预告片本机缓存 (只读库里文件的大小, 后台跑不拖慢启动; 测试模式开着、或关了但账本里

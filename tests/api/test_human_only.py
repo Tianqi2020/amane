@@ -247,6 +247,14 @@ _DATA_DESTROYING = [
     ("POST", "media/batch/update-nfo-rating", {}),
     ("POST", "metadata/discard/movie-nfo/backfill", {}),
     ("POST", "metadata/discard/data-pack/backfill", {}),
+    ("POST", "downloads", {"numbers": ["ABC-001"]}),
+    ("POST", "downloads/cancel", {"numbers": ["ABC-001"]}),
+    ("POST", "downloads/research", {"numbers": ["ABC-001"]}),
+    ("DELETE", "downloads/ABC-001", None),
+    ("POST", "cloud115/repack/start", {}),
+    ("POST", "transcode/upload", {}),
+    ("POST", "plugins", {}),
+    ("POST", "dependencies/x/install", None),
     ("POST", "test-mode/undo", {}),
     ("POST", "test-mode/clear-residues", {}),
 ]
@@ -265,3 +273,45 @@ async def test_data_destroying_writes_need_the_user(
     assert refused.status_code == 403 and refused.json()["detail"] == REFUSAL
     approved = await client.request(method, path, json=body, headers=_APPROVED)
     assert approved.status_code != 403
+
+
+_SYNCING = [
+    ("POST", "tasks", {"type": "nfo_tag_repair"}),
+    ("POST", "tasks", {"type": "tag_translation_repair"}),
+    ("POST", "tasks", {"type": "tag_translate_leftover"}),
+    ("POST", "tasks/batch/submit", {"submissions": [{"type": "nfo_tag_repair"}]}),
+    ("POST", "tools/submit_task", {"args": {"submission": {"type": "nfo_tag_repair"}, "confirm": True}}),
+    ("POST", "localized-names/refresh-wiki", None),
+    ("POST", "actors/recompute", {}),
+]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(("method", "path", "body"), _SYNCING)
+async def test_syncing_nfo_from_a_script_needs_the_user(
+    script: AsyncClient, app: FastAPI, repo: Repository, stop_worker: None, method: str, path: str, body: object
+) -> None:
+    app.state.runtime.config.hot.facet_dedup.sync_nfo = True
+    refused = await script.request(method, path, json=body)
+    assert refused.status_code == 403 and refused.json()["detail"] == REFUSAL, refused.text
+    assert await repo.list_tasks() == []
+    approved = await script.request(method, path, json=body, headers=_APPROVED)
+    assert approved.status_code != 403, approved.text
+    app.state.runtime.config.hot.facet_dedup.sync_nfo = False  # 设置关着不写 NFO, 不必带原话
+    assert (await script.request(method, path, json=body)).status_code != 403
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_retrying_a_task_that_syncs_nfo_needs_the_user(
+    script: AsyncClient, app: FastAPI, repo: Repository, stop_worker: None
+) -> None:
+    app.state.runtime.config.hot.facet_dedup.sync_nfo = True
+    task = await repo.create_task(TaskType.NFO_TAG_REPAIR, {})
+    assert task.id is not None
+    await repo.fail_queued_tasks(error="boom", task_ids=[task.id])
+    body = {"action": "retry", "task_ids": [task.id]}
+    assert (await script.post("tasks/batch", json=body)).status_code == 403
+    args = {"args": {"task_id": task.id, "confirm": True}}
+    assert (await script.post("tools/retry_task", json=args)).status_code == 403
+    assert len(await repo.list_tasks()) == 1
+    assert (await script.post("tasks/batch", json=body, headers=_APPROVED)).status_code == 200

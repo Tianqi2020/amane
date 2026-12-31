@@ -43,14 +43,14 @@ export function useDownloadActions(source: AddSource = "list") {
       color: notificationColor("error"),
     });
   const refresh = () => invalidateDownloadQueries(queryClient);
-  // 加入 / 取消会写 JavLibrary 账号的「我想要」, 不进测试模式记账、无法一键还原: 测试模式开着时先确认
+  // 加入 / 取消会写 JavLibrary 账号的「我想要」(真实账号, 测试模式也一样, 且不进记账、无法一键还原): 都先确认
   const { data: config } = useConfig();
   const confirmExternalWrite = async (): Promise<boolean> => {
-    if (!config?.test_mode?.enabled) return true;
+    const key = config?.test_mode?.enabled ? "testModeConfirm" : "accountConfirm";
     return confirm({
-      title: t("forum:download.testModeConfirm.title"),
-      message: t("forum:download.testModeConfirm.body"),
-      confirmLabel: t("forum:download.testModeConfirm.confirm"),
+      title: t(`forum:download.${key}.title`),
+      message: t(`forum:download.${key}.body`),
+      confirmLabel: t(`forum:download.${key}.confirm`),
       danger: false,
     });
   };

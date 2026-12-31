@@ -37,7 +37,13 @@ from ...task_warnings import from_result as warnings_from_result  # (fork)
 from ...transient import RESULT_KEY as TRANSIENT_RESULT_KEY  # (fork)
 from ...utils.model import to_resp
 from ..deps import ConfigDep, RepoDep, RuntimeDep
-from ..human_only import GUARDED_TASK_TYPES, require_approval  # (fork)
+from ..human_only import (  # (fork)
+    GUARDED_TASK_TYPES,
+    NFO_SYNC_TASK_TYPES,
+    require_approval,
+    require_nfo_approval,
+    syncs_nfo,
+)
 from ..models import (
     ActorScrapeSubmission,
     LegacyCleanupSubmission,
@@ -344,6 +350,7 @@ async def submit_task(
     if isinstance(req, LegacyCleanupSubmission) and not config.hot.legacy_cleanup.enabled:
         raise HTTPException(status_code=409, detail=DISABLED_MESSAGE)
     task_type, payload = await resolve_submission(req, repo)
+    require_nfo_approval(request, config.hot.facet_dedup.sync_nfo, task_type, payload)  # (fork)
     if isinstance(payload, ScrapePayload) and not await _partial_scrape_has_entry(repo, payload, {}):
         _log_partial_skipped("tasks_submit", [payload.number])
         raise HTTPException(status_code=404, detail=f"番号 {payload.number} 还没刮过, 不能只重做一部分, 请整部刮削")
@@ -548,13 +555,20 @@ async def batch_tasks(
     # (fork) 重试受限类型的任务就是再排一次; 界面请求本来放行, 不必查
     if req.action == TaskBatchAction.RETRY and classify(request.headers) != UI:
         by_ids = req.task_ids is not None
-        types = [t for t in GUARDED_TASK_TYPES if by_ids or not req.type or t in req.type]
-        if types and await repo.find_tasks(
-            task_ids=req.task_ids,
-            statuses=[TaskStatus.FAILED],
-            task_types=types,
-            group_id=None if by_ids else req.group_id,
-        ):
+        enabled = config.hot.facet_dedup.sync_nfo
+        watched = GUARDED_TASK_TYPES | (NFO_SYNC_TASK_TYPES if enabled else frozenset())
+        types = [t for t in watched if by_ids or not req.type or t in req.type]
+        found = (
+            await repo.find_tasks(
+                task_ids=req.task_ids,
+                statuses=[TaskStatus.FAILED],
+                task_types=types,
+                group_id=None if by_ids else req.group_id,
+            )
+            if types
+            else []
+        )
+        if any(t.type in GUARDED_TASK_TYPES or syncs_nfo(t.type, t.payload) for t in found):
             require_approval(request)
     result = await execute_task_batch(
         action=req.action,
@@ -711,6 +725,9 @@ async def batch_submit_tasks(
         entries[scrape_positions[offset]] = None
         skipped += 1
 
+    for entry in entries:  # (fork)
+        if entry is not None:
+            require_nfo_approval(request, config.hot.facet_dedup.sync_nfo, *entry)
     grouped: dict[TaskType, list[BaseModel]] = {}
     for entry in entries:
         if entry is not None:
@@ -780,6 +797,7 @@ async def redo_failed_items(request: Request, task_id: int, repo: RepoDep, confi
         require_approval(request)
     # 重做不带整理 (第一次跑时该整理的已经排过); 是用户按的, 不留记号、不告警.
     payload = without_organize(task.type, payload, mark=False) or payload
+    require_nfo_approval(request, config.hot.facet_dedup.sync_nfo, task.type, payload)  # (fork)
     if task.type is TaskType.SCRAPE and ScrapePart.images in (payload.get("parts") or ()):
         payload = {**payload, "refetch_images": True}  # 只重做图片: 没下到的现在就取
     created = await repo.retry_tasks([task], payloads={task.id: payload})
