@@ -11,6 +11,7 @@ import structlog
 from fastapi import APIRouter, HTTPException, Query, Response
 
 from ...crawlers.registry import registry
+from ...crawlers.sites.javlibrary import JavLibraryCrawler
 from ...db import TaskStatus
 from ...db.models import TaskType
 from ...db.repos import DecisionRow
@@ -73,7 +74,7 @@ def _base_url(config: ConfigDep) -> str:
     if site is not None and site.base_url:
         return site.base_url.rstrip("/")
     cls = registry.get(SITE)
-    return cls.profile().base_url.rstrip("/") if cls is not None else "https://www.javlibrary.com"
+    return (cls or JavLibraryCrawler).profile().base_url.rstrip("/")  # (fork) 地址只写在站点类里
 
 
 async def _last_runs(repo: RepoDep) -> tuple[JavlibrarySyncLastRun | None, JavlibrarySyncLastRun | None]:
@@ -110,12 +111,12 @@ async def javlibrary_sync_status(repo: RepoDep, config: ConfigDep) -> Javlibrary
         running=bool(active),
         write_locked=not sync_gateway.FAVORITE_TYPE_VERIFIED,
         test_mode=config.hot.test_mode.enabled,
-        ledger_total=len(await repo.javlibrary_ledger()),
+        ledger_total=await repo.javlibrary_ledger_count(),
         wanted_count=await repo.javlibrary_wanted_count(),
         cloud_read_at=await repo.javlibrary_remote_read_at() if found is None else found.read_at,
         emby_configured=config.hot.media_server.enabled,
         diff_total=None if found is None else len(found.rows),
-        pending_total=len(await repo.javlibrary_decisions([DECISION_PENDING])),
+        pending_total=await repo.javlibrary_decision_count(DECISION_PENDING),
         last_run=last_run,
         last_emby=last_emby,
     )
@@ -331,7 +332,7 @@ async def decision_history(
             for key, items in page
         ],
         total=len(groups),
-        pending_total=len(await repo.javlibrary_decisions([DECISION_PENDING])),
+        pending_total=await repo.javlibrary_decision_count(DECISION_PENDING),
     )
 
 

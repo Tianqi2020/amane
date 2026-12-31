@@ -11,7 +11,7 @@ import pytest
 
 from amane.db.models import TaskType
 from amane.db.repos import LinkRow, ResourceRow, TrackingRow
-from amane.forum.plan import ORIGIN_MANUAL
+from amane.forum.plan import ORIGIN_MANUAL, ORIGIN_WANTED
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -825,3 +825,25 @@ async def test_link_total_matches_what_the_pages_list(client: AsyncClient, repo:
     one = (await client.get("forum/links", params={"number": "AAA"})).json()["items"][0]["links"]
     volume = next(link["volume"] for link in one if link["volume"])
     assert volume == {"index": 2, "total": 2, "missing": [1], "guessed": False}
+
+
+async def test_tracking_add_keeps_existing_origin_and_search_record(client: AsyncClient, repo: Repository) -> None:
+    """再加一次已在追踪的番号: 来源 / 加入时间 / 上次搜索保留, 只让它立即到期."""
+    past = datetime(2026, 1, 1, tzinfo=UTC)
+    await repo.forum_tracking_save(
+        [
+            TrackingRow("SSIS-961", ORIGIN_WANTED, added_at=past, last_searched_at=past, last_result="no_candidates"),
+            TrackingRow(
+                "ABP-001", ORIGIN_MANUAL, added_at=past, found=True, last_searched_at=past, last_result="found"
+            ),
+        ]
+    )
+    added = await client.post("forum/tracking", json={"numbers": ["SSIS-961", "ABP-001"]})
+    assert added.status_code == 202, added.text
+    rows = await repo.forum_tracking_get_many(["SSIS-961", "ABP-001"])
+    wanted, manual = rows["SSIS-961"], rows["ABP-001"]
+    assert (wanted.origin, wanted.last_result) == (ORIGIN_WANTED, "no_candidates")
+    assert manual.last_result == "found" and not manual.found
+    for row in rows.values():
+        assert row.added_at is not None and row.added_at.year == 2026 and row.added_at.month == 1
+        assert row.last_searched_at is not None and row.next_search_at is not None

@@ -736,6 +736,7 @@ class AppRuntime:
             "type_concurrency": True,
             "offline_scrape_concurrency": True,  # (fork)
         }  # worker 每次认领时现读, 不必重建
+        exclude["discard"] = {"preset_reasons": True}  # (fork) 只是界面上的备选词
         return self.config.hot.model_dump_json(exclude=exclude)
 
     def current_adjudicator(self) -> ConflictAdjudicator | None:

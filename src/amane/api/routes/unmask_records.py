@@ -25,6 +25,7 @@ from ...db.repos.unmask import UnmaskSpanRow, source_payload_sha256
 from ...db.review_sort import UnmaskSortField
 from ...enums import MetadataField, UnmaskDecisionAction
 from ...handlers.models import CacheKind, ScrapePart, ScrapePayload
+from ...handlers.scrape import pick_bound_file
 from ..deps import ConfigDep, RepoDep
 from ..models.unmask_records import (
     UnmaskDecisionRequestItem,
@@ -84,10 +85,8 @@ def _item(record: UnmaskRecord, number: str, title: str | None, decisions: list[
 
 
 async def _items(repo: RepoDep, rows: list[UnmaskRecordRow]) -> list[UnmaskRecordItem]:
-    by_meta: dict[int, list[UnmaskDecision]] = {}
-    for metadata_id in dict.fromkeys(row.record.metadata_id for row in rows):
-        by_meta[metadata_id] = await repo.list_unmask_decisions(metadata_id)
-    return [_item(row.record, row.number, row.title, by_meta[row.record.metadata_id]) for row in rows]
+    by_meta = await repo.list_unmask_decisions_many([row.record.metadata_id for row in rows])  # (fork) 批量读
+    return [_item(row.record, row.number, row.title, by_meta.get(row.record.metadata_id, [])) for row in rows]
 
 
 @router.get("")
@@ -460,13 +459,13 @@ async def resolve_unmask_record(record_id: int, req: UnmaskResolveRequest, repo:
 async def _payload(repo: RepoDep, metadata: Metadata) -> ScrapePayload:
     """复用站点快照与译文缓存重刮这部 (旧 NFO 只兜底, 库里存的快照照常用, 不必带文件重读: 2026-12-19)."""
     assert metadata.id is not None
-    files = [m for m in await repo.get_media_by_metadata_id(metadata.id) if m.id is not None]
+    bound = await pick_bound_file(repo, await repo.get_media_by_metadata_id(metadata.id))  # (fork) 同按条目重刮
     return ScrapePayload(
         number=metadata.number,
         content_type=metadata.content_type,
-        media_file_id=files[0].id if files else None,
+        media_file_id=bound.id if bound else None,
         use_cache={CacheKind.metadata, CacheKind.trans},
-        variant="" if files else metadata.variant,
+        variant="" if bound else metadata.variant,
         no_organize=True,
         parts={ScrapePart.metadata},  # (fork) 只重新合并文本字段, 不为它请求来源站、不重做图片
     )
@@ -479,7 +478,8 @@ async def _submit_rescrapes(repo: RepoDep, films: Sequence[Metadata]) -> list[in
 
 async def _rescrape_many(repo: RepoDep, metadata_ids: Sequence[int]) -> int:
     """(fork) 给几部片各排一次重刮 (同 ``_payload``); 返回排了几条."""
-    films = [m for m in [await repo.get_metadata(i) for i in metadata_ids] if m is not None and m.id is not None]
+    found = {m.id: m for m in await repo.get_metadata_by_ids(metadata_ids)}
+    films = [found[i] for i in metadata_ids if i in found]
     if not films:
         return 0
     return len(await _submit_rescrapes(repo, films))

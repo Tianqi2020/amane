@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -47,3 +47,47 @@ async def test_translation_of_a_table_genre_cannot_be_overridden(client: AsyncCl
     assert (await client.post(f"genres/changes/{entry['id']}/revert")).status_code == 204
     restored = await repo.get_tag_translation(free.id)
     assert restored is not None and (restored.translated, restored.manual) == ("编出来的", False)
+
+
+async def test_reverting_an_overwritten_mapping_is_refused(client: AsyncClient, repo: Repository) -> None:
+    key = genre_key("编出来的写法")
+    body = {"source_name": "编出来的写法", "action": "map", "code": CHEER}
+    assert (await client.put("genres/mappings", json=body)).status_code == 204
+    [first] = (await client.get("genres/changes")).json()
+    assert (
+        await client.put("genres/mappings", json={"source_name": "编出来的写法", "action": "attr"})
+    ).status_code == 204
+
+    assert (await client.post(f"genres/changes/{first['id']}/revert")).status_code == 409
+    assert (await repo.get_genre_mappings([key]))[key].code is None
+
+
+async def test_reverting_an_overwritten_translation_is_refused(client: AsyncClient, repo: Repository) -> None:
+    row = await repo.add_tag_translation("编出来のもの", "编出来的", Language.ZH_CN)
+    assert row.id is not None
+    assert (await client.patch(f"tag-translations/{row.id}", json={"translated": "第一次"})).status_code == 200
+    [first] = (await client.get("genres/changes")).json()
+    assert (await client.patch(f"tag-translations/{row.id}", json={"translated": "第二次"})).status_code == 200
+
+    assert (await client.post(f"genres/changes/{first['id']}/revert")).status_code == 409
+    after = await repo.get_tag_translation(row.id)
+    assert after is not None and after.translated == "第二次"
+
+
+async def test_translation_log_before_is_read_with_the_write(
+    client: AsyncClient, repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """接口读过之后别处又改了: 记录里的「改前」是写之前那一刻的值."""
+    row = await repo.add_tag_translation("编出来のもの", "编出来的", Language.ZH_CN)
+    assert row.id is not None
+    read = repo.get_tag_translation
+
+    async def read_then_change(translation_id: int) -> Any:
+        found = await read(translation_id)
+        await repo.set_tag_translation(translation_id, "中途改的")
+        return found
+
+    monkeypatch.setattr(repo, "get_tag_translation", read_then_change)
+    assert (await client.patch(f"tag-translations/{row.id}", json={"translated": "最后"})).status_code == 200
+    [entry] = (await client.get("genres/changes")).json()
+    assert entry["before"]["translated"] == "中途改的"
