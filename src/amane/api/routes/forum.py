@@ -231,26 +231,16 @@ async def add_forum_tracking(
     now = datetime.now(UTC)
     releases = await repo.forum_release_dates(numbers)
     schedule = initial_schedule(ORIGIN_MANUAL, None, now)
-    existing = await repo.forum_tracking_get_many(numbers)
-    for number in numbers:
-        if (current := existing.get(number)) is not None and current.origin == ORIGIN_DOWNLOAD:
-            # 下载列表接管的番号: 来源不能改成手动 (取消下载时要还原), 只让它立即到期
-            await repo.forum_tracking_update(
-                number, found=False, next_search_at=schedule.next_search_at, stop_after=schedule.stop_after
-            )
-    await repo.forum_tracking_save(
-        [
-            TrackingRow(
-                number,
-                ORIGIN_MANUAL,
-                releases.get(number),
-                now,
-                schedule.next_search_at,
-                stop_after=schedule.stop_after,
-            )
-            for number in numbers
-            if number not in existing or existing[number].origin != ORIGIN_DOWNLOAD
-        ]
+    await repo.forum_tracking_add_manual(  # (fork) 已有行的来源与搜索记录保留
+        TrackingRow(
+            number,
+            ORIGIN_MANUAL,
+            releases.get(number),
+            now,
+            schedule.next_search_at,
+            stop_after=schedule.stop_after,
+        )
+        for number in numbers
     )
     task_id: int | None = None
     if req.search_now and config.hot.forum.enabled:

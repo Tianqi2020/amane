@@ -236,6 +236,29 @@ async def test_route_by_studio_substring_match(crawler):
     assert "ideapocket.com" in url
 
 
+@pytest.mark.parametrize(
+    "studio",
+    ["V&R PRODUCE", "V＆R PRODUCE", "AVS collector's", "Big Morkal", "Hibino", "MAD", "美少女", "ヴィーナス"],
+)
+def test_short_alias_does_not_match_inside_other_studio_names(studio: str) -> None:
+    """(fork) 别家片商名里碰巧含短别名 (v、bi、美、ヴィ), 或整名是某别名的一小段 (MAD), 不能路由过去."""
+    assert OfficialCrawler._resolve_by_studio(studio) == (None, None)
+
+
+@pytest.mark.parametrize(
+    ("studio", "alias"),
+    [
+        ("エスワン ナンバーワンスタイル", "エスワン"),
+        ("エスワンナンバーワンスタイル", "エスワンナンバーワンスタイル"),
+        ("TAMEIKE", "tameike"),
+        ("Fitch (フィッチ)", "fitch"),
+        ("V", "v"),
+    ],
+)
+def test_studio_alias_still_matches(studio: str, alias: str) -> None:
+    assert OfficialCrawler._resolve_by_studio(studio)[1] == alias
+
+
 # ------------------------------------------------------------------
 # 未匹配
 # ------------------------------------------------------------------
