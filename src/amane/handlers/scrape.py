@@ -35,6 +35,7 @@ from ..aggregate import (
     void_witness_marks,
 )
 from ..aggregate.actor_merge import (
+    OFFICIAL_ACTOR_SITES,
     ActorEntity,
     name_keys,
 )
@@ -1060,6 +1061,14 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         remembered = await remembered_misses(payload, released)  # (fork) 「查无」记忆
 
         census = await self._series_census()  # (fork)
+        if census.unavailable:  # (fork) 记进任务结果, 之后可以重刮
+            task_issues.warn("系列库内统计没读到", payload.number, "官方没给的系列这次没核对")
+            stored_series_source = (
+                str((stored.field_sources or {}).get(str(MetadataField.SERIES)) or "") if stored else ""
+            )
+            census = dataclasses.replace(
+                census, keeps_stored=bool(stored and stored.series and stored_series_source != NFO_SOURCE)
+            )
         # (fork) 拆人认定的混页: 只凭它的署名, 不在拆开另一半的片上添人, 也不新建演员
         mixed_credits = await self._repo.get_blocked_mixed_credits(stored.id if stored is not None else None)
         split_pairs = await self._repo.get_split_pairs(stored.id if stored is not None else None)  # (fork)
@@ -1067,7 +1076,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         def _wanted_page(found: SeriesCensus, number: str, series: str, title: str) -> bool:
             return found.needs_series_page(series, number, [title])
 
-        wanted_page = None if census is None else partial(_wanted_page, census)
+        wanted_page = None if census.unavailable else partial(_wanted_page, census)  # (fork) 读不到库内统计时不多发请求
         series_page_failed: dict[str, SourceError] = {}
 
         async def _aggregate(rejudge: bool, *, void_witness: bool = False) -> AggregateResult:
@@ -1427,6 +1436,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             {field: field_priority[field] for field in UNSUPPLIED_KEEP_FIELDS},
             skip=locked_now | {str(f) for f in (*held_by_lock, *preserved_by_scope, *scope.keep_fields)},
         )
+        # (fork) 库内系列统计读取失败: 核对不了第三方系列, 已有条目的系列保持库里现值 (不清空、不换)
+        if census.unavailable and _keep_stored_series(
+            result, prior, skip=locked_now | {str(f) for f in (*held_by_lock, *preserved_by_scope, *scope.keep_fields)}
+        ):
+            unsupplied_kept.append(MetadataField.SERIES)
 
         # 离线采用 (不允许调模型): 要调模型才算得出来的字段 (译文缓存 / 留存答复里没有) 保留库里现值 —— 不清空、也不写没译的原文, 其余字段照常写入.
         # 判断放在任何写库之前 (解锁、翻译健康记录、标签收敛登记都在它之后或被跳过).
@@ -2055,7 +2069,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 keep=locked_here & mine,
                 preserve=(locked_here - mine) | out_of_scope_reviews,
             )
-        await self._sync_rule_reviews(meta, result, held_by_lock, {*preserved_by_scope, *adopt_kept}, scope)
+        unreviewable = {MetadataField.SERIES} if census.unavailable else set()  # (fork) 核对不了时原有的系列待审不动
+        await self._sync_rule_reviews(
+            meta, result, held_by_lock, {*preserved_by_scope, *adopt_kept, *unreviewable}, scope
+        )
         if payload.offline and payload.no_organize and sb is None and meta.id is not None:  # (fork) 采用重算结果
             # 图片没重新核对过的 (范围不含图片) 传 None: 说不清要不要重做, 照旧记着
             await self._settle_recompute(meta.id, images_queued=set(image_drifted) if scope.images else None)
@@ -3867,13 +3884,14 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             current().warning("maker lexicon unavailable, splitting by same-film evidence only")
             return None
 
-    async def _series_census(self) -> SeriesCensus | None:
-        """系列闸的库内佐证 (同一系列值出现在几个番号上等); 读取失败只记日志 (这时只凭本片各来源判断)."""
+    async def _series_census(self) -> SeriesCensus:
+        """系列闸的库内佐证 (同一系列值出现在几个番号上等); 读取失败只记日志, 返回标着 ``unavailable`` 的空统计: 官方没给系列时第三方的
+        核对不了, 不放行, 库里已有的系列保持原样."""
         try:
             return await self._repo.series_census()
         except Exception:
-            current().warning("series census unavailable, series gate uses this film's sources only")
-            return None
+            current().warning("series census unavailable, third-party series cannot be verified")
+            return SeriesCensus(unavailable=True)
 
     async def _load_rules(self, names: RuleQuery) -> RulesByKind | None:
         """按本次候选名取治理规则, 供聚合在取值前折叠分类字段.
@@ -5122,6 +5140,31 @@ def _unsupplied_kept_fields(
             result.metadata.release_digital = result.metadata.release_digital or prior.release_digital
         kept.append(field)
     return kept
+
+
+def _keep_stored_series(result: AggregateResult, prior: Metadata | None, skip: Collection[str] = ()) -> bool:
+    """(fork) 库内系列统计读取失败 (``SeriesCensus.unavailable``) 时, 把库里的系列与来源填回 ``result``; 返回是否保持 (调用方列入
+    ``keep_fields``). 这次的系列取自官方来源时照写 (清单 A-20, 它不靠库内统计). 锁着 / 范围外 (``skip``)、库里没有值、值取自旧 NFO (清单 A-41) 或这次判为另一部片的站时不保持."""
+    name = str(MetadataField.SERIES)
+    if prior is None or prior.id is None or name in skip or not prior.series:
+        return False
+    taken = str(result.field_sources.get(name) or "")
+    if result.metadata.series and taken.split(",")[0].split(":", 1)[0] in OFFICIAL_ACTOR_SITES:
+        return False
+    source = (prior.field_sources or {}).get(name)
+    if source:
+        site = source.split(",")[0].split(":", 1)[0]
+        barred = {str(item["site"]) for item in (*result.excluded_sources, *result.held_sources)}
+        snapshot = (prior.raw or {}).get(source) or (prior.raw or {}).get(site)
+        if site == NFO_SOURCE or site in barred or source in barred:
+            return False
+        if site_state(snapshot) in BARRED_STATES or conflict_barred(snapshot):
+            return False
+        result.field_sources[name] = source
+    else:
+        result.field_sources.pop(name, None)
+    result.metadata.series = prior.series
+    return True
 
 
 @dataclasses.dataclass(frozen=True)

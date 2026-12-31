@@ -34,7 +34,15 @@ from ..enums import ActorGender, MetadataField, SiteName
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
 from ..rescue_permanent import permanent_failure_reason
 from ..utils.text import strip_promo_boilerplate
-from .actor_merge import ActorEntity, ExtraCostar, gender_key, person_keys, site_group
+from .actor_merge import (
+    CORROBORATE_ONLY_SITES,
+    ActorEntity,
+    ExtraCostar,
+    corroborate_only,
+    gender_key,
+    person_keys,
+    site_group,
+)
 from .identity import (
     AUTHORITATIVE_SITES,
     DATE_AGREE_DAYS,
@@ -1096,7 +1104,7 @@ class ScalarStatus(StrEnum):
     DISAGREED = "disagreed"
     """两个以上来源给了值但没有两个一致: 取 ``rescue_routes`` 里最靠前的; 或多数一致的那一组与别的来源矛盾."""
     UNCHECKED = "unchecked"
-    """不做一致判断的字段 (标签词汇各站不同): 取最靠前的."""
+    """标签有一致的来源组时不提示组外的分歧 (各站词汇不同)."""
 
 
 @dataclass(frozen=True)
@@ -1132,8 +1140,9 @@ def choose_scalar(name: MetadataField, values: Sequence[tuple[str, Any]]) -> Sca
     if name is MetadataField.TAGS:
         best = max(clusters, key=len)
         if len(best) < 2:
-            return ScalarChoice(ScalarStatus.UNCHECKED, keys, (keys[0],), shown)
-        # 标签不提示分歧, 但采用值与记录的来源要对得上: 采用一致组的第一个, 来源记整组.
+            # (fork) 没有两个来源一致: 取最靠前的 (来源顺序清单 A-09), 同别的字段一样记分歧
+            return ScalarChoice(ScalarStatus.DISAGREED, keys, (keys[0],), shown)
+        # 有一致的组时标签不提示分歧, 但采用值与记录的来源要对得上: 采用一致组的第一个, 来源记整组.
         chosen = best[0]
         return ScalarChoice(ScalarStatus.UNCHECKED, (chosen, *(k for k in keys if k != chosen)), tuple(best), shown)
     best = max(clusters, key=len)  # max 取第一个最大, 即靠前的那组
@@ -1170,12 +1179,28 @@ def consensus_actors(
     given = [(key, non_male_actors(actors)) for key, actors in lists]
     given = [(key, actors) for key, actors in given if actors]
     sources = tuple(key for key, _ in given)
-    if not given:
+    strong = [(key, actors) for key, actors in given if not corroborate_only(key)]  # (fork)
+    if not strong:
         return ActorConsensus([], sources)
-    if len(given) == 1:
-        key, actors = given[0]
-        return ActorConsensus([(a, (key,)) for a in actors], sources, single=True)
     keys_of = person_keys(identity or {})
+    if len(strong) == 1:
+        # (fork) 佐证站只给这份名单里的人加来源, 不缩小也不扩大名单
+        key, actors = strong[0]
+        adopted: list[tuple[FilmActor, tuple[str, ...]]] = [
+            (
+                a,
+                (
+                    key,
+                    *(
+                        other
+                        for other, listed in given
+                        if corroborate_only(other) and any(keys_of(a.name) & keys_of(b.name) for b in listed)
+                    ),
+                ),
+            )
+            for a in actors
+        ]
+        return ActorConsensus(adopted, sources, single=all(len(keys) == 1 for _, keys in adopted))
     seen: list[tuple[FilmActor, list[str], set[str]]] = []
     for key, actors in given:
         for item in actors:
@@ -1329,6 +1354,9 @@ SINGLE_SOURCE_ADOPTIONS = frozenset(
 REFERENCE_ONLY_GROUPS = frozenset({"javlibrary"})
 """(fork) 只作参考的站点组: 单独列出一个人不构成补进名单的来源 (``CostarReason.REFERENCE_ONLY``); 别的站点组也列了才算数."""
 
+NOT_ENOUGH_ALONE_GROUPS = REFERENCE_ONLY_GROUPS | CORROBORATE_ONLY_SITES
+"""(fork) 单独列出一个人不能把她补进名单的站点组: 参考站与出演者只作佐证的站 (清单 A-39)."""
+
 _KANA = re.compile(r"^[\u3040-\u309f\u30a0-\u30ffー]+$")
 _CJK = re.compile(r"^[\u3400-\u9fff]+$")
 _LATIN_WORD = re.compile(r"^[A-Za-z][A-Za-z'.-]*$")
@@ -1369,7 +1397,7 @@ def judge_costar(
     身份定不下 (同名多人、或站点结果身份核对不通过) 优先于来源数. 身份核对为 ``CONFIRMED`` 时, 演员页作品列表 (``confirmed_by``,
     站名) 里有本片的那些站, 只要不属于已列了他的站点组, 就多算一个独立来源: 一个站点组列了、另一个站的演员页也有本片, 即补入.
 
-    (fork) 单一来源补入 (``PROFILE_BACKED``) 三条限制: 只有 JavLibrary 列了不算 (``REFERENCE_ONLY``, 它的演员栏只作参考); 名字很短的
+    (fork) 单一来源补入 (``PROFILE_BACKED``) 三条限制: 只有 JavLibrary 或 HMV 列了不算 (``REFERENCE_ONLY``, 前者的演员栏只作参考, 后者只作佐证); 名字很短的
     (``SHORT_NAME``, 素人常见短名会挂到同名职业演员上) 进待审; 个人级信号 ``ts_signal`` (名字标记 / 来源演员标记 / 演员库变性者标记) 为真时一律不自动补
     (``TS_SIGNAL``, 用户采纳的除外); 片级信号 ``ts_film`` (本片是变性题材) 只挡单一来源补入, 两个站点组都列了、或身份核对确认的不受它影响.
 
@@ -1407,7 +1435,7 @@ def judge_costar(
     if (known or unbacked) and extra.groups:
         if ts_film:
             return CostarStatus.PENDING, CostarReason.TS_SIGNAL
-        if set(extra.groups) <= REFERENCE_ONLY_GROUPS:
+        if set(extra.groups) <= NOT_ENOUGH_ALONE_GROUPS:
             return CostarStatus.PENDING, CostarReason.REFERENCE_ONLY
         if not empty_cast and identity is not CostarIdentity.CONFIRMED and is_short_costar_name(extra.actor.name):
             if identity is CostarIdentity.PROFILED:
