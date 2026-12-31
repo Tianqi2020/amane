@@ -989,7 +989,9 @@ def rule_cast(
         pend(person, reason, why)
 
     def pend(person: PagePerson, reason: str, why: str) -> None:
-        entry = _entry(film, person.name, "pending", reason)
+        # (fork, Q567, 清单 E-09) 程序自己查到反证的新人直接不补、留依据, 不进待审; 名单上原有的仍交人定
+        status = "withdrawn" if reason == "page_counter" and not person.listed else "pending"
+        entry = _entry(film, person.name, status, reason)
         entry["basis"] = f"本人资料页列了本片的站: {'、'.join(sorted(person.sites))}; {why}"
         groups = list(dict.fromkeys(map(source_group, person.sites)))
         result.entries = [e for e in result.entries if not film.same(str(e["name"]), person.name)]
@@ -1013,7 +1015,7 @@ def rule_cast(
             foreign[person.name] = where
             close(person.name, "other_film")
         elif person.early:
-            entry = _entry(film, person.name, "pending", "before_debut")
+            entry = _entry(film, person.name, "pending" if person.listed else "withdrawn", "before_debut")
             result.entries.append({**entry, "sources": list(person.sites), "groups": groups})
         elif complete:
             close(person.name, "official_complete")

@@ -92,7 +92,7 @@ def test_javbus_only_name_needs_the_wiki_and_another_site_as_counter_evidence():
 def test_page_listing_before_her_first_work_waits_for_review():
     result = _rule(["青空一花"], {"dmm": ["青空一花"]}, pages=[_page("山川三奈", ("javdb", "avbase"), early=True)])
     assert not result.added
-    assert _by_name(result)["山川三奈"] == ("pending", "before_debut")
+    assert _by_name(result)["山川三奈"] == ("withdrawn", "before_debut")
 
 
 def test_nothing_known_keeps_the_current_verdict():
@@ -247,7 +247,7 @@ def test_one_listing_page_is_enough_when_nothing_speaks_against_it():
     full = _rule(["青空一花"], sources, pages=page, stated=1)
     assert _by_name(full)["山川三奈"] == ("withdrawn", "official_complete")
     early = _rule(["青空一花"], sources, pages=[_page("山川三奈", ("avwiki_perfect",), early=True)])
-    assert _by_name(early)["山川三奈"] == ("pending", "before_debut")
+    assert _by_name(early)["山川三奈"] == ("withdrawn", "before_debut")
 
 
 def test_a_list_confirmed_by_most_of_its_people_is_taken_whole():
@@ -438,11 +438,11 @@ def test_number_known_to_be_shared_holds_an_undated_page():
     sources = {"dmm": ["青空一花"], "javbus": ["青空一花"]}
     undated = _page("山川三奈", ("avbase",))
     shared = _rule(["青空一花"], sources, pages=[undated], elsewhere=[("白石二葉", "XQ-1 那一条是另一部片")])
-    assert not shared.added and _by_name(shared)["山川三奈"] == ("pending", "page_counter")
+    assert not shared.added and _by_name(shared)["山川三奈"] == ("withdrawn", "page_counter")
     names = ("白石二葉", "黒木四季")
     waiting = [_page(n, ("avwiki_perfect",), unread=("avwiki_perfect",)) for n in names]
     crowded = _rule(["青空一花"], sources, pages=[undated, *waiting])
-    assert not crowded.added and _by_name(crowded) == {"山川三奈": ("pending", "page_counter")}
+    assert not crowded.added and _by_name(crowded) == {"山川三奈": ("withdrawn", "page_counter")}
 
 
 def test_page_added_person_stays_until_shown_wrong():
@@ -536,7 +536,7 @@ def test_one_own_page_does_not_add_somebody_to_an_agreed_cast(listed: bool):
     person = _page("椎名五月", ("avwiki_perfect",), listed=listed, costars=tuple(_FOUR[:3]))
     result = _rule(list(_FOUR), _FILM_SOURCES, pages=[person])
     assert not result.added
-    assert _by_name(result)["椎名五月"] == ("pending", "page_counter")
+    assert _by_name(result)["椎名五月"] == ("pending" if listed else "withdrawn", "page_counter")  # (Q567)
 
 
 def test_agreed_cast_still_takes_two_independent_pages_and_sources_that_write_her():
@@ -573,7 +573,7 @@ def test_page_entry_that_does_not_fit_the_film_on_both_sides_is_counter_evidence
     """(fork, Q324, PFES-035 形态) 条目漏了多源一致的第五人, 又另列了三个哪里都没有本片的人: 不添, 以前添上的也拿下."""
     result = _rule(list(_FIVE), _FIVE_SOURCES, pages=[_six(listed=listed)])
     assert not result.added
-    assert _by_name(result)["白石六花"] == ("pending", "page_counter")
+    assert _by_name(result)["白石六花"] == ("pending" if listed else "withdrawn", "page_counter")  # (Q567)
     basis = next(e["basis"] for e in result.entries if e["name"] == "白石六花")
     for part in ("一个独立来源", "花澤美玲 (avbase、avwiki)", *_NEW_NAMES):
         assert part in basis

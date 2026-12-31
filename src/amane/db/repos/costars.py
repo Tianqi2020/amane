@@ -828,7 +828,19 @@ class CostarsRepoMixin(RepositoryMixinBase):
     async def costar_films_basis_contains(self, text: str) -> set[int]:
         """(fork) 有一条共演记录的依据里含 ``text`` 的影片."""
         async with self._session() as session:
-            rows = await session.exec(select(col(CostarRecord.metadata_id)).where(col(CostarRecord.basis).contains(text)))
+            rows = await session.exec(
+                select(col(CostarRecord.metadata_id)).where(col(CostarRecord.basis).contains(text))
+            )
+            return set(rows.all())
+
+    async def costar_films_pending(self, reasons: Collection[str]) -> set[int]:
+        """(fork) 有这几类原因的共演待审的影片."""
+        async with self._session() as session:
+            rows = await session.exec(
+                select(col(CostarRecord.metadata_id)).where(
+                    col(CostarRecord.status) == CostarStatus.PENDING, col(CostarRecord.reason).in_(sorted(reasons))
+                )
+            )
             return set(rows.all())
 
     async def approved_costar_names(self, metadata_id: int) -> list[str]:

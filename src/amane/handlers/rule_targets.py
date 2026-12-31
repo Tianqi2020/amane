@@ -2240,3 +2240,11 @@ async def _q595_unchecked(repo: Repository, actor_ids: Sequence[int]) -> set[int
 
 
 ACTOR_TARGETS["actor-q595-gender-settled"] = _q595_unchecked
+
+
+async def _q567_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork, Q567) 共演待审因「有反证 / 发行早于出道」挂着的片."""
+    return await repo.costar_films_pending(("page_counter", "before_debut"))
+
+
+MOVIE_TARGETS["cast-q567-counter"] = _q567_films
