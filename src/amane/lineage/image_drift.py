@@ -15,7 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Collection, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from ..aggregate.media_urls import is_bare_host
@@ -272,6 +272,14 @@ async def last_materialized(store: LineageStore | None, number: str, variant: st
     )
 
 
+def _only_trailers_changed(materialized: Materialized, stored: Metadata, candidate: AggregatedMetadata) -> bool:
+    """(fork) 把预告片候选换回上次物化时可能的样子 (没有, 或就是库里这些) 后, 输入与记录一致."""
+    return any(
+        inputs_digest(replace(candidate, trailer_urls=before)) == materialized.inputs
+        for before in ([], list(stored.trailer_urls or []))
+    )
+
+
 def image_drift(
     stored: Metadata,
     candidate: AggregatedMetadata,
@@ -327,11 +335,18 @@ def image_drift(
     hd_untried = bool(
         hd_covers and thumbs not in locked and (materialized is None or materialized.hd != hd_digest(candidate))
     )
-    matched = (
-        materialized is not None
-        and materialized.inputs == inputs_digest(candidate)
-        and materialized.outputs == outputs_digest(stored)
+    untouched = materialized is not None and materialized.outputs == outputs_digest(stored)
+    matched = untouched and materialized is not None and materialized.inputs == inputs_digest(candidate)
+    # (fork) 只有预告片候选变了 (重新解析补上 / 换了地址): 封面、海报、剧照的候选和上次物化时一样, 现有的图就是按它们挑出的
+    # (含候选之外补来的、前面几组下不到才轮到的), 按「现值在不在候选里」比会把它们误报成过时.
+    trailers_only = (
+        untouched
+        and not matched
+        and materialized is not None
+        and _only_trailers_changed(materialized, stored, candidate)
     )
+    if trailers_only and not untried and not hd_untried:
+        locked = {*locked, thumbs, str(MetadataField.POSTER_URLS), str(MetadataField.EXTRAFANART)}
     if matched and not untried and not hd_untried:
         return {}
     out: dict[str, dict[str, Any]] = {}

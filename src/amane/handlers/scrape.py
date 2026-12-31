@@ -537,6 +537,12 @@ def _current_cover(prior: Metadata | None) -> str | None:
     return first if first is not None and first.startswith(("http://", "https://")) else None
 
 
+def _current_poster(prior: Metadata | None) -> str | None:
+    """(fork) 库里现用的海报首张; 本地资源 (手动导入、裁切) 与没有的返回 ``None``."""
+    first = next(iter((prior.poster_urls if prior is not None else None) or []), None)
+    return first if first is not None and first.startswith(("http://", "https://")) else None
+
+
 def _current_stills(prior: Metadata | None) -> list[str]:
     """(fork) 库里现用的那组剧照 (首组) 的来源站地址."""
     for urls in ((prior.extrafanart_urls if prior is not None else None) or {}).values():
@@ -1689,6 +1695,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                             # (fork) 现用封面: 新挑的是同一画面、又不明显更大就不换
                             current_cover=_current_cover(prior),
                             current_stills=_current_stills(prior),  # (fork)
+                            current_poster=_current_poster(prior),  # (fork) 不用更小的同一画面换掉它
                         )
 
                 materialized = await materialize(materialize_thumbs)

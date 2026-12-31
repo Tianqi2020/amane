@@ -277,6 +277,35 @@ async def _keep_current_cover(
     return local
 
 
+async def _downgrades_poster(
+    store: ResourceStore, current: str, new: str, *, front_ratio: float, tolerance: float
+) -> bool:
+    """(fork) ``new`` 换掉现用海报 ``current`` 是不是降级: 两张本地都在、同一画面 (宽高比相近、``same_front``)、现用的明显更大.
+
+    只读本地缓存, 不发请求; 任一张读不到、或画面不同 (换的是别的图) 返回假."""
+    paths: list[Path] = []
+    sizes: list[tuple[int, int]] = []
+    for url in (current, new):
+        if (internal := internal_url_hash(url)) is not None:
+            found = await store.get_by_url_hash(internal)
+            url = found[0].url if found else url
+        local = await store.resolve(url)
+        size = await _sizes_unscaled(store, url, local) if local is not None else None
+        if local is None or size is None:
+            return False
+        paths.append(local)
+        sizes.append(size)
+    current_size, new_size = sizes
+    if not clearly_larger(current_size, new_size) or is_promo_banner(current, current_size):
+        return False
+    if not same_shape(new_size, current_size, tolerance=tolerance):
+        return False
+    if not await asyncio.to_thread(same_front, paths[0], paths[1], front_ratio=front_ratio):
+        return False
+    logger.info("current poster kept, the new pick is the same picture but smaller", kept=current, over=new)
+    return True
+
+
 async def _acquire_cover(
     urls: list[str],
     store: ResourceStore,
@@ -567,6 +596,7 @@ async def materialize_images(
     stills_redrawn: Collection[str] | None = None,  # (fork) 其中画面会改的版次 (比不了画面时照样让位)
     current_cover: str | None = None,  # (fork) 库里现用的封面首张: 同一画面又不明显更小就留用
     current_stills: Sequence[str] = (),  # (fork) 库里现用那组剧照: 同一批画面又没有明显更好就留用
+    current_poster: str | None = None,  # (fork) 库里现用的海报: 新挑的是同一画面但明显更小就留用
 ) -> MaterializedImages:
     """见 ``_materialize_images``. ``revalidate_remote`` 为假 (用缓存重刮, Q235) 时已下载的图不发 HEAD 核对远端, 本地有同网址的完好文件就直接复用. (fork) 预告片与剧照和封面 / 海报的挑选互不依赖, 开头就并行取:
     之前整条串行, 一部片约一半的时间在等预告片; 各主机的限速器照常约束 (不绕过), 剧照自身最多 ``EXTRAFANART_CONCURRENCY`` 张并发,
@@ -638,6 +668,7 @@ async def materialize_images(
                 edition_covers=edition_covers,
                 edition_posters=edition_posters,
                 current_cover=current_cover,
+                current_poster=current_poster,
             )
     except BaseException:
         background = [task for task in (trailer_task, fanart_task) if task is not None]
@@ -671,6 +702,7 @@ async def _materialize_images(
     edition_covers: Sequence[str] = (),
     edition_posters: Mapping[str, str] | None = None,
     current_cover: str | None = None,  # (fork)
+    current_poster: str | None = None,  # (fork)
 ) -> MaterializedImages:
     """仅下载集合内的类型; 未选中的保留聚合 URL.
 
@@ -1194,6 +1226,28 @@ async def _materialize_images(
                 logger.info("cover lifted to jacket", url=lift.url, over=lift.front, size=lift.size)
             elif arranged.posters is not None:
                 logger.info("no landscape cover, portraits not used as cover", poster=result_poster_urls[:1])
+    # (fork) 现用海报是同一画面、新挑出的 (含裁出来的) 明显更小: 留用现用这张, 不用小图换掉大图
+    if (
+        current_poster is not None
+        and DownloadableResource.poster in kinds
+        and pinned_posters is None
+        and result_poster_urls
+        and result_poster_urls[0] != current_poster
+        and current_poster not in poster_trace.rejected_urls
+        and not is_watermarked_url(current_poster)
+        and (
+            ratio_gate is None
+            or ratio_gate.poster_sources.get(current_poster, "").split(":", 1)[0] not in demoted_sites
+        )
+        and await _downgrades_poster(
+            store,
+            current_poster,
+            result_poster_urls[0],
+            front_ratio=config.scraping.poster_ratio,
+            tolerance=config.scraping.cover_ratio_tolerance,
+        )
+    ):
+        result_poster_urls = [current_poster, *(u for u in result_poster_urls if u != current_poster)]
     # (fork) 取舍留痕: 只写最终用上的那张
     ratio_notes: dict[str, list[str]] = {}
     if thumb_judge is not None and (notes := thumb_trace.notes(ratio_thumb)):
