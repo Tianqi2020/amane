@@ -1379,7 +1379,7 @@ def build_handlers(
     # (fork) 各项大模型任务按自己的方式与型号发请求; 见过的型号、刚确认不可用的型号在路由里共用.
     models = ModelRouter(store=ruling_store, cli_client=cli_client)
     series_kinds = SeriesKindClassifier(
-        repo, build_series_kind_judge(hot.nfo_import, proxy=hot.network.proxy, router=models)
+        repo, build_series_kind_judge(hot.nfo_import, proxy=hot.network.proxy, router=models), sources=sources_store
     )  # (fork) 系列刷新与补日文标题共用
     handlers: dict[TaskType, TaskHandler[Any, Any]] = {
         TaskType.REFRESH: RefreshHandler(

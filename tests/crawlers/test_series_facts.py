@@ -5,7 +5,7 @@ from datetime import date
 import pytest
 
 from amane.crawlers.r18dev.models import R18Product
-from amane.crawlers.series_facts import WorkKey, sort_release, work_facts
+from amane.crawlers.series_facts import WorkKey, dmm_page_runtime, is_version_cid, sort_release, work_facts
 
 
 def _row(
@@ -131,22 +131,27 @@ def test_version_entry_does_not_borrow_the_original_runtime() -> None:
 
 
 @pytest.mark.parametrize(
-    ("cid", "stored", "expected"),
+    ("cid", "expected"),
     [
-        pytest.param("1abc00001rejo01", 177, None, id="序号再贩-借来的原片片长-清掉"),
-        pytest.param("1abc00001rejo01", 118, 118, id="别处得来的值-保留"),
-        pytest.param("1abc00001rejo01", None, None, id="本来就空"),
-        pytest.param("1abc00001re", 177, None, id="再贩-借来的原片片长-清掉"),
+        pytest.param("1abc00001rejo01", True, id="序号再贩"),
+        pytest.param("1abc00001ai", True, id="AI重制"),
+        pytest.param("1abc00001", False, id="正片"),
+        pytest.param("1sdjs00240z", False, id="z后缀按正片"),
     ],
 )
-def test_stored_borrowed_runtime_is_cleared(cid: str, stored: int | None, expected: int | None) -> None:
-    """(fork, Q534) 再贩条目在镜像里没有自己的行: 以前借到原片片长并存下的, 这次清掉."""
-    rows = [_row("1abc00001", "2015-02-01", runtime=177)]
-    [fact] = work_facts([WorkKey(1, cid, "ABC-001", None)], rows)
-    assert (fact.runtime_mins, fact.borrowed_mins) == (None, 177)
-    assert fact.runtime_over(stored) == expected
+def test_version_cid(cid: str, expected: bool) -> None:
+    assert is_version_cid(cid) is expected
 
 
-def test_entry_with_its_own_row_never_reports_a_borrowed_runtime() -> None:
-    [fact] = work_facts([WorkKey(1, "1abc00001", "ABC-001", None)], [_row("1abc00001", "2015-02-01", runtime=137)])
-    assert (fact.runtime_over(177), fact.borrowed_mins) == (137, None)
+@pytest.mark.parametrize(
+    ("url", "mins", "expected"),
+    [
+        pytest.param("https://video.dmm.co.jp/av/content/?id=1abc00001rejo01", 118, 118, id="本编号的页"),
+        pytest.param("https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=1abc00001rejo01/", 118, 118, id="旧式网址"),
+        pytest.param("https://video.dmm.co.jp/av/content/?id=1abc00001", 177, None, id="原片的页不算"),
+        pytest.param("https://video.dmm.co.jp/av/content/?id=1abc00001rejo01", None, None, id="页上没有片长"),
+    ],
+)
+def test_dmm_page_runtime(url: str, mins: int | None, expected: int | None) -> None:
+    """(fork, Q534) 只认同一商品编号的 DMM 页片长."""
+    assert dmm_page_runtime("1abc00001rejo01", [(url, {"runtime": mins})]) == expected
