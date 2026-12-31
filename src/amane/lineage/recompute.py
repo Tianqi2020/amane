@@ -260,6 +260,8 @@ class Comparison:
     """(fork) 现行第二层记录里第一层找不到的快照哈希 (按 ``raw`` 现算、而第一层有原来那一份): 字段没变也要采用, 写库刮削才会改记."""
     stale_costars: list[str] = field(default_factory=list)
     """库里还留着的待审共演行里括号不配对的名字 (旧规则拆开的括号残段): 影片字段没变也要采用, 写库刮削整组替换共演记录才会换掉它们 (并清掉只靠它们保护的空演员)."""
+    edition_reviews: list[str] = field(default_factory=list)
+    """(fork) 该新增版次待审行而库里没有的字段; 采用后建行."""
     costar_changes: list[str] = field(default_factory=list)
     cast_changes: list[dict[str, Any]] = field(default_factory=list)
     """(fork, Q336) 采用后演员表会怎么变、各是什么原因 (只是预览, 不参与状态与候选哈希)."""
@@ -478,6 +480,7 @@ def compare(
     raw: Mapping[str, Any] | None = None,
     facet_preview: Mapping[str, Any] | None = None,
     legacy_review_fields: Sequence[str] = (),
+    edition_review_fields: Sequence[str] = (),  # (fork)
     materialized: Materialized | None = None,
     settled_hd: Collection[str] = (),
     stored_unmask: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
@@ -545,6 +548,7 @@ def compare(
                 continue
             result.source_changes[name] = {"stored": was, "candidate": now}
     result.legacy_reviews = sorted({f for f in legacy_review_fields if lock_name(f) not in locked_now})
+    result.edition_reviews = sorted({f for f in edition_review_fields if lock_name(f) not in locked_now})  # (fork)
     rejudged = _rejudged_legacy_marks(stored, outcome)  # (fork)
     written = getattr(outcome, "written_raw", None) or {}
     result.identity_marks_cleared = sorted(key for key in rejudged if written[key].get(IDENTITY_MARK) is None)
@@ -573,6 +577,7 @@ def compare(
         result.changed
         or result.source_changes
         or result.legacy_reviews
+        or result.edition_reviews
         or result.identity_marks
         or result.unmask_records
         or result.stale_costars
@@ -712,6 +717,8 @@ def candidate_digest(cmp: Comparison) -> str:
         body["_sources"] = cmp.source_changes
     if cmp.legacy_reviews:
         body["_legacy_reviews"] = cmp.legacy_reviews
+    if cmp.edition_reviews:  # (fork)
+        body["_edition_reviews"] = cmp.edition_reviews
     if cmp.identity_marks:
         body["_identity_marks"] = cmp.identity_marks
     if cmp.identity_marks_cleared:  # (fork)
@@ -754,6 +761,7 @@ def result_row(
         {
             "source_changes": cmp.source_changes,
             "legacy_reviews": cmp.legacy_reviews,
+            "edition_reviews": cmp.edition_reviews,  # (fork)
             "unmask_records": cmp.unmask_records,
             "unmask_missing": cmp.unmask_missing,
             "identity_marks": cmp.identity_marks,
@@ -768,6 +776,7 @@ def result_row(
         and (
             cmp.source_changes
             or cmp.legacy_reviews
+            or cmp.edition_reviews
             or cmp.unmask_records
             or cmp.identity_marks
             or cmp.stale_costars
@@ -890,6 +899,7 @@ def _decode(row: dict[str, Any], *, with_detail: bool) -> dict[str, Any]:
         out["voided_witness_marks"] = unpacked.get("voided_witness_marks", [])
         out["source_changes"] = unpacked.get("source_changes", {})
         out["legacy_reviews"] = unpacked.get("legacy_reviews", [])
+        out["edition_reviews"] = unpacked.get("edition_reviews", [])  # (fork)
         out["unmask_records"] = unpacked.get("unmask_records", [])
         out["stale_costars"] = unpacked.get("stale_costars", [])
         out["stale_hashes"] = unpacked.get("stale_hashes", [])  # (fork)

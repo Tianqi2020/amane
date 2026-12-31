@@ -171,9 +171,13 @@ from .costar_gate import (  # (fork) 共演缺口触发的第三段少走一次
 )
 from .disagreement import find_field_disagreements
 from .edition_decision import (
+    DEFAULT_TOLERANCE,
+    FILE_CONFLICT_TEXT,
     UNDECIDED_NO_MATCH,
     EditionDecision,
     EditionFacts,
+    EditionTolerance,
+    conflicting_minutes,
     evidence_snapshots,
     snapshot_kinds,
 )
@@ -391,11 +395,26 @@ type FieldLanguage = Mapping[MetadataField, Language]
 type SourceKey = str
 
 
+class CompiledPriority(defaultdict[MetadataField, list[str]]):
+    """(fork) 编译好的字段链; 另记用户在各字段明确剔除的站 (链上没有某个站不等于用户剔除了它, 比如兜底来源)."""
+
+    excluded: Mapping[MetadataField, frozenset[str]]
+
+    def __init__(
+        self,
+        default: Callable[[], list[str]],
+        overrides: Mapping[MetadataField, list[str]],
+        excluded: Mapping[MetadataField, frozenset[str]],
+    ) -> None:
+        super().__init__(default, overrides)
+        self.excluded = excluded
+
+
 def compile_priority(
     route: Sequence[SourceName],
     prefer: Mapping[MetadataField, Sequence[SourceName]],
     exclude: Mapping[MetadataField, Sequence[SourceName]] | None = None,
-) -> defaultdict[MetadataField, list[str]]:
+) -> CompiledPriority:
     """content_routes[type] 是资格真值: 链上只会出现 route 内的站.
 
     prefer 与 route 求交后前置, 其余 route 站点保序接上. exclude 从该字段链上剔除;
@@ -426,7 +445,7 @@ def compile_priority(
         for field in fields
         if prefer.get(field) or field in banned
     }
-    return defaultdict(lambda: list(route_list), overrides)
+    return CompiledPriority(lambda: list(route_list), overrides, banned)
 
 
 def anchor_priority(
@@ -502,6 +521,7 @@ async def aggregate(
     load_cast_pages: LoadCastPages | None = None,  # (fork) 资料页列了本片的演员 (``cast_ruling``)
     mixed_credits: Mapping[str, frozenset[str]] | None = None,  # (fork) ``_without_mixed_credits``
     split_pairs: Sequence[SplitPair] = (),  # (fork) ``_holds_split_seat`` / ``_restore_split_seats``
+    edition_tolerance: EditionTolerance = DEFAULT_TOLERANCE,  # (fork) 设置 ``video_info.edition_tolerance_*``
 ) -> AggregateResult:
     fl = field_language or {}
     snapshots = cache or {}
@@ -539,6 +559,7 @@ async def aggregate(
         series_census=series_census,
         mixed_credits=mixed_credits,
         split_pairs=split_pairs,  # (fork)
+        edition_tolerance=edition_tolerance,  # (fork)
         load_cast_pages=load_cast_pages,  # (fork)
     )
 
@@ -648,6 +669,7 @@ async def aggregate(
         state.result,
         state.usable,
         allowed_sites=field_priority.get(MetadataField.TAGS),
+        excluded_sites=getattr(field_priority, "excluded", {}).get(MetadataField.TAGS, ()),
         kinds=state.edition.kinds if state.edition is not None else None,
         demoted=state.demoted_keys,
     )
@@ -1337,6 +1359,7 @@ async def execute_graph(
     load_cast_pages: LoadCastPages | None = None,  # (fork)
     mixed_credits: Mapping[str, frozenset[str]] | None = None,  # (fork)
     split_pairs: Sequence[SplitPair] = (),  # (fork)
+    edition_tolerance: EditionTolerance = DEFAULT_TOLERANCE,  # (fork)
 ) -> ExecutionState:
     """两段并发请求; 段间给声明来源注入已定值单源字段与第一段已抓到的图片地址, 全部结束后按字段链拼接多源字段."""
     snapshots = db_cache or {}
@@ -1358,6 +1381,7 @@ async def execute_graph(
             seconds=query.file_duration.seconds if query.file_duration is not None else None,
             height=query.file_height,
             name=query.file_path or query.bound_file_path,
+            tolerance=edition_tolerance,
         ),
         on_demand_sites=frozenset(str(site) for site in on_demand_sites),
         on_demand_late_sites=frozenset(str(site) for site in on_demand_late_sites)
@@ -3051,7 +3075,7 @@ def _refresh_editions(state: ExecutionState) -> None:
         state.edition = None
         return
     # (fork) 旧 NFO 的片长 / 标题 / 日期不参与版次判定 (清单 A-16): 有网上快照时只拿网上的判, 结果里没有它的键.
-    state.edition = decide_edition(evidence_snapshots(snapshots) or snapshots, state.edition_facts)
+    state.edition = decide_edition(snapshots, state.edition_facts)
     _apply_reissue_pages(state.edition, state.reissue)
     facts = state.edition_facts
     if not facts.seconds and not facts.name and len(set(state.edition.kinds.values())) > 1:
@@ -3962,7 +3986,7 @@ def _rule_reviews(state: ExecutionState) -> list[dict[str, Any]]:
             }
         )
     edition = state.edition
-    # (fork) 片长与各版本都对不上的没有可选的东西 (两个候选标题一样), 不进待审, 影片页给一条说明 (``unmatched_minutes``)
+    # (fork) 分不出原版与重制版的进待审; 引擎没按文件定版次、文件片长与网上每个来源又都超出版次容差的 (``conflicting_minutes``) 也进待审.
     if edition is not None and edition.undecided and edition.undecided_reason != UNDECIDED_NO_MATCH:
         title_by_key = {
             key: (data.title or "") for key, data in state.usable.items() if data is not None and key in edition.kinds
@@ -3985,6 +4009,27 @@ def _rule_reviews(state: ExecutionState) -> list[dict[str, Any]]:
                 "alternative": title_by_key.get(remaster or "", "") or state.result.title,
                 "evidence": evidence,
                 "reason": f"{RULE_REASON_PREFIX} {RULE_REVIEW_EDITION}: {cause}; 各来源的版次: {kinds_text}",
+            }
+        )
+    elif (gap := conflicting_minutes(state.usable, state.edition_facts)) is not None:  # (fork)
+        runtimes = {
+            key: data.runtime
+            for key, data in evidence_snapshots({k: v for k, v in state.usable.items() if v is not None}).items()
+            if data.runtime
+        }
+        minutes = (state.edition_facts.seconds or 0) / 60
+        listed = ", ".join(f"{key} {value} 分" for key, value in runtimes.items())
+        out.append(
+            {
+                "field": str(MetadataField.TITLE),
+                "tag": RULE_REVIEW_EDITION,
+                "value": state.result.title,
+                "alternative": state.result.title,
+                "evidence": {key.split(":", 1)[0]: f"{value} 分" for key, value in runtimes.items()},
+                "reason": (
+                    f"{RULE_REASON_PREFIX} {RULE_REVIEW_EDITION}: {FILE_CONFLICT_TEXT}: 文件 {minutes:.0f} 分, "
+                    f"最接近的来源差 {gap:+d} 分 ({listed}); 没有自动下版本结论, 请在影片页的版本里选文件是哪个版本 (在这里处理只改片名, 记不下版本)"
+                ),
             }
         )
     return out

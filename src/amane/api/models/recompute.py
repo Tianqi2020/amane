@@ -138,6 +138,10 @@ class RecomputeResultDetail(RecomputeResultItem):
         default_factory=list,
         description="库里还留着旧 NFO 判定行的字段 (非人工处理): 旧 NFO 不再参与判断, 采用后这些行结案",
     )
+    edition_reviews: list[str] = Field(
+        default_factory=list,
+        description="该新增「版次待定」待审行而库里没有的字段: 文件片长与网上来源冲突, 采用后建行",
+    )
     unmask_records: list[str] = Field(
         default_factory=list,
         description="打码字没有被库里的还原记录完整覆盖的字段 (标题 / 系列 / 简介): 采用后补记每一处的判定 (保留 / 待审)",

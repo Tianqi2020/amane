@@ -298,7 +298,7 @@ class TestSubmitTask:
         assert response.status_code == 202
         body = response.json()
         assert body["type"] == "genre_canonicalize"
-        assert body["payload"] == {"dry_run": True, "use_llm": True, "tags": ["羞辱"]}
+        assert body["payload"] == {"dry_run": True, "use_llm": True, "tags": ["羞辱"], "sync_nfo": True}
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_wrapped_payload_is_rejected_not_defaulted(self, client: AsyncClient, stop_worker: None):

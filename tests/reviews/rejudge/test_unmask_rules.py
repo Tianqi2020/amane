@@ -36,34 +36,24 @@ async def _pending_record(repo: Repository, metadata_id: int, field: MetadataFie
         return row.id
 
 
-async def test_orphan_rule_relaxed_resolves_and_is_undoable(repo: Repository) -> None:
-    """「次々●す」: 紧挨的 々 不算汉字, 唯一候选「犯」直接定; 标题写进库、旧记录被取代、可撤销."""
+async def test_orphan_rule_pick_is_only_a_reference(repo: Repository) -> None:
+    """「次々●す」: 紧挨的 々 不算汉字, 唯一候选「犯」由规则选出, 但只作参考 (用户 12-30, Q406): 离线重审不写库, 记为要大模型."""
     meta = await repo.upsert_metadata("UR-1", title="次々●す")
     assert meta.id is not None
     row_id = await _pending_record(repo, meta.id, MetadataField.TITLE, "次々●す")
 
     p = await preview(repo, RejudgeKind.UNMASK)
-    assert outcome_of(p, row_id) is RejudgeOutcome.AUTO
+    assert outcome_of(p, row_id) is RejudgeOutcome.NEEDS_MODEL
     result = await run(repo, RejudgeKind.UNMASK, token=p.token)
-    assert result.applied == {"auto": 1}
-
+    assert result.applied == {}
     after = await repo.get_metadata(meta.id)
-    assert after is not None and after.title == "次々犯す"
-    current = await repo.list_unmask_records(meta.id)
-    assert [(r.pending, r.restored) for r in current] == [(0, "次々犯す")]
-    assert current[0].id != row_id
+    assert after is not None and after.title == "次々●す"
+    assert [r.id for r in await repo.list_unmask_records(meta.id)] == [row_id]
     await assert_no_forbidden_tasks(repo)
 
-    [entry] = (await repo.list_rejudge_log(kind="unmask"))[0]
-    await repo.undo_unmask_rejudge(entry.id)  # type: ignore[arg-type]
-    back = await repo.get_metadata(meta.id)
-    assert back is not None and back.title == "次々●す"
-    current = await repo.list_unmask_records(meta.id)
-    assert [r.id for r in current] == [row_id]
 
-
-async def test_same_film_evidence_resolves_ambiguous(repo: Repository) -> None:
-    """「●さの残る笑顔」幼 / 犯: 同片另一来源的简介里有「幼さの残る」, 按它填并记来源."""
+async def test_same_film_evidence_is_only_a_reference(repo: Repository) -> None:
+    """「●さの残る笑顔」幼 / 犯: 同片另一来源的简介里有「幼さの残る」, 只作参考交大模型判, 离线重审不写库."""
     meta = await repo.upsert_metadata(
         "UR-2",
         title="●さの残る笑顔",
@@ -72,13 +62,10 @@ async def test_same_film_evidence_resolves_ambiguous(repo: Repository) -> None:
     assert meta.id is not None
     row_id = await _pending_record(repo, meta.id, MetadataField.TITLE, "●さの残る笑顔")
     p = await preview(repo, RejudgeKind.UNMASK)
-    assert outcome_of(p, row_id) is RejudgeOutcome.AUTO
+    assert outcome_of(p, row_id) is RejudgeOutcome.NEEDS_MODEL
     await run(repo, RejudgeKind.UNMASK, token=p.token)
     after = await repo.get_metadata(meta.id)
-    assert after is not None and after.title == "幼さの残る笑顔"
-    [record] = await repo.list_unmask_records(meta.id)
-    [span] = record.spans
-    assert span["method"] == "evidence" and span["sources"] == {"dmm.plot": "幼"}
+    assert after is not None and after.title == "●さの残る笑顔"
 
 
 async def test_still_ambiguous_is_counted_as_needs_model(repo: Repository) -> None:
@@ -100,8 +87,9 @@ async def test_plot_or_changed_value_needs_rescrape(repo: Repository) -> None:
     plot_id = await _pending_record(repo, meta.id, MetadataField.PLOT, "次々●す")
     title_id = await _pending_record(repo, meta.id, MetadataField.TITLE, "次々●す")
     p = await preview(repo, RejudgeKind.UNMASK)
-    assert outcome_of(p, plot_id) is RejudgeOutcome.NEEDS_RESCRAPE
-    assert outcome_of(p, title_id) is RejudgeOutcome.NEEDS_RESCRAPE
+    # 规则选出的字只作参考 (Q406): 不论字段, 离线都只记为要大模型
+    assert outcome_of(p, plot_id) is RejudgeOutcome.NEEDS_MODEL
+    assert outcome_of(p, title_id) is RejudgeOutcome.NEEDS_MODEL
     result = await run(repo, RejudgeKind.UNMASK, token=p.token)
     assert result.applied == {}
 

@@ -144,6 +144,18 @@ async def test_resolve_tag_skip_category(client: AsyncClient, repo: Repository, 
     assert (row.field, row.original_sha256, row.action) == (MetadataField.TAGS, "", UnmaskDecisionAction.SKIP_CATEGORY)
 
 
+@pytest.mark.asyncio(loop_scope="function")
+async def test_resolve_tag_apply_category(client: AsyncClient, repo: Repository, stop_worker: None) -> None:
+    metadata_id, ids = await _seed(repo)
+    resp = await client.post(
+        f"unmask-records/{ids[MetadataField.TAGS]}/resolve",
+        json={"decisions": [{"start": -1, "masked": "ne", "action": "apply_category"}], "rescrape": False},
+    )
+    assert resp.status_code == 200, resp.text
+    [row] = await repo.list_unmask_decisions(metadata_id)
+    assert (row.field, row.action) == (MetadataField.TAGS, UnmaskDecisionAction.APPLY_CATEGORY)
+
+
 @pytest.mark.parametrize(
     ("field", "decision", "status"),
     [
@@ -151,6 +163,7 @@ async def test_resolve_tag_skip_category(client: AsyncClient, repo: Repository, 
         (MetadataField.TITLE, {"start": 2, "masked": "●", "action": "fill", "fill": "校校"}, 422),  # 字数不对
         (MetadataField.TITLE, {"start": 2, "masked": "●", "action": "fill", "fill": "○"}, 422),  # 含打码字
         (MetadataField.TITLE, {"start": 2, "masked": "●", "action": "skip_category"}, 422),
+        (MetadataField.TITLE, {"start": 2, "masked": "●", "action": "apply_category"}, 422),
         (MetadataField.TAGS, {"start": -1, "masked": "ne", "action": "keep_masked"}, 422),
         (MetadataField.TITLE, {"start": 2, "masked": "●", "action": "fill"}, 422),  # 没给字
     ],
@@ -497,6 +510,7 @@ async def test_word_group_scopes_all_and_chosen_films(client: AsyncClient, repo:
     [
         ({"key": "word:女子校生/女子高生", "action": "fill", "fill": "X"}, 422),  # 不是候选写法
         ({"key": "word:女子校生/女子高生", "action": "skip_category"}, 422),  # 「这类不补」只用于标签
+        ({"key": "word:女子校生/女子高生", "action": "apply_category"}, 422),  # 「补上这类」也只用于标签
         ({"key": "word:女子校生/女子高生", "action": "fill", "fill": "高", "scope": "films"}, 422),  # 没给影片
         (
             {"key": "word:女子校生/女子高生", "action": "fill", "fill": "高", "scope": "films", "metadata_ids": [999]},

@@ -7,7 +7,7 @@
 - ``snapshots``: 站点快照观测. 逻辑键 ``(subject_kind, subject_key, site_key, detail_url)`` (``detail_url`` 为空按空串), 同键新内容追加并取代旧行;
   同一番号的兄弟条目 (同站、不同详情页) 因此不会互相取代. (fork) 影片快照的键另按归属 (``metadata_id``) 分开,
   别的片名下的行不比也不取代. 没记归属的行: 番号还没有条目时首刮写的就是这种, 建好条目后按行补上归属 (``claim_movie_snapshots``);
-  番号只有这一部片时, 带归属的写入拿它比内容 (相同就认到本片名下, 不同就取代); 有同号片时不动它, 本片另起自己的行. 键里的 ``detail_url`` 是 ``normalize_detail_url`` 规范化之后的网址
+  番号只有这一部片时, 带归属的写入拿它比内容 (相同就认到本片名下, 不同就取代); 有同号片时不动它, 本片另起自己的行. ``metadata_id`` 是第一层只追加的例外: 只填一次、原地写, 只填空值. 键里的 ``detail_url`` 是 ``normalize_detail_url`` 规范化之后的网址
   (只删 ``i3_*`` / ``utm_*`` / ``dmmref`` / ``fbclid`` / ``gclid`` 等跟踪参数与 ``#fragment``, 协议与主机转小写, 其余字节与参数顺序原样保留),
   实时写入与回填共用; **原始网址在 ``page_fetches.url``** (快照正文的 ``source_url`` 是引擎规范化之后的网址, 旧 NFO ``local_nfo`` 例外:
   ``source_url`` 是原网址, 不规范化; 它的页面是 NFO 文件本身 (``origin_kind=file``)). ``payload`` 是 zstd 压缩的规范 JSON (去掉顶层 ``_`` 标记键, 与 ``payload_sha256`` 同口径).
@@ -1172,8 +1172,8 @@ class SourcesStore:
         写失败记 error、计入告警并调 ``on_error``, 返回空字典, 不抛 (第一层是旁路, 不挡刮削).
 
         (fork) ``siblings``: 番号有没有别的影片条目. ``True`` 只比、只取代本片名下的行; ``False`` (只有这一部) 内容相同的没归属行认到
-        本片名下; ``None`` (不知道) 照常比与取代没归属的行, 不认领. ``unowned``: 没带 ``metadata_id`` 时, 写下或又看到的没归属影片
-        快照行 id 追加进去 (提交成功后), 建好条目后交给 ``claim_movie_snapshots``.
+        本片名下; ``None`` (不知道) 照常比与取代没归属的行, 不认领. ``unowned``: 没带 ``metadata_id`` 时, 写下的 (没有同号片时还有
+        又看到的) 没归属影片快照行 id 追加进去; 有同号片时只是又看到的存量行说不准是谁的, 不交出去 (提交成功后), 建好条目后交给 ``claim_movie_snapshots``.
         """
         if not observations and not attempts:
             return {}
@@ -1224,6 +1224,7 @@ class SourcesStore:
         unowned: list[int] | None = None,
     ) -> dict[str, str]:
         written_unowned: list[int] = []  # (fork) 提交成功才交给调用方: 回滚后行 id 会被别的写入重用
+        claimed: list[tuple[str, str, int]] = []  # (fork) 提交后记日志
         usable: list[SiteObservation] = []
         empties: list[SiteObservation] = []
         for obs in observations:
@@ -1361,9 +1362,10 @@ class SourcesStore:
                         )
                         if subject_kind == "movie" and current[0]["metadata_id"] is None:  # (fork)
                             if metadata_id is None:
-                                written_unowned.append(int(current[0]["id"]))
+                                if not siblings:  # 有同号片时这行可能是旧片的, 不认给这次的新条目
+                                    written_unowned.append(int(current[0]["id"]))
                             elif siblings is False:  # 番号只有这一部片: 又看到同一份内容, 归属补上
-                                await self._claim(conn, metadata_id, [int(current[0]["id"])])
+                                claimed += await self._claim(conn, metadata_id, [int(current[0]["id"])])
                         await write_pages(
                             obs.pages,
                             shas,
@@ -1433,15 +1435,27 @@ class SourcesStore:
                 raise
         if unowned is not None:
             unowned.extend(written_unowned)
+        if metadata_id is not None:
+            self._log_claimed(metadata_id, claimed)
         return hashes
 
     @staticmethod
-    async def _claim(conn: aiosqlite.Connection, metadata_id: int, ids: Sequence[int]) -> None:
-        """(fork) 给没归属的影片快照行补上归属 (不提交). 只填空着的归属, 正文、页面与取代链都不动."""
-        await conn.executemany(
-            f"UPDATE {SNAPSHOTS} SET metadata_id = ? WHERE id = ? AND metadata_id IS NULL AND subject_kind = 'movie'",
-            [(metadata_id, row_id) for row_id in ids],
-        )
+    async def _claim(conn: aiosqlite.Connection, metadata_id: int, ids: Sequence[int]) -> list[tuple[str, str, int]]:
+        """(fork) 给没归属的影片快照行补上归属 (不提交), 返回实际补上的 ``(番号, 站点键, 行 id)``. 只填空着的归属, 正文、页面与取代链都不动."""
+        claimed: list[tuple[str, str, int]] = []
+        for row_id in ids:
+            async with conn.execute(
+                f"UPDATE {SNAPSHOTS} SET metadata_id = ? WHERE id = ? AND metadata_id IS NULL AND subject_kind = 'movie' "
+                "RETURNING subject_key, site_key",
+                [metadata_id, row_id],
+            ) as cur:
+                claimed.extend([(str(number), str(site), row_id) for number, site in await cur.fetchall()])
+        return claimed
+
+    @staticmethod
+    def _log_claimed(metadata_id: int, claimed: Sequence[tuple[str, str, int]]) -> None:
+        for number, site, row_id in claimed:
+            logger.info("sources snapshot claimed", number=number, site=site, snapshot=row_id, metadata_id=metadata_id)
 
     async def claim_movie_snapshots(self, metadata_id: int, ids: Sequence[int]) -> None:
         """(fork) 首刮时条目还没建, 来源库先写下了没归属的行: 建好条目后把这些行认到它名下 (``record_observations`` 的 ``unowned``).
@@ -1454,7 +1468,7 @@ class SourcesStore:
             conn = await self.connection()
             async with self._lock:
                 try:
-                    await self._claim(conn, metadata_id, ids)
+                    claimed = await self._claim(conn, metadata_id, ids)
                     await conn.commit()
                 except BaseException:
                     await conn.rollback()
@@ -1462,6 +1476,8 @@ class SourcesStore:
         except Exception as exc:
             logger.error("sources snapshot claim failed", metadata_id=metadata_id, exc_info=True)
             failures.lost("sources_record", "来源库写不进, 站点快照没记下归属", exc)
+            return
+        self._log_claimed(metadata_id, claimed)
 
     async def _unchanged_ids(
         self,

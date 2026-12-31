@@ -102,6 +102,15 @@ class ConnectionLog:
             self._had_cookie.add(site)
         self._save()
 
+    def forget_failure(self, site: str) -> None:
+        """(fork) 换了新 cookie: 之前没登录上的观察说的是旧 cookie, 不再当现状 (历史保留)."""
+        with self._lock:
+            latest = self._latest.get(site)
+            if latest is None or latest.state != LOGGED_OUT:  # 接口密钥的结论与 cookie 无关, 「未知」本来就不当未登录
+                return
+            del self._latest[site]
+        self._save()
+
     # -- 读取 ------------------------------------------------------------------
 
     def latest(self, site: str) -> Observation | None:

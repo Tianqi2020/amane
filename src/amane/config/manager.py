@@ -3241,7 +3241,7 @@ class UnmaskConfig(SettingsModel):
     )
     lexicon_auto: bool = Field(
         default=True,
-        description="别的来源都没有原文时, 词表里只有一个词能填 (或按上下文规则能定) 就直接填; 关闭后这些也留给人审核",
+        description="别的来源都没有原文时, 词表唯一 / 上下文 / 规则选出的字作参考交大模型判 (不再直接填); 关闭后词表唯一选出的字不问大模型, 直接进人工审核; 上下文、规则有几个候选的照常交大模型判 (不带推荐); 同片证据选出的字仍交大模型判",
         json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
     )
     maker_masks: bool = Field(
@@ -3253,12 +3253,19 @@ class UnmaskConfig(SettingsModel):
         default=0.8,
         ge=0,
         le=1,
-        description="问大模型时它给每个候选打把握度: 恰好一个达到这个值就填它, 两个以上达到则进待审, 一个都没达到填最高的 (并列进待审)",
+        description="问大模型时它给每个候选打把握度: 恰好一个达到这个值就填它, 两个以上达到则进待审; 一个都没达到时, 最高分不低于「最低填入把握度」才填最高的 (并列进待审)",
+        json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
+    )
+    min_fill_confidence: float = Field(  # (fork)
+        default=0.2,
+        ge=0,
+        le=1,
+        description="问大模型时, 没有候选达到「直接填的把握度」, 最高分也要不低于这个值才填它; 低于它进待审 (模型认为都不对; 库里已有旧字的审核期间保留旧字). 用户 12-31 定下限 0.2",
         json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
     )
     tags: bool = Field(
         default=True,
-        description="补回来源站整词删掉的敏感类别 (DMM 日文分类不给 レイプ、輪姦、痴漢 等): 片商官网、DMM 系自己的类别或收录站给了就补, 依据 (来源与分级) 记在还原记录里",
+        description="补回来源站整词删掉的敏感类别 (DMM 日文分类不给 レイプ、輪姦、痴漢 等): 片商官网或 DMM 系 (DMM、r18dev、MGS) 自己的类别给了就补, 收录站要两个以上给了才补, 只有一个收录站给的不补、记待审 (审核页可逐条补上); 依据 (来源与分级) 记在还原记录里",
         json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
     )
     minor_words: bool = Field(
@@ -3272,9 +3279,20 @@ class UnmaskConfig(SettingsModel):
     def _minor_words_always_on(cls, _value: object) -> bool:
         return True
 
+    fallback_model: str = Field(
+        default="claude-sonnet-5-5",
+        description="打码还原的备用型号: 裁决型号这次没给出可用的答复时 (拒答或内容审核拦截、超时、过载、服务端错误、接口返回错误、型号不可用、CLI 出错、答复不是约定的 JSON、少答题或空答), 同样的问题改问它一次; 额度到顶、限流、连不上、登录或密钥被拒、请求过大、本机无法运行 claude 时不换; 留空不用备用. 「大模型任务」表里给打码还原单独设了备用型号时以表里的为准",
+    )
+    """(fork) 用户 12-31「Opus 拒答换 Sonnet」."""
+
+    @field_validator("fallback_model")
+    @classmethod
+    def _strip_fallback_model(cls, value: str) -> str:
+        return _normalize_fallback(value)
+
     tag_exclude_sources: list[SiteName] = Field(
         default_factory=list,
-        description="补回被删的类别时不采信这些来源: 只有它们给了的类别不再补 (按来源撤回, 比如发现某个收录站的类别不可靠); 已刮的影片重刮后生效",
+        description="补回被删的类别时不采信这些来源 (比如发现某个收录站的类别不可靠); 已刮的影片重刮后生效",
         json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
     )
 
@@ -3458,6 +3476,15 @@ class VideoInfoConfig(SettingsModel):
     )
     duration_tolerance_minutes: float = Field(
         default=5.0, ge=0, le=600, description="片长核对容差的绝对分钟数; 与比例算出的值取较大者"
+    )
+    edition_tolerance_percent: float = Field(
+        default=5.0,
+        ge=0,
+        le=100,
+        description="(fork) 判版次时文件实测片长与来源片长的容差比例 (占来源片长的百分比); 与分钟数取较大者. 超出且判不出版次的记版次待审",
+    )
+    edition_tolerance_minutes: float = Field(
+        default=3.0, ge=0, le=600, description="(fork) 判版次容差的绝对分钟数; 与比例算出的值取较大者"
     )
 
 

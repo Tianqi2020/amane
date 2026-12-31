@@ -3600,6 +3600,14 @@
       "duration_tolerance_minutes": {
         "label": "Duration tolerance: minutes",
         "description": "A file matches when its duration is within this many minutes of the listed runtime; the larger of this and the percentage above applies. Helps short films"
+      },
+      "edition_tolerance_percent": {
+        "label": "Edition tolerance: percent (%)",
+        "description": "When telling editions apart, a file matches a source runtime within this percentage; the larger of this and the minutes below applies. Outside it, with no edition decided, the film goes to review"
+      },
+      "edition_tolerance_minutes": {
+        "label": "Edition tolerance: minutes",
+        "description": "When telling editions apart, a file matches within this many minutes; the larger of this and the percentage above applies"
       }
     },
     "facet_dedup": {
@@ -3853,9 +3861,13 @@
         "label": "Restore masked words",
         "description": "Restore words that source sites masked (e.g. 痴● → 痴漢) while scraping. Uses the plain text other sources of the same film give at the same position first (maker site, javbus, ...), then the word list (only mask patterns actually seen in r18dev's full title list); unclear cases go to review. The evidence for each restored word is kept on the film"
       },
+      "fallback_model": {
+        "label": "Backup model for unmasking",
+        "description": "Asked the same questions once when the adjudication model gives no usable answer (refusal or content filter, timeout, overload, server or API error, model unavailable, CLI error, a reply that is not the expected JSON, missed questions or nothing at all); not used when the quota is exhausted, on rate limits, when the service is unreachable, the login or key is rejected, the request is too large or the local claude cannot be run; leave empty for no backup. A backup set for unmasking in the model task table takes precedence"
+      },
       "lexicon_auto": {
-        "label": "Fill from the word list when no source has it",
-        "description": "When no other source has the plain text, fill it if only one word from the list fits (or a context rule decides); when off these go to review too"
+        "label": "Ask the model with the word-list pick when no source has it",
+        "description": "When no other source has the plain text, a pick by the word list (one word fits), context or a rule is passed to the model as a reference instead of being filled directly; when off, a single word-list pick is not sent to the model and goes straight to manual review; context and rule cases with several candidates are still sent to the model (without a recommendation), and so are picks from same-film evidence"
       },
       "maker_masks": {
         "label": "Also restore makers' own masks",
@@ -3863,11 +3875,15 @@
       },
       "min_confidence": {
         "label": "Confidence threshold for model answers",
-        "description": "The model scores every candidate: exactly one at or above this value is filled, two or more go to review, and if none reaches it the highest is filled (a tie for highest goes to review)"
+        "description": "The model scores every candidate: exactly one at or above this value is filled, two or more go to review; if none reaches it, the highest is filled only when it is at least the minimum fill confidence (a tie for highest goes to review)"
+      },
+      "min_fill_confidence": {
+        "label": "Minimum confidence to fill",
+        "description": "When no candidate reaches the direct-fill confidence, the highest score must still be at least this value to be filled; below it the spot goes to review (the model thinks none is right). Spots that already have an old character keep it while in review"
       },
       "tags": {
         "label": "Restore deleted sensitive genres",
-        "description": "DMM's Japanese genres no longer list rape, gangbang, molester, training, hypnosis and drunk (r18dev keeps only English names). Add them back when the maker site, DMM's own genres or archive sites give them; the evidence (which sources, how strong) is kept in the restore record, so ones given by a single archive site can be withdrawn by source later"
+        "description": "DMM's Japanese genres no longer list rape, gangbang, molester, training, hypnosis and drunk (r18dev keeps only English names). Added back when the maker site or DMM's own genres (DMM, r18dev, MGS) give them, or at least two archive sites do; a genre given by only one archive site is not added and goes to review (it can be added per item on the review page). The evidence (which sources, how strong) is kept in the restore record"
       },
       "minor_words": {
         "label": "Also restore words about minors",
@@ -3875,7 +3891,7 @@
       },
       "tag_exclude_sources": {
         "label": "Sources not trusted for restored genres",
-        "description": "When adding back deleted genres, do not use these sources as evidence: genres only they give are no longer added (withdraw by source, e.g. when an archive site's genres prove unreliable). Already scraped titles need a rescrape; the Unmask tab on the review page shows how many titles each source added alone",
+        "description": "When adding back deleted genres, do not use these sources as evidence (e.g. when an archive site's genres prove unreliable). Already scraped titles need a rescrape; the Unmask tab on the review page shows how many titles each source gave a genre alone, which was therefore not added",
         "options": {
           "airav": "airav",
           "aurora": "aurora",

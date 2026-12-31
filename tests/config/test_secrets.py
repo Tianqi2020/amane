@@ -45,6 +45,7 @@ NOT_SECRET_PATHS: frozenset[str] = frozenset(
         "agent.model",
         "llm.fallback_model",  # (fork) 备用型号名
         "nfo_import.fallback_model",  # (fork) 同上
+        "unmask.fallback_model",  # (fork) 打码还原备用型号名
         "nfo_import.task_models.*.model",  # (fork) 按任务覆盖的型号名
         "nfo_import.task_models.*.fallback_model",  # (fork) 按任务覆盖的备用型号名
         "transcode.profile",  # (fork) 画质档位的名字

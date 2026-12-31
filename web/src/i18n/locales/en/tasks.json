@@ -1449,6 +1449,10 @@
       "confirm_all": {
         "label": "Confirm whole-library run",
         "description": "An empty scope changes the whole library: required for a real run, not for a preview"
+      },
+      "sync_nfo": {
+        "label": "Sync NFO after converging",
+        "description": "Rewrite the NFO files of films whose tags changed (also needs the \"Rewrite NFO after merging, renaming or deleting\" setting). When off, only the database changes and those NFO files are marked as needing a rewrite"
       }
     },
     "video_info_backfill": {

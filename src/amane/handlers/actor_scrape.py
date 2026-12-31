@@ -237,11 +237,12 @@ def _not_configured(crawler: object | None) -> str | None:
 
 
 def _same_profile(page: ActorMetadata, actor: Actor | None, aliases: Sequence[str]) -> bool:
-    """(fork) 页面资料和她逐项吻合: 身高不冲突, 且完整生日一样, 或页面列着她的另一个名字 (主名与通用名不算)."""
+    """(fork) 页面资料和她逐项吻合: 身高不冲突, 且页面列着她的另一个名字 (主名与通用名不算), 或完整生日一样并且两边身高都有、相同
+    (生日不能单独认人)."""
     if actor is None or (page.height and actor.height and page.height != actor.height):
         return False
     day = str(page.birthday or "")
-    if len(day) == 10 and "-00" not in day and str(actor.birthday or "") == day:
+    if page.height and actor.height and len(day) == 10 and "-00" not in day and str(actor.birthday or "") == day:
         return True
     main = identity_key(page.name or "")
     listed = {identity_key(n) for n in page.aliases if n and not is_generic_name(n)} - {"", main}
@@ -1224,7 +1225,11 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             existing_aliases=existing_aliases,
         )
         merged = merge_actor_scrape_result(site_agg, current_agg)
-        merged = settle_provider_ids(merged, site_agg, current_agg, resolution.kept)  # (fork) 编号按来源组计票
+        tied_ids: set[str] = set()  # (fork) 不同来源组打平、不采用的编号键
+        signed_ids = await self._repo.get_actor_dmm_ids(payload.actor_id)
+        merged = settle_provider_ids(
+            merged, site_agg, current_agg, resolution.kept, tied_ids, signed_ids
+        )  # (fork) 编号按来源组计票
         # AUTO 写入: 锁定字段保留库内值; 下载与任务结果同以过滤后集合为准, 不为注定丢弃的新图下载.
         merged = filter_locked_person_data(merged, locked=locked_fields_of(actor), current=actor_to_aggregated(actor))
         restored = await self._repo.restored_actor_values(payload.actor_id)
@@ -1340,6 +1345,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             restored,
             fill_only=fill_only_sites,
             keep_image_sites=keep_image_sites,
+            tied_ids=tied_ids,
         )
         old_tagline = actor.tagline  # (fork)
         apply_aggregated_to_actor(actor, merged)

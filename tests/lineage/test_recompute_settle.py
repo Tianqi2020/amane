@@ -74,6 +74,8 @@ async def test_settle_adopted_rewrites_the_result_row(tmp_path: Path) -> None:
         ({"legacy_reviews": ["title"]}, {}, "same"),
         ({"legacy_reviews": ["title"]}, {"legacy_reviews": ["title"]}, "differs"),
         ({"stale_costars": ["甲（"]}, {"stale_costars": ["甲（"]}, "differs"),
+        ({"edition_reviews": ["title"]}, {}, "same"),
+        ({"edition_reviews": ["title"]}, {"missing_edition_reviews": ["title"]}, "differs"),
         ({"source_changes": {"plot": {"stored": "local_nfo", "candidate": "dmm"}}}, {}, "differs"),
         ({"source_changes": {"studio": {"stored": "local_nfo", "candidate": "dmm"}}}, {}, "same"),
         (

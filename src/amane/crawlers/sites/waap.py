@@ -25,7 +25,7 @@ from ..base import Crawler, CrawlerProfile
 from ..host_gate import paced
 from ..models import FetchOptions, MediaMetadata, SearchQuery, film_actors
 from ..number_prefix_data import WAAP_PREFIXES
-from ..parsing import extract_all_texts
+from ..parsing import extract_all_texts, is_listed_number
 
 _ENCODING = "cp932"
 HOST = "www.waap.co.jp"
@@ -72,6 +72,10 @@ class WaapCrawler(Crawler):
         """经主机门取页: 同一主机的请求串行, 间隔按站点设置的 ``rate_limit``."""
         rate = (self.config.rate_limit if self.config else None) or DEFAULT_RATE
         return await paced(self.client, HOST, 1 / rate, lambda: self.client.get_html(url, encoding=_ENCODING))
+
+    def _matches_number(self, result: MediaMetadata, query: SearchQuery) -> bool:
+        """(fork) 站内品番带 ``1DT-`` 之类前缀, 两边按同一写法比."""
+        return is_listed_number(result.number, _display_number(query.number))
 
     async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
         wanted = _identity(_NUMBER, query.number)

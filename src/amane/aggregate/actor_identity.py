@@ -1289,7 +1289,7 @@ class PageClaim:
     blocks: bool = False
     """两人的合并审核未结, 页面主名是她的名字、不是本演员的 (``actor_borrowed_name.blocked_by_rival``)."""
     profile_match: bool = False
-    """(fork) 页面的完整生日 (及两边都有时的身高) 与她的资料一样."""
+    """(fork) 页面资料与她逐项吻合 (``handlers/actor_scrape._same_profile``)."""
 
 
 CLAIM_HELD = "claim_held"
@@ -2362,7 +2362,7 @@ def _id_gap_excused(
     anchored: Mapping[str, ActorMetadata],
 ) -> bool:
     """(fork, 用户 12-27: 编号不能是唯一标准) 页面只差一项外部编号时, 页面主名或别名出现在她有作品证据的页上, 或她名下另一页也链着
-    同一个编号: 这一项不算反证."""
+    同一个编号: 这一项不算反证. 同一套数据的站 (``witness_group``: javstash / stashdb 等) 不能互相作证."""
     from .actor_dup import normalize_id
 
     differ = _differing_ids(site, meta, anchored)
@@ -2370,15 +2370,16 @@ def _id_gap_excused(
         return False
     key = differ[0]
     value = normalize_id(key, meta.provider_ids.get(key))
-    if any(normalize_id(key, m.provider_ids.get(key)) == value for s, m in present.items() if s != site):
+    group = witness_group(site)
+    others = {s: m for s, m in present.items() if witness_group(s) != group}
+    if any(normalize_id(key, m.provider_ids.get(key)) == value for m in others.values()):
         return True
     mine = {identity_key(n) for n in (meta.name, *meta.aliases) if n and not is_generic_name(n)} - {""}
     return any(
-        other != site
-        and other not in res.status
+        other not in res.status
         and res.assessments[other].evidence is Evidence.CONFIRMED
         and mine & _identity_keys(page)
-        for other, page in present.items()
+        for other, page in others.items()
     )
 
 

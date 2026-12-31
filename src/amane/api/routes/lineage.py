@@ -8,7 +8,7 @@ import structlog
 from fastapi import APIRouter, HTTPException, Query
 
 from ...aggregate.disagreement import edition_group, stored_row_in_scope  # (fork) 比对记录按版次复核
-from ...aggregate.edition_decision import EditionFacts, decide
+from ...aggregate.edition_decision import EditionFacts, EditionTolerance, decide
 from ...db.models import TaskType
 from ...db.repository import Repository
 from ...enum_text import site_state_text  # (fork)
@@ -267,7 +267,9 @@ async def lineage_backfill(repo: RepoDep, config: ConfigDep) -> LineageBackfillR
 
 
 @router.get("/movie/{metadata_id}")
-async def lineage_movie(metadata_id: int, repo: RepoDep, runtime: RuntimeDep) -> LineageMovieResponse:
+async def lineage_movie(
+    metadata_id: int, repo: RepoDep, runtime: RuntimeDep, config: ConfigDep
+) -> LineageMovieResponse:
     """影片详情「字段来源」: 当前判定、逐站结论和每个字段 (每张图) 的来源."""
     store = runtime.lineage_store
     meta = await repo.get_metadata(metadata_id)
@@ -324,7 +326,8 @@ async def lineage_movie(metadata_id: int, repo: RepoDep, runtime: RuntimeDep) ->
                 )
             )
     disagreements = []
-    scope = await _disagreement_scope(repo, metadata_id, raw)
+    tolerance = EditionTolerance.from_settings(config.hot.video_info)
+    scope = await _disagreement_scope(repo, metadata_id, raw, tolerance)
     for row in await ao.current_rows(conn, DISAGREEMENTS, key):
         majority = _loads(row["majority"])
         sites = majority.get("sites", []) if isinstance(majority, dict) else []
@@ -422,11 +425,14 @@ class _DisagreementScope:
     file_minutes: float | None
 
 
-async def _disagreement_scope(repo: Repository, metadata_id: int, raw: dict[str, Any]) -> _DisagreementScope:
+async def _disagreement_scope(
+    repo: Repository, metadata_id: int, raw: dict[str, Any], tolerance: EditionTolerance
+) -> _DisagreementScope:
     """按现行快照与用户文件重算各站版次分组与降级的站 (``edition_decision.decide``), 供旧比对记录复核."""
     facts = await load_file_facts(repo, metadata_id)
     snapshots = usable_snapshots(raw)
-    decision = decide(snapshots, EditionFacts(seconds=facts.seconds, height=facts.height, name=facts.name))
+    edition = EditionFacts(seconds=facts.seconds, height=facts.height, name=facts.name, tolerance=tolerance)
+    decision = decide(snapshots, edition)
     group_of_site: dict[str, str] = {}
     demoted_sites: set[str] = set()
     for snapshot_key in snapshots:

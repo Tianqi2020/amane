@@ -14,7 +14,7 @@ from amane.aggregate.models import AggregatedMetadata
 from amane.config.manager import HotSettings, ScrapingConfig
 from amane.db.models import Metadata
 from amane.lineage.image_drift import Materialized, image_drift, inputs_digest, outputs_digest
-from amane.media import ResourceStore, materialize_images
+from amane.media import ResourceStore, cover_orient, materialize_images
 from amane.media.cover_orient import hd_first, settled_hd_covers
 from amane.media.still_choice import EditionCompare, needs_better, pick_still_set
 from amane.net.http import WebClient
@@ -423,3 +423,75 @@ async def test_fallback_sites_keep_their_order_across_editions(tmp_path: Path) -
         compare=EditionCompare(redrawn=()),
     )  # fmt: skip
     assert winner == "javbus"
+
+
+@pytest.mark.asyncio
+async def test_drift_never_flags_a_cover_that_the_rerun_would_not_pick(
+    resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(fork, Q543) 合同: 判成「高清图没取舍过」的片一定在重做挑选范围里 (同一处 ``hd_cover_group``)."""
+    normal = f"{_PICS}/digital/video/abc00001/abc00001pl.jpg"
+    second = f"{_AWS}/digital/video/abc00001/other.jpg"
+    duga = "https://pic.duga.jp/unsecure/a/0001/noauth/jacket.jpg"
+    pool = [normal, MONO, MONO_HD, DIGITAL, second, duga]
+    rng = random.Random(543)
+    flagged = skipped = 0
+    for _ in range(400):
+        urls = rng.sample(pool, rng.randint(2, len(pool)))
+        current, cached = urls[0], set(rng.sample(urls, rng.randint(0, len(urls))))
+
+        async def sizes(
+            _store: object, asked: list[str], cached: set[str] = cached
+        ) -> dict[str, tuple[int, int] | None]:
+            return {u: (HD_J if u in cached else None) for u in asked}
+
+        async def none_kept(*_args: object, **_kw: object) -> set[str]:
+            return set()
+
+        monkeypatch.setattr(cover_orient, "cached_sizes", sizes)
+        monkeypatch.setattr(cover_orient, "_kept_over", none_kept)
+        monkeypatch.setattr(cover_orient, "same_front", lambda *_a, **_k: False)
+        settled = await settled_hd_covers(resource_store, current, urls, front_ratio=0.7, tolerance=0.1)
+        stored = Metadata(number="ABC-001", thumb_urls=[current])
+        candidate = AggregatedMetadata(number="ABC-001", thumb_urls=urls)
+        record = Materialized(inputs=inputs_digest(candidate), outputs=outputs_digest(stored))
+        group = cover_orient.hd_cover_group(urls, cached)
+        if image_drift(stored, candidate, materialized=record, settled_hd=settled):
+            flagged += 1
+            assert group is not None, (urls, cached)
+        skipped += group is None
+    assert flagged and skipped
+
+
+def test_hd_cover_on_screen_with_uncached_hd_alternatives_is_left_alone() -> None:
+    second = f"{_AWS}/digital/video/abc00001/other.jpg"
+    normal = f"{_PICS}/digital/video/abc00001/abc00001pl.jpg"
+    assert cover_orient.hd_cover_group([MONO_HD, second, normal], {MONO_HD}) is None
+    assert cover_orient.hd_cover_group([MONO_HD, second, normal], {MONO_HD, second}) == "offline"
+    assert cover_orient.hd_cover_group([normal, MONO_HD], set()) == "download"
+
+
+@pytest.mark.asyncio
+async def test_downloaded_but_unreadable_hd_counts_as_cached_like_the_redo_picker(
+    resource_store: ResourceStore,
+) -> None:
+    """(fork, Q543) 判「已取舍」与挑重做对象同一口径: 缓存里有文件就算下过, 读不出尺寸的不因此被当成没下过而放过."""
+    normal = f"{_PICS}/digital/video/abc00001/abc00001pl.jpg"
+    broken = f"{_AWS}/digital/video/abc00001/broken.jpg"
+    await _store_image(resource_store, normal, JACKET)
+    await _store_image(resource_store, MONO_HD, JACKET)
+    await _store_image(resource_store, broken, JACKET)
+    path = await resource_store.resolve(broken)
+    assert path is not None
+    path.write_bytes(b"not an image")
+    hot = HotSettings().scraping
+
+    settled = await settled_hd_covers(
+        resource_store,
+        MONO_HD,
+        [MONO_HD, normal, broken],
+        front_ratio=hot.poster_ratio,
+        tolerance=hot.cover_ratio_tolerance,
+    )
+
+    assert broken not in settled

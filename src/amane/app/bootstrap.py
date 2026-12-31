@@ -130,6 +130,7 @@ from ..scheduler.worker import (
 from ..semantic import SemanticService
 from ..sources import RAW_PAGES_DB_NAME, SOURCES_DB_NAME, RawPageStore, SourcesStore
 from ..sources import runtime as sources_runtime
+from ..sources.owner_fill import fill_snapshot_owners  # (fork)
 from ..sources.purge import SourcesPurger
 from ..sources.reparse_sync import sync_all_reparsed  # (fork)
 from ..transcode.service import TranscodeService  # (fork)
@@ -721,6 +722,12 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
                 logger.warning("pending discarded data cleanup still incomplete", sources_error=pending.sources_error)
     except Exception:
         logger.warning("pending discarded data cleanup failed", exc_info=True)
+    # (fork, Q499) 来源库里没记归属的影片快照按番号补一次归属; 须在上面的待删步骤之后、worker 启动之前
+    try:
+        with failures.startup("snapshot_owner", "来源库快照的归属没补上"):
+            await fill_snapshot_owners(repo, sources_store, lineage_store)
+    except Exception:
+        logger.warning("snapshot owner fill failed", exc_info=True)
     for warning in await asyncio.to_thread(rar_warnings, config.hot.discard):  # (fork)
         logger.warning("discard tool check", warning=warning)
     reopened_images = await steps.run(

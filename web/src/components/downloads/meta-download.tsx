@@ -19,6 +19,8 @@ export function MetaDownloadControl({ number }: { number: string }) {
     number: data.number,
     status: "metadata_only",
     discarded: data.discarded,
+    archived: data.archived,
+    cloudOnly: data.cloud_only,
     download: data.download,
   });
   return (

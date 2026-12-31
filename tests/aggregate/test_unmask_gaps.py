@@ -17,10 +17,10 @@ from amane.aggregate.unmask import (
     UnmaskSpan,
     UnmaskStatus,
     mask_runs,
-    unmask_text,
 )
 from amane.aggregate.unmask_llm import askable, build_questions
 from amane.enums import MetadataField
+from tests.aggregate.unmask_picks import unmask_text
 
 S = UnmaskStatus
 DEFAULT = UnmaskOptions()

@@ -387,6 +387,8 @@ class UnmaskDecisionAction(StrEnum):
     """这处打码保留, 不还原."""
     SKIP_CATEGORY = "skip_category"
     """(标签) 这个被删的类别不补."""
+    APPLY_CATEGORY = "apply_category"
+    """(标签) 这个被删的类别补上 (只有一个第三方收录站给、本来待审的类别, 用户 12-30, Q500): 按那个站的写法补."""
 
 
 FAILURE_REASON_PREFIX = "裁决请求失败："

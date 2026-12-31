@@ -1391,7 +1391,14 @@ def build_handlers(
             web_client,
             translator,
             plugin_manager.descriptors() if plugin_manager is not None else None,
-            adjudicator=build_adjudicator(hot.nfo_import, proxy=hot.network.proxy, store=ruling_store, router=models),
+            adjudicator=build_adjudicator(
+                hot.nfo_import,
+                proxy=hot.network.proxy,
+                store=ruling_store,
+                router=models,
+                unmask_fallback=hot.unmask.fallback_model,
+                unmask_min_fill=hot.unmask.min_fill_confidence,
+            ),
             hot_source=hot_source,
         ),
         TaskType.ACTOR_SCRAPE: ActorScrapeHandler(

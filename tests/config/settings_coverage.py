@@ -1105,6 +1105,12 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         f"{_VIDEO_DURATION}::test_judge_reason_and_settings",
         f"{_VIDEO_DURATION}::test_settings_change_recheck_withdraws_and_adds",
     ),
+    "video_info.edition_tolerance_percent": (
+        "tests/aggregate/test_edition_decision.py::test_edition_tolerance_percent_decides",
+    ),
+    "video_info.edition_tolerance_minutes": (
+        "tests/aggregate/test_edition_decision.py::test_edition_tolerance_minutes_decides",
+    ),
     "schedule.payload.poster_upscale": (f"{_BEHAVIOR_NEW}::test_schedule_payload_reaches_enqueued_task",),
     "sr.min_short_side": ("tests/handlers/test_poster_upscale.py::test_selection_missed_failed_done_and_force",),
     "sr.outscale": ("tests/handlers/test_poster_upscale.py::test_selection_missed_failed_done_and_force",),
@@ -1121,7 +1127,11 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/handlers/test_actor_refresh.py::test_queue_actor_refresh_picks_actors_with_works_and_skips_queued",
     ),
     "unmask.min_confidence": ("tests/aggregate/test_unmask_llm.py::test_pick",),
+    "unmask.min_fill_confidence": ("tests/aggregate/test_unmask_llm.py::test_pick_has_a_floor",),
     "unmask.enabled": (f"{_SCRAPER}::TestScrapeUnmask::test_restores_and_records",),
+    "unmask.fallback_model": (
+        "tests/llm/test_router.py::test_unmask_refusal_asks_the_unmask_backup_once_and_records_it",
+    ),
     "unmask.lexicon_auto": (f"{_UNMASK}::test_options",),
     "unmask.maker_masks": (f"{_UNMASK}::test_options",),
     "unmask.minor_words": (f"{_UNMASK}::test_minor_words",),

@@ -66,7 +66,23 @@ export function useDownloadActions(source: AddSource = "list") {
     onSuccess: (res: DownloadActionResponse) => {
       const inLibrary = res.results.filter((r) => r.result === "in_library").length;
       const added = res.results.filter((r) => r.result === "added").length;
-      if (inLibrary > 0 && added === 0) {
+      const archived = res.results.filter((r) => r.result === "archived").length;
+      const onCloud = res.results.filter((r) => r.result === "on_cloud").length;
+      if (added === 0 && (onCloud > 0 || archived > 0)) {
+        // 同一批里两种都有时两样都提示 (取回的办法不同)
+        if (onCloud > 0) {
+          notifications.show({
+            message: t("forum:download.toast.onCloud"),
+            color: notificationColor("warning"),
+          });
+        }
+        if (archived > 0) {
+          notifications.show({
+            message: t("forum:download.toast.archived"),
+            color: notificationColor("warning"),
+          });
+        }
+      } else if (inLibrary > 0 && added === 0) {
         notifications.show({
           message: t("forum:download.toast.inLibrary"),
           color: notificationColor("warning"),

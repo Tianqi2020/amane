@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 import structlog
 
+from ..aggregate.edition_decision import DEFAULT_TOLERANCE, EditionTolerance
 from ..db.models import FacetKind, TaskStatus, TaskType
 from ..lineage.rule_changes import RULE_CHANGES, RuleChange
 from ..lineage.rule_reruns import mark_rerun, note_first_seen, rerun_rule_ids
@@ -317,11 +318,18 @@ class FacetRuleRerun:
         logger.info("rule refetch queued", rule_changes=rule_ids, films=len(tasks))
         return True
 
+    def _edition_tolerance(self) -> EditionTolerance:
+        if self._get_hot is None:
+            return DEFAULT_TOLERANCE
+        return EditionTolerance.from_settings(self._get_hot().video_info)
+
     async def _films_picked_by(self, rule_id: str) -> list[tuple[str, ContentType, str]]:
         """(fork) 这条影片登记挑中的片 ``(番号, 类型, 版本)``."""
         store = self._get_store()
         assert store is not None  # 只在记登记之前走到, 那时第二层必在
-        ids = await movie_targets([rule_id], self._repo, store, self._get_sources())
+        ids = await movie_targets(
+            [rule_id], self._repo, store, self._get_sources(), edition_tolerance=self._edition_tolerance()
+        )
         metas = await self._repo.get_metadata_by_ids(sorted(ids))
         return [(m.number, m.content_type, m.variant or "") for m in metas if m.discarded_at is None]
 
@@ -369,7 +377,11 @@ class FacetRuleRerun:
             return marked
         latest = next((r for r in recomputes if r.rule_ids & left), None)
         if (latest is None or self._retryable(latest.finished_at)) and await queue_rule_rerun(
-            self._repo, store, self._all, sources=self._get_sources()
+            self._repo,
+            store,
+            self._all,
+            sources=self._get_sources(),
+            edition_tolerance=self._edition_tolerance(),
         ) is None:
             return marked if await self._repo.has_live_metadata() else marked | left  # 库里没有影片: 没有可重算的
         return marked
