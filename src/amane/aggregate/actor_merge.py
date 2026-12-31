@@ -66,6 +66,15 @@ NON_ACTOR_VOTER_SITES = frozenset({"local_nfo"})
 """官方有名单时, 补入非官方站独有的人不计这些来源的票: 旧 NFO 多半是 MDCx 从 javbus、javdb 抄来的, 不是独立来源."""
 
 
+CORROBORATE_ONLY_SITES: frozenset[str] = frozenset({str(SiteName.HMV)})
+"""(fork) 出演者只作佐证的站 (清单 A-39: HMV 零售站): 只给别的来源也列了的人加一票, 单独列的人不进名单, 它的名单不当主选."""
+
+
+def corroborate_only(key: str) -> bool:
+    """来源键 (``site`` 或 ``site:lang``) 的出演者只作佐证 (``CORROBORATE_ONLY_SITES``)."""
+    return key.split(":", 1)[0] in CORROBORATE_ONLY_SITES
+
+
 def live_official_lists(snapshots: Mapping[str, Mapping[str, object]]) -> dict[str, list[str]]:
     """各站快照 (站键 -> 快照) 里官方来源 (``OFFICIAL_ACTOR_SITES``) 给出的非空演员名单, 与主合并同一口径只取「活」的快照:
     身份未定 (``held``) / 降级 (``demoted``) / 被排除的、过期的 (``_stale``) 不算 (与 ``_live_web_actor_names`` 一致)."""
@@ -1065,7 +1074,7 @@ def merge_actor_lists(
     """按链序给出的各来源演员名单 (非空) 合成最终名单. 规则按顺序:
 
         0. 名单全是占位 / 人数 / 匿名写法 (``_nameless_list``) 的来源当作没有名单.
-        1. 主选: 链上第一个非空来源. javlibrary 每部最多只列 10 人, 恰为 10 人时不单独定名单, 链上有别的来源给出演员就以别的为准.
+        1. 主选: 链上第一个非空来源, 佐证站 (``corroborate_only``, 清单 A-39 的 HMV) 不当主选, 只有它给了名单时没有人能进. javlibrary 每部最多只列 10 人, 恰为 10 人时不单独定名单, 链上有别的来源给出演员就以别的为准.
         2. 有资格的来源: 名单与主选名单至少一人相同; 零交集的当误配, 既不投票也不能当超集 (资格只看主选名单, 不随补入传递).
         3. 超集 (``_extend_to_superset``): 别的站点组 (不同于当前名单来源所在的组) 的名单把当前名单 (已知男优不计)
            整个包含且多出非男优时, 改用它, 取链上优先级最高的, 迭代到不能再扩. 多出的人要另一个站点组也包含这些人才换
@@ -1085,9 +1094,11 @@ def merge_actor_lists(
     """
     if not sources:
         raise ValueError("no actor sources")
+    if all(corroborate_only(key) for key, _ in sources):  # (fork) 只有佐证站给了名单: 没有人能进
+        return ActorMerge(source=sources[0][0], actors=[], primary_source=sources[0][0], primary_actors=[])
     # 名单里全是占位 / 人数 / 匿名写法 (「素人4名」「N・Yさん」) 的来源等于没有名单: 不当主选、不参与投票 (全都是这种写法时照旧).
     named = [(key, actors) for key, actors in sources if not _nameless_list(actors)]
-    if named:
+    if any(not corroborate_only(key) for key, _ in named):  # (fork) 只剩佐证站写了名字时不扔别的来源
         sources = named
     matcher = _Matcher(identity or {})
     roles = _role_name_lists(matcher, sources)
@@ -1098,9 +1109,13 @@ def merge_actor_lists(
         roles = []
     usable = [(key, actors) for key, actors in sources if not is_capped_javlibrary(key, actors)]
     # javlibrary 取的是中文页 (``/cn/``), 名字是中文写法 (旧艺名还会按当时的名字列): 链上有别的来源给了名单时不当主选 (B10 C6).
-    primary_key, primary_list = next(
-        ((key, actors) for key, actors in usable if not _is_javlibrary(key)), (usable or list(sources))[0]
-    )
+    # (fork) 佐证站不当主选 (清单 A-39)
+    pool = [item for item in usable if not corroborate_only(item[0])] or [
+        item for item in sources if not corroborate_only(item[0])
+    ]
+    if not pool:
+        return ActorMerge(source=sources[0][0], actors=[], primary_source=sources[0][0], primary_actors=[])
+    primary_key, primary_list = next(((key, actors) for key, actors in pool if not _is_javlibrary(key)), pool[0])
     ctx = _Context(sources, matcher, _Genders(sources, matcher), primary_list)
     current = [item.model_copy() for item in primary_list]
     support: dict[str, set[str]] = {}
