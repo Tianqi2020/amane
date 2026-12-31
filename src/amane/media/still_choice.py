@@ -24,9 +24,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from statistics import median
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 
 import structlog
 
+from ..crawlers.editions import image_cid
 from ..utils.dmm_images import is_dmm_sample
 from .cover_hash import hamming, read_cover
 from .images import probe_oriented_size
@@ -300,6 +302,11 @@ async def _kept_current(
     return held
 
 
+def _own_dmm_large(url: str, products: Collection[str]) -> bool:
+    host = urlsplit(url).hostname or ""
+    return host.endswith(".dmm.co.jp") and not is_dmm_sample(url) and image_cid(url) in products
+
+
 async def _attempt(
     key: str, urls: Sequence[str], download: Callable[[str, list[str]], Awaitable[tuple[list[Path], bool]]]
 ) -> _Got:
@@ -363,4 +370,16 @@ async def _pick(
                     "stills taken from a fallback site, official sites tried", site=fallback.key, tried=official
                 )
             best = fallback
+    elif official and best.count < (most := max(len(listed(urls_by_site[k])) for k in official)):
+        # (fork) 选中的官方组张数少于别的官方站列出的 (那些只有下不到大图的小样): 再试别的站列的 DMM 自家服务器大图,
+        # 只认与官方站同一商品编号的地址 (QBD-001: 官网 6 张, 兜底快照列着 DMM 的 40 张).
+        products = {cid for k in official for u in listed(urls_by_site[k]) if (cid := image_cid(u))}
+        for key in others:
+            urls = listed(urls_by_site[key])
+            if len(urls) < most or not all(_own_dmm_large(u, products) for u in urls):
+                continue
+            got = await _attempt(key, urls_by_site[key], download)
+            if got.count >= most and got.side >= best.side:
+                logger.info("stills taken from dmm files listed by a fallback site", site=got.key, over=best.key)
+                return got
     return best

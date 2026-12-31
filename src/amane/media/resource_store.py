@@ -738,6 +738,17 @@ class ResourceStore:
         item = self._rejections.lookup(url)
         return item is not None and not (item.sha256 is not None and item.sha256 in self._ledger.confirmed_normal())
 
+    async def is_placeholder_address(self, url: str) -> bool:
+        """(fork, Q573) 这个网址给的是占位图: 看网址就认得出, 或本机下它时认出过 (库里存的行、拒收记录、占位记录)."""
+        if _is_placeholder_url(url):
+            return True
+        if (record := await self.get_by_url(url)) is not None:
+            flagged = META_PLACEHOLDER in (record.meta or {})
+            # 用户把这个哈希反判成正常图之后, 行上残留的标记不再作数
+            flagged = flagged and record.content_hash not in self._ledger.confirmed_normal()
+            return self._row_is_placeholder(record) or flagged
+        return url in self._upstream_placeholders or self._rejections.was_placeholder(url)
+
     def _note_problem(
         self,
         url: str,

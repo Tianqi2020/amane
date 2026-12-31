@@ -464,6 +464,21 @@ def test_compare_counts_an_image_that_left_the_candidates_as_a_difference() -> N
     assert store_api.compare(still_there, outcome, HotSettings().rating).status == "same"
 
 
+def test_compare_counts_a_restorable_placeholder_cover_as_a_difference_unless_locked() -> None:
+    """(fork, Q573) 现用网址是占位图、能换回记过的那张: 算差异 (采用后排「只重做图片」), 锁着的不算."""
+    from amane.db.models import Metadata
+
+    gone, old = "https://img.invalid/noimage.jpg", "https://img.invalid/old.jpg"
+    _, outcome = _outcome(title="T", thumb_urls=[gone])
+    stored = Metadata(number="X-1", title="T", thumb_urls=[gone])
+    restored = {"thumb_urls": [old]}
+    cmp = store_api.compare(stored, outcome, HotSettings().rating, restored=restored)
+    assert (cmp.status, cmp.changed) == ("differs", ["thumb_urls"])
+    assert cmp.detail["thumb_urls"] == {"stored": gone, "candidate": old}
+    locked = Metadata(number="X-1", title="T", thumb_urls=[gone], locked_fields=["thumb_urls"])
+    assert store_api.compare(locked, outcome, HotSettings().rating, restored=restored).status == "same"
+
+
 @pytest.mark.asyncio
 async def test_cover_picked_outside_the_candidates_by_the_last_materialization_is_not_a_difference(
     repo: Repository,

@@ -52,7 +52,10 @@ _CID_IN_URL = re.compile(r"cid=([^/&?]+)")
 _OLD_TITLE = re.compile(r"DMM\s*アダルト\s*:\s*\[(.+)\]")
 _PLOT_TEXT = (
     '(//div[contains(@class,"mg-b20") and contains(@class,"lh4")])[1]'
-    '//text()[not(ancestor::p[contains(@class,"tx10")]) and not(ancestor::script) and not(ancestor::style)]'
+    '//text()[not(ancestor::p[contains(@class,"tx10")]) and not(ancestor::script) and not(ancestor::style)'
+    # (fork) 通販页套在同一块里的不是简介: 便利店取货说明, 特典・套装信息框, 正文后面的写真集等购买链接.
+    ' and not(ancestor::div[contains(@class,"tx12")]) and not(ancestor::div[contains(@class,"d-boxother")])'
+    ' and not(ancestor::a[contains(@href,"/mono/book/")])]'
 )
 _OLD_PLOT_TEXT = (
     '(//td[contains(concat(" ", normalize-space(@class), " "), " text ") and @colspan="3"])[1]'
@@ -125,7 +128,8 @@ def parse_archived_dmm(text: str, url: str) -> MediaMetadata | None:
     publisher = _links(rows.get("レーベル"))
     tags = _links(rows.get("ジャンル"))
 
-    # 简介: 标题表后面第一个 ``div.mg-b20.lh4`` 里的全部文字; 其中的 ``p.tx10`` 是配信方式的免责声明, 不是简介.
+    # 简介: 标题表后面第一个 ``div.mg-b20.lh4`` 里的文字; 其中的 ``p.tx10`` (配信方式免责声明)、``div.tx12`` (取货说明)、
+    # ``div.d-boxother`` (特典信息框) 与指向 ``/mono/book/`` 的购买链接不是简介.
     # 配信页的简介是 div 的直属文本, 通販 DVD 旧页 (2011 年前后) 包在没闭合的 ``<p class="mg-b20">`` 里, 所以取后代文本;
     # 更早的通販页 (2005–2006 年, 没有这个 div) 简介在跨三列的 ``td.text`` 里.
     plot = "\n".join(extract_all_texts(html, _PLOT_TEXT) or extract_all_texts(html, _OLD_PLOT_TEXT))

@@ -26,10 +26,10 @@
   ``noimage`` 的图也一律排除. 封面是 DMM 图床的 ``…pl.jpg`` (横版, 竖版由它推导), 剧照 ``gallery`` 是 ``pics.dmm.co.jp`` 的 ``…-N.jpg`` 小样图,
   统一换成高清副本 ``…jp-N.jpg`` (同 avbase / dmm).
 
-**图片不是站点自己的图床**: 封面与剧照都指向 ``pics.dmm.co.jp`` (个别新片是 ``pics.r18.com``), 站点自己的域名只有预告 (``media.javtrailers.com``). DMM 下架的片
+**图片不是站点自己的图床**: 封面与剧照都指向 ``pics.dmm.co.jp`` (个别新片是 ``pics.r18.com``), 站点自己的域名只有预告的转发 (``media.javtrailers.com``, 不收; 收页面同时给的 DMM 原地址). DMM 下架的片
 (RCTD-072) 站点标 ``nowPrinting``, 剧照地址虽然列了 20 张, 取下来是 302 到占位图; 所以本来源**不能**为下架片提供剧照 (见 docs/dev/crawlers.md).
 
-- ``rescue_fields`` 声明 标题 / 发售日 / 片长 / 导演 / 片商 / 系列 / 演员 / 封面 / 缩略图 / 剧照; 片商与系列只取日文名 (英文名是站点的翻译).
+- ``rescue_fields`` 声明 标题 / 发售日 / 片长 / 导演 / 片商 / 系列 / 演员 / 封面 / 缩略图 / 剧照; 片商与系列只取日文名 (英文名是站点的翻译), 预告只给 DMM 服务器的地址.
 """
 
 from __future__ import annotations
@@ -38,7 +38,7 @@ import json
 import re
 from datetime import UTC, date, datetime, timedelta, timezone
 from typing import Any, override
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from ...enums import MetadataField, SiteName
 from ...net.errors import FailureReason, RequestError, SourceError
@@ -49,6 +49,7 @@ from ..host_gate import paced, site_interval
 from ..http import capture_detail
 from ..models import FetchOptions, FilmActor, MediaMetadata, SearchQuery
 from ..parsing import is_same_number
+from .dmm import DmmCrawler
 from .dmm_cdn import PICS_CDN, image_candidates, poster_candidates
 from .javdatabase import date_conflicts, reference_dates
 
@@ -64,6 +65,15 @@ _TRAILING_ALIASES = re.compile(r"\s*[（(][^）)]*[）)]\s*$")
 _SAMPLE_NUM = re.compile(r"-(?P<num>\d+)\.jpg$")
 _REACTIVE_TAGS = frozenset({"Reactive", "ShallowReactive", "Ref", "ShallowRef"})
 _MAX_DEPTH = 12
+
+
+def _dmm_trailers(url: str) -> list[str]:
+    """(fork) 只收 DMM 自家服务器上的预告原地址 (页面的 ``trailer``; ``trailerG`` 是站点自己域名的转发, 不收).
+    番号对不对得上由引擎核对 (``media_urls.trailer_matches``); HLS 清单换成直链 MP4 的各档."""
+    host = urlsplit(url).hostname or ""
+    if not host.endswith(".dmm.co.jp"):
+        return []
+    return DmmCrawler._derive_fanza_trailers(url) if url.endswith(".m3u8") else [url]
 
 
 def search_keyword(number: str) -> str | None:
@@ -193,7 +203,7 @@ def parse_video(entry: dict[str, Any], url: str) -> MediaMetadata | None:
         _text(block.get("jpName")) if isinstance(block := video.get(key), dict) else "" for key in ("studio", "series")
     )
     director = _text(video.get("jpDirector"))
-    trailer = _text(video.get("trailerG"))
+    trailers = _dmm_trailers(_text(video.get("trailer")))  # (fork)
     return MediaMetadata(
         number=number.upper(),
         title=_text(video.get("jpTitle")) or None,
@@ -211,7 +221,7 @@ def parse_video(entry: dict[str, Any], url: str) -> MediaMetadata | None:
         poster_urls=posters,
         thumb_urls=thumbs,
         extrafanart=stills,
-        trailer_urls=[trailer] if trailer else [],
+        trailer_urls=trailers,
         external_id=_text(video.get("contentId")) or None,
         source_url=url,
     )
@@ -245,6 +255,7 @@ class JavTrailersCrawler(Crawler):
                     MetadataField.POSTER_URLS,
                     MetadataField.THUMB_URLS,
                     MetadataField.EXTRAFANART,
+                    MetadataField.TRAILER_URLS,  # (fork) 解析只给 DMM 自家服务器的地址
                 }
             ),
         )

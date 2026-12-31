@@ -145,6 +145,17 @@ class TestParse:
                 '<div class="mg-b20 lh4">\n<p class="mg-b20">旧版のあらすじ。<br>続きの一文。\n</div>',
                 "旧版のあらすじ。\n続きの一文。",
             ),
+            # 通販页: 取货说明、特典信息框、购买链接与正文套在同一块里, 只取正文
+            (
+                '<div class="mg-b20 lh4">\n<p class="mg-b20">\n通販ページの本文。<br>\n<br>\n'
+                '<a href="https://www.dmm.co.jp/mono/book/-/list/=/article=actress/id=1/">'
+                "★アダルトブック「写真集」の商品ご購入はこちらから★</a>\n"
+                '<div class="mg-b20 tx12">「コンビニ受取」対象商品です。<a href="/mono/top/cvs_pickup/">詳しくはこちら</a>をご覧ください。</div>\n'
+                '<div class="mg-t20 lh4 mg-b12">\n<div class="mg-b20 d-boxother">\n'
+                '<div class="d-ttlnote"><span>特典・セット商品情報</span></div>\nキャンペーン実施中<br>\n'
+                "※期間中でも、特典がなくなり次第終了となります。\n</div>\n</div>\n</div>",
+                "通販ページの本文。",
+            ),
             # 只有免责声明 / 空 div: 没有简介
             ('<div class="mg-b20 lh4"><p class="mg-t6 tx10">※ 注意書き</p></div>', None),
             ('<div class="mg-b20 lh4">\n</div>', None),

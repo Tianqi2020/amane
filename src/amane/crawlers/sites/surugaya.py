@@ -447,8 +447,11 @@ def choose_work(products: list[Product], references: list[date], reference_studi
     return None
 
 
-def merge_work(products: list[Product]) -> MediaMetadata:
-    """同一作品的多个商品 → 一条元数据: 无前缀、带発売日与出演的优先, 缺的字段用其余商品补."""
+def merge_work(products: list[Product], cast_only: list[Product] | None = None) -> MediaMetadata:
+    """同一作品的多个商品 → 一条元数据: 无前缀、带発売日与出演的优先, 缺的字段用其余商品补.
+
+    ``cast_only``: (fork) 同型番同片商、发售日差一年以上的后出商品 (再版、出租下架品): 只在其余商品都没写出演时借出演,
+    别的字段 (它们的発売日是后出商品自己的) 一律不取."""
     ordered = sorted(products, key=lambda p: (p.rank, p.release is None, not p.actors, not p.has_cover))
     best = ordered[0]
 
@@ -462,7 +465,10 @@ def merge_work(products: list[Product]) -> MediaMetadata:
         studio=first(lambda p: p.maker),
         release=first(lambda p: p.release),
         release_physical=first(lambda p: p.release),  # (fork) 实体商品页的発売日
-        actors=[FilmActor(name=name) for name in (first(lambda p: p.actors) or [])],
+        actors=[
+            FilmActor(name=name)
+            for name in (first(lambda p: p.actors) or next((p.actors for p in cast_only or [] if p.actors), []))
+        ],
         plot=first(lambda p: p.plot),
         poster_urls=cover_urls(cover.product_id) if cover is not None else [],
         external_id=best.product_id,
@@ -562,7 +568,9 @@ class SurugayaCrawler(Crawler):
         if work is None:
             self.logger.info("surugaya no unique work", number=query.number, candidates=len(passed))
             return None
-        return merge_work(work)
+        maker = studio_key(work[0].maker)
+        later = [p for p in passed if p not in work and studio_key(p.maker) == maker]  # (fork)
+        return merge_work(work, later)
 
     async def _product(self, url: str) -> Product | None:
         """详情页 → 商品. 能用浏览器后端时经 ``get_html`` 取 (详情页有质询), 否则直连 (``_get``, 带 404 处理)."""

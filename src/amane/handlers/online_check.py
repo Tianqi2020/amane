@@ -120,10 +120,18 @@ _NO_SUCH_FILM = frozenset({FailureReason.NOT_FOUND, FailureReason.NO_USABLE_META
 """站点记成失败, 但不是「没答复」: 站里没有这部片. 站没配好 (``crawler_unavailable``, 如没配过盾服务) 请求没发出去, 算没答复."""
 
 
+_SCORE_SITES = frozenset({str(SiteName.JAVDB), str(SiteName.JAVLIBRARY)})
+"""(fork) 解析得出评分、又声明了「只补这些字段」的站."""
+
+
 @cache
 def _field_limits() -> dict[str, frozenset[str]]:
     """来源声明的「只补这些字段」; 没声明的站什么都能给."""
-    return {d.id: frozenset(d.rescue_fields) for d in builtin_descriptors() if d.rescue_fields}
+    limits = {d.id: frozenset(d.rescue_fields) for d in builtin_descriptors() if d.rescue_fields}
+    # (fork) 评分不是「补空字段」, 不写在声明里 (引擎单独并入评分表), 但缺评分时照样要问这些站.
+    for site in _SCORE_SITES & limits.keys():
+        limits[site] |= {str(MetadataField.SCORE)}
+    return limits
 
 
 def missing_required(meta: Metadata, required: Collection[CompletenessItem]) -> list[CompletenessItem]:
