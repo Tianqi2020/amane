@@ -20,3 +20,10 @@ export function javlibraryFailureLabel(t: Translate, category: string): string {
     defaultValue: t(`tasks:result.javlibrarySync.stopped.${category}`, { defaultValue: category }),
   });
 }
+
+/** (fork) 论坛搜索的失败类别: 论坛自己的代号在 ``result.forumFailure``, 网络类沿用上面的文案. */
+export function forumFailureLabel(t: Translate, category: string): string {
+  return t(`tasks:result.forumFailure.${category}`, {
+    defaultValue: javlibraryFailureLabel(t, category),
+  });
+}

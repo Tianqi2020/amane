@@ -23,7 +23,7 @@ import type {
   LineageTraceResponse,
   LineageTraceRow,
 } from "@/client/types.gen";
-import { BARRED_VERDICTS, useLineageLabels } from "@/components/metadata/lineage-labels";
+import { useLineageLabels, verdictColor } from "@/components/metadata/lineage-labels";
 import { EmptyState } from "@/components/common/empty-state";
 import { TabToolbar } from "@/components/common/tab-toolbar";
 import { SortableTh } from "@/components/common/sortable-th";
@@ -554,17 +554,7 @@ export function LineagePanel({
                     </Table.Td>
                     <Table.Td>
                       {r.verdict && (
-                        <Badge
-                          size="sm"
-                          variant="light"
-                          color={
-                            BARRED_VERDICTS.has(r.verdict)
-                              ? toneColor("danger")
-                              : r.verdict === "skipped"
-                                ? toneColor("neutral")
-                                : toneColor("success")
-                          }
-                        >
+                        <Badge size="sm" variant="light" color={verdictColor(r.verdict)}>
                           {labels.verdict(r.verdict)}
                         </Badge>
                       )}

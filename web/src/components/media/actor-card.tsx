@@ -1,4 +1,4 @@
-import { AspectRatio, Box, Card, Center, Group, Stack, Text } from "@mantine/core";
+import { AspectRatio, Box, Card, Center, Group, Stack, Text, Tooltip } from "@mantine/core";
 import { IconCalendar } from "@tabler/icons-react";
 import { Link } from "@tanstack/react-router";
 import { memo, useState } from "react";
@@ -72,9 +72,12 @@ export const ActorCard = memo(function ActorCard({ item }: ActorCardProps) {
           />
         </Box>
         <Stack gap={4} p="xs">
-          <Text size="sm" fw={600} lineClamp={1} title={name}>
-            {name}
-          </Text>
+          {/* (fork) */}
+          <Tooltip label={name}>
+            <Text size="sm" fw={600} lineClamp={1}>
+              {name}
+            </Text>
+          </Tooltip>
           {birthdayLabel && (
             <Group gap={5} wrap="nowrap" align="center" title={birthdayLabel}>
               <Box

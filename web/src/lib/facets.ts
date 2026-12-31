@@ -45,10 +45,10 @@ export const FACET_FILTER_PARAM = {
 
 export type FacetFilterParam = (typeof FACET_FILTER_PARAM)[FacetKind];
 
-/** 用户 tag 下拉: 经 facets 目录, 一次拉满 (上限与列表一致). */
+/** 用户 tag 下拉: 经 facets 目录, 一次拉满 ((fork) 取后端接口的上限 FACET_LIST_MAX). */
 export const USER_TAG_FACET_LIST = {
   path: { kind: "user_tag" as const },
-  query: { limit: 1000 },
+  query: { limit: 100_000 },
 };
 
 export type FacetFilters = {
