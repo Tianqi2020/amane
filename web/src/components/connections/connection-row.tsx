@@ -96,12 +96,13 @@ function CookieExpiryCell({ item }: { item: ConnectionItem }) {
   const { t } = useTranslation("connections");
   if (item.cookie_expires_at == null) return <Text size="sm">—</Text>;
   const days = daysLeft(item.cookie_expires_at);
+  const soon = days <= (item.expiring_days ?? 0);
   return (
     <Stack gap={0}>
-      <Text size="sm" c={days <= 7 ? toneColor("warning") : undefined} fw={days <= 7 ? 600 : 400}>
+      <Text size="sm" c={soon ? toneColor("warning") : undefined} fw={soon ? 600 : 400}>
         {formatDate(item.cookie_expires_at)}
       </Text>
-      {days <= 7 && (
+      {soon && (
         <Text size="xs" c={toneColor("warning")}>
           {t("daysLeft", { count: days })}
         </Text>
@@ -124,7 +125,11 @@ function RequestsCell({ item }: { item: ConnectionItem }) {
           value={ratio}
           w={40}
           size="sm"
-          color={ratio >= 90 ? toneColor("warning") : toneColor("success")}
+          color={
+            ratio >= (item.budget_warn_ratio ?? 1) * 100
+              ? toneColor("warning")
+              : toneColor("success")
+          }
         />
       )}
       <Text size="sm" style={{ whiteSpace: "nowrap" }}>

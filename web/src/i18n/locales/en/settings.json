@@ -2455,7 +2455,7 @@
       },
       "type_concurrency": {
         "label": "Per-type concurrency",
-        "description": "Extra cap on how many tasks of a given type run at once (never above Concurrency); unlisted types are limited only by Concurrency. Empty by default. Example: after exempting Organize from the start interval, set Organize to 4 so dozens of films are not written to the NAS at once. Applies immediately Built-in default also limits actor-overview translation to 1 (a local model translates one text at a time); listing the same type here overrides it.",
+        "description": "Extra cap on how many tasks of a given type run at once (never above Concurrency); unlisted types are limited only by Concurrency. Empty by default. Example: after exempting Organize from the start interval, set Organize to 4 so dozens of films are not written to the NAS at once. Applies immediately. Built-in defaults also limit these types to 1: Translate actor bios, Sync studio / label names, Merge duplicate actors by site ids, Canonicalize tags, Sync performer flag lists, Recompute performer flags, Sync JavLibrary account, Detect compilations, Write download-list adds and removals to JavLibrary Wanted, Forum search and download, Inventory 115 drive, Organize 115 drive, Put transcodes in library, Re-judge pending reviews, Backfill lineage layer, Take stock of items not found, Verify page originals, Check NFO staleness, Offline recompute, Generate Chinese names, Update file marks; Actor profile is limited to 4. Listing a type here overrides its built-in limit.",
         "options": {
           "scrape": "Scrape",
           "organize": "Organize",
