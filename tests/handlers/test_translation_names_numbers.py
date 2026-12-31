@@ -110,6 +110,21 @@ def test_brand_annotation_is_not_a_person_reading() -> None:
     assert "reading_rewritten" not in _codes("“Kakuu（架空）”的一员。", source, bio=True)
 
 
+@pytest.mark.parametrize(
+    ("translated", "source"),
+    [
+        ("100%纯真，24小时待命。", "１００％ピュア、２４時間対応。"),
+        ("特价￥12980。", "今だけ￥12.980！"),
+        ("初体验对象是35岁左右的男性。", "相手は30代半ばの男性。"),
+        ("69的时候也很美。", "シックスナインの時も。"),
+        ("“TsunaGu（连接）”出道。", "「TsunaGu（つなぐ）」としてデビュー。"),
+    ],
+)
+def test_full_width_idioms_and_latin_annotations(translated: str, source: str) -> None:
+    codes = _codes(translated, source, bio=True)
+    assert not {"number_lost", "number_invented", "reading_rewritten"} & set(codes)
+
+
 def test_angle_bracket_maker_name_is_not_a_tag() -> None:
     text = '<Das>专属 合作作品。<br>第二行<b>粗</b><a href="x">链接</a><ﾀﾞｽｯ！>'
     assert normalize_long_text(text) == "<Das>专属 合作作品。\n第二行粗链接<ﾀﾞｽｯ！>"
@@ -119,3 +134,9 @@ def test_japanese_between_pictures_is_found_without_a_full_stop() -> None:
     bio = "仔细一看真可爱！ \U0001fa75 属于事务所 \U0001fa75 本ﾘﾌﾟは気まぐれdmはavatar 来た人とお仕事のみ返信 \U0001fa75 本"
     assert japanese_sentences(bio) == ["本ﾘﾌﾟは気まぐれdmはavatar 来た人とお仕事のみ返信"]
     assert "sentence_untranslated" in _codes(bio, bio)
+
+
+def test_alias_with_honorific_is_not_required() -> None:
+    """「松本いちかちゃん」译成「松本いちか」不算改了名."""
+    required = film_terms(["松本いちか"], [], ["いちかちゃん"], [], "彼女の松本いちかちゃん。")[0]
+    assert "いちかちゃん" not in required

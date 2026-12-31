@@ -19,7 +19,7 @@ from amane.db.models import (
     TaskType,
 )
 from amane.enums import Language, MetadataField
-from amane.handlers import ActorOverviewTranslatePayload, translate_terms, translation_rejudge
+from amane.handlers import ActorOverviewTranslatePayload, rule_targets, translate_terms, translation_rejudge
 from amane.handlers.translate_terms import KnownNames, actor_terms, known_names_in
 from amane.handlers.translation_rejudge import ENTITY_REPAIR_ID, LANGUAGE_ID, REJUDGE_ID, rejudge_translations
 from amane.lineage.guard import lineage_write
@@ -332,3 +332,17 @@ async def test_skipped_bio_now_judged_japanese_is_queued(repo: Repository, store
     await translation_rejudge._mark(store, ENTITY_REPAIR_ID)
     await rejudge_translations(repo, store, _hot())
     assert await _queued(repo) == [actor_id]
+
+
+@pytest.mark.asyncio
+async def test_films_missing_an_angle_word_are_selected(repo: Repository, store: LineageStore) -> None:
+    """(fork) Q528: 译文记录里有、库里简介缺了的尖括号词."""
+    lost = await _film(repo, "AAA-001", "专属合作作品。")
+    kept = await _film(repo, "AAA-002", "<Das>专属合作作品。")
+    rows = [
+        {"metadata_id": i, "output": "<Das>专属合作作品。", "input_sha256": str(i), "output_sha256": str(i)}
+        for i in (lost, kept)
+    ]
+    for number, row in zip(("AAA-001", "AAA-002"), rows, strict=True):
+        await store.record_translation_batch([(number, "", str(MetadataField.PLOT), [row], "t")], source="test")
+    assert await rule_targets.MOVIE_TARGETS["angle-word-restore"](repo, store, None) == {lost}

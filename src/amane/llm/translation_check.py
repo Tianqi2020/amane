@@ -232,10 +232,10 @@ _CN_RUN = re.compile("[零〇一二两兩三四五六七八九十百千万]+")
 _PLAIN_INT = re.compile(r"\d+")
 # 换个说法就没了或多出数字的惯用写法 (「24時間」全天候、「180度」彻底改变、「69」体位、「100点」满分、「半ば」、年号): 原文、译文两边都不算.
 _UNCOUNTED = re.compile(
-    rf"24\s*(?:時間|小时|小時|h)|(?:180|360)\s*度|69(?=\s*(?:式|体位|姿势|の))|100\s*(?:点|分|發|%)|[①-⑳]"
+    rf"24\s*(?:時間|時|小时|小時|[hH])|(?:180|360)\s*度|69(?=\s*(?:式|体位|姿势|の|的))|100\s*(?:点|分|發|%)|[①-⑳]"
     rf"|\d+\s*(?:歳|才|岁|代)?\s*(?:前半|半ば|中頃|後半)|(?:{'|'.join(_ERAS)})\s*\d{{1,2}}\s*年?"
 )
-_HALF_AGE = re.compile(r"(\d0)\s*(?:歳|才)\s*(前半|半ば|中頃|後半)")
+_HALF_AGE = re.compile(r"(\d0)\s*(?:歳|才|代)\s*(前半|半ば|中頃|後半)")
 _CLOCK = re.compile(r"(1[3-9]|2[0-4])\s*(?:時|时|:00)")
 _DOT_GROUPED = re.compile(r"(?<=[￥¥]\d{2})\.(?=\d{3}(?!\d))|(?<=[￥¥]\d)\.(?=\d{3}(?!\d))")
 _MIN_LOST = 3
@@ -270,13 +270,14 @@ def _is_year(number: int) -> bool:
 
 def _plain(text: str) -> str:
     """``_normalize`` 之前先去掉惯用写法与价格里的点分位."""
-    return _normalize(_UNCOUNTED.sub(" ", _DOT_GROUPED.sub("", text)))
+    return _normalize(_UNCOUNTED.sub(" ", _DOT_GROUPED.sub("", unicodedata.normalize("NFKC", text))))
 
 
 def _other_number_issues(translated: str, source: str) -> list[Issue]:
     """原文的数字在译文里没了 (先用、再试), 或译文多出原文推不出的两位以上数字 (不采用). 年份由年份那几条查."""
     src, dst = _plain(source), _plain(translated)
-    have = _numbers(src) | _chinese_numbers(src)
+    whole = _normalize(_DOT_GROUPED.sub("", unicodedata.normalize("NFKC", source)))  # 原文有没有: 惯用写法里的数也算有
+    have = _numbers(whole) | _chinese_numbers(whole)
     have |= {int(d) + {"前半": 2, "半ば": 5, "中頃": 5, "後半": 8}[p] for d, p in _HALF_AGE.findall(source)}
     lowered = src.lower()
     have |= {i for i, month in enumerate(_MONTH_NAMES, 1) if re.search(rf"\b{month[:3]}", lowered)}
@@ -488,6 +489,8 @@ def _swapped_reading(translated: str, source: str) -> str | None:
     """(fork) 原文「名字（读音）」在译文里名字还在、括号里换成了原文没有的汉字 / 假名 / 拉丁字母."""
     squashed = squash(source)
     for name, _reading in named_readings(source):
+        if not _KANA.search(name) and not _HAN.search(name):
+            continue  # 罗马字的多是团体、厂牌名, 括号里译成中文不算改读音
         for match in re.finditer(rf"{re.escape(name)}\s*[（(]([^（）()\n、，,]{{2,30}})[）)、，,]", translated):
             inner = match[1].strip()
             if squash(inner) not in squashed and not _DIGIT.search(inner):

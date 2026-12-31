@@ -224,7 +224,7 @@ def actor_terms(
     """
     index = known if isinstance(known, KnownNames) else KnownNames.of(known)
     own_aliases = _bare_forms(own_aliases)
-    kept = [n for n in own_aliases if _must_keep(n)]
+    kept = [n for n in own_aliases if _must_keep(n) and not _CALLED.search(n)]  # 带称呼的不作必需
     own_aliases = [n for n in own_aliases if _usable_alias(n)]
     required = [name.strip()] if usable_term(name, own=True) and _in_text(name.strip(), text) else []
     own_names = [name, *own_aliases]
@@ -450,7 +450,7 @@ def film_terms(
             optional.append(inner)
     required += [n for n in renamed if usable_term(n, own=True) and _in_text(n, text)]
     outside = _PARENTHESES.sub(" ", text)
-    required += [n for n in aliases if _must_keep(n) and _in_text(n, outside)]
+    required += [n for n in aliases if _must_keep(n) and not _CALLED.search(n) and _in_text(n, outside)]
     required += [n for n in signed if _must_keep(n, hiragana=3) and _in_text(n, outside)]
     required += kanji_given_names(own_names, outside)
     optional += [a.strip() for a in aliases if _usable_alias(a)]

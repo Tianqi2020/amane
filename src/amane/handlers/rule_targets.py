@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence
 from datetime import date, timedelta
 from typing import TYPE_CHECKING
@@ -2009,3 +2010,26 @@ async def _hmv_cast_films(repo: Repository, lineage: LineageStore, sources: Sour
 
 
 MOVIE_TARGETS["costar-hmv-corroborate"] = _hmv_cast_films
+
+
+_ANGLE_WORD = re.compile(r"<[A-Za-z][^<>]{0,30}>")
+
+
+async def _lost_angle_words(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork, Q528) 现行译文记录里有、库里简介缺了的尖括号词 (以前当网页标签删掉了) 的片."""
+    wanted: dict[int, set[str]] = {}
+    for row in await lineage.rows(TRANSLATIONS, {"field": str(MetadataField.PLOT)}):
+        if (metadata_id := row["metadata_id"]) is None:
+            continue
+        kept = normalize_long_text(str(row["output"] or "")) or ""
+        if words := set(_ANGLE_WORD.findall(kept)):
+            wanted.setdefault(int(metadata_id), set()).update(words)
+    live = set(await repo.live_metadata_ids())
+    found: set[int] = set()
+    for meta in await repo.get_metadata_by_ids(sorted(live & wanted.keys())):
+        if meta.id is not None and meta.plot and any(word not in meta.plot for word in wanted[meta.id]):
+            found.add(meta.id)
+    return found
+
+
+MOVIE_TARGETS["angle-word-restore"] = _lost_angle_words
