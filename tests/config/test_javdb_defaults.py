@@ -21,8 +21,8 @@ DEFAULTS: dict[str, dict[str, Any]] = {
         "on_demand": True,
     },
     "javlibrary": {
-        "rate_limit": 0.1,
-        "jitter_seconds": 10,
+        "rate_limit": 0.2,
+        "jitter_seconds": 2,
         "max_concurrency": 1,
         "hourly_limit": 0,
         "daily_limit": 0,
@@ -40,7 +40,7 @@ def _values(cfg: SiteConfig, site: str) -> dict[str, Any]:
 def test_fresh_settings_use_human_pace_defaults(site: str) -> None:
     cfg = HotSettings().scraping.site_config[site]
     assert _values(cfg, site) == DEFAULTS[site]
-    assert 1 / cfg.rate_limit == {"javdb": 10, "javlibrary": 10}[site]  # type: ignore[operator]  # 基础间隔 (秒)
+    assert 1 / cfg.rate_limit == {"javdb": 10, "javlibrary": 5}[site]  # type: ignore[operator]  # 基础间隔 (秒)
 
 
 def test_other_sites_have_no_budget_and_are_not_on_demand() -> None:

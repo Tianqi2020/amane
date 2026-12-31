@@ -1116,9 +1116,10 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
     # (fork) stash-box 站点规则: 每分钟不超过 60 次; 取 40 次 / 分钟 (约每 1.5 秒一次), 同时只发 1 个请求.
     SiteName.JAVSTASH: {"rate_limit": 40 / 60, "max_concurrency": 1},
     SiteName.STASHDB: {"rate_limit": 40 / 60, "max_concurrency": 1},
+    # (fork, Q486) 站点层的读取间隔: 每次 5 到 7 秒 (用户 12-30: 「JavLibrary 的读取间隔就按照现行的来。」, 现行值即这两项).
     SiteName.JAVLIBRARY: {
-        "rate_limit": 0.1,
-        "jitter_seconds": 10,
+        "rate_limit": 0.2,
+        "jitter_seconds": 2,
         "max_concurrency": 1,
         "hourly_limit": 0,  # 用户 2026-12-18 要求取消每小时与每天上限
         "daily_limit": 0,
