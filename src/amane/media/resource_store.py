@@ -424,11 +424,18 @@ _REQUESTED: ContextVar[set[str] | None] = ContextVar("resource_requested", defau
 """(fork) 本任务里真发过请求的网址: 同一任务里再要同一张被退避挡住时, 保留真请求的失败原因 (它照常计一次自动重试)."""
 
 
+_SIZE_REJECTED: ContextVar[dict[tuple[str, str | None, str], str] | None] = ContextVar(
+    "resource_size_rejected", default=None
+)
+"""(fork, Q593) 本任务里按大小 / 尺寸判成疑似占位的 (网址, 类别, 大小判据) → 内容哈希: 同一任务里不再下第二遍. 不跨任务 (判据与内容都可能变)."""
+
+
 def track_local_failures() -> list[str]:
     """(fork) 从现在起把本上下文 (含它起的子任务) 里写盘 / 写库没写成的网址记进返回的列表."""
     failures: list[str] = []
     _LOCAL_FAILURES.set(failures)
     _REQUESTED.set(set())
+    _SIZE_REJECTED.set({})  # (fork, Q593)
     return failures
 
 
@@ -847,6 +854,17 @@ class ResourceStore:
             return None
         # 重下失败时: 本地损坏的文件不能当作命中; 只是远端变了, 现有文件仍可用.
         fallback = cached if reason == REASON_REMOTE_CHANGED else None
+        size_key = (url, kind, repr(size_policy))  # (fork, Q593)
+        if (
+            recheck_hours != 0
+            and not retry_requested()
+            and (seen := (_SIZE_REJECTED.get() or {}).get(size_key)) is not None
+            and seen not in self._ledger.confirmed_normal()
+        ):
+            logger.debug("resource judged by size earlier in this task, not downloading again", url=url)
+            if verdict_out is not None:
+                verdict_out.append(CHECK_CHANGED_UNFETCHED)
+            return fallback
         # (fork) 上次答复没有 / 连不上 (预告片只看没有) 且还没到再试的时间: 不发请求, 结论与这次下载失败一样 (换来源 / 兜底照走).
         # 用户要求重新取图 (``retry_scope``) 或现在就核对 (``recheck_hours=0``) 不拦. 存档副本另有自己的负缓存.
         if (wait := await self._held_back(url, record, kind, recheck_hours)) is not None:
@@ -884,6 +902,10 @@ class ResourceStore:
                     verdict_out.append(VERDICT_TRANSIENT)
             if outcome == rc.OUTCOME_PLACEHOLDER_REJECTED:
                 self._note_upstream_placeholder(url)
+            # (fork, Q593) 按大小 / 尺寸拒的: 本任务里记一下
+            by_size = info.get("suspect") not in (None, META_STAMP, "listed") and not info.get("download")
+            if by_size and sha256 is not None and (memo := _SIZE_REJECTED.get()) is not None:
+                memo[size_key] = sha256
             cause, code, transient = _problem_of(check, info, status)  # (fork)
             self._note_problem(url, cause, code, transient=transient)
             # (fork) 只按大小怀疑的 (min_bytes / ratio) 随设置与下一份内容而变, 不记; 水印疑似记

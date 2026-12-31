@@ -1,6 +1,7 @@
 """测试 ResourceStore 的派生资源 (裁剪), 就地超分与获取失败的收尾."""
 
 import asyncio
+import io
 import os
 import sys
 import time
@@ -15,11 +16,13 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from amane.db.models import Resource
 from amane.media import ResourceStore, UpscaleOutcome, derived_locator
+from amane.media.placeholders import SizePolicy
 from amane.media.resource_store import (
     EXTRAFANART_CONCURRENCY,
     RESOURCE_URL_PREFIX,
     _is_placeholder_url,
     internal_url_hash,
+    track_local_failures,
     unscaled_size,
 )
 from amane.net.egress import EgressPolicy
@@ -985,3 +988,29 @@ class TestInvalidateRemovesProducts:
         assert (removed, freed) == (1, 1) and not orphan.exists() and tmp.exists() and fresh.exists()
         row = await resource_store.get_by_url(res.url)
         assert row is not None and resource_store.is_upscaled(row)
+
+
+@pytest.mark.asyncio
+async def test_small_image_is_not_downloaded_twice_in_one_task(
+    resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch
+):
+    """(Q593) 按大小判成疑似占位的图: 同一任务里再要同一张不再发请求; 下一个任务照常下."""
+    buffer = io.BytesIO()
+    Image.new("RGB", (8, 8)).save(buffer, "JPEG")
+    client, _ = _stub_client(monkeypatch, final_url=_REQUEST, content=buffer.getvalue())
+    download = AsyncMock(side_effect=client.download)
+    monkeypatch.setattr(client, "download", download)
+    policy = SizePolicy(min_bytes={"cover": 100_000})
+    monkeypatch.setattr("amane.media.resource_store.size_calibrated", lambda *_: True)
+
+    async def get() -> Path | None:
+        return await resource_store.acquire(_REQUEST, client, kind="cover", size_policy=policy)
+
+    track_local_failures()
+    assert await get() is None
+    assert await get() is None
+    assert download.await_count == 1
+
+    track_local_failures()
+    assert await get() is None
+    assert download.await_count == 2
