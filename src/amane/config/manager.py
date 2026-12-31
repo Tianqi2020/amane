@@ -2140,7 +2140,10 @@ class WatcherConfig(SettingsModel):
     """文件变动后等待此时间再处理, 避免重复触发."""
 
     media_extensions: list[str] = Field(
-        default_factory=lambda: [".mp4", ".mkv", ".avi", ".wmv", ".flv", ".mov", ".ts", ".iso", ".strm"],
+        default_factory=lambda: [
+            *(".mp4", ".mkv", ".avi", ".wmv", ".flv", ".mov", ".ts", ".iso", ".strm"),
+            *(".mts", ".m2t", ".mxf"),  # (fork) 与 115 的默认视频扩展名一致
+        ],
         json_schema_extra=_apply(ApplyTiming.RESTART),
     )
     """视频扩展名. 观察器只在启动时读取, 须重启; 扫描、刷新与整理在重建后即用新值. 规范化为小写、带前导点、去重."""
@@ -5014,6 +5017,9 @@ class Cloud115Config(SettingsModel):
             ".webm",
             ".vob",
             ".3gp",
+            ".mts",  # (fork)
+            ".m2t",
+            ".mxf",
         ],
         description="算作视频的扩展名",
     )

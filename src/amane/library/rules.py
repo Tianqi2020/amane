@@ -26,6 +26,9 @@ MEDIA_EXTENSIONS = frozenset(
         ".ts",
         ".iso",
         ".strm",
+        ".mts",  # (fork)
+        ".m2t",
+        ".mxf",
     }
 )
 

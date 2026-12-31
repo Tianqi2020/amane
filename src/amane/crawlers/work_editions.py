@@ -12,6 +12,7 @@ DMM 通贩给同一部片另开商品, 内容与基础番号相同, 只是包装
 前缀与后缀不按固定表认 (``FTKTABW`` ``ZTKTABW`` ``D1GVH`` ``NHDTB-736TK1`` ``HODV-21880A`` 这类写法每个片商都不同): 番号数字相同、
 字母段以清单里另一部作品的字母段结尾 (或字母段相同而多出后缀), 并且标题相同, 或去掉【】与括号后以那部作品的标题开头且带形态标记,
 就是那部作品的其它形态 (``_affix_base``; 带形态标记时基础作品标题以本作品标题开头也算: 基础作品末尾多出演者名). 标题带【数量限定】【FANZA限定】的作品在 DMM 一律是附赠实物的限定版商品, 基础番号不在清单里也归并.
+(fork) 租赁 cid (尾带 ``r``) 的番号与另一部非租赁作品只差短横线位置 (``T-28523`` / ``T28-523``) 且标题相同的, 是那部的租赁版.
 重制 / 再版标记 (リマスター、アウトレット、プレイバック、再販) 的作品不在这里归并, 由 ``series_kinds`` 判为重发.
 """
 
@@ -22,7 +23,8 @@ from dataclasses import dataclass
 from functools import lru_cache
 from types import MappingProxyType
 
-from .editions import SPECIAL_SUFFIXES, special_title
+from .editions import SPECIAL_SUFFIXES, EditionKind, cid_format_kind, special_title
+from .parsing import fold_number
 from .work_number import canonical_number, limited_edition_numbers
 
 #: 前缀 tk / dk / k9 只在去掉后厂牌至少两个字母时才当前缀 (``TKI-005`` 的厂牌是 TKI, 不是 TK + I).
@@ -125,6 +127,23 @@ def _rental_base(row: CatalogEntry) -> str | None:
     return f"{rental['label'].upper()}-{int(rental['digits']):03d}" if rental is not None else None
 
 
+def _is_rental_cid(row: CatalogEntry) -> bool:
+    return cid_format_kind(row.content_id or "") is EditionKind.RENTAL
+
+
+def _hyphen_twin(row: CatalogEntry, regular: Mapping[str, list[CatalogEntry]]) -> str | None:
+    """(fork) 租赁版番号只差短横线位置 (``T-28523`` 对 ``T28-523``): 返回同标题的那部非租赁作品的规范番号."""
+    if not _is_rental_cid(row):
+        return None
+    mine, number = title_key(row.title), canonical_number(row.number)
+    if len(mine) < _MIN_TITLE_KEY:
+        return None
+    for other in regular.get(fold_number(row.number), []):
+        if canonical_number(other.number) != number and title_key(other.title) == mine:
+            return canonical_number(other.number)
+    return None
+
+
 def title_key(title: str | None) -> str:
     """标题比对键: NFKC, 去掉【】［］[]（）() 括起的部分, 只留字母与数字, 统一大小写."""
     text = _BRACKETED.sub("", unicodedata.normalize("NFKC", title or ""))
@@ -207,6 +226,10 @@ def classify_editions(entries: Iterable[CatalogEntry]) -> dict[str, Edition]:
         if parts is not None and not parts[2]:
             plain.setdefault(parts[1], []).append((parts[0], row))
     labels = {label for group in plain.values() for label, _ in group}
+    regular: dict[str, list[CatalogEntry]] = {}  # (fork) 非租赁作品, 按折叠后的番号 (``fold_number``)
+    for row in rows:
+        if not _is_rental_cid(row):
+            regular.setdefault(fold_number(row.number), []).append(row)
     for row in rows:
         number = canonical_number(row.number)
         base = rentals.get(number)
@@ -222,6 +245,9 @@ def classify_editions(entries: Iterable[CatalogEntry]) -> dict[str, Edition]:
             )
             if base != number and (base in canon or same_title_base):
                 out[number] = Edition(base=base, form=FORM_RENTAL)
+            continue
+        if (twin := _hyphen_twin(row, regular)) is not None:  # (fork)
+            out[number] = Edition(base=twin, form=FORM_RENTAL)
             continue
         if _REISSUE_MARK.search(unicodedata.normalize("NFKC", row.title or "")):
             continue

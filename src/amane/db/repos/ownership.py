@@ -1,14 +1,19 @@
 """(fork) 「拥有」的判定 (用户 12-28): 有在库视频 (``MediaFile`` 关联到影片), 或有资料且 115 上有视频或压缩包; 弃置的也算.
 
-JavLibrary 同步与系列部数「N/X」的 N 共用, 只在这里写查询."""
+JavLibrary 同步与系列部数「N/X」的 N 共用, 只在这里写查询.
 
+115 上的番号与片库写法不同 (多了门店码 ``24VDD-177`` 对 ``VDD-177``, 补零 ``AV-066`` 对 ``AV-66``) 时按同一部片认,
+那个写法本身就是片库另一部片的除外."""
+
+import re
 from collections.abc import Collection
 
 from sqlalchemy import func, or_
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
+from sqlmodel.sql.expression import SelectOfScalar
 
-from ...crawlers.parsing import fold_number
+from ...crawlers.parsing import fold_number, prefix_digits
 from ..cloud115_models import Cloud115File
 from ..models import MediaFile, Metadata
 from ..sql_casefold import folded as folded_sql  # (fork)
@@ -19,6 +24,13 @@ __all__ = ["owned_by_number", "owned_evidence"]
 #: 算「115 上有云端数据」的文件类别 (值同 ``cloud115.classify.Cloud115Category``).
 _CLOUD_CATEGORIES = ("video", "archive")
 
+#: 末尾编号的前导零.
+_PADDING = re.compile(r"(?<!\d)0+(?=\d+$)")
+
+
+def _unpadded(key: str) -> str:
+    return _PADDING.sub("", key)
+
 
 async def owned_evidence(
     session: AsyncSession,
@@ -28,7 +40,8 @@ async def owned_evidence(
 ) -> tuple[set[int], set[str]]:
     """(有在库视频的影片 id, 115 上有视频或压缩包的番号比对键). 给出 ``metadata_ids`` / ``cloud_keys`` 时只查这些 (分批), 缺省全部.
 
-    115 侧「生效番号」即 ``match_key``; 手动认领成空串 (不是影片) 的不算. 115 上有而片库没有资料的番号不算拥有, 由调用方按片库条目取用."""
+    115 侧「生效番号」即 ``match_key``; 手动认领成空串 (不是影片) 的不算. 115 上有而片库没有资料的番号不算拥有, 由调用方按片库条目取用.
+    返回的键里还有写法不同但认作同一部的片库番号键 (见模块说明)."""
     videos = select(col(MediaFile.metadata_id)).where(col(MediaFile.metadata_id).is_not(None))
     cloud = select(col(Cloud115File.match_key)).where(
         col(Cloud115File.is_dir).is_(False),
@@ -52,6 +65,9 @@ async def owned_evidence(
         with_video.update(i for i in (await session.exec(stmt)).all() if i is not None)
     for stmt in cloud_stmts:
         on_cloud.update(k for k in (await session.exec(stmt)).all() if k)
+    missing = None if cloud_keys is None else set(cloud_keys) - on_cloud
+    if missing is None or missing:
+        on_cloud |= await _written_differently(session, cloud, missing)
     return with_video, on_cloud
 
 
@@ -62,6 +78,25 @@ async def library_numbers(session: AsyncSession) -> dict[str, list[str]]:
     for number in (await session.exec(select(col(Metadata.number)))).all():
         out.setdefault(fold_number(number), []).append(number)
     return out
+
+
+async def _written_differently(
+    session: AsyncSession, cloud: SelectOfScalar[str | None], wanted: set[str] | None
+) -> set[str]:
+    """``wanted`` (缺省全部片库番号键) 里, 115 上以别的写法存在的那些."""
+    from ...cloud115.classify import same_film  # classify 反过来引用本包, 顶层导入成环
+
+    library = set(await library_numbers(session))
+    buckets: dict[tuple[str, int], list[str]] = {}
+    for key in set((await session.exec(cloud.distinct())).all()):
+        if key and key not in library and (bucket := prefix_digits(key)) is not None:
+            buckets.setdefault(bucket, []).append(_unpadded(key))
+    found: set[str] = set()
+    for key in library if wanted is None else wanted:
+        bucket = prefix_digits(key)
+        if bucket is not None and any(same_film(_unpadded(key), other) for other in buckets.get(bucket, ())):
+            found.add(key)
+    return found
 
 
 async def owned_by_number(session: AsyncSession, folded: str) -> bool:

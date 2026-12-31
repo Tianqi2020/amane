@@ -181,6 +181,8 @@ class SeriesWorkItem(BaseModel):
     """(fork) 出现过这部作品的网站系列一览; 与清单 ``sources.shown`` 没有交集的页面不显示 (``unlisted`` 的除外)."""
     discarded: bool = False
     """(fork) 片库里这部片已弃置 (``Metadata.discarded_at``): 状态仍是「只有资料」, 角标另标「弃置」, 按钮是「重新下载」."""
+    archived: bool = False
+    """(fork) 弃置了且 115 上有存档: 算已拥有, 不能加入下载 (用撤销弃置取回)."""
     download: DownloadBrief | None = None
     """(fork) 加入下载的请求摘要 (没有请求为空; 已取消 / 已完成的也给, ``status`` 区分)."""
 

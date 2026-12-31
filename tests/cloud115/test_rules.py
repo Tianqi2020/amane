@@ -37,9 +37,10 @@ from amane.cloud115.classify import (
 )
 from amane.cloud115.session_store import clear_session, load_session, save_session, session_path
 from amane.cloud115.web_api import WebApi, check, parse_app_entry, parse_page, parse_recycled, parse_web_entry
-from amane.config.manager import Cloud115Config
+from amane.config.manager import Cloud115Config, WatcherConfig
 from amane.handlers.cloud115 import build_web_api
 from amane.javlibrary_sync.codes import fold_key
+from amane.library.rules import MEDIA_EXTENSIONS
 
 from .fake import file_row
 
@@ -495,3 +496,12 @@ async def test_build_web_api_follows_settings(
 def test_extension_and_keyword_settings(changes: dict[str, Any], name: str, expected: Cloud115Category) -> None:
     rules = Classifier.from_config(Cloud115Config.model_validate(changes))
     assert rules.classify(name, 5 * MB, is_dir=False) is expected
+
+
+@pytest.mark.parametrize("extension", [".mts", ".m2t", ".mxf"])
+def test_camera_stream_extensions_are_videos_by_default(extension: str) -> None:
+    """(fork) Q477: 115 与本地扫描的默认视频扩展名都认这几种."""
+    classifier = Classifier.from_config(Cloud115Config())
+    assert classifier.classify(f"ABC-123{extension}", 1, is_dir=False) is Cloud115Category.VIDEO
+    assert extension in WatcherConfig().media_extensions
+    assert extension in MEDIA_EXTENSIONS

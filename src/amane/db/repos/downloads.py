@@ -13,6 +13,8 @@ from ...javlibrary_sync.codes import number_key
 from ..download_models import DownloadRequest
 from ..models import MediaFile, Metadata, SeriesCatalogWork
 from .base import RepositoryMixinBase, chunks
+from .cloud115 import library_key
+from .ownership import owned_evidence
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterable
@@ -72,6 +74,8 @@ class LibraryInfo:
     """视频文件里最大的实测画面高度 (像素); 读不出为空."""
     best_definition: str | None = None
     has_subtitle: bool = False
+    archived: bool = False
+    """弃置了、没有在库视频、115 上有视频或压缩包: 算已拥有 (用户 12-28), 不能再加入下载, 要取回用「撤销弃置」."""
 
 
 def _row(row: DownloadRequest) -> DownloadRow:
@@ -394,10 +398,17 @@ class DownloadsRepoMixin(RepositoryMixinBase):
                 all_files = [f for mid, _d in entries for f in files.get(mid, [])]
                 heights = [h for h, _def, _s in all_files if h]
                 definitions = [d for _h, d, _s in all_files if d]
+                discarded = all(d for _m, d in entries)
+                archived = False
+                if discarded and not all_files:  # 只有这种片才查 115
+                    async with self._session() as session:
+                        _, on_cloud = await owned_evidence(session, metadata_ids=[], cloud_keys=[library_key(key)])
+                    archived = library_key(key) in on_cloud
                 out[key] = LibraryInfo(
                     number=key,
                     metadata_id=entries[0][0],
-                    discarded=all(d for _m, d in entries),
+                    archived=archived,
+                    discarded=discarded,
                     has_video=bool(all_files),
                     best_height=max(heights) if heights else None,
                     best_definition=definitions[0] if definitions else None,
