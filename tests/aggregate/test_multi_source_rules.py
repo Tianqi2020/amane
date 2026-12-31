@@ -196,9 +196,8 @@ class TestStoreDateReview:
         ]
         merged = _merged_release_review(earlier, None, ("2020-07-19", "dmm"), sources)
         assert merged is not None and merged.others == {"javbus": "2015-05-01"}
-        store = ReleaseReview("2020-07-19", "dmm", {"mgstage": "2020-01-01"})
-        merged = _merged_release_review(None, store, ("2020-07-19", "dmm"), sources)
-        assert merged is None
+        earlier = ReleaseReview("2020-01-01", "mgstage", {"dmm": "2020-07-19"})
+        assert _merged_release_review(earlier, None, ("2020-07-19", "dmm"), sources) is None
 
 
 @pytest.mark.asyncio(loop_scope="function")
