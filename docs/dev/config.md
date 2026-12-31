@@ -193,7 +193,7 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 ## `backup` (Hot, fork)
 
-数据库备份的保留规则: `enabled` (每日备份 (含其它库) 与自动清理的开关, 默认开; 不管手动清理)、`keep_last` (默认 3)、`keep_days` (4)、`keep_weeks` (3)、`max_total_gb` (20, 0 = 不限; 不含回收文件夹)、`daily_other_max_gb` (2, 主库以外的库不超过这么大才做每日备份, 更大的只在升级结构前备份; 0 = 不做)、`daily_other_keep` (3, 主库以外每个库留几份每日备份, 更早的直接删; 0 = 不删; 自动清理开着时不由它删). 各项含义与取值范围见 `config/manager.py::BackupConfig`, 规则见 [database.md](database.md). 执行时现读, 改设置不需要 rebuild.
+数据库备份的保留规则: `enabled` (每日备份与自动清理的开关, 默认开; 不管手动清理)、`keep_last` (默认 3)、`keep_days` (4)、`keep_weeks` (3)、`max_total_gb` (20, 0 = 不限; 不含回收文件夹)、`daily_other_max_gb` (默认 0 = 关; 大于 0 时主库以外不超过这么大的库也每天备份, 每天新增约等于这些库大小之和, 设 2 时大约 1~4 GB)、`daily_other_keep` (默认 0 = 不删; 设 N 时每个库只留最近 N 份每日备份, 更早的直接删, 不碰主库与升级前备份; 自动清理开着时不由它删). 升级结构前的备份不受这两项影响, 一直做. 各项含义与取值范围见 `config/manager.py::BackupConfig`, 规则见 [database.md](database.md). 执行时现读, 改设置不需要 rebuild.
 
 ## 大模型备用型号与按任务覆盖 (Hot, fork)
 

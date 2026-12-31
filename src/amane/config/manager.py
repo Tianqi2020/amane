@@ -2479,20 +2479,26 @@ class BackupConfig(SettingsModel):
 
     enabled: bool = Field(
         default=True,
-        description="每天自动备份主库和不大的其它库. 主库的备份只增不删, 旧备份要自己移走 (数据目录的 backups 子目录)",
+        description="每天自动备份主库. 目前只增不删, 旧备份要自己移走 (数据目录的 backups 子目录)",
     )
     daily_other_max_gb: float = Field(
-        default=2,
+        default=0,
         ge=0,
         le=1_000_000,
         allow_inf_nan=False,
-        description="主库以外的库 (sources.db 等) 不超过这么大 (GB) 才每天备份, 更大的只在升级结构前备份. 0 表示都不做每日备份",
+        description=(
+            "默认 0 = 关. 设成大于 0 后, 主库以外不超过这么大 (GB) 的库 (sources.db 等) 也每天备份, 每天新增的量约等于"
+            "这些库的大小之和 (设 2 时大约 1~4 GB). 不管这项怎么设, 升级结构前都会备份"
+        ),
     )
     daily_other_keep: int = Field(
-        default=3,
+        default=0,
         ge=0,
         le=100,
-        description="主库以外每个库留最近几份每日备份, 更早的每日备份直接删 (升级前备份不删). 0 表示不删",
+        description=(
+            "默认 0 = 不删, 其它库的每日备份只增不删. 设成 N 后每个库只留最近 N 份, 更早的每日备份直接删除 "
+            "(只删这项功能做的每日副本, 不碰主库的备份和升级前备份)"
+        ),
     )
     auto_cleanup: bool = Field(
         default=False,

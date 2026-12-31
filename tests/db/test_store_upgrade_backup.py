@@ -17,7 +17,7 @@ from amane.aggregate.models import FetchAttempt
 from amane.app import backup_janitor
 from amane.app.alerts import AlertBoard
 from amane.config import ConfigManager
-from amane.config.manager import ColdSettings, HotSettings
+from amane.config.manager import BackupConfig, ColdSettings, HotSettings
 from amane.db import sqlite_migrate
 from amane.db.backup_daily import daily_backup_others
 from amane.handlers.protocol import TaskHandler, TaskResult
@@ -212,6 +212,12 @@ def test_daily_other_settings(tmp_path: Path, max_gb: float, keep: int, left: in
     asyncio.run(backup_janitor.run_daily_backup(config, _Idle(), AlertBoard()))  # pyright: ignore[reportArgumentType]
 
     assert len(_backups(tmp_path, "sources.db")) == left
+
+
+def test_daily_other_backups_are_off_and_never_deleted_by_default() -> None:
+    """会删备份的默认不开 (备份自动清理开不开由用户定)."""
+    assert BackupConfig().daily_other_max_gb == 0
+    assert BackupConfig().daily_other_keep == 0
 
 
 def test_task_group_downgrade_keeps_autoincrement(tmp_path: Path) -> None:

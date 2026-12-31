@@ -93,7 +93,7 @@ SQLite 不能直接存储 Python `datetime`, 迁移回填中的裸 `INSERT` 须�
 
 主库以外的库不走 Alembic, 第一次打开时自己改结构: `sources.db` / `raw-pages.db` / `outputs.db` / `translations.db` 升 `user_version`, `lineage.db` / `performer-lists.db` / `compilations.db` / `llm_rulings.db` 补列. 改之前按 `amane.db` 迁移前备份的写法在线备份到 `backups/<库名>.pre-migrate-<旧版本>-<UTC>.bak` (`store_backup.py`); 空间不够或备份失败就**不升级**, 这个库暂时用不了, 记 error 并进告警栏, 10 分钟内不重做. 只建表 / 建索引不算改结构. 新增改结构的步骤时接上 `backup_if_outdated` / `backup_if_columns_missing`.
 
-每日备份 (`db/backup_daily.py`): 主库之外, 数据目录顶层不超过 `backup.daily_other_max_gb` 的 `*.db` 也每天一份, 每个库只留最近 `backup.daily_other_keep` 份每日备份 (最新一份没通过检查或行数少了一半以上时不删; 升级前备份不删). 更大的库 (页面原文库、第二层记录库长大后) 每天复制一份会很快占满盘, 只在升级前备份.
+其它库的每日备份 (`db/backup_daily.py`) **默认关**: `backup.daily_other_max_gb` 大于 0 时, 主库之外、数据目录顶层不超过这个大小的 `*.db` 也每天一份; 默认只增不删, `backup.daily_other_keep` 设成 N 才只留最近 N 份每日备份 (最新一份没通过检查或行数少了一半以上时不删; 主库与升级前备份不删). 更大的库 (页面原文库、第二层记录库长大后) 每天复制一份会很快占满盘, 只在升级前备份. 升级前备份不受这两项影响.
 
 ## 退回旧版 (fork)
 
@@ -114,7 +114,7 @@ SQLite 不能直接存储 Python `datetime`, 迁移回填中的裸 `INSERT` 须�
 
 ## 备份保留 (fork)
 
-**自动清理暂停用**: `backup.auto_cleanup` (默认关, 界面不显示) 关着时执行器只检查备份 (`check_backups`), 不移动、不删除、不改名任何备份, 不读写封存与钉子, 手动清理与备份明细的各项操作一律拒绝, 磁盘不足的提醒在每日循环里发 (`database_backup_disk`). `backup.enabled` 只管每日备份. 唯一自己删旧备份的是其它库的每日备份 (见「独立库升级前备份」). 下面是打开以后的行为 (用例显式打开跑).
+**自动清理暂停用**: `backup.auto_cleanup` (默认关, 界面不显示) 关着时执行器只检查备份 (`check_backups`), 不移动、不删除、不改名任何备份, 不读写封存与钉子, 手动清理与备份明细的各项操作一律拒绝, 磁盘不足的提醒在每日循环里发 (`database_backup_disk`). `backup.enabled` 只管每日备份. 唯一例外是把 `backup.daily_other_keep` 设成大于 0 (默认 0), 见「独立库升级前备份」. 下面是打开以后的行为 (用例显式打开跑).
 
 规则与执行在 `src/amane/db/backup_retention.py` (分层、总量上限、认哪些文件见模块说明), 单份备份的检查在 `db/backup_check.py`, 刚做完那一份的处理在 `db/backup_new.py`, 接线在 `app/backup_janitor.py`. 跨模块约定:
 
