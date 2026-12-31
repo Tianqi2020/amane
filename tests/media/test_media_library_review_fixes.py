@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import threading
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -14,27 +15,49 @@ import pytest
 from PIL import Image
 from structlog.testing import capture_logs
 
+from amane import task_issues
 from amane.config import HotSettings
-from amane.handlers import DeleteHandler
+from amane.handlers import DeleteHandler, DeletePayload
 from amane.handlers import delete as delete_handler
-from amane.library import InventoryStore, delete_target, fsops
-from amane.media import ResourceStore, derived_locator, manual_crop_image, materialize_images, nfo_backup
+from amane.handlers.op_recovery import recover_interrupted_ops
+from amane.library import InventoryStore, delete_target, fsops, op_intents, presence
+from amane.library.outputs import OutputsStore, set_outputs
+from amane.library.recycle import BATCH_LEDGER_NAME, RecycleBatch, TrashLedgerItem, recycle
+from amane.library.trash_janitor import purge_expired
+from amane.media import ResourceStore, derived_locator, manual_crop_image, materialize_images, movie_nfo, nfo_backup
 from amane.media import pipeline as pipeline_mod
 from amane.media import resource_store as resource_store_mod
 from amane.media.dmm_dvd_cover import DvdCoverMemory
-from amane.media.duga_cover import larger_cover
+from amane.media.duga_cover import RULE_SENSITIVE_RESULTS, larger_cover
 from amane.media.images import crop_box, crop_poster
 from amane.media.movie_nfo import MOVIE_NFO_NAME, MirrorOutcome, ensure_movie_nfo, sync_after_write
 from amane.media.pipeline import crop_poster_from_cover
 from amane.media.rejections import RejectionLedger
 from amane.parsing import ContentType
+from tests.handlers.test_delete import _explicit_inventory, _file_entry
 from tests.helpers import make_junction
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
 
     from amane.db.repository import Repository
     from amane.net.http import WebClient
+
+
+@pytest.fixture
+def intents(tmp_path: Path) -> Iterator[None]:
+    op_intents.configure(tmp_path / "intents")
+    yield
+    op_intents.configure(None)
+
+
+@pytest.fixture
+def outputs_store(tmp_path: Path) -> Iterator[None]:
+    created = OutputsStore(tmp_path / "_data" / "outputs.db")
+    previous = set_outputs(created)
+    yield
+    set_outputs(previous)
+    created.close()
 
 
 class _Client:
@@ -256,6 +279,17 @@ def test_one_bad_rejection_does_not_drop_the_others(tmp_path: Path) -> None:
     assert [p.read_text(encoding="utf-8") for p in tmp_path.glob(f"{_FILE}.*.bad")] == [content]
 
 
+@pytest.mark.parametrize("content", ["{not json", '{"https://s/bad.jpg": {"nonsense": 1}}'])
+def test_restarting_on_a_broken_rejections_file_keeps_one_copy(tmp_path: Path, content: str) -> None:
+    (tmp_path / _FILE).write_text(content, encoding="utf-8")
+
+    for _ in range(3):
+        RejectionLedger(tmp_path)
+
+    assert [p.read_text(encoding="utf-8") for p in tmp_path.glob(f"{_FILE}.*.bad")] == [content]
+    assert _saved(tmp_path) == set()
+
+
 def test_temporarily_unreadable_rejections_are_not_overwritten(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     first = RejectionLedger(tmp_path)
     _note(first, "https://s/old.jpg")
@@ -356,7 +390,8 @@ def test_missing_target_under_an_empty_root_is_not_confirmed(tmp_path: Path) -> 
     outcome = delete_target.sync(root / "a.mkv", library_root=root)
 
     assert outcome.status == "failed"
-    assert "空的" in (outcome.error or "")
+    assert "库文件夹为空" in (outcome.error or "")
+    assert outcome.code == "empty_root"
 
 
 @pytest.mark.asyncio
@@ -408,3 +443,234 @@ async def test_unreadable_cover_is_not_recorded_as_a_different_picture(tmp_path:
 
     assert pick is None
     assert len(notes) == 1 and notes[0].startswith("duga_cover:rejected:unreadable:1000x672:")
+    assert any(part in notes[0] for part in RULE_SENSITIVE_RESULTS)  # 规则升版时重比
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("readable", [False, True])
+async def test_cancel_under_an_empty_root_leaves_the_intent_for_recovery(
+    repo: Repository, tmp_path: Path, intents: None, readable: bool
+) -> None:
+    """对照: 库根读得出时照常删行、意图完结."""
+    root = tmp_path / "lib"
+    root.mkdir()
+    if readable:
+        (root / "other.txt").write_bytes(b"1")
+    lib = await repo.create_library(name="t", path=str(root), write_nfo=False)
+    assert lib.id is not None
+    gone = root / "a.mkv"
+    row = await repo.create_media_file(lib.id, path=str(gone), number="ABC-1")
+    assert row.id is not None
+    token = op_intents.begin("delete", library_id=lib.id, root=str(root), targets=[str(gone)])
+
+    await DeleteHandler(repo, InventoryStore())._drop_moved_rows(lib.id, root, [gone], token)
+    assert len(op_intents.pending()) == (0 if readable else 1)
+
+    await recover_interrupted_ops(repo)
+
+    assert (await repo.get_media_file(row.id) is None) is readable
+    assert [bool(r.get("offline")) for r in op_intents.pending()] == ([] if readable else [True])
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_cancel_after_the_root_turns_empty_keeps_every_row(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, intents: None
+) -> None:
+    root = tmp_path / "lib"
+    root.mkdir()
+    lib = await repo.create_library(name="t", path=str(root), write_nfo=False)
+    assert lib.id is not None
+    files = [root / "a.mkv", root / "b.mkv", root / "c.mkv"]
+    rows: list[int] = []
+    for number, path in enumerate(files):
+        path.write_bytes(b"x")
+        row = await repo.create_media_file(lib.id, path=str(path), number=f"ABC-{number}")
+        assert row.id is not None
+        rows.append(row.id)
+    store = InventoryStore()
+    inventory = _explicit_inventory(lib.id, root, [_file_entry(path) for path in files])
+    store.put(inventory)
+    real = delete_handler._delete_noting
+    calls: list[Path] = []
+
+    async def cancelled_on_third(path: Path, *args: Any) -> Any:
+        calls.append(path)
+        if len(calls) < 3:
+            return await real(path, *args)
+        monkeypatch.setattr(presence, "probe_root", lambda _root: presence.RootState.EMPTY)
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(delete_handler, "_delete_noting", cancelled_on_third)
+
+    with pytest.raises(asyncio.CancelledError):
+        await DeleteHandler(repo, store).handle(DeletePayload(library_id=lib.id, inventory_id=inventory.inventory_id))
+
+    assert [path.exists() for path in files] == [False, False, True]
+    assert [await repo.get_media_file(row) is not None for row in rows] == [True, True, True]
+    assert len(op_intents.pending()) == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_empty_root_failure_is_reported_as_a_task_warning(repo: Repository, tmp_path: Path) -> None:
+    root = tmp_path / "lib"
+    root.mkdir()
+    lib = await repo.create_library(name="t", path=str(root), write_nfo=False)
+    assert lib.id is not None
+    gone = root / "a.mkv"
+    gone.write_bytes(b"x")
+    store = InventoryStore()
+    inventory = _explicit_inventory(lib.id, root, [_file_entry(gone)])
+    store.put(inventory)
+    gone.unlink()
+
+    result = await task_issues.run_collecting(
+        DeleteHandler(repo, store), DeletePayload(library_id=lib.id, inventory_id=inventory.inventory_id)
+    )
+
+    assert result.result is not None and result.result.failed == 1
+    assert [(w.code, w.count) for w in result.warnings] == [("empty_root", 1)]
+
+
+# --- 回收目录: junction 按链接记账, 不碰目标 ---
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="目录交接点只有 Windows 有")
+def test_junction_is_recycled_as_a_link(tmp_path: Path) -> None:
+    root = tmp_path / "lib"
+    target = root / "target"
+    target.mkdir(parents=True)
+    (target / "keep.bin").write_bytes(b"x" * 10)
+    link = root / "j"
+    make_junction(link, target)
+
+    gone_to = recycle(link, library_root=root, batch=RecycleBatch.start())
+
+    batch_dir = next(p for p in (root / ".amane_trash").iterdir() if p.is_dir())
+    lines = (batch_dir / BATCH_LEDGER_NAME).read_text(encoding="utf-8").splitlines()
+    assert [(i.kind, i.size) for i in map(TrashLedgerItem.model_validate_json, lines)] == [("symlink", 0)]
+    assert os.path.lexists(gone_to) and not os.path.lexists(link)
+
+    purge_expired.sync(root, retention_days=1, max_bytes=0, now=datetime.now(UTC) + timedelta(days=30))
+
+    assert (target / "keep.bin").read_bytes() == b"x" * 10
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="目录交接点只有 Windows 有")
+def test_removing_an_own_junction_only_removes_the_link(tmp_path: Path) -> None:
+    target = tmp_path / "target"
+    target.mkdir()
+    (target / "keep.txt").write_bytes(b"1")
+    link = tmp_path / "j"
+    make_junction(link, target)
+
+    fsops.remove(link, own_new_file=True)
+
+    assert not os.path.lexists(link)
+    assert (target / "keep.txt").read_bytes() == b"1"
+
+
+# --- movie.nfo: 被人改过的副本覆盖前留底 ---
+
+
+def _trashed(root: Path) -> list[str]:
+    return [p.read_text(encoding="utf-8") for p in (root / ".amane_trash").rglob(MOVIE_NFO_NAME)]
+
+
+async def _mirrored(tmp_path: Path) -> tuple[Path, Path, Path]:
+    root = tmp_path / "lib"
+    folder = root / "ABC-123"
+    folder.mkdir(parents=True)
+    source = folder / "ABC-123.nfo"
+    source.write_text("<movie>\n  <title>old</title>\n</movie>\n", encoding="utf-8")
+    await ensure_movie_nfo(folder / "ABC-123.mp4", trailer_pattern="-trailer", library_root=root)
+    return root, source, folder / MOVIE_NFO_NAME
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("edited", [True, False])
+async def test_only_a_hand_edited_mirror_is_kept_before_rewrite(
+    tmp_path: Path, outputs_store: None, edited: bool
+) -> None:
+    root, source, mirror = await _mirrored(tmp_path)
+    if edited:
+        mirror.write_text(mirror.read_text(encoding="utf-8").replace("old", "USER EDIT"), encoding="utf-8")
+    before = mirror.read_text(encoding="utf-8")
+    source.write_text("<movie>\n  <title>new</title>\n</movie>\n", encoding="utf-8")
+
+    result = sync_after_write(source, library_root=root)
+
+    assert result is not None and result.outcome is MirrorOutcome.WRITTEN
+    assert "<title>new</title>" in mirror.read_text(encoding="utf-8")
+    assert _trashed(root) == ([before] if edited else [])
+
+
+@pytest.mark.asyncio
+async def test_failed_rewrite_puts_the_edited_mirror_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root, source, mirror = await _mirrored(tmp_path)
+    before = mirror.read_text(encoding="utf-8")
+    source.write_text("<movie>\n  <title>new</title>\n</movie>\n", encoding="utf-8")
+
+    def fail(*args: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(movie_nfo, "_write_bytes", fail)
+
+    result = sync_after_write(source, library_root=root)
+
+    assert result is not None and result.outcome is MirrorOutcome.FAILED
+    assert mirror.read_text(encoding="utf-8") == before
+
+
+# --- NFO 还原: 备份挪不过来时现有 NFO 与备份都还在原处 ---
+
+
+@pytest.mark.asyncio
+async def test_failed_nfo_restore_keeps_both_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    video = tmp_path / "ABC-123.mp4"
+    nfo = tmp_path / "ABC-123.nfo"
+    nfo.write_text("now", encoding="utf-8")
+    backup = tmp_path / "ABC-123.nfo.bak"
+    backup.write_text("first", encoding="utf-8")
+    real = fsops.rename
+
+    def rename(source: Path, dest: Path) -> None:
+        if source == backup:
+            raise PermissionError("locked")
+        real(source, dest)
+
+    monkeypatch.setattr(fsops, "rename", rename)
+
+    outcome = await nfo_backup.restore_nfo_backup(video, library_root=tmp_path)
+
+    assert outcome is nfo_backup.RestoreOutcome.FAILED
+    assert (nfo.read_text(encoding="utf-8"), backup.read_text(encoding="utf-8")) == ("now", "first")
+
+
+# --- 清空回收目录: 混进 junction 只删链接 ---
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="目录交接点只有 Windows 有")
+@pytest.mark.parametrize("place", ["top", "batch", "nested"])
+def test_clearing_the_trash_removes_a_junction_as_a_link(tmp_path: Path, place: str) -> None:
+    root = tmp_path / "lib"
+    target = root / "target"
+    target.mkdir(parents=True)
+    (target / "keep.bin").write_bytes(b"x")
+    trash = root / ".amane_trash"
+    if place == "top":
+        trash.mkdir()
+        link = child = trash / "j"
+        make_junction(link, target)
+    else:
+        source = root / "work"
+        link = root / "j" if place == "batch" else source / "j"
+        link.parent.mkdir(parents=True, exist_ok=True)
+        make_junction(link, target)
+        recycle(link if place == "batch" else source, library_root=root, batch=RecycleBatch.start())
+        child = next(p for p in trash.iterdir() if p.is_dir())
+
+    outcome = delete_target.sync(child, library_root=root)
+
+    assert outcome.status == "deleted", outcome.error
+    assert not os.path.lexists(child)
+    assert (target / "keep.bin").read_bytes() == b"x"
