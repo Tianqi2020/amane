@@ -684,6 +684,7 @@
     "FILL": "填回",
     "KEEP_MASKED": "保留打码",
     "SKIP_CATEGORY": "跳过这一类",
+    "APPLY_CATEGORY": "补上这类",
     "ORIGINAL": "单体作品",
     "SPLIT": "分割版",
     "COMPILATION": "总集编",

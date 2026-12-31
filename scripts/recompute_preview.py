@@ -22,7 +22,7 @@ import sys
 import tarfile
 import traceback
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import dataclass
@@ -69,7 +69,9 @@ ONLY_PR = "only_pr"
 BOTH_SAME = "both_same"
 BOTH_DIFFER = "both_differ"
 ONLY_BASE = "only_base"
+AFTER_MODEL = "after_model"
 CATEGORY_TEXT = {
+    AFTER_MODEL: "模型答完才采用 (这部片现在等模型, 答完重算会一起改; 打码字段本身不列)",
     ONLY_PR: "仅本分支的代码会改",
     BOTH_SAME: "基线代码重算也会改成同样的值 (积压差异, 本次重跑会一起改)",
     BOTH_DIFFER: "基线代码重算也会改, 但值不同",
@@ -156,7 +158,34 @@ def film_changes(film: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
         add("unmask_records", "", records, "补记打码还原记录")
     if reviews := extra.get("legacy_reviews"):
         add("nfo_reviews", reviews, "结案", "旧 NFO 判定行结案")
+    if reviews := extra.get("edition_reviews"):
+        add("nfo_reviews.版次待定", "", reviews, "新增版次待审行")
     return out
+
+
+def pending_changes(film: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    """等模型的片 (``needs_model``) 里打码字段以外的差异: 模型答完的重算会自动采用它们 (``scheduler/auto_model_rerun.py``)."""
+    if film.get("status") != "needs_model" or not (found := film.get("after_model")):
+        return {}
+    return film_changes({**film, "images": {}, **found, "status": "differs"})
+
+
+def unblocked_changes(result: Any, full: Any, skip: Collection[str]) -> dict[str, Any]:
+    """``full``: 同一部片不按「等模型」挡字段再比一次; 返回挡着时 (``result``) 没列、又不在 ``skip`` (打码字段) 里的差异, 全没有是空."""
+    changed = [n for n in full.changed if n not in result.changed and n not in skip]
+    extra: dict[str, Any] = {
+        "source_changes": {k: v for k, v in full.source_changes.items() if k not in skip},
+        "unmask_missing": {k: v for k, v in full.unmask_missing.items() if k not in skip},
+        "costar_changes": full.costar_changes,
+    }
+    extra["unmask_records"] = sorted(extra["unmask_missing"])
+    for name in ("identity_marks", "stale_costars", "legacy_reviews", "edition_reviews", "costar_changes"):
+        # 基线代码的比对结果可能还没有某一项
+        extra[name] = [v for v in getattr(full, name, ()) if v not in getattr(result, name, ())]
+    extra = {k: v for k, v in extra.items() if v}
+    if not changed and not extra:
+        return {}
+    return {"changed": changed, "detail": {n: full.detail.get(n) for n in changed}, "extra": extra}
 
 
 def classify(
@@ -189,10 +218,14 @@ def film_rows(
         target = f"{film.get('number', film_id)}" + (f" [{film['variant']}]" if film.get("variant") else "")
         after_pr = film_changes(mine) if mine.get("adopted") else {}
         after_base = film_changes(theirs) if theirs.get("adopted") else {}
+        later = pending_changes(mine)
         rules = "、".join(picked_by.get(film_id, ()))
-        for category, field, item, other in classify(after_base, after_pr):
+        found = classify(after_base, after_pr)
+        found = [f for f in found if not (f[0] == ONLY_BASE and f[1] in later)]
+        found += [(AFTER_MODEL, key, item, after_base.get(key)) for key, item in later.items()]
+        for category, field, item, other in found:
             notes = [CATEGORY_TEXT[category], *item.get("note", ())]
-            if category == BOTH_DIFFER and other is not None:
+            if category in (BOTH_DIFFER, AFTER_MODEL) and other is not None:
                 notes.append(f"基线会改成 {other['after'][:200]}")
             if rules:
                 notes.append(f"挑片规则 {rules}")
@@ -474,6 +507,7 @@ async def _child(job: Mapping[str, Any]) -> Any:
 
 
 async def _pick(job: Mapping[str, Any], runtime: Any, lineage: Any) -> dict[str, Any]:
+    from amane.aggregate.edition_decision import EditionTolerance
     from amane.config import ConfigManager
     from amane.handlers.facet_rule_rerun import FacetRuleRerun
     from amane.handlers.rule_targets import movie_targets
@@ -484,9 +518,11 @@ async def _pick(job: Mapping[str, Any], runtime: Any, lineage: Any) -> dict[str,
     rules = job["rules"]
     changes = [c for c in RULE_CHANGES if c.id in rules and c.subject == "movie"]
     picked_by: dict[int, list[str]] = {}
+    hot = ConfigManager.with_cold().hot
+    tolerance = EditionTolerance.from_settings(hot.video_info)
     for change in changes:
         if change.affected_only:
-            for i in await movie_targets([change.id], repo, lineage, sources):
+            for i in await movie_targets([change.id], repo, lineage, sources, edition_tolerance=tolerance):
                 picked_by.setdefault(i, []).append(change.id)
     live = sorted(await repo.live_metadata_ids())
     if job.get("numbers"):
@@ -512,7 +548,6 @@ async def _pick(job: Mapping[str, Any], runtime: Any, lineage: Any) -> dict[str,
         return 1
 
     repo.rerun_groups, repo.rerun_active, repo.create_rerun_group = no_groups, idle, capture
-    hot = ConfigManager.with_cold().hot
     rerun = FacetRuleRerun(repo, lambda: lineage, RULE_CHANGES, get_sources=lambda: sources, get_hot=lambda: hot)
     if not await rerun._queue_refetch([c.id for c in changes]):
         raise RuntimeError("补取挑片没跑成")
@@ -550,7 +585,15 @@ async def _movies(job: Mapping[str, Any], runtime: Any, lineage: Any) -> dict[st
                 recompare = thumbs and covers_uncompared(image_drift, current, candidate, kwargs.get("materialized"))
                 listed = thumbs and current in [*(candidate.thumb_urls or []), *extra_covers]
                 images[name] = image_kind(diff.get("candidate"), bare=bare, recompare=recompare, listed=listed)
+        later: dict[str, Any] = {}
+        if result.status == "needs_model":
+            unblocked: dict[str, Any] = {**kwargs, "labels": ()}
+            full = compare(stored, outcome, *args, **unblocked)
+            skip = store_api.UNMASK_FIELDS if "adjudicate:unmask" in result.labels else ()
+            later = unblocked_changes(result, full, skip)
         seen[stored.id] = {
+            "after_model": later,
+            "compared": True,
             "sources_before": {k: str(v) for k, v in (stored.field_sources or {}).items()},
             "sources_after": {k: str(v) for k, v in (outcome.field_sources or {}).items()},
             "rejudge_conflict": list(outcome.rejudge_conflict),
@@ -567,6 +610,7 @@ async def _movies(job: Mapping[str, Any], runtime: Any, lineage: Any) -> dict[st
         rule_change_ids=job["rules"],
         reparse_sites=job["reparse"],
         processes=1,
+        reuse_cache=False,  # 沿用上次结果的片不会再比对, 等模型后才采用的差异就列不出来
     )
     outcome = await runtime.handler.handle(payload)
     if not outcome.success or outcome.result is None:
@@ -583,6 +627,7 @@ async def _movies(job: Mapping[str, Any], runtime: Any, lineage: Any) -> dict[st
             "number": row["number"],
             "variant": row["variant"],
             "status": row["status"],
+            "labels": json.loads(row.get("needs_model") or "[]"),
             "error": row.get("error"),
             "changed": json.loads(row.get("changed_fields") or "[]"),
             "detail": unpacked.get("fields", {}),
@@ -785,7 +830,7 @@ def summarize(report: Mapping[str, Any]) -> str:
         f"新登记: {', '.join(report['new_rules']) or '无'}",
         f"重算影片 {report['films']} 部; 清单 {len(rows)} 行 (自动采用时会改的已有内容)",
     ]
-    for category in (ONLY_PR, BOTH_SAME, BOTH_DIFFER):
+    for category in (ONLY_PR, BOTH_SAME, BOTH_DIFFER, AFTER_MODEL):
         part = [r for r in rows if r["category"] == category]
         by_field = Counter(r["field"] for r in part)
         lines.append(f"  {CATEGORY_TEXT[category]}: {len(part)} 行 {dict(by_field.most_common())}")

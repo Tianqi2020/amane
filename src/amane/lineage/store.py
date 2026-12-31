@@ -551,6 +551,25 @@ class LineageStore:
                 raise
         return len(rows)
 
+    async def repair_applied(self, name: str) -> bool:
+        """(fork) ``lineage_repairs`` 里有没有这个名字的记录 (一次性补正做过没有)."""
+        conn = await self.connection()
+        async with self._lock:
+            await conn.execute(_REPAIRS_DDL)
+            async with conn.execute("SELECT 1 FROM lineage_repairs WHERE name = ? LIMIT 1", (name,)) as cur:
+                return await cur.fetchone() is not None
+
+    async def record_repair(self, name: str, rows: int, detail: Mapping[str, Any]) -> None:
+        """(fork) 记一次补正: 名字、时间、行数、代码版本与明细."""
+        conn = await self.connection()
+        async with self._lock:
+            await conn.execute(_REPAIRS_DDL)
+            await conn.execute(
+                "INSERT INTO lineage_repairs (name, applied_at, rows, code_version, detail) VALUES (?, ?, ?, ?, ?)",
+                (name, ao.now_iso(), rows, code_version(), json.dumps(detail, ensure_ascii=False)),
+            )
+            await conn.commit()
+
     async def repair_group_payload_sha(self) -> int:
         """W15 存量: 按组记的字段 (``item_group`` 形如 ``r18dev:jp``) 来源行的快照哈希漏写了: 取同一判定里 ``site_key = item_group`` 的逐站结论上的哈希补回.
         就地补一个漏写的指针, 不改任何值; 当前行与历史行都补. 结果记在 ``lineage_repairs`` (名字 ``group_payload_sha``), 重复跑为 0 行. 返回补了几行."""

@@ -24,13 +24,12 @@ from amane.aggregate.unmask import (
     mask_runs,
     original_sha256,
     swap_masked_sources,
-    unmask_metadata,
-    unmask_text,
     unresolved_masks,
     wildcard_either,
     wildcard_equal,
 )
 from amane.enums import MetadataField
+from tests.aggregate.unmask_picks import unmask_metadata, unmask_text
 
 S = UnmaskStatus
 M = UnmaskMethod

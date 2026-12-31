@@ -131,6 +131,11 @@ class UnmaskMethod(StrEnum):
     """人工审定 (第二层 ``unmask_decisions``)."""
 
 
+REFERENCE_METHODS = frozenset({UnmaskMethod.LEXICON, UnmaskMethod.CONTEXT, UnmaskMethod.RULE, UnmaskMethod.EVIDENCE})
+"""词表唯一 / 上下文 / 规则 / 同片证据选出字的依据: 新的判定只作参考交大模型判 (用户 12-30, Q406, 清单 A-32), 库里以前直接填的当「待模型复核」;
+来源明文 (``SOURCE``) 照旧直接填."""
+
+
 class UnmaskStatus(StrEnum):
     APPLIED = "applied"
     REVIEW = "review"
@@ -221,6 +226,8 @@ class UnmaskSpan(BaseModel):
     """(fork) 大模型打分时说的理由 (``reason`` 是规则的待审理由, 判定要用, 不能被它盖掉)."""
     by_word: bool = False
     """(fork) 这一处按全库同一打码的判定 (人工或大模型) 定的, 不是这部片单独定的."""
+    evidence_text: str = Field(default="", exclude_if=lambda value: not value)
+    """(fork) 同片证据选出字时, 别处未打码写法所在的原文片段 (给大模型当依据看, 见 ``unmask_llm``); 空 = 不是证据判定或记录早于此字段."""
     asked_context: str = Field(default="", exclude_if=lambda value: not value)
     """(fork) 问大模型时实际发出的这一处的原文 (整句, 打码原样保留; 见 ``unmask_llm._context``). 空 = 没问过或记录早于此字段;
     空时不写进记录, 旧记录与同样的新结果仍能判为相同."""
@@ -746,7 +753,12 @@ def _aligned(matcher: difflib.SequenceMatcher[str], base: str, other: str) -> bo
 def _comparable(value: str, others: Mapping[str, str]) -> dict[str, str]:
     """能拿来对照的来源文本: 原值是日文 (有假名) 时只认同样有假名的, javdb 的中文标题 (奴隸市場) 不算."""
     japanese = has_kana(value)
-    return {src: text for src, text in others.items() if text and (not japanese or has_kana(text))}
+    # 片商官网的标题常常全是汉字 (没有假名), 也是日文原文, 与 javdb 的中文标题不同: 官网的照认 (Q406 审核补洞)
+    return {
+        src: text
+        for src, text in others.items()
+        if text and (not japanese or has_kana(text) or site_kind(src) is SourceGrade.MAKER)
+    }
 
 
 def _suggest(options: Sequence[str], words: Sequence[str], lexicon: Lexicon) -> str | None:
@@ -871,7 +883,8 @@ _MINOR_REASON = "涉及未成年的词「{}」, 按设置留给人定"
 
 def _minor_blocked(text: str, s: int, e: int, span: UnmaskSpan, options: UnmaskOptions, lexicon: Lexicon) -> bool:
     """关了「涉及未成年的词也还原」时, 证据定下的字若拼出这样的词就不自动填."""
-    return not options.minor_words and span.fill is not None and _minor_word(text, s, e, span.fill, lexicon) is not None
+    fill = span.fill or span.suggestion
+    return not options.minor_words and fill is not None and _minor_word(text, s, e, fill, lexicon) is not None
 
 
 _EVIDENCE_SIDE = 4
@@ -921,8 +934,32 @@ def _evidence_fills(text: str, s: int, e: int, pool: Mapping[str, str], candidat
     return {}
 
 
+_SNIPPET_SIDE = 30
+"""给大模型看的同片证据原文片段: 未打码写法两侧各取几个字."""
+
+
+def _evidence_snippet(text: str, s: int, e: int, pool: Mapping[str, str], found: Mapping[str, str]) -> str:
+    """别处未打码写法所在的原文片段 (取排在最前的一个标签): 打码两侧的字原样对上, 取该写法两侧各 ``_SNIPPET_SIDE`` 字."""
+    left, right = _context_side(text, s, e)
+    for label in sorted(found):
+        other = pool.get(label, "")
+        for a in range(len(left), -1, -1):
+            for b in range(len(right), -1, -1):
+                if a + b < _EVIDENCE_MIN_CONTEXT:
+                    continue
+                pattern = re.escape(left[len(left) - a :]) + re.escape(found[label]) + re.escape(right[:b])
+                if (m := re.search(pattern, other)) is not None:
+                    return f"{label}: {other[max(0, m.start() - _SNIPPET_SIDE) : m.end() + _SNIPPET_SIDE]}"
+    return ""
+
+
 def _evidence_span(
-    where: _Where, found: Mapping[str, str], decision: _Decision, lexicon: Lexicon, options: UnmaskOptions
+    where: _Where,
+    found: Mapping[str, str],
+    decision: _Decision,
+    lexicon: Lexicon,
+    options: UnmaskOptions,
+    evidence_text: str = "",
 ) -> UnmaskSpan | None:
     """同片证据指向唯一一个候选时的判定 (候选不止一个、证据互相矛盾时返回 None 走原判定)."""
     distinct = sorted(set(found.values()))
@@ -932,19 +969,21 @@ def _evidence_span(
     index = list(decision.options).index(fill) if fill in decision.options else -1
     word = decision.words[index] if 0 <= index < len(decision.words) else None
     sites = sorted({label.split(".", 1)[0] for label in found})
-    status = UnmaskStatus.APPLIED
     labels = sorted(found)
     shown = "、".join(labels[:3]) + (f" 等 {len(labels)} 处" if len(labels) > 3 else "")
     reason = f"同片 {shown} 里有同一处上下文的未打码写法"
+    # 清单 A-32 (用户 12-30, Q406): 同片证据选出的字也只作参考, 交大模型判, 不直接填; 证据和选出的字留在记录里.
     return where.span(
-        status,
-        fill=fill,
+        UnmaskStatus.REVIEW,
+        evidence_text=evidence_text,
         method=UnmaskMethod.EVIDENCE,
         word=word,
         grade=_source_grade(sites),
         sources=dict(found),
         options=list(decision.options),
-        reason=reason,
+        suggestion=fill,
+        reason=f"{reason}; {guards.ASK_REFERENCE_REASON}",
+        words=list(decision.words),
     )
 
 
@@ -1019,6 +1058,12 @@ def _unrecognized(where: _Where, text: str, s: int, e: int, breaks: frozenset[in
     return where.span(UnmaskStatus.REVIEW, reason=UNRECOGNIZED_PENDING)
 
 
+def _aligned_words(decision: _Decision, candidates: Sequence[str]) -> list[str]:
+    """候选整词 (与候选写法一一对应); 只有一个候选时取选出的那个词, 对不齐为空."""
+    words = list(decision.words) or ([decision.word] if decision.word and len(candidates) == 1 else [])
+    return words if len(words) == len(candidates) else []
+
+
 def _judge(
     base: _Compact,
     s: int,
@@ -1067,7 +1112,13 @@ def _judge(
     if decision.verdict is _Verdict.AMBIGUOUS:
         if pool and decision.options and not any(ch in _SEPARATOR_MASKS for ch in base.text[s:e]):
             found = _evidence_fills(base.text, s, e, pool, decision.options)
-            evidence = _evidence_span(where, found, decision, lexicon, options) if found else None
+            evidence = (
+                _evidence_span(
+                    where, found, decision, lexicon, options, _evidence_snippet(base.text, s, e, pool, found)
+                )
+                if found
+                else None
+            )
             if evidence is not None and not _minor_blocked(base.text, s, e, evidence, options, lexicon):
                 return evidence
         if guards.letter_before_digit(base.text, s, e):
@@ -1097,7 +1148,13 @@ def _judge(
             reason = guards.LETTER_DIGIT_REASON
         found = _evidence_fills(base.text, s, e, pool, [decision.fill]) if pool else {}
         stated = _Decision(_Verdict.AMBIGUOUS, options=(decision.fill,), words=(decision.word,))
-        evidence = _evidence_span(where, found, stated, lexicon, options) if found else None
+        evidence = (
+            _evidence_span(
+                where, found, stated, lexicon, options, _evidence_snippet(base.text, s, e, pool or {}, found)
+            )
+            if found
+            else None
+        )
         if evidence is not None and not _minor_blocked(base.text, s, e, evidence, options, lexicon):
             return evidence
         if decision.cls is LexiconClass.MAKER and not options.maker_masks:
@@ -1113,26 +1170,29 @@ def _judge(
         )
     minor = None if options.minor_words else _minor_word(base.text, s, e, decision.fill, lexicon)
     reason = decision.reason
+    candidates = list(decision.options)
     if decision.cls is LexiconClass.MAKER and not options.maker_masks:
         status = UnmaskStatus.KEPT
     elif minor is not None:
         status = UnmaskStatus.REVIEW
         reason = "; ".join(r for r in (reason, _MINOR_REASON.format(minor)) if r)
-    elif options.lexicon_auto:
-        status = UnmaskStatus.APPLIED
     else:
         status = UnmaskStatus.REVIEW
-    applied = status is UnmaskStatus.APPLIED
+        if options.lexicon_auto:
+            # 清单 A-32 (用户 12-30, Q406): 词表唯一 / 上下文 / 规则选出的字只作参考, 交大模型判, 不直接填.
+            reason = "; ".join(r for r in (reason, guards.ASK_REFERENCE_REASON) if r)
+            candidates = list(decision.options) or [decision.fill]
     return where.span(
         status,
-        fill=decision.fill if applied else None,
+        fill=None,
         method=method,
         word=decision.word,
         word_class=decision.cls,
-        options=list(decision.options),
-        suggestion=None if applied else decision.fill,
+        options=candidates,
+        suggestion=decision.fill,
         seen=decision.seen,
         reason=reason,
+        words=_aligned_words(decision, candidates),
     )
 
 
@@ -1274,10 +1334,18 @@ def _unmask_legacy(
             note = "" if span.fill == nfo_fill else f"旧 NFO 补的是「{nfo_fill}」"
             out.append(span.model_copy(update={"reason": "; ".join(r for r in (span.reason, note) if r)}))
             continue
+        asking = span.status is UnmaskStatus.REVIEW and guards.asks_reference(span.reason)
+        update: dict[str, object] = {"reason": f"沿用旧 NFO 补的「{nfo_fill}」"}
+        if asking and span.suggestion and span.suggestion != nfo_fill:
+            # 旧 NFO 补的字与参考字不同 (「強制魔」实为強姦魔): 等模型判的这段时间值里放回打码, 不显示旧 NFO 的字 (Q406 审核 6.6)
+            out.append(span.model_copy(update={"reason": f"{span.reason}; 旧 NFO 补的是「{nfo_fill}」"}))
+            continue
         for i in range(span.start, span.end):
             chars[i] = value[i]
-        update: dict[str, object] = {"reason": f"沿用旧 NFO 补的「{nfo_fill}」"}
-        if span.status is UnmaskStatus.REVIEW and nfo_fill in span.options:
+        if asking:
+            # 规则选出的字作参考交大模型判 (用户 12-30, Q406); 旧 NFO 补的字不是依据, 只先沿用在值里, 建议字仍是规则选的
+            update["reason"] = f"{span.reason}; {update['reason']}"
+        elif span.status is UnmaskStatus.REVIEW and nfo_fill in span.options:
             update["suggestion"] = nfo_fill
         out.append(span.model_copy(update=update))
     for i in sorted(set(guessed) - covered):
@@ -1324,7 +1392,8 @@ def unresolved_masks(
     own = meta.field_sources.get(field)
     others = field_sources_text(raw, field, own) | _whole_witnesses(value, raw, field, own)
     _, spans = unmask_text(value, others, options, pool=field_pool(raw, field, own))
-    return sum(1 for span in spans if span.status is UnmaskStatus.REVIEW)
+    # 选出了字、作参考交大模型判的 (用户 12-30, Q406) 不算定不下 (只有测试与文档说明用; 换来源的判据在 ``_needs_swap``)
+    return sum(1 for span in spans if span.status is UnmaskStatus.REVIEW and not guards.asks_reference(span.reason))
 
 
 def unmask_value(
@@ -1345,6 +1414,19 @@ def unmask_value(
         return _unmask_legacy(value, others, options, lex, decisions, pool)
     others |= _whole_witnesses(value, raw, field, own)
     return unmask_text(value, others, options, lex, decisions, pool)
+
+
+def reference_picks(restored: str, spans: Sequence[UnmaskSpan]) -> tuple[str, bool]:
+    """(Q406) 把「作参考」的建议字当成选定的字填进 ``restored``, 只用来算匹配键 (分类查重按词表还原的写法对名字), 不改任何取值.
+    返回 (填后的文字, 所有处是否都已定: 已填或选出了参考字)."""
+    chars = list(restored)
+    settled = bool(spans)
+    for span in spans:
+        if span.status is UnmaskStatus.REVIEW and guards.asks_reference(span.reason) and span.suggestion:
+            chars[span.start : span.end] = list(span.suggestion)
+        elif span.status is not UnmaskStatus.APPLIED:
+            settled = False
+    return "".join(chars), settled
 
 
 def unmask_metadata(
@@ -1416,6 +1498,20 @@ def _translation_long_enough(value: str, candidate: str) -> bool:
     return len(_compact(candidate).text) >= _MIN_TRANSLATION_RATIO * visible
 
 
+def _needs_swap(value: str, record: FieldUnmask | None) -> bool:
+    """还有没还原的打码要换来源: 还原判定里有待审处, 或值里仍有打码. 词表 / 上下文 / 规则 / 同片证据选出字、等大模型判的处
+    (``asks_reference``) 不算, 先问模型再说 (Q406 审核): 判定里的待审与值里的打码都把它们扣掉."""
+    if record is None:
+        return has_mask(value)
+    asking = [s for s in record.spans if s.status is UnmaskStatus.REVIEW and guards.asks_reference(s.reason)]
+    if sum(1 for s in record.spans if s.status is UnmaskStatus.REVIEW) > len(asking):
+        return True
+    chars = list(value)
+    for span in asking:
+        chars[span.start : span.end] = ["字"] * (span.end - span.start)
+    return has_mask("".join(chars))
+
+
 def swap_masked_sources(
     meta: AggregatedMetadata,
     raw: Mapping[str, Mapping[str, object]],
@@ -1442,7 +1538,7 @@ def swap_masked_sources(
             continue
         own = meta.field_sources.get(field)
         record = next((item for item in remaining if item.field is field), None)
-        if not ((record is not None and record.pending) or has_mask(value)):
+        if not _needs_swap(value, record):
             continue
         keys = [key for key in candidates.get(field, ()) if base_site(key) not in _NOT_A_SOURCE]
         # 两轮: 先在整条链上找与原值同语言、逐字对齐的候选; 都没有才看中文译文 (无从逐字比对, 只要求不明显短于原值).

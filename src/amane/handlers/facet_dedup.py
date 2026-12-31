@@ -46,9 +46,9 @@ from ..aggregate.unmask import (
     STORE_SITES,
     Lexicon,
     UnmaskOptions,
-    UnmaskStatus,
     load_lexicon,
     mask_runs,
+    reference_picks,
     unmask_text,
     wildcard_either,
     wildcard_equal,
@@ -403,7 +403,9 @@ def mask_candidates(
             continue
         name = max(by_key[key], key=lambda e: (e.count, -e.id)).name
         restored, spans = unmask_text(name, {}, options, lex)
-        lexicon_key = match_key(restored) if spans and all(s.status is UnmaskStatus.APPLIED for s in spans) else None
+        # 分类名只拿词表选出的字当匹配键 (不是填值), 作参考的选字也算 (Q406)
+        restored, settled = reference_picks(restored, spans)
+        lexicon_key = match_key(restored) if settled else None
         masked = frozenset(e.name for e in by_key[key])
         if lexicon_key is not None and fulls == [lexicon_key]:
             full = frozenset(e.name for e in by_key[lexicon_key])

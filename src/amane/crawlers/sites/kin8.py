@@ -43,6 +43,10 @@ class Kin8Crawler(Crawler):
     def profile(cls) -> CrawlerProfile:
         return CrawlerProfile(name=SiteName.KIN8, base_url="https://www.kin8tengoku.com")
 
+    def _matches_number(self, result: MediaMetadata, query: SearchQuery) -> bool:
+        """(fork) 本站番号只记数字 ID."""
+        return movie_id(query.number) == result.number
+
     async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
         detail_id = movie_id(query.number)
         if detail_id is None:

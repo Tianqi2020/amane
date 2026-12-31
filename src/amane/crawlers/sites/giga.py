@@ -11,7 +11,7 @@ from ..base import Crawler, CrawlerProfile
 from ..models import FetchOptions, MediaMetadata, SearchQuery, film_actors
 from ..number_prefix_data import GIGA_PREFIXES
 from ..number_routing import number_prefixes
-from ..parsing import extract_all_texts, extract_text, is_listed_number, matching_number_indexes
+from ..parsing import extract_all_texts, extract_text, matching_number_indexes
 
 if TYPE_CHECKING:
     from typing import Protocol
@@ -99,14 +99,6 @@ class GigaCrawler(Crawler):
         if not _is_search_page(html):
             raise SourceError(FailureReason.PARSE_ERROR, detail="不是检索结果页")
         # 关键字检索会带回相近品番的别的作品: 品番对不上 (含卡片上读不出品番) 一律当没找到, 不退回首条.
-        return None
-
-    async def _fetch(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
-        """(fork) 商品页的作品番号与要找的不符时丢弃."""
-        result = await super()._fetch(query, options)
-        if result is None or is_listed_number(result.number, query.number):
-            return result
-        self.logger.warning("number mismatch", wanted=query.number, found=result.number, url=result.source_url)
         return None
 
     async def _scrape(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:

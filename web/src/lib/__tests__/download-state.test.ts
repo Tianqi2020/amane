@@ -57,6 +57,21 @@ describe("downloadUi", () => {
     ).toMatchObject({ badge: null, action: "redownload" });
   });
 
+  it("greys out Download again when the discarded film is archived on 115", () => {
+    const input = { number: "ABC-001", status: "metadata_only", discarded: true } as const;
+    expect(downloadUi({ ...input, archived: true, download: null })).toMatchObject({
+      badge: null,
+      action: "archived",
+    });
+    // 已经在列表里的请求照旧可以取消
+    expect(downloadUi({ ...input, archived: true, download: brief({}) }).action).toBe("cancel");
+  });
+
+  it("blocks adding a film that is only on 115 and not discarded", () => {
+    const input = { number: "ABC-001", status: "metadata_only", discarded: false } as const;
+    expect(downloadUi({ ...input, cloudOnly: true, download: null }).action).toBe("on_cloud");
+  });
+
   it("shows the redownload badge while a redownload is active", () => {
     const ui = downloadUi({
       number: "ABC-001",

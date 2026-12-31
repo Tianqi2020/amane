@@ -119,6 +119,7 @@ export function SpanRow({
   const [custom, setCustom] = useState("");
   const decided = decisionOf(record.decisions, span.start, span.masked);
   const width = span.masked.length;
+  const current = record.restored.slice(span.start, span.end);
   const options = span.options ?? [];
   const sources = Object.entries(span.sources ?? {});
   // 旧记录只有填上的那个字有分
@@ -148,6 +149,11 @@ export function SpanRow({
         <Text size="sm" ff="monospace">
           {span.context}
         </Text>
+        {span.status === "review" && current !== span.masked && (
+          <Text size="xs" c="dimmed">
+            {t("unmask.currentValue", { value: current })}
+          </Text>
+        )}
       </Group>
       {(sources.length > 0 || span.word != null || span.seen != null || span.reason) && (
         <Text size="xs" c="dimmed">
@@ -266,14 +272,26 @@ function TagRow({
         })}
       </Text>
       {decided == null ? (
-        <Button
-          size="compact-xs"
-          variant="default"
-          disabled={busy}
-          onClick={() => decide(record, -1, item.code, "skip_category")}
-        >
-          {t("unmask.actions.skipCategory")}
-        </Button>
+        <>
+          {item.status === "review" && (
+            <Button
+              size="compact-xs"
+              variant="light"
+              disabled={busy}
+              onClick={() => decide(record, -1, item.code, "apply_category")}
+            >
+              {t("unmask.actions.applyCategory")}
+            </Button>
+          )}
+          <Button
+            size="compact-xs"
+            variant="default"
+            disabled={busy}
+            onClick={() => decide(record, -1, item.code, "skip_category")}
+          >
+            {t("unmask.actions.skipCategory")}
+          </Button>
+        </>
       ) : (
         <Button
           size="compact-xs"

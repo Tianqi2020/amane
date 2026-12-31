@@ -139,14 +139,6 @@ class JavLibraryCrawler(Crawler):
         matched = matching_number_indexes([listed for listed, _ in entries], number)
         return list(dict.fromkeys(entries[i][1] for i in matched))
 
-    async def _fetch(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
-        """(fork) 取到的详情页自报番号与要找的不符时丢弃."""
-        result = await super()._fetch(query, options)
-        if result is None or is_listed_number(result.number, query.number):
-            return result
-        self.logger.warning("number mismatch", wanted=query.number, found=result.number, url=result.source_url)
-        return None
-
     async def _scrape_hit(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:
         return await self._scrape(url, options, from_search=True)
 

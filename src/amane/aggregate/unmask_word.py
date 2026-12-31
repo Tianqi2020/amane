@@ -15,7 +15,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from ..enums import UnmaskDecisionAction
-from .unmask import FieldUnmask, UnmaskMethod, UnmaskSpan, UnmaskStatus
+from .unmask import REFERENCE_METHODS, FieldUnmask, UnmaskMethod, UnmaskSpan, UnmaskStatus
 
 __all__ = [
     "WordDecision",
@@ -77,7 +77,10 @@ def _decide(record: FieldUnmask, choose: Mapping[int, UnmaskSpan]) -> FieldUnmas
         if new is None:
             spans.append(span)
             continue
-        if new.status is UnmaskStatus.APPLIED and new.fill is not None:
+        if new.fill is not None and new.status in (
+            UnmaskStatus.APPLIED,
+            UnmaskStatus.REVIEW,
+        ):  # 待审但值里留着旧字的也写
             restored = restored[: new.start] + new.fill + restored[new.end :]
         spans.append(new)
     return record.model_copy(update={"restored": restored, "spans": spans})
@@ -148,6 +151,7 @@ def keep_filled(
 ) -> list[FieldUnmask]:
     """(fork) 库里已经自动填好的处, 规则改了也不退回打码或待审: 沿用 ``prior`` (这部当前有效的记录) 里的判定.
     例外: 模型填的处重新问模型、两个以上候选达到门槛时退回待审 (``unmask_llm.apply_rulings``).
+    以前由词表 / 上下文 / 规则 / 同片证据直接填的 (``REFERENCE_METHODS``) 同样沿用旧字, 但算「待模型复核」(用户 12-30, Q406): 出题时重新问, 模型答了按模型, 没答 / 请求失败 / 没配模型就保留旧字.
 
     只看同一字段、同一份原文、同一处. 这次判出了字的 (依据更好、换了写法) 按这次的; 这次由人定的按人的;
     原来是人工填的不沿用 (人撤回了判定就该回到自动判定); 旧处的键已有全库人工判定 (``decisions``) 的也不沿用, 不能盖过人定的.
@@ -158,7 +162,10 @@ def keep_filled(
         (record.field, record.original, span.start, span.masked): span
         for record in prior
         for span in record.spans
-        if span.status is UnmaskStatus.APPLIED
+        if (
+            span.status is UnmaskStatus.APPLIED
+            or (span.status is UnmaskStatus.REVIEW and span.method in REFERENCE_METHODS)  # 复核后待审、值里仍是旧字
+        )
         and span.fill is not None
         and span.method is not UnmaskMethod.MANUAL
         and span.end - span.start == len(span.fill)

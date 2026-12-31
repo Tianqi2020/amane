@@ -1,7 +1,7 @@
 """标签译名表: 同一个原文固定同一个译名; 改译名时把库里用旧译名的影片一并改过去."""
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 
 from sqlalchemy import delete as sqla_delete
 from sqlalchemy import exists, func, or_
@@ -318,22 +318,29 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
                 metadata_ids.update(
                     (await session.exec(select(MetadataTag.metadata_id).where(col(MetadataTag.tag_id).in_(part)))).all()
                 )
+        return await self.list_tag_films(metadata_ids)
+
+    async def list_tag_films(self, metadata_ids: Collection[int]) -> list[TagFilmRaw]:
+        """(fork) 这些影片的标签真值与各站原始快照里的标签原文."""
+        async with self._session() as session:
             films: list[TagFilmRaw] = []
             for part in chunks(sorted(metadata_ids)):
                 for meta in (await session.exec(select(Metadata).where(col(Metadata.id).in_(part)))).all():
                     if meta.id is None:
                         continue
-                    raw_tags = [
-                        tag
-                        for payload in current_sources(meta.raw).values()
-                        for tag in (payload.get("tags") or [])
-                        if isinstance(tag, str)
-                    ]
+                    by_site = {
+                        site: [tag for tag in (payload.get("tags") or []) if isinstance(tag, str)]
+                        for site, payload in current_sources(meta.raw).items()
+                    }
+                    online = {site: tags for site, tags in by_site.items() if site.split(":", 1)[0] != "local_nfo"}
+                    raw_tags = [tag for tags in by_site.values() for tag in tags]
                     films.append(
                         TagFilmRaw(
                             metadata_id=meta.id,
                             tags=list(meta.tags),
                             raw_tags=raw_tags,
+                            online_raw_tags=[tag for tags in online.values() for tag in tags],
+                            source_raw_tags=online.get(meta.field_sources.get("tags", ""), []),
                             number=meta.number,
                             genre_codes=parse_genre_codes((meta.raw.get("javlibrary") or {}).get("genre_codes")),
                             makers=[m for m in (meta.studio, meta.publisher) if m],

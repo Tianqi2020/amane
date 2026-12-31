@@ -296,3 +296,26 @@ def test_adoption_judges_lost_links_by_key_not_by_site() -> None:
     detail["source_urls"]["stored"]["r18dev:zh_cn"] = "z"
     assert lost_refs(detail, ["source_urls"], sites) == ["source_urls"]
     assert lost_refs(detail, ["source_urls"], {"r18dev": {"identity": {"status": "excluded"}}}) == []
+
+
+@pytest.mark.parametrize(
+    ("site_state", "reason", "held"),
+    [
+        pytest.param({"not_aggregated": "identity:excluded"}, "rescue_unsure", True, id="old-unsure-mark"),
+        pytest.param({"not_aggregated": "identity:excluded"}, "rescue_conflict", False, id="old-conflict-mark"),
+        pytest.param({"identity": {"status": "excluded", "reason": "rescue_unsure"}}, None, True, id="judged-unsure"),
+        pytest.param(
+            {"identity": {"status": "excluded", "reason": "rescue_conflict"}},
+            "rescue_unsure",
+            False,
+            id="new-judgement-wins",
+        ),
+    ],
+)
+def test_links_of_a_merely_unverified_site_are_held_for_review(
+    site_state: dict[str, object], reason: str | None, held: bool
+) -> None:
+    """(fork, Q558) 只因没核实被排除的站, 删它的链接不自动采用 (PRED-188 的 sougouwiki_film)."""
+    detail = {"source_urls": {"stored": {"sougouwiki_film": "x", "dmm": "y"}, "candidate": {"dmm": "y"}}}
+    raw = {"sougouwiki_film": {"_identity": {"state": "excluded", "reason": reason}}} if reason else {}
+    assert bool(lost_refs(detail, ["source_urls"], {"sougouwiki_film": site_state}, raw)) is held

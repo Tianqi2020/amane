@@ -3,7 +3,7 @@
 状态机 (请求只存 active / canceled / done, 见 ``db/download_models``):
 
 - 加入 (``add``): 只把这部片放进下载列表 (``search_mode=listed``) 并排一次 JavLibrary「我想要」写入, **不触发搜索** (用户 12-18: 在链接清单的下载列表里选马上开始还是加入定时任务).
-  片库里已有这部片的视频 -> 拒绝 (``in_library``); 弃置过 (``Metadata.discarded_at``) -> ``redownload`` (角标「重下」).
+  片库里已有这部片的视频 -> 拒绝 (``in_library``); 弃置了且 115 上有存档 -> 算已拥有, 拒绝 (``archived``, 用「撤销弃置」取回); 其余弃置过 (``Metadata.discarded_at``) -> ``redownload`` (角标「重下」).
 - 马上开始 / 加入定时任务 (``schedule``): 在论坛追踪里建 / 接管这个番号 (来源 ``download``, 之前的来源记在 ``prev_origin``), 立即到期; 马上开始再由接口入队一个只搜这些番号的论坛任务.
 - 重新搜索 (``research``): 放回「只在列表里」, 追踪项还原 / 删除; 失败的 JL 写入也重置.
 - 取消 (``cancel``) / 入库 (``reconcile``): 追踪项还原 (之前是想要 / 手动的改回去, 否则删, 链接留在清单), JL 想要按状态撤 (见 ``release_jl``).
@@ -65,6 +65,8 @@ MODE_SCHEDULED = "scheduled"
 ADDED = "added"
 ALREADY = "already"
 IN_LIBRARY = "in_library"
+ARCHIVED = "archived"
+ON_CLOUD = "on_cloud"
 EMPTY = "empty"
 
 
@@ -138,6 +140,12 @@ class DownloadService:
             old = existing.get(key)
             if info is not None and info.has_video:
                 out.append(ActionResult(key, IN_LIBRARY))
+                continue
+            if info is not None and info.archived and (old is None or old.status != STATUS_ACTIVE):
+                out.append(ActionResult(key, ARCHIVED))
+                continue
+            if info is not None and info.cloud_only and (old is None or old.status != STATUS_ACTIVE):
+                out.append(ActionResult(key, ON_CLOUD))
                 continue
             # 读到行之后 WANT 可能改了状态: 条件写入, 没写上就重读再算, 不按旧值整行覆盖
             while old is None or old.status != STATUS_ACTIVE:

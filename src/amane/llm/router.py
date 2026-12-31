@@ -77,6 +77,22 @@ def task_settings(config: NfoImportConfig, task: LlmTask) -> TaskSettings:
     )
 
 
+def with_unmask_fallback(config: NfoImportConfig, fallback: str) -> NfoImportConfig:
+    """(fork) 打码还原的备用型号取 ``unmask.fallback_model``; 任务表里单独设过的照表里的.
+
+    走接口而主用不是 Claude 型号 (别家或本机模型) 时, 那个接口问不了 Claude, 不套用.
+    """
+    override = config.task_models.get(LlmTask.UNMASK, TaskModel())
+    if override.fallback_model is not None:
+        return config
+    settings = task_settings(config, LlmTask.UNMASK)
+    other_api = settings.provider is NfoLlmProvider.API and config.api_type is not ApiType.ANTHROPIC
+    if other_api and "claude" not in settings.model:
+        return config
+    override = override.model_copy(update={"fallback_model": fallback})
+    return config.model_copy(update={"task_models": {**config.task_models, LlmTask.UNMASK: override}})
+
+
 def usable(config: NfoImportConfig, task: LlmTask) -> bool:
     """总开关开着, 且这项任务走本机 CLI, 或走接口而有密钥."""
     if not config.llm_enabled:

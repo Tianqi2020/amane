@@ -3,7 +3,7 @@
 import pytest
 
 from amane.aggregate.unmask import DecisionAction, SourceGrade, SpanDecision, UnmaskStatus, load_lexicon
-from amane.aggregate.unmask_tags import restore_censored_tags, source_tags
+from amane.aggregate.unmask_tags import SINGLE_ARCHIVE_REASON, restore_censored_tags, source_tags
 from amane.enums import Language
 from amane.parsing.genre_canon import GenreCanonicalizer, Outcome
 
@@ -53,11 +53,15 @@ def test_censored_names_map_to_genres(name: str, code: str) -> None:
                 ("n4", S.APPLIED, G.STORE),
             ],
         ),
-        # 收录站给了就补; 只有一个的也补, 分级记 archive_single (可按来源撤回).
+        # 两个以上收录站给了才补; 只有一个第三方收录站给的不补, 记待审 (用户 12-30, Q500).
         (["巨乳"], {"javbus": ["輪姦"], "javdb": ["輪姦"]}, ["輪姦"], [("cu", S.APPLIED, G.ARCHIVE)]),
-        (["巨乳"], {"javlibrary": ["强奸"]}, ["强奸"], [("bi", S.APPLIED, G.ARCHIVE_SINGLE)]),
+        (["巨乳"], {"javlibrary": ["强奸"]}, [], [("bi", S.REVIEW, G.ARCHIVE_SINGLE)]),
         # 同一站的两个变体只算一票.
-        (["巨乳"], {"javbus": ["輪姦"], "javbus:zh_cn": ["輪姦"]}, ["輪姦"], [("cu", S.APPLIED, G.ARCHIVE_SINGLE)]),
+        (["巨乳"], {"javbus": ["輪姦"], "javbus:zh_cn": ["輪姦"]}, [], [("cu", S.REVIEW, G.ARCHIVE_SINGLE)]),
+        # 官方来源或 r18dev (DMM 系) 一家给了就补.
+        (["巨乳"], {"r18dev": ["Reluctant"]}, ["Reluctant"], [("ne", S.APPLIED, G.STORE)]),
+        # 一个第三方收录站加上官方来源: 证据够, 补官方的写法.
+        (["巨乳"], {"javbus": ["强奸"], "official": ["レイプ"]}, ["レイプ"], [("ne", S.APPLIED, G.MAKER)]),
         # 同组 (レイプ / 強姦) 已有一个就不补另一个.
         (["强奸"], {"official": ["レイプ"]}, [], []),
         # 不在被删名单里的类别不补.
@@ -80,6 +84,43 @@ def test_restore_censored_tags(
     assert [(i.code, i.status, i.grade) for i in restore.items] == items
     assert restore.pending == sum(1 for _, status, _ in items if status is S.REVIEW)
     assert restore.lexicon_version == load_lexicon().version
+
+
+def test_single_archive_item_records_source_and_reason() -> None:
+    """只有一个第三方收录站给的: 不补标签, 待审里记下是哪个站、给的什么写法、为什么没补, 并计入待审数."""
+    restore = restore_censored_tags(["巨乳"], {"javlibrary": ["强奸"]}, _codes("巨乳", "强奸"), load_lexicon())
+    assert restore is not None
+    assert restore.tags == restore.original == ["巨乳"]
+    [item] = restore.items
+    assert (item.status, item.grade, item.sources, item.reason) == (
+        S.REVIEW,
+        G.ARCHIVE_SINGLE,
+        {"javlibrary": "强奸"},
+        SINGLE_ARCHIVE_REASON,
+    )
+    assert restore.pending == 1
+    # 人工定为不补照旧记 kept.
+    skipped = restore_censored_tags(
+        ["巨乳"],
+        {"javlibrary": ["强奸"]},
+        _codes("巨乳", "强奸"),
+        load_lexicon(),
+        {"bi": SpanDecision(DecisionAction.SKIP_CATEGORY)},
+    )
+    assert skipped is not None and skipped.items[0].status is S.KEPT and skipped.pending == 0
+
+
+def test_manual_apply_category_adds_a_single_archive_tag() -> None:
+    """只有一个收录站给、本来待审的类别: 人工定为补上 -> 按那个站的写法补进标签, 记 applied 并标人工 (用户 12-30, Q500)."""
+    tags, others = ["巨乳"], {"javlibrary": ["强奸"]}
+    codes = _codes(*tags, "强奸")
+    restore = restore_censored_tags(
+        tags, others, codes, load_lexicon(), {"bi": SpanDecision(DecisionAction.APPLY_CATEGORY)}
+    )
+    assert restore is not None and restore.tags == ["巨乳", "强奸"]
+    [item] = restore.items
+    assert (item.status, item.manual, item.reason, item.grade) == (S.APPLIED, True, "人工定为补上", G.ARCHIVE_SINGLE)
+    assert restore.pending == 0
 
 
 def test_strongest_source_wins() -> None:

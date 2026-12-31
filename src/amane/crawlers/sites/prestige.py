@@ -27,7 +27,7 @@ from ..base import Crawler, CrawlerProfile
 from ..http import RequestError
 from ..models import FetchOptions, MediaMetadata, ResponseModel, SearchQuery, film_actors
 from ..number_prefix_data import PRESTIGE_PREFIXES
-from ..parsing import fold_number, select_number_index
+from ..parsing import fold_number, is_listed_number, select_number_index
 from .javtrailers import to_jst_date
 
 if TYPE_CHECKING:
@@ -285,6 +285,10 @@ class PrestigeCrawler(Crawler):
 
     def _search_url(self, number: str) -> str:
         return f"{self.base_url}/api/search?isEnabledQuery=true&searchText={quote(number)}&isEnableAggregation=false"
+
+    def _matches_number(self, result: MediaMetadata, query: SearchQuery) -> bool:
+        """(fork) 同捆特典番号按剥离前缀后的番号比."""
+        return is_listed_number(result.number, strip_sku_prefix(query.number))
 
     async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
         """索引 → 直连候选 → 搜索兜底. 三档皆未命中返回 ``None``: 本店没有该番号不是来源失败.

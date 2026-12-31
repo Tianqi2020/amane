@@ -240,11 +240,11 @@ class SoundService:
                 id=row.id,
                 number=row.number,
                 title=row.judging_title,
-                release=row.release,
-                runtime=row.runtime,
-                studio=row.studio or "",
+                release=row.judging_release,
+                runtime=row.judging_runtime,
+                studio=row.judging_studio,
                 series=row.series or "",
-                actors=row.actors,
+                actors=row.judging_actors,
             )
             async for page in self._repo.compilation_film_pages(with_raw=False)
             for row in page

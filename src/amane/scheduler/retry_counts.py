@@ -23,6 +23,8 @@ class RetryState:
     """上次重试的墙钟时间 (unix 秒)."""
     seen: tuple[int, ...] = ()
     """上次重试时的对象 id (需要「有新对象才重新计数」的用)."""
+    settings: str = ""
+    """上次重试时用的设置摘要 (需要「设置变了重新计数」的用)."""
 
 
 class RetryCounts:
@@ -36,7 +38,8 @@ class RetryCounts:
         try:
             data = json.loads(path.read_text("utf-8"))
             self._items = {
-                key: RetryState(int(v["count"]), float(v["last"]), tuple(v.get("seen", ()))) for key, v in data.items()
+                key: RetryState(int(v["count"]), float(v["last"]), tuple(v.get("seen", ())), str(v.get("settings", "")))
+                for key, v in data.items()
             }
         except FileNotFoundError:
             pass
@@ -57,7 +60,10 @@ class RetryCounts:
     def _save(self) -> None:
         if self._path is None:
             return
-        data = {k: {"count": v.count, "last": v.last, "seen": list(v.seen)} for k, v in self._items.items()}
+        data = {
+            k: {"count": v.count, "last": v.last, "seen": list(v.seen), "settings": v.settings}
+            for k, v in self._items.items()
+        }
         temp = self._path.with_suffix(".tmp")
         temp.write_text(json.dumps(data), "utf-8")
         temp.replace(self._path)

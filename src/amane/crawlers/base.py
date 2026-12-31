@@ -341,14 +341,23 @@ class Crawler(ABC):
         self.logger.info("search hit", number=number, url=url, language=lang)
 
         # 只截详情阶段; 页面并入调用方在外层开的 ``collect_details()`` (没有外层则丢弃), 不挂在 crawler 实例上 (实例并发共用).
-        with capture_detail():
+        with capture_detail() as capture:
             result = await self._scrape_hit(url, options)
+        # (fork) 检索只给一条也可能是别的作品: 详情页番号不符按未命中 (与按已知地址、按文件证据两条路径同一口径)
+        if result is not None and not self._matches_number(result, query):
+            capture.pages.clear()
+            self.logger.warning("number mismatch", wanted=number, found=result.number, url=url)
+            return None
         elapsed = round(time.monotonic() - t0, 2)
         if result is None:
             self.logger.warning("scrape failed", number=number, url=url, duration_s=elapsed)
         else:
             self.logger.info("scrape ok", number=number, title=result.title, duration_s=elapsed)
         return result
+
+    def _matches_number(self, result: MediaMetadata, query: SearchQuery) -> bool:
+        """(fork) 详情页自报的番号是否就是要找的. 站内番号写法特殊的来源覆盖它."""
+        return is_listed_number(result.number, query.number)
 
     async def _scrape_hit(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:
         """(fork) 经搜索命中的详情页. 默认同 ``_scrape``; 页面取不到番号不代表查无此片的来源覆盖它, 抛暂时失败."""
@@ -381,7 +390,7 @@ class Crawler(ABC):
                     if exc.reason is FailureReason.NOT_FOUND:
                         continue
                     raise
-            if page is not None and is_listed_number(page.number, query.number):
+            if page is not None and self._matches_number(page, query):
                 pages[url] = page
         if not pages:
             self.logger.warning("scrape failed", number=query.number, url=urls[0])
@@ -435,7 +444,7 @@ class Crawler(ABC):
                     capture.pages.clear()  # 弃用的旧地址不是这部片的原文
                     return None
                 raise
-            if result is None or not is_listed_number(result.number, query.number):
+            if result is None or not self._matches_number(result, query):
                 self.logger.info("known detail url mismatch, falling back to search", number=query.number, url=known)
                 capture.pages.clear()
                 return None

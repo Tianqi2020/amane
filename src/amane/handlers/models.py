@@ -2298,7 +2298,7 @@ class NfoTagRepairResult(BaseModel):
 
 
 class GenreCanonicalizePayload(BaseModel):
-    """按 JavLibrary 类别表收敛库里的标签 (只改库, 不写 NFO)."""
+    """按 JavLibrary 类别表收敛库里的标签 (NFO 只由用户发起的按设置同步, 见 ``handlers/nfo_follow.py``)."""
 
     dry_run: bool = Field(default=False, description="只预览: 按同一口径算数, 不写库、不联网")
     use_llm: bool = Field(
@@ -2307,6 +2307,7 @@ class GenreCanonicalizePayload(BaseModel):
     tags: list[str] | None = Field(
         default=None, description="只处理挂有这些标签的影片 (待审标签改判后按标签生效); 空表示全库"
     )
+    sync_nfo: bool = Field(default=False, description="(fork) 用户发起的: 改了标签的影片按设置同步 NFO")
 
 
 class GenreCanonicalizeResult(BaseModel):

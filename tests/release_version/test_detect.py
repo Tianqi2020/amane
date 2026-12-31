@@ -73,8 +73,8 @@ def test_product_service(site: str, fields: dict[str, Any], expected: ReleaseSer
         ({"dmm": DIGITAL, "mgstage": MGS_SPECIAL}, 120 * 60, None, "DMM 数字版", []),
         # 文件时长未知: 按影片片长
         ({"dmm": DIGITAL, "mgstage": MGS_SPECIAL}, None, 120, "DMM 数字版", []),
-        # 文件与谁都对不上: 改用影片片长
-        ({"dmm": DIGITAL}, 60 * 60, 120, "DMM 数字版", []),
+        # (fork) 文件与网上每个来源都对不上: 不按影片片长代选, 版次待定
+        ({"dmm": DIGITAL}, 60 * 60, 120, None, []),
         # 片长都对不上: 认不出
         ({"dmm": DIGITAL}, 60 * 60, 90, None, []),
         # 旧 NFO 不算商品; 被判为别的片的快照不算证据

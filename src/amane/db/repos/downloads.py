@@ -13,6 +13,8 @@ from ...javlibrary_sync.codes import number_key
 from ..download_models import DownloadRequest
 from ..models import MediaFile, Metadata, SeriesCatalogWork
 from .base import RepositoryMixinBase, chunks
+from .cloud115 import library_key
+from .ownership import owned_evidence
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterable
@@ -72,6 +74,10 @@ class LibraryInfo:
     """视频文件里最大的实测画面高度 (像素); 读不出为空."""
     best_definition: str | None = None
     has_subtitle: bool = False
+    archived: bool = False
+    """弃置了、没有在库视频、115 上有视频或压缩包: 算已拥有 (用户 12-28), 不能再加入下载, 要取回用「撤销弃置」."""
+    cloud_only: bool = False
+    """同上但没弃置 (比如 115 上只有压缩包): 一样算已拥有、不能加入下载, 提示里不提「撤销弃置」."""
 
 
 def _row(row: DownloadRequest) -> DownloadRow:
@@ -363,6 +369,7 @@ class DownloadsRepoMixin(RepositoryMixinBase):
         """这些番号 (规范化) 在片库里的现状; 片库没有的不返回. 同号有多个条目 (兄弟条目) 时合并: 任一有视频即有视频, 全部弃置才算弃置."""
         keys = sorted({number_key(n) for n in numbers})
         out: dict[str, LibraryInfo] = {}
+        unfiled: dict[str, str] = {}  # 没有在库视频的: 115 比对键 -> 番号
         for chunk in chunks(keys):
             async with self._session() as session:
                 metas = (
@@ -394,15 +401,24 @@ class DownloadsRepoMixin(RepositoryMixinBase):
                 all_files = [f for mid, _d in entries for f in files.get(mid, [])]
                 heights = [h for h, _def, _s in all_files if h]
                 definitions = [d for _h, d, _s in all_files if d]
+                discarded = all(d for _m, d in entries)
+                if not all_files:
+                    unfiled[library_key(key)] = key
                 out[key] = LibraryInfo(
                     number=key,
                     metadata_id=entries[0][0],
-                    discarded=all(d for _m, d in entries),
+                    discarded=discarded,
                     has_video=bool(all_files),
                     best_height=max(heights) if heights else None,
                     best_definition=definitions[0] if definitions else None,
                     has_subtitle=any(s for _h, _d, s in all_files),
                 )
+        if unfiled:  # 一次查完 (写法不同的比对要读全库番号, 不按片重复读)
+            async with self._session() as session:
+                _, on_cloud = await owned_evidence(session, metadata_ids=[], cloud_keys=list(unfiled))
+            for cloud_key in unfiled.keys() & on_cloud:
+                info = out[unfiled[cloud_key]]
+                out[info.number] = replace(info, archived=info.discarded, cloud_only=not info.discarded)
         return out
 
 

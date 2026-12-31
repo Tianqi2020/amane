@@ -1365,6 +1365,10 @@
       "confirm_all": {
         "label": "确认全库真跑",
         "description": "范围为空会改全库: 真跑须开启; 只预览时不需要"
+      },
+      "sync_nfo": {
+        "label": "收敛后同步 NFO",
+        "description": "改写标签有变化的影片的 NFO (还要看设置里的「合并、改名、删除分类后同步改写 NFO」); 关掉只改库, 相关 NFO 标成「需要重写」"
       }
     },
     "video_info_backfill": {

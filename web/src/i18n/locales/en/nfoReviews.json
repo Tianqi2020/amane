@@ -485,6 +485,7 @@
     "scoreItem": "{{option}} {{percent}}%",
     "modelReason": "Model's reason: {{reason}}",
     "scoredBy": "Scored by: {{model}}",
+    "currentValue": "Current value: earlier fill {{value}}",
     "noScore": "{{option}} no score",
     "seen": "This mask pattern appears in {{num}} r18dev titles",
     "actions": {
@@ -492,12 +493,13 @@
       "customPlaceholder": "Type {{num}} chars",
       "fillCustom": "Fill",
       "keep": "Keep masked",
+      "applyCategory": "Add this genre",
       "skipCategory": "Do not add",
       "undo": "Undo decision"
     },
     "tagSources": {
-      "title": "Restored genres given by a single archive site",
-      "hint": "Counted by source. If a source's genres prove unreliable, add it under Settings › Names › Unmasking › Sources not trusted for restored genres; after a rescrape, genres only it gave are no longer added.",
+      "title": "Genres given by a single archive site and not added",
+      "hint": "Counted by source (pending, not added). If a source's genres prove unreliable, add it under Settings › Names › Unmasking › Sources not trusted for restored genres; after a rescrape, genres only it gave are no longer listed. These genres were not added to the tags; use “Add this genre” per item.",
       "item": "{{source}}: {{titles}} titles / {{categories}} genres",
       "excluded": "Not trusted"
     },
