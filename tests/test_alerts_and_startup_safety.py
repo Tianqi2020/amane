@@ -195,7 +195,7 @@ async def test_image_upkeep_error_is_reported_not_raised(
     await asyncio.sleep(0)
 
 
-@pytest.mark.parametrize("task_type", [TaskType.JAVLIBRARY_SYNC, TaskType.ACTOR_PUSH])
+@pytest.mark.parametrize("task_type", [TaskType.JAVLIBRARY_SYNC, TaskType.JAVLIBRARY_WANT, TaskType.ACTOR_PUSH])
 @pytest.mark.parametrize(("offset", "revived"), [(-1, 1), (1, 0), (None, 0)])
 @pytest.mark.asyncio
 async def test_startup_requeues_account_writes_only_from_the_last_run(

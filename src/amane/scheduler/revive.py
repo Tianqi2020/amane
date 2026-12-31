@@ -47,7 +47,7 @@ SYNCS_NFO = frozenset({TaskType.ACTOR_SCRAPE, TaskType.FACET_DEDUP, TaskType.ACT
 """载荷带 ``sync_nfo`` (用户发起的) 且设置 ``facet_dedup.sync_nfo`` 开着时, 改名 / 合并后会排 ``NFO_FIELD_SYNC``."""
 
 
-WRITES_ACCOUNT = frozenset({TaskType.JAVLIBRARY_SYNC, TaskType.ACTOR_PUSH})
+WRITES_ACCOUNT = frozenset({TaskType.JAVLIBRARY_SYNC, TaskType.JAVLIBRARY_WANT, TaskType.ACTOR_PUSH})
 """写 JavLibrary 账号 / Emby: 只放回上次运行里失败的 (用户定: 「只重试上次运行的」)."""
 START_FILE = "last-start.json"
 

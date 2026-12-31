@@ -42,7 +42,12 @@ describe("同番号提醒", () => {
 describe("升级前的 115 整理任务被取消 (R-94)", () => {
   it("标题和正文写明个数与去处", async () => {
     await i18n.changeLanguage("zh-CN");
-    const alert = { ...ALERT, key: "cloud115_apply_stale", code: "cloud115_apply_stale", params: { count: "2" } };
+    const alert = {
+      ...ALERT,
+      key: "cloud115_apply_stale",
+      code: "cloud115_apply_stale",
+      params: { count: "2" },
+    };
     apiClient.setConfig({
       baseUrl: "http://localhost",
       fetch: (async () =>

@@ -172,7 +172,7 @@ SCRAPE **没有**「缓存命中即整体跳过爬取」的快速返回 — 完�
 - **原因要对**: 网络类的 `OSError` (连接被拒 / 被断、超时、域名解析、curl) 不算磁盘问题 (`write_errors.py::disk_reason`).
 - **告警能灭**: 后台出错告警有「知道了」(`failures.dismiss`); 同类、每个对象一件的合成一条 (`failures.item` / `item_ok`), 明细点开看; 没有「做成了」信号的按时间窗算连续.
 - **任务列表**: `warning_count > 0` 的已完成任务显示「完成，有 N 处问题」, 可按 `has_warnings` 筛选.
-- **启动补做**: 一时故障失败的任务放回队列; 整理任务和会改媒体库文件的任务除外, 只告警、由用户点「重试」 (`scheduler/revive.py::writes_library`: `TRANSCODE_REPLACE` / `NFO_FIELD_SYNC` / `NFO_TAG_REPAIR` / `DISCARD_MOVIE_NFO` / `DISCARD_DATA_PACK` / `FILE_MARKS` / `POSTER_UPSCALE`; 带 `sync_nfo` 且 `facet_dedup.sync_nfo` 开着的查重 / 演员刮削 / 演员核对 / 重审; `file_marks.auto_update` 开着时的 `REFRESH`). 写 JavLibrary 账号 / Emby 的 (`JAVLIBRARY_SYNC`、`ACTOR_PUSH`) 只放回上次启动之后失败的 (启动时刻记在数据目录 `last-start.json`); 没有记录或更早失败的不放回, 同样只告警.
+- **启动补做**: 一时故障失败的任务放回队列; 整理任务和会改媒体库文件的任务除外, 只告警、由用户点「重试」 (`scheduler/revive.py::writes_library`: `TRANSCODE_REPLACE` / `NFO_FIELD_SYNC` / `NFO_TAG_REPAIR` / `DISCARD_MOVIE_NFO` / `DISCARD_DATA_PACK` / `FILE_MARKS` / `POSTER_UPSCALE`; 带 `sync_nfo` 且 `facet_dedup.sync_nfo` 开着的查重 / 演员刮削 / 演员核对 / 重审; `file_marks.auto_update` 开着时的 `REFRESH`). 写 JavLibrary 账号 / Emby 的 (`JAVLIBRARY_SYNC`、`JAVLIBRARY_WANT`、`ACTOR_PUSH`) 只放回上次启动之后失败的 (启动时刻记在数据目录 `last-start.json`); 没有记录或更早失败的不放回, 同样只告警.
 - **读取类函数**: 读不出要么抛错, 要么给调用方能区分的结果 (`None`、`NfoLookup.UNREADABLE`、`LedgerUnreadable`), 会覆盖旧结果的调用方保留旧值 (演员类别重算、字幕与中字标记、回收批次清理).
 - **写 NFO 失败**记整理失败, 并把挪走的旧 NFO 放回原名; 覆盖原始快照前归档写不进 (`ArchiveWriteError`) 就不覆盖.
 - **撤掉待审后的整理**: 只给开了自动整理的库补排 (没排上的记进 `organize_release_retry.json` 再试, `handlers/release_retry.py`); 关着的只进告警栏. 启动时对存量一律不排整理, 只告警 (个数与番号), 由用户自己发起.
