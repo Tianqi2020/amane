@@ -36,7 +36,7 @@ class WorkFact:
     ``dod`` / ``bod`` / ``ai`` 等版本行的日期, 版本作品也不取正片的. 空 = 镜像里没有可认的官方发售日 (以前存的值应清掉)."""
     actors: list[str]
     runtime_mins: int | None
-    """同一商品编号几行里最长的一个 (分割配信的单段不当整片片长)."""
+    """同一商品编号几行里最长的一个 (分割配信的单段不当整片片长); 没有本编号的行时取同版本行里最长的, 没有同版本行则空."""
 
 
 def _far(first: str | None, second: str | None) -> bool:
@@ -138,6 +138,8 @@ def work_facts(keys: Sequence[WorkKey], rows: Sequence[R18Product]) -> list[Work
         if official is None and earliest and _far(key.release, earliest[0]):
             official = earliest[0]
         actors = next((r.actresses for r in [*exact, *found] if r.actresses), [])
-        runtimes = [r.runtime_mins for r in exact if r.runtime_mins]
+        # (fork) 片长不退用别的版本: 版本 / 再贩条目在镜像里没有自己的行时留空, 不取原片的.
+        own = [r for r in found if r.content_id.lower() == (key.content_id or "").lower()] or same
+        runtimes = [r.runtime_mins for r in own if r.runtime_mins]
         out.append(WorkFact(key.work_id, release, official, actors, max(runtimes) if runtimes else None))
     return out

@@ -121,3 +121,10 @@ def test_other_makers_work_with_the_same_number_is_not_mixed_in() -> None:
     [fact] = work_facts([WorkKey(1, "118abc001", "ABC-001", None)], rows)
     assert (fact.release, fact.runtime_mins) == ("2024-02-02", 125)
     assert work_facts([WorkKey(2, None, "ABC-001", None)], rows) == []  # 没有商品编号又对得上两个: 不认
+
+
+def test_version_entry_does_not_borrow_the_original_runtime() -> None:
+    """(fork) 再贩条目在镜像里没有自己编号的行: 片长留空, 不取原片的."""
+    rows = [_row("1abc00001", "2015-02-01", dvd="ABC-001", runtime=177)]
+    [fact] = work_facts([WorkKey(1, "1abc00001re", "ABC-001", None)], rows)
+    assert fact.runtime_mins is None
