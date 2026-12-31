@@ -36,7 +36,7 @@ from ..media.cover_hash import (
 from ..media.cover_orient import comparable
 from ..media.cover_watermark import has_watermark, is_watermarked_copy, is_watermarked_url
 from ..media.dmm_dvd_cover import names_edition_product
-from ..media.duga_cover import cover_identity, is_duga
+from ..media.duga_cover import identity_cover, is_duga
 from ..media.placeholders import is_placeholder_url
 
 logger = structlog.get_logger()
@@ -109,7 +109,7 @@ async def check_covers(
     fetch_other = fetch_other or fetch
     primary_url = thumb_urls[0]
     primary_site = sources.get(primary_url, "")
-    identity_url = cover_identity(thumb_urls) if swapped else primary_url
+    identity_url = identity_cover(thumb_urls, compared=swapped)
     self_identified = (
         bool(number)
         and (

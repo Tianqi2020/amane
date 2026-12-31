@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any
 from ..aggregate.media_urls import is_bare_host
 from ..enums import MetadataField
 from ..media.cover_orient import HD_COMPARE_VERSION, is_dmm_digital, is_dmm_dvd, is_dmm_normal, is_hd_host
-from ..media.duga_cover import COMPARE_NOTES, COMPARE_VERSION, RULE_SENSITIVE_RESULTS, cover_identity
+from ..media.duga_cover import COMPARE_NOTES, COMPARE_VERSION, RULE_SENSITIVE_RESULTS, USED_NOTE, cover_identity
 from . import append_only as ao
 
 if TYPE_CHECKING:
@@ -247,6 +247,22 @@ async def _rule_sensitive(conn: aiosqlite.Connection, number: str, variant: str)
         for prefix in COMPARE_NOTES
         for result in RULE_SENSITIVE_RESULTS
     )
+
+
+async def duga_was_compared(store: LineageStore | None, metadata_id: int | None, url: str) -> bool:
+    """(fork, Q550) 这张 DUGA 主选是否和原封面比对过、换上来的: 第二层这部片的封面取值记录里有没有带 ``duga_cover:used`` 的一行 (含旧行).
+
+    比对只在换上那一次做, 之后的重刮 (按部分重取图片、离线采用) 不再比也不再留这个记号, 所以要看记录, 不能只看这一次."""
+    if store is None or metadata_id is None:
+        return False
+    conn = await store.connection()
+    if not await _has_table(conn, "field_values"):
+        return False
+    async with conn.execute(
+        "SELECT 1 FROM field_values WHERE metadata_id = ? AND field = ? AND value = ? AND steps LIKE ? LIMIT 1",
+        (metadata_id, str(MetadataField.THUMB_URLS), json.dumps(url, ensure_ascii=False), f"%{USED_NOTE}%"),
+    ) as cursor:
+        return await cursor.fetchone() is not None
 
 
 async def last_materialized(store: LineageStore | None, number: str, variant: str) -> Materialized | None:

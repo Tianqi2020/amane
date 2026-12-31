@@ -117,6 +117,11 @@ def cover_identity(thumb_urls: Sequence[str]) -> str:
     return next((url for url in thumb_urls[1:] if not is_duga(url)), first) if is_duga(first) else first
 
 
+def identity_cover(thumb_urls: Sequence[str], *, compared: bool) -> str:
+    """(fork, Q550) 刮削核对与离线重判共用: DUGA 主选比对过 (``compared``) 才按原封面认身份, 没比对过的只看它自己 (认不出番号)."""
+    return cover_identity(thumb_urls) if compared else thumb_urls[0]
+
+
 def is_duga(url: str) -> bool:
     host = (urlsplit(url).hostname or "").lower()
     return any(host == h or host.endswith(f".{h}") for h in _HOSTS)

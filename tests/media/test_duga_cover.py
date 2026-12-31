@@ -17,7 +17,7 @@ from amane.aggregate.engine import ExecutionState, SiteExclusion, _collect_editi
 from amane.aggregate.models import AggregatedMetadata
 from amane.crawlers.editions import EditionKind
 from amane.crawlers.models import MediaMetadata
-from amane.db.models import Metadata
+from amane.db.models import ImageReview, ImageReviewKind, Metadata
 from amane.enums import MetadataField
 from amane.handlers.cover_review import check_covers
 from amane.lineage.image_drift import (
@@ -42,6 +42,8 @@ from amane.media.duga_cover import (
     larger_cover,
 )
 from amane.media.stills_round import VERDICT_TRANSIENT
+from amane.reviews.rejudge.image import judge_image
+from amane.reviews.rejudge.protocol import RejudgeOutcome
 
 DUGA = "https://pic.duga.jp/unsecure/maker/0001/noauth/jacket.jpg"
 DMM = "https://awsimgsrc.dmm.co.jp/pics_dig/mono/movie/1abc001/1abc001pl.jpg"
@@ -377,3 +379,19 @@ def test_only_official_snapshots_demoted_by_edition_give_covers():
     assert state.result.edition_covers == [cover]
     assert state.result.edition_posters == {cover: "https://prestige.example.com/p.jpg"}
     assert state.result.item_sources["thumb_urls"] == {cover: "prestige"}
+
+
+@pytest.mark.parametrize(("compared", "outcome"), [(True, RejudgeOutcome.WITHDRAW), (False, RejudgeOutcome.KEEP)])
+def test_duga_primary_is_identified_by_the_replaced_cover_only_when_compared(
+    compared: bool, outcome: RejudgeOutcome
+) -> None:
+    """(fork, Q550) 重判与刮削同一口径: DUGA 主选比对过才按原封面认身份."""
+    duga = "https://pic.duga.jp/unsecure/a/0001/noauth/jacket.jpg"
+    own = "https://pics.dmm.co.jp/mono/movie/adult/abc001/abc001pl.jpg"
+    review = ImageReview(
+        metadata_id=1,
+        kind=ImageReviewKind.LOCAL_DIFFERS,
+        candidates=[{"url": duga, "role": "primary", "width": 1000, "height": 673}],
+    )
+    got, _ = judge_image(review, thumb_urls=[duga, own], keep_existing=False, number="ABC-001", duga_compared=compared)
+    assert got is outcome

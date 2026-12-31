@@ -169,6 +169,7 @@ from ..lineage.first_layer import FirstLayer, held_in_current, match_first_layer
 from ..lineage.guard import lineage_write
 from ..lineage.image_drift import (
     covers_digest,
+    duga_was_compared,
     hd_digest,
     image_drift,
     inputs_digest,
@@ -2001,7 +2002,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 images_hot,
                 web_client,
                 unverified_cids(result.field_notes.get(str(MetadataField.THUMB_URLS), ())),
-                swapped=any(n.startswith(USED_NOTE) for n in result.field_notes.get("thumb_urls", ())),  # (fork)
+                swapped=any(n.startswith(USED_NOTE) for n in result.field_notes.get("thumb_urls", ()))  # (fork)
+                or bool(
+                    meta.thumb_urls
+                    and is_duga(meta.thumb_urls[0])
+                    and await duga_was_compared(lineage_runtime.get_store(), meta.id, meta.thumb_urls[0])
+                ),
             )
         # 锁定的字段库里仍是旧值, 它的还原记录不留.
         locked = set(meta.locked_fields)
