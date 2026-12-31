@@ -39,6 +39,9 @@ USED_NOTE = "duga_cover:used"
 DIFFERENT_PICTURE_NOTE = "duga_cover:rejected:different_picture"
 """留痕前缀: 与原封面比对过, 换上了."""
 
+UNREADABLE_NOTE = "duga_cover:rejected:unreadable"
+"""(fork) 留痕前缀: 图读不出, 没比成."""
+
 RETRY_NOTE = "duga_cover:retry"
 """留痕前缀: 一时没下到 (不是上游答复的「没有」), 这次不算比过."""
 

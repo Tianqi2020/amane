@@ -2063,7 +2063,7 @@ class SeriesRefreshResult(BaseModel):
     link_samples: list[str] = Field(default_factory=list)
     """清理的例子 (最多 30 条)."""
     kind_unsure: int = 0
-    """拿不准、没有结论而按正片显示的作品数 (没配大模型、请求失败、把握度不够)."""
+    """拿不准、没有结论而按正片显示的作品数 (没配大模型、请求失败、把握度不够、大模型答拿不准)."""
 
 
 # --- NFO FIELD SYNC ---
@@ -2522,6 +2522,8 @@ class ActorOverviewTranslateResult(BaseModel):
     """简介为空 / 被锁定 / 处理中被改动而没处理的演员数."""
     failures: list[str] = Field(default_factory=list)
     """失败明细 (演员: 原因), 有上限."""
+    note: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    """(fork) 换过备用型号时写明次数."""
 
 
 # --- PERFORMER FLAG SYNC (fork) ---

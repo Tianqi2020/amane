@@ -7,7 +7,7 @@
 """
 
 import ipaddress
-from collections.abc import Generator
+from collections.abc import Generator, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -122,6 +122,15 @@ class TranslationRecorder:
     """(fork) 定稿的简介译文采用了, 但译后检查还有毛病 (``llm/translation_check.py`` 可以先用的那一档)."""
     plot_kept: bool = False
     """(fork) 这次没拿到可用的简介译文, 库里已有的中文简介留着没动."""
+    outer: TranslationRecorder | None = None
+    """(fork) 套在外面的收集器: 里层收到的同时记给外层 (任务级的「服务连不上」不被处理器自己的收集器截走)."""
+
+    def chain(self) -> Iterator[TranslationRecorder]:
+        """(fork) 自己和各层外层, 每个记一次."""
+        recorder: TranslationRecorder | None = self
+        while recorder is not None:
+            yield recorder
+            recorder = recorder.outer
 
 
 _collector: ContextVar[TranslationRecorder | None] = ContextVar("translation_failures", default=None)
@@ -129,8 +138,8 @@ _collector: ContextVar[TranslationRecorder | None] = ContextVar("translation_fai
 
 @contextmanager
 def collect_failures() -> Generator[TranslationRecorder]:
-    """开一个收集器; 块内 (含其派生的并发任务) 的 ``record_failure`` / ``record_success`` 都进这个对象."""
-    recorder = TranslationRecorder()
+    """开一个收集器; 块内 (含其派生的并发任务) 的 ``record_failure`` / ``record_success`` 都进这个对象, 也进套在外面的收集器."""
+    recorder = TranslationRecorder(outer=_collector.get())  # (fork)
     token = _collector.set(recorder)
     try:
         yield recorder
@@ -138,37 +147,38 @@ def collect_failures() -> Generator[TranslationRecorder]:
         _collector.reset(token)
 
 
+def _chain() -> Iterator[TranslationRecorder]:
+    """(fork) 现在开着的各层收集器, 由里到外."""
+    recorder = _collector.get()
+    return recorder.chain() if recorder is not None else iter(())
+
+
 def record_failure(
     field: MetadataField, kind: TranslationFailureKind, status_code: int | None = None, *, retry: str | None = None
 ) -> None:
-    recorder = _collector.get()
-    if recorder is not None:
+    for recorder in _chain():
         recorder.failures.append(FailureEvent(field, kind, status_code, retry))
 
 
 def record_success(field: MetadataField) -> None:
-    recorder = _collector.get()
-    if recorder is not None:
+    for recorder in _chain():
         recorder.successes += 1
         recorder.answered.add(field)
 
 
 def record_plot_residue() -> None:
     """(fork) 定稿的简介译文里还夹着漏译的日文."""
-    recorder = _collector.get()
-    if recorder is not None:
+    for recorder in _chain():
         recorder.plot_residue = True
 
 
 def record_plot_flawed() -> None:
     """(fork) 定稿的简介译文还有译后检查查出的毛病."""
-    recorder = _collector.get()
-    if recorder is not None:
+    for recorder in _chain():
         recorder.plot_flawed = True
 
 
 def record_plot_kept() -> None:
     """(fork) 没拿到可用的简介译文, 留着库里已有的中文简介."""
-    recorder = _collector.get()
-    if recorder is not None:
+    for recorder in _chain():
         recorder.plot_kept = True

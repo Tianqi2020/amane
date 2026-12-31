@@ -264,6 +264,8 @@ class TaskResponse(TaskListItem):
     """报错的程序原文 (``error`` 是给人看的一句话时才有)."""
     warnings: list[TaskWarning] = Field(default_factory=list)  # (fork)
     """任务做完了但有问题的步骤 (只在详情里给)."""
+    llm_fallbacks: str = ""  # (fork)
+    """途中换过备用型号时的一句说明 (只在详情里给)."""
 
     @field_validator("result", mode="before")
     @classmethod

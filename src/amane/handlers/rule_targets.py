@@ -84,7 +84,7 @@ from ..aggregate.rescue import MIN_COSTAR_GROUPS, CostarReason, RescueReason
 from ..aggregate.series_gate import not_a_series_reason
 from ..aggregate.special_edition import SPECIAL_EDITION_TAG
 from ..aggregate.stale import IDENTITY_MARK, STALE_MARK, retry_decision
-from ..aggregate.tunables import actor_settings  # (fork)
+from ..aggregate.tunables import actor_settings, llm_settings, scraping_settings  # (fork)
 from ..aggregate.unmask import (
     UNRECOGNIZED_SCHOOL,
     UNRECOGNIZED_UNKNOWN,
@@ -105,13 +105,14 @@ from ..crawlers.parsing import fold_number
 from ..db.actor_person import locked_fields_of
 from ..db.models import ActorFieldReviewStatus, CostarStatus
 from ..db.repos.actor_field_reviews import NAME_OVERLAP_FIELD
-from ..enums import ActorField, ActorGender, MetadataField, SiteName
+from ..enums import ActorField, ActorGender, Language, MetadataField, SiteName
 from ..lineage.first_layer import held_in_current
 from ..lineage.recompute import RESULTS, differs_movie_ids
 from ..lineage.store import TRANSLATIONS, VALUES
 from ..lineage.translation_link import made_from_voided_text
+from ..llm.translator import echoes_source
 from ..media.cover_orient import hd_cover_group, is_dmm_dvd, is_hd_host
-from ..media.duga_cover import DIFFERENT_PICTURE_NOTE, USED_NOTE
+from ..media.duga_cover import DIFFERENT_PICTURE_NOTE, UNREADABLE_NOTE, USED_NOTE
 from ..parsing.bio_template import figures_only  # (fork)
 from ..parsing.bio_text import not_intro_tagline
 from ..parsing.duration import MGS_RUNTIME_SITES
@@ -119,8 +120,9 @@ from ..release_version.detect import usable_snapshots
 from ..release_version.service import load_file_facts
 from ..sources.reparse_actor import OLD_FILM_LIST_CAP
 from ..utils.dates import date_precision
+from ..utils.language import is_chinese_with_kana  # (fork)
 from ..utils.name_key import has_han_or_kana, match_key
-from ..utils.text import normalize_long_text
+from ..utils.text import normalize_long_text, strip_promo_boilerplate
 from . import actor_work_index
 from .actor_alias_clean import stored_minnano_page
 from .actor_avatar import borrowed_image_owner
@@ -361,12 +363,12 @@ async def _films_numbered(repo: Repository, found: Collection[str]) -> set[int]:
 
 
 async def _duga_compared(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
-    """现行封面记录里比过 DUGA 图、且结论可能因比对规则改变的片: 换上了, 或被判成不是同一张."""
+    """现行封面记录里比过 DUGA 图、且结论可能因比对规则改变的片: 换上了, 被判成不是同一张, 或图读不出没比成."""
     conn = await lineage.connection()
     async with conn.execute(
         f"SELECT DISTINCT number FROM {VALUES} WHERE superseded_by IS NULL AND field = 'thumb_urls' "
-        "AND (instr(steps, ?) > 0 OR instr(steps, ?) > 0)",
-        (USED_NOTE, DIFFERENT_PICTURE_NOTE),
+        "AND (instr(steps, ?) > 0 OR instr(steps, ?) > 0 OR instr(steps, ?) > 0)",
+        (USED_NOTE, DIFFERENT_PICTURE_NOTE, UNREADABLE_NOTE),
     ) as cursor:
         found = {str(number) for (number,) in await cursor.fetchall()}
     return await _films_numbered(repo, found)
@@ -774,6 +776,46 @@ async def _voided_plot_films(repo: Repository, lineage: LineageStore, sources: S
         if made_from_voided_text(meta.plot, text, olds, outputs, required, optional):
             found.add(metadata_id)
     return found
+
+
+async def _echoed_translation_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork, Q480) 标题或简介是模型原样吐回的带假名原文的片.
+
+    两种依据: 现行译文记录的译文与送去的原文一字不差; 库里的简介 (标题只看有过标题译文记录的片, 不译标题的库里标题本来就是原文)
+    去掉空白与标点后与某站快照的原文一样."""
+    echoed: set[int] = set()
+    titled: set[int] = set()
+    for row in await lineage.rows(TRANSLATIONS):
+        field, metadata_id = str(row["field"]), row["metadata_id"]
+        if metadata_id is None or field not in (str(MetadataField.TITLE), str(MetadataField.PLOT)):
+            continue
+        if field == str(MetadataField.TITLE):
+            titled.add(int(metadata_id))
+        output = str(row["output"] or "")
+        if (
+            row["input_sha256"] == row["output_sha256"]
+            and echoes_source(output, output)
+            and not is_chinese_with_kana(output)  # 原文本来就是中文: 原样返回是对的
+        ):
+            echoed.add(int(metadata_id))
+    live: set[int] = set()
+    async for metadata_id, title, plot, raw in repo.iter_live_texts():
+        live.add(metadata_id)
+        # 不译简介 (翻译关着、简介不在翻译字段里、或简介要日文) 的库里, 简介与原文相同本来就对
+        llm = llm_settings()
+        translated = llm.enabled and MetadataField.PLOT in llm.translate_fields
+        plot_target = scraping_settings().field_language.get(MetadataField.PLOT)
+        values = [("plot", plot)] if translated and plot_target not in (None, Language.JP) else []
+        values += [("title", title)] if metadata_id in titled else []
+        for key, value in values:
+            texts = (snap.get(key) for snap in raw.values() if isinstance(snap, Mapping))
+            if value and any(
+                echoes_source(value, text) or echoes_source(value, strip_promo_boilerplate(text) or "")
+                for text in texts
+                if isinstance(text, str) and not is_chinese_with_kana(text)
+            ):
+                echoed.add(metadata_id)
+    return echoed & live
 
 
 _SPLIT_SLACK = 10
@@ -1815,6 +1857,7 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "cast-same-seat": _two_group_single_films,
     "cast-romaji-credit": _romaji_credit_films,
     "rescue-reissue-page": _rescue_reissue_films,
+    "translate-echo": _echoed_translation_films,
 }
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
     "actor-films-cap-rest": _truncated_sougouwiki,

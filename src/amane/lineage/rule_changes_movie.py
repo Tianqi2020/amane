@@ -192,6 +192,7 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
     ("tag-single-archive", "2026-12-30T12:10:00Z", "", "补回被删的类别: 只有一个第三方收录站给的不补、记待审 (官方来源与 r18dev 一家给了照补, 其它站要有第二个来源); 以前按单站补上的在重算时撤回"),
     ("costar-hmv-corroborate", "2026-12-30T21:00:00Z", "", "出演名单: HMV 的出演者只作佐证 (清单 A-39), 只有它列的人不进名单、记待审; 标签兜底来源各执一词时记分歧"),
     ("edition-file-conflict", "2026-12-30T23:00:00Z", "", "版次: 旧 NFO 的片长不参与; 引擎没能按文件定版次、文件片长与网上每个来源又都超出版次容差的, 记版次待审写明片长"),
+    ("translate-echo", "2026-12-31T04:00:00Z", "", "模型把带假名的标题、简介原样吐回不再当译文 (多短都算): 库里这样的值按没翻译重做 (缓存与记录里的原样译文不再命中)"),
 )
 # fmt: on
 
@@ -311,6 +312,7 @@ MOVIE_RULES_AFFECTED_ONLY: frozenset[str] = frozenset(
         "edition-file-conflict",
         "unmask-ask-reference",
         "tag-single-archive",
+        "translate-echo",
     }
 )
 """只算受影响的片的影片登记 (用户 12-25 定), 各自的范围见 ``handlers/rule_targets.py``. 这一轮待跑的登记全带它才缩小, 有一条不带照旧整库.

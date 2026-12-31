@@ -264,7 +264,8 @@ def apply(
     if counts.failed <= 0:
         return result
     reason = counts.reason or "原因见任务日志"
-    by_network = network is not None or _is_network(reason)
+    # (fork, Q515) 以失败条目自己的原因为准; 条目说不清时才看途中记到的「服务连不上」(那一次多半已经重试救回, 或是别的条目的)
+    by_network = _is_network(counts.reason) if counts.reason else network is not None
     plan = result.retry
     if counts.done <= 0:
         if plan is None and not rule.handler_plans and (rule.redo or by_network):
