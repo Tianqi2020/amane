@@ -621,25 +621,20 @@ async def test_failed_rewrite_puts_the_edited_mirror_back(tmp_path: Path, monkey
     assert mirror.read_text(encoding="utf-8") == before
 
 
-# --- NFO 还原: 哪一步失败现有 NFO 与备份都还在原处 ---
+# --- NFO 还原: 备份挪不过来时现有 NFO 与备份都还在原处 ---
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failing", [1, 2])
-async def test_failed_nfo_restore_keeps_both_files(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing: int
-) -> None:
+async def test_failed_nfo_restore_keeps_both_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     video = tmp_path / "ABC-123.mp4"
     nfo = tmp_path / "ABC-123.nfo"
     nfo.write_text("now", encoding="utf-8")
     backup = tmp_path / "ABC-123.nfo.bak"
     backup.write_text("first", encoding="utf-8")
     real = fsops.rename
-    calls: list[Path] = []
 
     def rename(source: Path, dest: Path) -> None:
-        calls.append(source)
-        if len(calls) == failing:  # 1: 备份挪不动; 2: 暂存的改不回正名
+        if source == backup:
             raise PermissionError("locked")
         real(source, dest)
 
@@ -649,7 +644,6 @@ async def test_failed_nfo_restore_keeps_both_files(
 
     assert outcome is nfo_backup.RestoreOutcome.FAILED
     assert (nfo.read_text(encoding="utf-8"), backup.read_text(encoding="utf-8")) == ("now", "first")
-    assert not list(tmp_path.glob("*.restoring"))
 
 
 # --- 清空回收目录: 混进 junction 只删链接 ---

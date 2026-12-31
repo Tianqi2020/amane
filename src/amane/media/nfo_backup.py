@@ -8,7 +8,6 @@
 import hashlib
 import os
 import re
-import uuid
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
@@ -248,7 +247,7 @@ def restore_nfo_backup(
 ) -> RestoreOutcome:
     """把视频旁的备份改回 NFO, 现有的同名 NFO 挪进回收目录.
 
-    (fork) 先把备份挪到旁边的暂存名, 成功了才动现有 NFO; 任何一步失败都把两边放回原处.
+    (fork) 备份挪不过来时把刚挪走的现有 NFO 放回原处. 不先经暂存名: 多一跳会让成果清单的来源链每还原一次长一截.
 
     同名备份 (``{视频名}.nfo.bak``) 优先; 没有时取目录中唯一的备份, 覆盖 ``movie.nfo`` 一类非同名原件.
     (fork) 改写过多次时默认回到上一版, ``version`` 选 ``original`` 回到最早那份.
@@ -257,18 +256,14 @@ def restore_nfo_backup(
     if isinstance(choices, RestoreOutcome):
         return choices
     found, target = choices.pick(version), choices.target
-    # 暂存名不用 ``.tmp``: 那种名字会被当作残留清掉.
-    staged = target.with_name(f"{target.name}.{uuid.uuid4().hex[:8]}.restoring")
     gone: Path | None = None
     try:
-        fsops.move(found, staged, library_root=library_root, mover=fsops.rename)
         gone = fsops.remove(target, library_root=library_root, missing_ok=True)
-        fsops.move(staged, target, library_root=library_root, mover=fsops.rename)
+        fsops.move(found, target, library_root=library_root, mover=fsops.rename)
     except OSError as exc:
         logger.warning("nfo restore failed", backup=str(found), error=str(exc))
         if gone is not None:
             _put_back(gone, target, library_root)
-        _put_back(staged, found, library_root)
         return RestoreOutcome.FAILED
     logger.info("nfo restored", path=str(target), backup=found.name)
     return RestoreOutcome.RESTORED
