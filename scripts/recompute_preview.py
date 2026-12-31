@@ -587,7 +587,8 @@ async def _movies(job: Mapping[str, Any], runtime: Any, lineage: Any) -> dict[st
                 images[name] = image_kind(diff.get("candidate"), bare=bare, recompare=recompare, listed=listed)
         later: dict[str, Any] = {}
         if result.status == "needs_model":
-            full = compare(stored, outcome, *args, **{**kwargs, "labels": ()})
+            unblocked: dict[str, Any] = {**kwargs, "labels": ()}
+            full = compare(stored, outcome, *args, **unblocked)
             skip = store_api.UNMASK_FIELDS if "adjudicate:unmask" in result.labels else ()
             later = unblocked_changes(result, full, skip)
         seen[stored.id] = {
