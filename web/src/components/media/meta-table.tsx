@@ -196,9 +196,11 @@ const MetaTableRow = memo(function MetaTableRow({
               </Group>
             ) : field === "title" && item.compilation != null ? ( // (fork) 番号列放不下合集标记
               <Group gap={6} wrap="nowrap">
-                <Text size="sm" truncate title={value || undefined}>
-                  {value}
-                </Text>
+                <Tooltip label={value} disabled={!value}>
+                  <Text size="sm" truncate>
+                    {value}
+                  </Text>
+                </Tooltip>
                 <CompilationInlineBadge info={item.compilation} />
               </Group>
             ) : (
@@ -400,7 +402,17 @@ export function MetaTable({
     [queryClient],
   );
 
-  const scrapeOne = useMutation(submitTaskMutation());
+  // (fork) 行内重新刮削: 成功失败都要说.
+  const scrapeOne = useMutation({
+    ...submitTaskMutation(),
+    onSuccess: () =>
+      notifications.show({ message: t("common:toast.scrapeStarted"), color: "blue" }),
+    onError: (err) =>
+      notifications.show({
+        message: extractErrorMessage(err, t("common:toast.operationFailed")),
+        color: "red",
+      }),
+  });
   const sitesPicker = useScrapeSitesPicker();
   const pickSites = sitesPicker.pick;
   const deleteOne = useMutation({

@@ -6,7 +6,8 @@
 - 候选与手动重译同一口径 (``list_untranslated_plot_files``: 简介该译而没译成且有关联文件), 只排 ``parts=[translation]``
   的刮削 (复用各站快照, 不请求来源站, 不整理, ``no_organize``), 只重译失败的字段;
 - 每部片有退避: 第 n 次失败后至少等 ``BACKOFF_BASE_SECONDS * 2**(n-1)`` 秒再试, 最多 ``MAX_ATTEMPTS`` 次, 之后留给人工;
-- 只在没有排队中 / 进行中的任务时排 (不挤占用户的任务); 大模型翻译没开 (或简介不在翻译字段里) 时不排.
+- 只在没有排队中 / 进行中的任务时排 (不挤占用户的任务; 被 ``worker.held_types`` 扣住的任务不会跑, 不算在忙,
+  但自动重译自己会建的两种任务被扣住时照算, 免得越排越多); 大模型翻译没开 (或简介不在翻译字段里) 时不排.
 
 演员简介的译文不合格、试过的问法用完的, 程序里加了新问法时 (``llm/translator.py::LATEST_STRATEGY``) 同样在空闲时再排一次,
 每种问法只要真试过一次就不再排 (翻译任务记在译文记录的 ``error_retry``); 任务没跑成的按同样的退避与次数上限再排 (次数只记在内存).
@@ -22,7 +23,7 @@ import structlog
 
 from .. import failures  # (fork)
 from ..config import HotSettings
-from ..db.models import TaskGroupKind, TaskStatus, TaskType
+from ..db.models import TaskGroupKind, TaskType
 from ..db.repository import Repository
 from ..enums import MetadataField
 from ..handlers import ScrapePayload
@@ -44,6 +45,8 @@ __all__ = [
 MAX_ATTEMPTS = 3
 BACKOFF_BASE_SECONDS = 1800.0
 CHECK_INTERVAL_SECONDS = 600.0
+_OWN_TYPES = (TaskType.SCRAPE, TaskType.ACTOR_OVERVIEW_TRANSLATE)
+"""自动重译自己会建的任务类型."""
 
 
 def plot_translation_configured(hot: HotSettings) -> bool:
@@ -72,7 +75,9 @@ class AutoRetranslate:
         return plot_translation_configured(self._get_hot())
 
     async def _idle(self) -> bool:
-        return await self._repo.count_tasks(statuses=[TaskStatus.QUEUED, TaskStatus.RUNNING]) == 0
+        """(fork) 被扣住的任务 (整理常年扣着) 不会跑, 不算在忙."""
+        held = self._get_hot().worker.held_types
+        return not await self._repo.any_active_task([t for t in TaskType if t not in held or t in _OWN_TYPES])
 
     async def _retry_actor_overviews(self) -> int:
         """演员简介: 有新问法没试过的排一条重译, 返回排了几个任务. 只在队列空闲时调用, 不会与排着的同类任务重复."""

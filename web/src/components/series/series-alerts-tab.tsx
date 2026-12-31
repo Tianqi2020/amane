@@ -10,6 +10,7 @@ import {
   markSeriesWorksSeenMutation,
 } from "@/client/@tanstack/react-query.gen";
 import type { SeriesAlertItem } from "@/client/types.gen";
+import { QueryError } from "@/components/common/query-error";
 import { EmptyState } from "@/components/common/empty-state";
 import { DownloadBadge } from "@/components/downloads/download-badge";
 import { DownloadButton } from "@/components/downloads/download-button";
@@ -115,7 +116,8 @@ function AlertCard({
 export function SeriesAlertsTab() {
   const { t } = useTranslation(["seriesGaps", "common"]);
   const queryClient = useQueryClient();
-  const { data, isLoading } = useQuery(listSeriesAlertsOptions());
+  const query = useQuery(listSeriesAlertsOptions());
+  const { data, isLoading } = query;
   const items = data?.items ?? [];
 
   const onError = (err: unknown) =>
@@ -180,7 +182,10 @@ export function SeriesAlertsTab() {
           <Loader size="sm" />
         </Center>
       )}
-      {!isLoading && items.length === 0 && <EmptyState message={t("alerts.empty")} />}
+      {query.isError && <QueryError error={query.error} onRetry={() => void query.refetch()} />}
+      {!isLoading && !query.isError && items.length === 0 && (
+        <EmptyState message={t("alerts.empty")} />
+      )}
       {[...groups.entries()].map(([catalogId, group]) => (
         <Stack key={catalogId} gap="xs">
           <Group justify="space-between">

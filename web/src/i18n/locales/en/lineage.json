@@ -51,7 +51,8 @@
     "released": "Released",
     "stale": "Stale",
     "failed": "Fetch failed",
-    "skipped": "Skipped (login circuit)"
+    "skipped": "Skipped (login circuit)",
+    "missing": "No snapshot"
   },
   "origin": {
     "site": "Site",

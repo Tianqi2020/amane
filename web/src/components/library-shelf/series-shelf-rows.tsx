@@ -7,6 +7,7 @@ import { useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { listMetadataOptions } from "@/client/@tanstack/react-query.gen";
 import type { MetadataListItem, SeriesShelfItem } from "@/client/types.gen";
+import { QueryError } from "@/components/common/query-error";
 import { ShownName } from "@/components/localized-names/shown-name";
 import { FacetFavoriteStar } from "@/components/media/facet-favorite-star";
 import { FilmGroupCheckbox } from "@/components/media/film-selection";
@@ -124,6 +125,8 @@ function SeriesShelfRow({
         </Text>
       ) : films.isSuccess ? (
         <ShelfCarousel items={items} perRow={perRow} edge={edge} selection={posterSelection} />
+      ) : films.isError ? (
+        <QueryError error={films.error} onRetry={() => void films.refetch()} />
       ) : (
         <Skeleton h={220} radius="md" />
       )}

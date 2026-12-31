@@ -12,6 +12,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { listLibrariesOptions, listRootsOptions } from "@/client/@tanstack/react-query.gen";
 import type { RootEntry } from "@/client/types.gen";
+import { QueryError } from "@/components/common/query-error";
 
 interface RootsSidebarProps {
   /** 当前浏览位置 (服务端规范路径), 用来高亮所在的盘符 / 文件夹. */
@@ -115,7 +116,8 @@ function SectionTitle({ children }: { children: ReactNode }) {
  */
 export function RootsSidebar({ currentPath, onNavigate }: RootsSidebarProps) {
   const { t } = useTranslation("fileBrowser");
-  const { data: roots, isLoading } = useQuery(listRootsOptions());
+  const rootsQuery = useQuery(listRootsOptions());
+  const { data: roots, isLoading } = rootsQuery;
   const { data: libraries } = useQuery(listLibrariesOptions());
 
   // 高亮最具体的那一项: 放行文件夹 / 库文件夹比盘符更具体.
@@ -133,6 +135,9 @@ export function RootsSidebar({ currentPath, onNavigate }: RootsSidebarProps) {
       <Stack gap={2} pb="xs">
         <SectionTitle>{t("roots.drives")}</SectionTitle>
         {isLoading && <Loader size="xs" mx="xs" />}
+        {rootsQuery.isError && (
+          <QueryError error={rootsQuery.error} onRetry={() => void rootsQuery.refetch()} />
+        )}
         {(roots?.drives ?? []).map((d) => (
           <SidebarItem
             key={d.path}

@@ -127,9 +127,13 @@ class LocalizedNamesRepoMixin(RepositoryMixinBase):
         return changed
 
     async def delete_localized_name(
-        self, kind: NameKind, text: str, target: str, *, record: bool = True
+        self, kind: NameKind, text: str, target: str, *, record: bool = True, up_to: NameOrigin | None = None
     ) -> LocalizedName | None:
-        """删掉一行 (撤销手动中文版时用), 返回删掉的行; 没有这一行返回 ``None``."""
+        """删掉一行 (撤销手动中文版、清过期行时用), 返回删掉的行; 没删返回 ``None``.
+
+        ``up_to``: 只删来历等级 (``ORIGIN_RANK``) 不高于它的行, 在写锁内与现值比 (调用方读现值之后用户可能已手动填写);
+        不给则不限 (用户自己撤销).
+        """
         async with (
             self._write_session() as session,
             recording(
@@ -151,7 +155,7 @@ class LocalizedNamesRepoMixin(RepositoryMixinBase):
                     )
                 )
             ).first()
-            if row is None:
+            if row is None or (up_to is not None and ORIGIN_RANK[row.origin] > ORIGIN_RANK[up_to]):
                 return None
             if record:
                 await entry.capture(str(LocalizedName.__tablename__), [row.id])

@@ -33,7 +33,19 @@ function EvidenceLine({ item }: { item: Evidence }) {
   const { t } = useTranslation("metadata");
   switch (item.kind) {
     case "dmm_category":
-      return <>{t("performerFlag.evidence.dmmCategory", { name: str(item.name) })}</>;
+      // (fork) 原文是日文, 附上后端给的中文类别.
+      return item.category ? (
+        <>
+          {t("performerFlag.evidence.dmmCategoryNamed", {
+            name: str(item.name),
+            category: t(`performerFlag.categories.${str(item.category)}`, {
+              defaultValue: str(item.category),
+            }),
+          })}
+        </>
+      ) : (
+        <>{t("performerFlag.evidence.dmmCategory", { name: str(item.name) })}</>
+      );
     case "source_work":
       return (
         <>

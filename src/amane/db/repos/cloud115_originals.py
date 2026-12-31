@@ -26,6 +26,7 @@ from ..cloud115_models import (
 )
 from ..cloud115_sort import Cloud115OriginalSortField, original_order
 from ..models import DiscardPack, Metadata, SortOrder
+from ..sql_casefold import folded  # (fork)
 from .base import RepositoryMixinBase, chunks
 
 if TYPE_CHECKING:
@@ -418,8 +419,8 @@ class Cloud115OriginalsRepoMixin(RepositoryMixinBase):
         if text := query.text.strip().casefold():
             conditions.append(
                 or_(
-                    func.instr(func.lower(col(Cloud115Original.number)), text) > 0,
-                    func.instr(func.lower(col(Cloud115Original.path)), text) > 0,
+                    func.instr(folded(col(Cloud115Original.number), text), text) > 0,
+                    func.instr(folded(col(Cloud115Original.path), text), text) > 0,
                 )
             )
         async with self._session() as session:
@@ -528,11 +529,12 @@ class Cloud115OriginalsRepoMixin(RepositoryMixinBase):
 
     async def cloud115_claim_pack_name(self, original_id: int, name: str) -> Cloud115Original | None:
         """把新包的名字记给这一份. 已被另一份占着时不改, 返回那一份."""
+        wanted = name.casefold()
         async with self._write_session() as session:
             taken = (
                 await session.exec(
                     select(Cloud115Original).where(
-                        func.lower(col(Cloud115Original.pack_name)) == name.casefold(),
+                        folded(col(Cloud115Original.pack_name), wanted) == wanted,
                         col(Cloud115Original.id) != original_id,
                     )
                 )
