@@ -129,8 +129,7 @@ async def test_backoff_and_attempt_limit(repo: Repository) -> None:
         assert await rerun.tick() is not None
         for task in await _recomputes(repo):
             assert task.id is not None
-            assert task.id is not None
-        await repo.delete_task(task.id)
+            await repo.delete_task(task.id)
         assert await rerun.tick() is None  # 退避中
         clock.now += BACKOFF_BASE_SECONDS * 2 ** (attempt - 1) + 1
     assert await rerun.tick() is None  # 次数用完
