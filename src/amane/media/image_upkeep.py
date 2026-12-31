@@ -25,7 +25,7 @@ import structlog
 
 from .. import failures
 from ..aggregate.actor_merge import OFFICIAL_ACTOR_SITES
-from ..aggregate.media_urls import known_ids, trailer_matches
+from ..aggregate.media_urls import known_ids, maker_image_codes, trailer_matches
 from ..db.models import TaskStatus, TaskType
 from ..enums import DownloadableResource
 from ..handlers.models import ScrapePart, ScrapePayload
@@ -112,7 +112,12 @@ def _known_numbers(meta: Metadata) -> set[str]:
         numbers.extend(str(snap[k]) for k in ("number", "external_id") if snap.get(k))
         for field in ("thumb_urls", "poster_urls", "extrafanart"):
             images.extend(u for u in snap.get(field) or [] if isinstance(u, str))
-    return known_ids(numbers, images)
+    pages = (
+        (key.split(":", 1)[0], [u for u in snap.get("thumb_urls") or [] if isinstance(u, str)])
+        for key, snap in (meta.raw or {}).items()
+        if isinstance(snap, Mapping)
+    )
+    return known_ids([*numbers, *maker_image_codes(pages)], images)
 
 
 async def image_redo_reasons(

@@ -12,7 +12,7 @@ from PIL import Image
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from amane.aggregate.actor_avatar import ImageHolder, NamedPage, gfriends_usable, order_avatars
-from amane.aggregate.media_urls import drop_unusable_media, trailer_matches
+from amane.aggregate.media_urls import drop_unusable_media, maker_image_codes, trailer_matches
 from amane.aggregate.models import AggregatedMetadata
 from amane.config.manager import HotSettings
 from amane.db.models import TaskType
@@ -502,3 +502,14 @@ class TestReviewFixes:
 
     def test_empty_priority_stays_empty(self) -> None:
         assert with_whole_sets({"javbus": urls("one", 8)}, []) == []
+
+
+def test_maker_cover_file_name_adds_the_other_code() -> None:
+    """(fork) 片商官网页的封面图名是另一个编号时, 那个编号的预告算本片的."""
+    codes = maker_image_codes(
+        [("nagae", ["https://x.example/2007/12/abcr-054_l.jpg"]), ("javbus", ["https://y.example/zzz-001.jpg"])]
+    )
+    assert codes == {"abcr-054"}
+    url = "https://cc3001.dmm.co.jp/litevideo/freepv/1/164/164abcr054r/164abcr054r_dmb_w.mp4"
+    assert not trailer_matches(url, {"ABCS-054"})
+    assert trailer_matches(url, {"ABCS-054", *codes})

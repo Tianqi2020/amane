@@ -22,6 +22,8 @@ if TYPE_CHECKING:
 __all__ = ["cid_parts", "drop_unusable_media", "is_bare_host", "known_ids", "trailer_matches"]
 
 _PREVIEW_DIRS = frozenset({"freepv", "pv"})
+_CODED_MAKER_SITES = frozenset({"nagae"})
+"""(fork) 实测封面按商品编号命名的片商官网."""
 _MAKER_PREFIX = re.compile(r"^(?:[a-z]_\d+|\d+)")
 _CID = re.compile(r"([a-z]+)0*(\d+)[a-z]*$")
 _IMAGE_CID = re.compile(r"/(?:video|movie(?:/adult)?)/([a-z0-9_]+)/")
@@ -64,6 +66,22 @@ def trailer_matches(url: str, known: Iterable[str]) -> bool:
     return any(letters == other and (serial == number or serial.endswith(number.zfill(3))) for other, number in ids)
 
 
+_MAKER_IMAGE_CODE = re.compile(r"/([a-z]{2,8}-\d{2,5})(?:_[a-z])?\.(?:jpe?g|png|webp)$")
+"""(fork) 片商官网把封面按商品编号命名: ``…/sbnr-054_l.jpg``."""
+
+
+def maker_image_codes(snapshots: Iterable[tuple[str, Iterable[str]]]) -> set[str]:
+    """(fork) 片商官网本片页面的封面文件名里的编号, 与番号不同时是同一作品的另一个编号 (SBNS-054 页的图名是 sbnr-054,
+    DMM 就用 SBNR 编号放预告). ``snapshots`` 是 (站点, 封面地址)."""
+    return {
+        match.group(1)
+        for site, urls in snapshots
+        if site in _CODED_MAKER_SITES
+        for url in urls
+        if (match := _MAKER_IMAGE_CODE.search(urlsplit(url).path.lower()))
+    }
+
+
 def known_ids(numbers: Iterable[str | None], images: Iterable[str]) -> set[str]:
     """本片的已知编号: 给出的番号 / 站内编号, 加图片网址目录里的编号."""
     known = {text for text in numbers if text}
@@ -81,7 +99,8 @@ def _result_ids(result: AggregatedMetadata, fetched: Mapping[str, MediaMetadata 
             continue
         numbers.extend(filter(None, (data.number, data.external_id)))
         images.extend((*data.thumb_urls, *data.poster_urls, *data.extrafanart))
-    return known_ids(numbers, images)
+    pages = ((key.split(":", 1)[0], data.thumb_urls) for key, data in fetched.items() if data is not None)
+    return known_ids([*numbers, *maker_image_codes(pages)], images)
 
 
 def drop_unusable_media(result: AggregatedMetadata, fetched: Mapping[str, MediaMetadata | None], number: str) -> None:
