@@ -241,3 +241,19 @@ def test_pool_exit_url_query_token_is_scrubbed_but_plain_address_is_kept() -> No
     register_secrets(hot.model_dump(mode="json"))
     assert "FAKE-QTOKEN-1" not in scrub_text("via http://a.exit.test:1/?token=FAKE-QTOKEN-1 failed")
     assert scrub_text("via http://b.exit.test:2 failed") == "via http://b.exit.test:2 failed"
+
+
+@pytest.mark.parametrize("key", ["passkey", "authkey", "rsskey"])
+def test_redact_url_masks_feed_credentials(key: str) -> None:
+    """(fork) PT 站订阅地址里的凭据参数同样遮掉, 订阅源的日志才不带令牌."""
+    out = redact_url(f"https://tracker.example/rss?{key}=abc123def456&cat=4")
+    assert "abc123def456" not in out
+    assert "cat=4" in out
+
+
+def test_feed_logs_never_carry_raw_url() -> None:
+    """(fork) 订阅源的日志一律记脱敏后的地址."""
+    root = Path(__file__).resolve().parents[1] / "src" / "amane"
+    for rel in ("api/routes/feeds.py", "scheduler/feeds.py"):
+        text = (root / rel).read_text(encoding="utf-8")
+        assert "url=feed.url" not in text, rel

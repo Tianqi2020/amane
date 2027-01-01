@@ -206,3 +206,81 @@ class TestListRoots:
         # 盘符根在左栏可点, 但浏览仍受安全目录约束 (与 /files 同口径).
         denied = await client.get("files", params={"path": own_drive["path"]})
         assert denied.status_code == 403
+
+
+class TestUncRejectedBeforeResolve:
+    """(fork) UNC 路径在碰文件系统之前按字面判: 外站图片标签发来的 GET 不能让本机去连别的主机的 SMB."""
+
+    @staticmethod
+    def _count_resolve(monkeypatch: pytest.MonkeyPatch, *, fail: bool) -> list[str]:
+        calls: list[str] = []
+
+        def fake_resolve(self: Path, strict: bool = False) -> Path:
+            calls.append(str(self))
+            if fail:
+                raise OSError("stop before touching the network")
+            return self
+
+        monkeypatch.setattr(Path, "resolve", fake_resolve)
+        return calls
+
+    @pytest.mark.asyncio(loop_scope="function")
+    @pytest.mark.parametrize("raw", [r"\\evil.example\share", "//evil.example/share/x", r"\\?\UNC\evil.example\share"])
+    async def test_outside_safe_dirs_refused_without_resolve(
+        self, raw: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        from fastapi import HTTPException
+
+        from amane.api.routes.files import _list_files_sync
+
+        calls = self._count_resolve(monkeypatch, fail=True)
+        for path, base in ((raw, None), ("sub", raw)):
+            with pytest.raises(HTTPException) as exc:
+                await _list_files_sync(path, base, False, [tmp_path], trusted_source=True)
+            assert exc.value.status_code == 403
+        assert calls == []
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_allow_all_refuses_untrusted_source_without_resolve(self, monkeypatch: pytest.MonkeyPatch):
+        from fastapi import HTTPException
+
+        from amane.api.routes.files import _list_files_sync
+
+        calls = self._count_resolve(monkeypatch, fail=True)
+        with pytest.raises(HTTPException) as exc:
+            await _list_files_sync("//evil.example/share", None, False, None, trusted_source=False)
+        assert exc.value.status_code == 403
+        assert calls == []
+
+    @pytest.mark.asyncio(loop_scope="function")
+    @pytest.mark.parametrize(
+        ("safe_dirs", "trusted"),
+        [([Path("//nas/share")], False), (None, True)],
+        ids=["under-unc-safe-dir", "allow-all-trusted"],
+    )
+    async def test_allowed_unc_goes_on_to_resolve(
+        self, safe_dirs: list[Path] | None, trusted: bool, monkeypatch: pytest.MonkeyPatch
+    ):
+        """字面上就在安全目录里的 UNC (映射盘解析出来的就是这种), 以及不设边界时的可信来源, 照旧往下走."""
+        from fastapi import HTTPException
+
+        from amane.api.routes.files import _list_files_sync
+
+        calls = self._count_resolve(monkeypatch, fail=True)
+        with pytest.raises(HTTPException) as exc:
+            await _list_files_sync("//nas/share/movies", None, False, safe_dirs, trusted_source=trusted)
+        assert exc.value.status_code == 400  # 走到了 resolve (被假的 resolve 拦下)
+        assert len(calls) == 1
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_cross_site_image_request_refused(
+        self, allow_all_client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+    ):
+        calls = self._count_resolve(monkeypatch, fail=True)
+        resp = await allow_all_client.get(
+            "files",
+            params={"path": "//evil.example/share"},
+            headers={"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Dest": "image"},
+        )
+        assert resp.status_code == 403
+        assert calls == []

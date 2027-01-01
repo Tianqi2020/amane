@@ -4,12 +4,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 
-from ...utils.path import is_any_descendant, is_descendant
+from ...utils.path import is_any_descendant, is_descendant, path_is_under
 from ...utils.threads import in_thread
 from ..deps import RuntimeDep
+from ..middleware import browser_source_allowed
 
 router = APIRouter(prefix="/files", tags=["files"])
 
@@ -161,6 +162,7 @@ async def list_files(
         str, Query(description="Server path to list. Relative paths resolve against `base` or the first safe dir.")
     ],
     runtime: RuntimeDep,
+    request: Request,
     base: Annotated[
         str | None,
         Query(description="Base directory (absolute canonical) for relative `path`; defaults to the first safe dir."),
@@ -168,13 +170,39 @@ async def list_files(
     show_hidden: Annotated[bool, Query(description="Whether to include hidden files (dotfiles).")] = False,
 ) -> FileListResponse:
     """仅允许安全目录内的路径; ``safe_dirs is None`` 时不限制."""
-    return await _list_files_sync(path, base, show_hidden, runtime.safe_dirs)
+    trusted = browser_source_allowed(request.headers, runtime.config.cold.trusted_origins)
+    return await _list_files_sync(path, base, show_hidden, runtime.safe_dirs, trusted_source=trusted)
+
+
+def _unc_like(raw: str) -> bool:
+    """(fork) UNC 与设备路径 (``\\\\host\\share``、``//host/share``、``\\\\?\\UNC\\...``): Windows 上一解析就会去连那台主机的 SMB."""
+    return raw.replace("/", "\\").startswith("\\\\")
+
+
+def _reject_unc_before_touching(raw: str | None, safe_dirs: list[Path] | None, *, trusted_source: bool) -> None:
+    """(fork) 碰文件系统之前按字面判 UNC: 只放行字面上就在安全目录里的; 不设边界 (ALLOW_ALL) 时只放行可信来源.
+
+    外站网页的图片标签也能发这个 GET, 解析 UNC 会带着本机认证去连对方主机, 所以这一步不能放在 ``resolve()`` 之后.
+    """
+    if not raw or not _unc_like(raw):
+        return
+    if safe_dirs is None:
+        if trusted_source:
+            return
+    elif any(path_is_under(raw, d) for d in safe_dirs):
+        return
+    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="不允许访问该路径")
 
 
 @in_thread
-def _list_files_sync(path: str, base: str | None, show_hidden: bool, safe_dirs: list[Path] | None) -> FileListResponse:
+def _list_files_sync(
+    path: str, base: str | None, show_hidden: bool, safe_dirs: list[Path] | None, *, trusted_source: bool = True
+) -> FileListResponse:
     if safe_dirs is not None and not safe_dirs:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="尚未配置安全目录")
+
+    for raw in (path, base):
+        _reject_unc_before_touching(raw, safe_dirs, trusted_source=trusted_source)
 
     p = Path(path)
     try:

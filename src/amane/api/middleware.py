@@ -269,6 +269,13 @@ class TokenAuthMiddleware(BaseHTTPMiddleware):
 
         token = request.app.state.runtime.api_token
         if token is None:
+            # (fork, Q501) 关了 token 时写请求同样查来源: 跨站网页的表单提交不带请求体也会执行. 脚本不带这些头, 照常放行
+            if (
+                request.url.path.startswith("/api/")
+                and request.method not in _SAFE_METHODS
+                and not browser_source_allowed(request.headers, request.app.state.runtime.config.cold.trusted_origins)
+            ):
+                return JSONResponse(status_code=403, content={"detail": _UNTRUSTED_WRITE_DETAIL})
             return await call_next(request)
 
         path = request.url.path

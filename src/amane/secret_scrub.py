@@ -26,6 +26,10 @@ SECRET_KEY_PARTS = (
     "secret",
     "password",
     "passphrase",
+    # (fork) PT 站订阅地址里的凭据参数 (``?passkey=`` 等), 不带分隔符, 上面的独立词规则认不出
+    "passkey",
+    "authkey",
+    "rsskey",
     "cookie",
     "credential",
     "dsn",

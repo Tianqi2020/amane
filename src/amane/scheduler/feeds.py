@@ -17,6 +17,7 @@ from ..handlers.models import build_feed_scrape_payload
 from ..net.errors import FailureReason, RequestError
 from ..net.http import WebClient
 from ..parsing import extract_number
+from ..secret_scrub import redact_url
 from .rss import ParsedFeedEntry, parse_feed_bytes
 
 if TYPE_CHECKING:
@@ -149,7 +150,7 @@ class FeedService:
                 fail_fast_statuses=_FAIL_FAST,  # (fork) 限流立刻记下来, 不在请求里干等
             )
         except RequestError as exc:
-            logger.warning("feed fetch failed", feed_id=feed_id, url=feed.url, error=exc.message)
+            logger.warning("feed fetch failed", feed_id=feed_id, url=redact_url(feed.url), error=exc.message)
             line = feed_error_text(exc)  # (fork)
             waited = exc.failure.retry_after if exc.failure is not None else None
             if waited is not None:  # (fork) 源说了多久后再来
@@ -171,7 +172,7 @@ class FeedService:
                 last_fetched_at=now,
                 next_fetch_at=next_fetch,
             )
-            logger.info("feed not modified", feed_id=feed_id, url=feed.url)
+            logger.info("feed not modified", feed_id=feed_id, url=redact_url(feed.url))
             return
 
         try:
@@ -288,4 +289,10 @@ class FeedService:
             last_modified=last_modified if isinstance(last_modified, str) else feed.last_modified,
             name=title if title is not None else feed.name,
         )
-        logger.info("feed polled", feed_id=feed_id, url=feed.url, entries=len(entries), enqueued=len(enqueue_numbers))
+        logger.info(
+            "feed polled",
+            feed_id=feed_id,
+            url=redact_url(feed.url),
+            entries=len(entries),
+            enqueued=len(enqueue_numbers),
+        )
