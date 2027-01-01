@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -18,7 +19,7 @@ from amane.forum import offscreen
 from amane.net.errors import SourceError
 from amane.net.proxy_pool import host_limits
 from amane.scheduler.translation_hold import TranslationHold
-from tests.crawlers.test_archive_pool import EXITS, URL, _429, _setup
+from tests.crawlers.test_archive_pool import EXITS, URL, Clock, _429, _setup
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -139,7 +140,7 @@ async def test_archive_cooldown_follows_the_settings(
             "archive_cooldown_max_seconds": longest,
         }
     )
-    client, _, _ = _setup(exits={}, plan={"direct": [_429(None), _429(None)]})
+    client, _, _ = _setup(exits={}, plan={"?": [_429(None), _429(None)]})
     with pytest.raises(SourceError):
         await find_snapshot(client, URL)
     assert expected - 2.0 < archive.recovery_wait(client, "https://archive.org/x") <= expected
@@ -173,12 +174,20 @@ async def test_archive_max_exit_tries_follows_the_settings(tries: int) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("patience", [0.0, 60.0])
-async def test_archive_wait_for_resting_exits_follows_the_settings(patience: float) -> None:
+async def test_archive_wait_for_resting_exits_follows_the_settings(
+    monkeypatch: pytest.MonkeyPatch, patience: float
+) -> None:
+    clock = Clock()
+
+    async def advance(seconds: float) -> None:
+        clock.now += seconds
+
+    monkeypatch.setattr(archive, "_sleep", advance)
     _bind(network={"archive_min_interval_seconds": 0.0, "archive_all_cooling_wait_seconds": patience})
-    client, web, health = _setup(exits={"a": EXITS["a"]})
+    client, web, health = _setup(exits={"a": EXITS["a"], "b": EXITS["b"]}, clock=clock)
     plan = client.web_client.exit_router.plan_for("archive.org")  # type: ignore[union-attr]
     for spec in plan.exits:  # type: ignore[union-attr]
-        health.cool(spec, "archive.org", 0.2)
+        health.cool(spec, "archive.org", 40.0)
     if patience:
         async with asyncio.timeout(10):
             await find_snapshot(client, URL)
@@ -196,10 +205,11 @@ def test_xslist_actor_limit_follows_the_settings() -> None:
 
 
 def test_offscreen_slow_interval_follows_the_settings() -> None:
-    from tests.forum.test_offscreen import PROFILE, Clock, FakeOps, Guard
+    from tests.forum.test_offscreen import PROFILE, FakeOps, Guard
+    from tests.forum.test_offscreen import Clock as WindowClock
 
     ops = FakeOps()
-    clock = Clock()
+    clock = WindowClock()
     guard = Guard(ops, PROFILE, clock)
     guard.sweep()
     clock.now = offscreen.STARTUP_WINDOW_S + 1
@@ -211,14 +221,6 @@ def test_offscreen_slow_interval_follows_the_settings() -> None:
 @pytest.mark.parametrize("parallel", [1, 3])
 def test_repack_parallel_follows_the_settings(parallel: int) -> None:
     _bind(cloud115={"repack_parallel": parallel})
-    repacker = Repacker(
-        cast("Any", None),
-        cast("Any", None),
-        cast("Any", None),
-        cast("Any", None),
-        budget=cast("Any", None),
-        discard=cast("Any", None),
-        film_folders=cast("Any", None),
-        runtimes=cast("Any", None),
-    )
+    stub: Any = MagicMock()
+    repacker = Repacker(stub, stub, stub, stub, budget=stub, discard=stub, film_folders=stub, runtimes=stub)
     assert repacker._disk._value == parallel
