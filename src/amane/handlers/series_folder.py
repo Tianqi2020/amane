@@ -11,7 +11,7 @@ from ..db.models import (
     SeriesFolderReview,
     SeriesFolderReviewStatus,
 )
-from ..organize.series_folder import folder_key, folder_matches, series_folder_of
+from ..organize.series_folder import folder_key, folder_matches, is_exempt_folder, series_folder_of
 from ..organize.template import UNKNOWN_FIELD
 
 if TYPE_CHECKING:
@@ -38,14 +38,14 @@ def _alias_matches(folder: str, metadata: Metadata, rules: RulesByKind) -> bool:
 def mismatched_folder(
     video: Path, metadata: Metadata, library_root: Path, rules: RulesByKind | None = None
 ) -> str | None:
-    """不一致时返回系列文件夹名; 不适用校验 / 一致时返回 None. 不看已批准的记录.
+    """不一致时返回系列文件夹名; 不适用校验 / 豁免 / 一致时返回 None. 不看已批准的记录.
 
-    (fork, Q584 / 清单 R-95) 只和系列字段比: 文件夹名和片商、发行商一样的不放行, 「(自定义)」开头的也照查.
+    (fork, Q584 / 清单 R-95) 只和系列字段比: 文件夹名和片商、发行商一样的不放行; 「(自定义)」开头的不比不拦.
     系列为空时, 整理模板会把系列写成 ``UNKNOWN_FIELD``, 同名文件夹也算一致.
     ``rules`` 是以文件夹名为候选读出的分类规则 (见 ``current_mismatched_folder``): 文件夹名是旧写法而规则已把它指向当前值也算一致.
     """
     folder = series_folder_of(video, metadata.number, library_root)
-    if folder is None:
+    if folder is None or is_exempt_folder(folder):
         return None
     candidates = [metadata.series]
     if not (metadata.series or "").strip():
@@ -62,7 +62,7 @@ async def current_mismatched_folder(
 ) -> str | None:
     """``mismatched_folder`` 加上库里的分类规则: 只在系列文件夹布局下才读规则."""
     folder = series_folder_of(video, metadata.number, library_root)
-    if folder is None:
+    if folder is None or is_exempt_folder(folder):
         return None
     rules = await repo.load_rules_for_names({FacetKind.SERIES: [folder]})
     return mismatched_folder(video, metadata, library_root, rules)
