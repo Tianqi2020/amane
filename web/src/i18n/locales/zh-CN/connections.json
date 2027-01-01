@@ -120,7 +120,15 @@
     "no_url": "没配地址",
     "update_available": "有新数据包",
     "remote_late": "远端未更新",
-    "affected_pending": "已连接"
+    "affected_pending": "已连接",
+    "external_over_limit": "查不到过多",
+    "external_lost": "有影片查不到",
+    "external_pending": "待核对",
+    "external_checked": "已连接",
+    "external_over_limit_changes": "查不到过多",
+    "external_lost_changes": "有影片查不到",
+    "external_checked_changes": "已连接",
+    "external_failed": "核对没做成"
   },
   "reason": {
     "guest_mode": "没配登录 Cookie, 以游客身份访问, 站点会限次。",
@@ -159,7 +167,15 @@
     "no_url": "没配数据包地址, 不会自动更新。",
     "update_available": "有新数据包 {{date}} 待导入。提交「R18 导入」时勾选「现在导入」。",
     "remote_late": "远端还没更新（最新一份是 {{date}}）。",
-    "affected_pending": "连接正常。上次导入后有 {{changed}} 部有变化、{{newly}} 部新查到、{{lost}} 部查不到, 清单在数据目录 {{file}}。"
+    "affected_pending": "连接正常。上次导入后有 {{changed}} 部有变化、{{newly}} 部新查到、{{lost}} 部查不到, 清单在数据目录 {{file}}。",
+    "external_over_limit": "外部导入的 {{date}} 有 {{lost}} 部本库影片查不到（门槛 {{limit}}）: {{numbers}}。退回办法: 在导入端把 {{db}}_prev 换回 {{db}}, 并让导入端跳过 ETag {{etag}} 这一份。",
+    "external_lost": "外部导入的 {{date}} 有 {{lost}} 部本库影片查不到: {{numbers}}。",
+    "external_pending": "外部导入了新数据包 {{date}}, 待核对。",
+    "external_checked": "由外部导入, 最新 {{date}}。",
+    "external_over_limit_changes": "外部导入的 {{date}} 有 {{lost}} 部本库影片查不到（门槛 {{limit}}）: {{numbers}}。退回办法: 在导入端把 {{db}}_prev 换回 {{db}}, 并让导入端跳过 ETag {{etag}} 这一份。另有 {{changed}} 部有变化、{{newly}} 部新查到, 清单在数据目录 {{file}}。",
+    "external_lost_changes": "外部导入的 {{date}} 有 {{lost}} 部本库影片查不到: {{numbers}}。另有 {{changed}} 部有变化、{{newly}} 部新查到, 清单在数据目录 {{file}}。",
+    "external_checked_changes": "由外部导入, 最新 {{date}}。另有 {{changed}} 部有变化、{{newly}} 部新查到, 清单在数据目录 {{file}}。",
+    "external_failed": "外部导入的新数据包核对没做成, 见任务。"
   },
   "action": {
     "login": "登录",

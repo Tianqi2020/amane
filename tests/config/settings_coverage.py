@@ -1028,6 +1028,10 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "r18.late_retry_max": (
         "tests/handlers/test_r18_import.py::TestR18ImportHandler::test_overdue_dump_is_reported_and_rechecks_are_counted",
     ),
+    "r18.external_check_hours": (
+        "tests/scheduler/test_cron.py::test_external_import_check_waits_for_the_interval",
+        "tests/scheduler/test_cron.py::test_external_import_check_does_nothing_unless_it_applies",
+    ),
     "r18.stale_days": ("tests/connections/test_rules.py::test_r18_weekly_notices_in_priority_order",),
     "r18.late_after_hours": (
         "tests/handlers/test_r18_import.py::TestR18ImportHandler::test_late_threshold_follows_the_setting",

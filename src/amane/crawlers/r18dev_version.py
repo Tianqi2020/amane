@@ -118,6 +118,19 @@ def version_snapshot(*records: Mapping[str, Any] | None) -> dict[str, Any]:
     return {**dict.fromkeys(VERSION_KEYS), "source": SOURCE_UNKNOWN}
 
 
+def import_key(etag: Any, imported_at: Any, filename: Any) -> str:
+    """(fork) 区分「这是哪一次导入」的键: ``etag|导入时间|文件名``."""
+    stamp = imported_at.isoformat() if isinstance(imported_at, datetime) else imported_at
+    return "|".join(str(part or "") for part in (etag, stamp, filename))
+
+
+def external_key(meta: Mapping[str, Any] | None, own_id: str | None) -> str | None:
+    """(fork) 库里的导入记录是外部程序 (或另一个实例) 写的就返回这次导入的键; 没有记录、或是本实例导入的为 ``None``."""
+    if not meta or meta.get("instance_id") == own_id:
+        return None
+    return import_key(meta.get("etag"), meta.get("imported_at"), meta.get("filename"))
+
+
 def read_instance_id(data_dir: Path | None) -> str | None:
     """(fork) 本实例的编号; 还没有为 ``None``."""
     if data_dir is None:
@@ -142,11 +155,16 @@ async def _db_meta(db: R18Database) -> dict[str, Any] | None:
     """(fork) 库里的导入记录 (只读角色可读); 没有表 / 读不了为 ``None``."""
     try:
         async with db.session() as session:
-            row = (await session.execute(text("SELECT * FROM amane_import_meta LIMIT 1"))).mappings().first()
+            row = (await session.execute(text("SELECT * FROM public.amane_import_meta LIMIT 1"))).mappings().first()
         return dict(row) if isinstance(row, Mapping) else None
     except Exception as exc:  # 手工导入的库没有这张表
         logger.debug("r18dev import meta unavailable", error=type(exc).__name__)
         return None
+
+
+async def db_import_record(db: R18Database | None) -> dict[str, Any] | None:
+    """(fork) 定时检查用: 经运行时的只读库读导入记录; 没启用 / 没有表 / 读不了为 ``None``."""
+    return None if db is None else await _db_meta(db)
 
 
 async def r18_fingerprint(db: R18Database) -> int | None:

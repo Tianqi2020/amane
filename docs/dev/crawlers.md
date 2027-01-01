@@ -338,6 +338,15 @@ JAVStash (`javstash`) 与 StashDB (`stashdb`) 各有一个影片来源 (`crawler
 - 版本记录与退回: 状态文件的 `previous` 记被换下那一版, 退回时与当前对调; 认不出的版本记 `source="unknown"`. `skip_etag` 记被换下那版的 ETag, 它没有 ETag 就清掉. 换库或退回之后补只读授权 (退回还补索引), 没做成只记任务警告; 不换库的检查也补一次授权 (只读账号用设置里的密码连得上就不改密码).
 - 结局 (`R18ImportResult.status`): `no_url` / `unchanged` / `remote_late` (超过 `late_after_hours` 没有新包) / `update_available` (`auto_import` 关着) / `skipped_version` / `imported`. `remote_late` 时按 `late_retry_hours` / `late_retry_max` 只在状态文件记下次检查时刻: 定时任务循环 (`scheduler/cron.py`) 每轮看一眼, 到点且没有排队 / 在跑的导入就提交一次 `R18_IMPORT`. 定时任务的载荷只认 `force` (单独的提交模型 `R18ImportRoutineSubmission`). 没过门槛的包记在状态文件 `rejected` (门槛种类 `rows` / `lost` 和当时的门槛值), 同一 ETag 不再下载: `rows` 要 `force` 或改过 `max_row_drop_pct`, `lost` 要 `force`、`allow_lost_hits` 或改过 `max_lost_hits`; 放行不等于要导入, 要导入仍只认 `auto_import` / `import_now` / `force`. 远端换了新 ETag 就清掉. 重导同一份只认库内导入记录.
 
+**由外部程序导入 (fork)**: `download_url` 留空、库由别的程序 (例如数据库所在设备上的自动更新服务) 导入时, amane 只核对不导入, 全程只用只读账号.
+
+- 判定 (`r18dev_version.external_key`, 定时检查与导入任务共用): 库里的 `amane_import_meta` 读得到且 `instance_id` 不是本实例. 区分「哪一次导入」的键是 `etag|imported_at|文件名`.
+- 发现: 定时任务循环 (`scheduler/cron.py`) 在 r18 启用、地址为空、`external_check_hours` 大于 0 时, 距状态文件的 `external_probe_at` 超过这么多小时才读一次导入记录 (读不到也记时刻); 是还没核对过的外部导入且没有排队 / 在跑的导入时提交一个 `R18_IMPORT`.
+- 核对 (`R18ImportHandler._external`): 正式库没有外部导入记录 = 照旧 `no_url`; 键核对过 = `external_unchanged` (`force` 重新核对); 没有 `<库名>_prev` = `external_first` (只记版本); 否则旧 = `<库名>_prev`、新 = 正式库, 按换库前那套比对出清单 (`external_checked`). 比对前后导入记录的键不同 = 期间又换了库, 任务失败、不记为已核对. 读不到库时任务失败, 文字按原因分 (`external.failure_message`): 登录不了、连不上 (含「连不上」, 走网络类自动再试)、没权限 (写明要补的授权). 比对中途出错先等一会再读导入记录, 分辨是换了库还是连接断开. 当前这次导入还没核对而上次检查失败时, 连接页告警. 查不到超过 `max_lost_hits` 时库已经换完, 只记警告和退回办法. 不写任何影片的值、不排刮削.
+- 状态: `r18_import.json` 的 `external` 键 (`seen` 等于当前键 = 已核对), 连接页照它提示.
+- 退回: 外部导入的库 `r18_rollback` 直接失败 (只读账号改不了库名), 说明在导入端怎么退.
+- 导入端要做到: 换库时把旧库留作 `<库名>_prev`; 写 `amane_import_meta` (`instance_id` 用固定值); 两个库都给只读账号 `CONNECT`、`GRANT USAGE ON SCHEMA public` 和 `GRANT SELECT ON ALL TABLES IN SCHEMA public`; 建好 `R18Repository.index_statements()` 那几个索引 (只读账号建不了, 缺了比对很慢).
+
 **同号配信 / 通販两条**: 同一番号库里有 `service_code` 为 digital 与 mono 的两行时都取 (`repository.py::pick_rows`: 配信行为主, 通販行补实体发售日与封面, 封面通販排前), 不再按日期最新碰巧取一行; 导入器在换名前补建 `upper(dvd_id)` 表达式索引, 没有它 `find_video_rows` 是全表扫描.
 
 **番号 → content_id 匹配**: r18 主键是 DMM `content_id` (`midv00123`), 输入是标准番号 (`MIDV-123`), 当前为基础实现 (dvd_id 精确 + content_id 三种零填充变体). (fork) 有些品番在库里编号补到 6 位 (``XYZ-000054``), dvd_id 也按这个写法查. 检索类查询的扩展点在 `R18Repository`, 不影响爬虫接口.

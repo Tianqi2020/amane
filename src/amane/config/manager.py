@@ -499,7 +499,11 @@ class R18Config(SettingsModel):
     """只读角色 statement_timeout (秒). (fork) 下一次拿到远端信息的检查或导入时写入角色."""
 
     download_url: str | None = Field(default=None, json_schema_extra={"x-secret": "url"})
-    """dump 归档下载地址. 为空 = 不自动导入: 导入任务直接成功并跳过."""
+    """dump 归档下载地址. 为空 = 不自动导入: 库里没有外部导入记录时导入任务直接成功并跳过. (fork) 库由外部程序导入时也留空,
+    导入任务改为核对那次导入 (见 ``external_check_hours``)."""
+
+    external_check_hours: int = Field(default=24, ge=0, le=168)
+    """(fork) 数据包地址为空时 (库由外部程序导入), 每隔这么多小时读一次库里的导入记录, 发现新导入就核对本库影片; 0 = 不查."""
 
     psql_path: str = "psql"
     """导入 dump 经由子进程 ``psql -f``; 容器须带 postgresql-client."""
@@ -578,8 +582,8 @@ class R18Config(SettingsModel):
             url = url.set(database="postgres")
         return url.render_as_string(hide_password=False)
 
-    def read_url(self, *, async_mode: bool = True) -> str:
-        """指向已导入的 db_name; 运行时查询使用."""
+    def read_url(self, *, async_mode: bool = True, database: str | None = None) -> str:
+        """指向已导入的 db_name; 运行时查询使用. (fork) ``database`` 给了就连那个库, 账号照旧."""
         if not self.dsn:
             raise ValueError("r18.dsn 未配置")
         drivername = "postgresql+asyncpg" if async_mode else "postgresql"
@@ -589,7 +593,7 @@ class R18Config(SettingsModel):
                 drivername=drivername,
                 username=self.read_user,
                 password=self.read_password,
-                database=self.db_name,
+                database=database or self.db_name,  # (fork)
             )
             .render_as_string(hide_password=False)
         )

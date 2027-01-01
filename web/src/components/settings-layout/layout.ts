@@ -158,6 +158,7 @@ export const SETTINGS_LAYOUT = [
             fields: [
               "read_timeout",
               "download_url",
+              "external_check_hours",
               "auto_import",
               "keep_previous",
               "bucket_list_url",

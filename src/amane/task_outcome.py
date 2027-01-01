@@ -228,7 +228,8 @@ NO_COUNTS: dict[TaskType, str] = {
     TaskType.REFRESH: _BY_EXCEPTION + " (扫描整库是一件事)",
     TaskType.RESCRAPE: _BY_EXCEPTION + " (只排后继, 各后继自己记)",
     TaskType.R18_IMPORT: _BY_EXCEPTION
-    + " (下载、核对或导入没成即失败; 没配下载地址时结果带「已跳过」警告, 不算更新成功)",  # (fork)
+    + " (下载、核对或导入没成即失败; 没配下载地址时结果带「已跳过」警告, 不算更新成功; 外部导入的库: 核对过 / 没有上一版"
+    + "带「已跳过」警告, 核对完算成功, 有查不到的带警告; 读不了上一版或核对期间又换库即失败)",  # (fork)
     TaskType.R18_ROLLBACK: _BY_EXCEPTION + " (只改库名, 哪步失败都改回)",  # (fork)
     TaskType.SEMANTIC_BENCHMARK: _BY_EXCEPTION,
     TaskType.PERFORMER_FLAG_RECOMPUTE: _BY_EXCEPTION,
