@@ -10,9 +10,10 @@ import time
 from collections.abc import Awaitable, Callable, Generator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from datetime import UTC, datetime
+from typing import cast
 
 import structlog
 from aiolimiter import AsyncLimiter
@@ -44,6 +45,7 @@ from .cache import (
     BASIS_INFERRED,
     BASIS_OBSERVED,
     BASIS_REMEMBERED,
+    CachedTranslation,
     TranslationCache,
     basis_rank,
 )
@@ -75,8 +77,15 @@ from .model_switch import ModelSwitch
 from .plot_words import listed_makers, maker_names, plain_words
 from .segments import split_segments, split_sentences
 from .stand_in import current_roles, current_turn, dress
-from .term_guard import NAMES_NOTE, PLACEHOLDER_NOTE, glossary_note, has_placeholders
-from .translation_check import blocking_reason, check_translation
+from .term_guard import (
+    NAMES_NOTE,
+    PLACEHOLDER_NOTE,
+    GuardedText,
+    SentText,
+    glossary_note,
+    has_placeholders,
+)
+from .translation_check import blocking_reason, check_translation, rewritten_names
 from .translation_log import ZHCONV_MODEL, TranslationEvent, emit
 from .transport import llm_http_client
 
@@ -535,6 +544,32 @@ def prior_translations(prior: Mapping[tuple[str, str], PriorTranslation]) -> Gen
         _PRIOR.reset(token)
 
 
+def _original(text: str) -> str | None:
+    """(fork, Q570) 换过占位符的文本的原文."""
+    return text.original if isinstance(text, SentText) else None
+
+
+def _merge_key(text: str) -> str:
+    """(fork, Q570) 并发合并键里的文本: 送翻译写法和原文都一样才合并 (缓存按原文写, 占位符按送翻译写法还原)."""
+    return f"{text}\0{_original(text) or ''}"
+
+
+def _names_wrong(translation: str, guard: GuardedText) -> bool:
+    """(fork, Q602) 缓存里这份译文的必需名字丢了, 或有一处被改写."""
+    plain = guard.restore(translation)
+    if plain is None:
+        return True
+    original = cast(SentText, guard.text).original
+    required = [t for i, t in enumerate(guard.terms) if i not in guard.optional]
+    return bool(guard.missing(plain) or rewritten_names(plain, original, required, stored=True))
+
+
+def _as_sent(plain: str, guard: GuardedText) -> str:
+    """(fork, Q570) 缓存里还原过的译文换回占位符写法; 换回去再还原对不上的 (名字空格不同之类) 原样用."""
+    form = guard.placeholderize(plain)
+    return form if guard.restore(form) == plain else plain
+
+
 class LLMTranslator:
     def __init__(
         self,
@@ -609,7 +644,7 @@ class LLMTranslator:
                 done = await self._translate_llm(text, target, field, system, use_cache=use_cache, notes=notes)
             else:
                 done = await self._coalescer.run(
-                    (text, target, field, system),
+                    (_merge_key(text), target, field, system),
                     lambda: self._translate_llm(text, target, field, system, use_cache=use_cache, notes=notes),
                 )
             if done is None:
@@ -687,12 +722,12 @@ class LLMTranslator:
         system, _ = self._field_system(text, target, field, glossary)
         model_name, fallback_from = self.model_name_for(text), None
         # (fork) 回写的是备用型号答过的那份译文时, 型号仍记备用
-        for cached in await self._cache.candidates(text, target, field):
+        for cached in await self._cached(text, target, field):
             if cached.translation == translation:
                 if cached.fallback_from:
                     model_name, fallback_from = cached.model, cached.fallback_from
                 break
-        await self._cache.put(
+        await self._store(
             text,
             target,
             field,
@@ -713,7 +748,7 @@ class LLMTranslator:
             return False
         system, _ = self._field_system(text, target, field, glossary)
         if self._cache is not None:
-            for cached in await self._cache.candidates(text, target, field):
+            for cached in await self._cached(text, target, field):
                 if (
                     not is_garbled(cached.translation)
                     and not is_translation_refusal(cached.translation, text)
@@ -737,7 +772,7 @@ class LLMTranslator:
             return None
         system, _ = self._field_system(text, target, field, glossary)
         if self._cache is not None:
-            for cached in await self._cache.candidates(text, target, field):
+            for cached in await self._cached(text, target, field):
                 if (
                     not is_garbled(cached.translation)
                     and not is_translation_refusal(cached.translation, text)
@@ -759,7 +794,7 @@ class LLMTranslator:
         if self._cache is None:
             return False
         for text in dict.fromkeys(t.strip() for t in texts):
-            if text and await self._cache.candidates(text, target, field):
+            if text and await self._cached(text, target, field):
                 return True
         return False
 
@@ -867,7 +902,7 @@ class LLMTranslator:
             )
         else:
             done = await self._coalescer.run(
-                (text, target, MetadataField.PLOT, system),
+                (_merge_key(text), target, MetadataField.PLOT, system),
                 lambda: self._translate_llm(
                     text, target, MetadataField.PLOT, system, use_cache=use_cache, notes=notes, overview=True
                 ),
@@ -902,6 +937,49 @@ class LLMTranslator:
         self._answered_name(done, text)  # (fork)
         return done.text
 
+    async def _cached(self, text: str, target: Language, field: MetadataField) -> list[CachedTranslation]:
+        """(fork, Q570) 缓存候选, 写法同 ``text``: 先按原文做键的 (存的是名字还原后的译文, 换回这次的占位符),
+        后按送翻译写法存的旧行."""
+        assert self._cache is not None
+        legacy = await self._cache.candidates(text, target, field)
+        if not isinstance(text, SentText):
+            return legacy
+        keyed = await self._cache.candidates(text.original, target, field)
+        found = [*(replace(c, translation=_as_sent(c.translation, text.guard)) for c in keyed), *legacy]
+        if _FIRST_METHOD.get() == 0:
+            return found
+        # 排队重译: 名字丢了或被改写的缓存译文不再沿用 (按原文做键后它总能命中, 会永远换不掉)
+        return [c for c in found if not _names_wrong(c.translation, text.guard)]
+
+    async def _store(
+        self,
+        text: str,
+        target: Language,
+        field: MetadataField,
+        system_prompt: str,
+        translation: str,
+        model: str,
+        *,
+        model_basis: str = BASIS_OBSERVED,
+        retry_strategy: str | None = None,
+        fallback_from: str | None = None,
+    ) -> datetime:
+        """(fork, Q570) 写缓存: 换过占位符的按原文做键、存还原后的译文; 占位符还原不了的照旧按送翻译写法存."""
+        assert self._cache is not None
+        if isinstance(text, SentText) and (plain := text.guard.restore(translation)) is not None:
+            text, translation = text.original, plain
+        return await self._cache.put(
+            text,
+            target,
+            field,
+            system_prompt,
+            translation,
+            model,
+            model_basis=model_basis,
+            retry_strategy=retry_strategy,
+            fallback_from=fallback_from,
+        )
+
     async def is_cached_output(self, text: str, field: MetadataField) -> bool:
         return self._cache is not None and await self._cache.has_output(text, field)
 
@@ -921,7 +999,7 @@ class LLMTranslator:
         # 命中只看原文 + 目标语言 (+ 字段): 提示词变了、模型换了、术语表改了, 已有译文照样用, 只有原文变了才重新翻译.
         # use_cache=False 时跳过读取 (用户手动重译), 但仍回写以刷新缓存.
         if self._cache is not None and use_cache:
-            for cached in await self._cache.candidates(text, target, field):
+            for cached in await self._cached(text, target, field):
                 # 含替换字符的旧缓存是被截断的字节, 拒答是没译出来, 都当作不合格, 取下一条; 全不合格才重译.
                 if (
                     not is_garbled(cached.translation)
@@ -947,7 +1025,7 @@ class LLMTranslator:
         ):
             at = datetime.fromisoformat(prior.translated_at) if prior.translated_at else None
             if self._cache is not None and offline.current_gate() is None and prior.model != BASELINE_MODEL:
-                await self._cache.put(
+                await self._store(
                     text,
                     target,
                     field,
@@ -1022,7 +1100,7 @@ class LLMTranslator:
         record_success(field)
         translated_at = datetime.now(UTC)
         if self._cache is not None:
-            translated_at = await self._cache.put(
+            translated_at = await self._store(
                 text,
                 target,
                 field,
@@ -1254,7 +1332,9 @@ class LLMTranslator:
         )
         if self._cache is None:
             return requests[0]
-        asked = await self._cache.asked_at(text, target, field, model_name, [r.system for r in requests])
+        asked = await self._cache.asked_at(
+            _original(text) or text, target, field, model_name, [r.system for r in requests]
+        )
         return next_request(requests, asked)
 
     def _model_turn(self, model: Model) -> AbstractAsyncContextManager[None]:

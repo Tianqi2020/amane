@@ -1,0 +1,109 @@
+"""(Q570, A-04) 译文缓存按原文做键: 术语表加减名字不让旧译文失效; 只有原文变了才重新翻译."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
+from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+from amane.db.repository import Repository
+from amane.enums import Language, MetadataField
+from amane.handlers.translation_rekey import rekey_translation_cache
+from amane.llm.cache import TranslationCache
+from amane.llm.term_guard import protect
+from amane.llm.translator import LLMTranslator, asking_from
+
+T, F = Language.ZH_CN, MetadataField.PLOT
+SOURCE = "架空りんは先生の涼子と出会った。二人はそのまま旅行に出かけた。"
+ANSWER = "⟦T1⟧和老师凉子相遇了。两个人就这样出门旅行了。"
+
+
+def _translator(cache: TranslationCache, calls: list[int], answer: str = ANSWER) -> LLMTranslator:
+    def respond(_m: list[ModelMessage], _i: AgentInfo) -> ModelResponse:
+        calls.append(1)
+        return ModelResponse(parts=[TextPart(answer)])
+
+    return LLMTranslator(FunctionModel(respond), cache, rate_limit=1000)
+
+
+@pytest.mark.parametrize("terms_after", [["架空りん", "涼子"], []])
+@pytest.mark.asyncio
+async def test_changing_terms_keeps_the_translation(tmp_path: Path, terms_after: list[str]) -> None:
+    cache, calls = TranslationCache(tmp_path / "t.db"), []
+    translator = _translator(cache, calls, "⟦T1⟧和老师涼子相遇了。两个人就这样出门旅行了。")
+    first = protect(SOURCE, ["架空りん"])
+    assert first.restore(await translator.translate(first.text, T, F) or "") is not None
+
+    after = protect(SOURCE, terms_after)
+    again = await translator.translate(after.text, T, F)
+    assert len(calls) == 1
+    restored = after.restore(again or "")
+    assert restored == "架空りん和老师涼子相遇了。两个人就这样出门旅行了。"
+    assert not after.missing(restored)
+    await cache.close()
+
+
+@pytest.mark.asyncio
+async def test_changed_source_is_translated_again(tmp_path: Path) -> None:
+    cache, calls = TranslationCache(tmp_path / "t.db"), []
+    translator = _translator(cache, calls)
+    await translator.translate(protect(SOURCE, ["架空りん"]).text, T, F)
+    await translator.translate(protect(SOURCE + "帰りは雨だった。", ["架空りん"]).text, T, F)
+    assert len(calls) == 2
+    await cache.close()
+
+
+@pytest.mark.asyncio
+async def test_old_rows_are_copied_once(tmp_path: Path, repo: Repository) -> None:
+    """以前按送翻译写法存的行: 复制到原文键下, 术语表再变也认得到; 旧行留着; 只跑一次."""
+    cache = TranslationCache(tmp_path / "t.db")
+    await repo.upsert_metadata(number="RK-1", plot="x", actors=["架空りん"], raw={"somesite": {"plot": SOURCE}})
+    sent = protect(SOURCE, ["架空りん"])
+    await cache.put(str(sent.text), T, F, "p", ANSWER, "m1")
+
+    assert await rekey_translation_cache(repo, cache) == {"added": 1, "conflicts": 0, "unrestorable": 0, "pinned": 0}
+    assert [c.translation for c in await cache.candidates(SOURCE, T, F)] == [
+        "架空りん和老师凉子相遇了。两个人就这样出门旅行了。"
+    ]
+    assert [c.translation for c in await cache.candidates(str(sent.text), T, F)] == [ANSWER]
+    assert await rekey_translation_cache(repo, cache) is None
+    await cache.close()
+
+
+@pytest.mark.asyncio
+async def test_library_text_stays_first(tmp_path: Path, repo: Repository) -> None:
+    """库里现行译文和缓存旧行不一样: 补键后按原文先取到的是库里这份."""
+    cache = TranslationCache(tmp_path / "t.db")
+    shown = "架空りん和老师凉子见面了。两个人就这样出门旅行了。".replace("凉子", "涼子")
+    await repo.upsert_metadata(number="RK-2", plot=shown, actors=["架空りん"], raw={"somesite": {"plot": SOURCE}})
+    meta = (await repo.get_metadata_by_ids(sorted(await repo.live_metadata_ids())))[0]
+    await repo.update_metadata(meta.id or 0, field_sources={"plot": "somesite"})
+    await cache.put(
+        str(protect(SOURCE, ["架空りん"]).text), T, F, "p", "⟦T1⟧和老师涼子相遇了。两个人就这样出门旅行了。", "m1"
+    )
+
+    result = await rekey_translation_cache(repo, cache, T)
+    assert result is not None and result["pinned"] == 1
+    assert (await cache.candidates(SOURCE, T, F))[0].translation == shown
+    await cache.close()
+
+
+@pytest.mark.parametrize(("retried", "asked"), [(0, 0), (1, 1)])
+@pytest.mark.asyncio
+async def test_queued_retry_skips_cached_text_with_wrong_names(tmp_path: Path, retried: int, asked: int) -> None:
+    cache, calls = TranslationCache(tmp_path / "t.db"), []
+    await cache.put(SOURCE, T, F, "p", "架空铃和老师涼子相遇了。两个人就这样出门旅行了。", "m1")
+    translator = _translator(cache, calls)
+    with asking_from(retried):
+        await translator.translate(protect(SOURCE, ["架空りん"]).text, T, F)
+    assert len(calls) == asked
+    await cache.close()
+
+
+@pytest.mark.asyncio
+async def test_missing_cache_file_is_not_created(tmp_path: Path, repo: Repository) -> None:
+    cache = TranslationCache(tmp_path / "none.db")
+    assert await rekey_translation_cache(repo, cache) is None
+    assert not (tmp_path / "none.db").exists()

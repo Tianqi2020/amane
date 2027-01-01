@@ -155,6 +155,20 @@ def squash(text: str) -> str:
     return re.sub(r"[ 　]", "", text)
 
 
+class SentText(str):
+    """(fork, Q570) 换过占位符、送翻译的文本. 带着原文: 译文缓存按原文做键, 术语表加减名字不让旧译文失效."""
+
+    __slots__ = ("guard", "original")
+
+    original: str
+    guard: GuardedText
+
+    def strip(self, chars: str | None = None) -> SentText:
+        out = SentText(super().strip(chars))
+        out.original, out.guard = self.original.strip(chars), self.guard
+        return out
+
+
 @dataclass(frozen=True)
 class GuardedText:
     """``protect`` 的结果: ``text`` 是送翻译的文本, ``terms[i]`` 对应占位符 ``T{i+1}`` (原文写法)."""
@@ -283,7 +297,10 @@ def protect(
             is_optional[surface] = False
         if surface not in in_story:
             is_optional[surface] = True
-    return GuardedText(guarded, surfaces, frozenset(i for i, n in enumerate(surfaces) if is_optional[n]))
+    sent = SentText(guarded)
+    sent.original = text
+    sent.guard = GuardedText(sent, surfaces, frozenset(i for i, n in enumerate(surfaces) if is_optional[n]))
+    return sent.guard
 
 
 _MAX_TERM_SUBSETS = 10

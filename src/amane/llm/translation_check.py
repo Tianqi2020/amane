@@ -611,7 +611,7 @@ def _kana_rewritten(name: str, translated: str, source: str) -> bool:
     pattern = compiled_term(name)
     return any(
         _missed_before(name, a) and squash(b).count(name) < len(pattern.findall(a)) and not _HER.search(b)
-        for a, b in zip(before, after)
+        for a, b in zip(before, after, strict=False)
     )
 
 

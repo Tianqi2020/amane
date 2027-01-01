@@ -2,6 +2,8 @@
 
 删除文件即清空, 下次自动重建. 表结构变化时旧表改名保留, 不删 (v1 迁移后旧表留作 ``translations_v1_<UTC>``). 与 per-site 爬取缓存正交.
 
+键里的原文是换占位符之前的 (``term_guard.SentText.original``), 存的译文是名字还原后的 (Q570); 之前按送翻译写法存的行照旧认.
+
 命中只看「原文 + 目标语言 (+ 字段)」 (``candidates``): 提示词变了、模型换了、术语表改了都不让已有译文失效, 只有原文变了才重新翻译 (用户 2026-12-17 定).
 - 不含 number: 译文只取决于文本本身, 跨番号去重.
 - 含 field: 不同字段使用不同字段说明, 输出与字段相关.
@@ -21,7 +23,7 @@ import contextlib
 import hashlib
 import json
 import sqlite3
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -59,6 +61,8 @@ def basis_rank(basis: str | None) -> int:
 
 
 LEGACY_MODEL_KEY = "legacy_model_labelled"
+LIBRARY_PIN = "rekey: 库里现行译文"
+"""(fork, Q570) ``pin`` 写的行在提示词一列记它."""
 
 _TABLE_V2 = """
 CREATE TABLE {name} (
@@ -383,6 +387,80 @@ class TranslationCache:
         )
         await conn.commit()
         return labelled
+
+    def exists(self) -> bool:
+        """(fork) 有没有缓存 (没启用翻译就没有文件, 不为一次性动作而新建)."""
+        return self._conn is not None or Path(self._db_path).is_file()
+
+    async def meta_done(self, key: str) -> bool:
+        """(fork) 这个一次性动作记过没有."""
+        conn = await self._ensure()
+        async with conn.execute("SELECT 1 FROM meta WHERE key=?", (key,)) as cur:
+            return await cur.fetchone() is not None
+
+    async def mark_meta(self, key: str, value: Mapping[str, object]) -> None:
+        conn = await self._ensure()
+        await conn.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+            (key, json.dumps({**value, "at": datetime.now(UTC).isoformat()})),
+        )
+        await conn.commit()
+
+    async def text_hashes(self) -> set[str]:
+        """(fork) 有译文行的全部原文哈希."""
+        conn = await self._ensure()
+        async with conn.execute("SELECT DISTINCT text_hash FROM translations") as cur:
+            return {str(row[0]) async for row in cur}
+
+    async def copy_rows(
+        self, sources: Sequence[tuple[str, Callable[[str], str | None]]], original: str
+    ) -> tuple[int, int, int]:
+        """(fork, Q570) 把按送翻译写法存的行另存一份到 ``original`` 的键下: ``sources`` 是 ``(送翻译写法, 占位符还原)``.
+
+        旧行不动. 同一主键有几份时取译文时间新的, 目标键已有行的不覆盖. 返回 ``(新增, 冲突未写, 还原不了)``."""
+        conn = await self._ensure()
+        found: list[tuple[str, str, str, str, str, str | None, str | None, str | None, str | None]] = []
+        broken = 0
+        for sent, restore in sources:
+            async with conn.execute(
+                "SELECT target, field, prompt_hash, model, translation, translated_at, model_basis, retry_strategy,"
+                f" fallback_from FROM {_JOINED} WHERE text_hash=?",
+                (self._hash(sent),),
+            ) as cur:
+                async for row in cur:
+                    plain = restore(str(row[4]))
+                    if plain is None:
+                        broken += 1
+                    else:
+                        found.append((row[0], row[1], row[2], row[3], plain, row[5], row[6], row[7], row[8]))
+        found.sort(key=lambda r: r[5] or "", reverse=True)
+        key = self._hash(original)
+        added = 0
+        for target, field, prompt_hash, model, plain, at, basis, strategy, fallback_from in found:
+            cur = await conn.execute(
+                "INSERT OR IGNORE INTO translations (text_hash, target, field, prompt_hash, model, translation,"
+                " translated_at, model_basis, retry_strategy) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (key, target, field, prompt_hash, model, plain, at, basis, strategy),
+            )
+            if cur.rowcount != 1:
+                continue
+            added += 1
+            if fallback_from is not None:
+                await conn.execute(
+                    "INSERT OR REPLACE INTO translation_fallbacks"
+                    " (text_hash, target, field, prompt_hash, model, fallback_from) VALUES (?, ?, ?, ?, ?, ?)",
+                    (key, target, field, prompt_hash, model, fallback_from),
+                )
+        await conn.commit()
+        return added, len(found) - added, broken
+
+    async def pin(self, original: str, target: Language, field: MetadataField, translation: str) -> bool:
+        """(fork, Q570) 库里现行译文与原文键下会先取到的那份不同时, 把库里这份记为最新一行, 免得补键后下次刮削换掉它."""
+        rows = await self.candidates(original, target, field)
+        if not rows or rows[0].translation == translation:
+            return False
+        await self.put(original, target, field, LIBRARY_PIN, translation, rows[0].model, model_basis=BASIS_REMEMBERED)
+        return True
 
     async def rows(self, field: MetadataField) -> list[CacheRow]:
         """某字段的全部行 (第二层补记用)."""

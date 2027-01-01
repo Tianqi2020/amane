@@ -97,7 +97,9 @@ def _source_plot(meta: Metadata, unmasked: Sequence[tuple[str, str]]) -> str:
     return text
 
 
-def _film_texts(meta: Metadata, unmasked: Sequence[tuple[str, str]], aliases: Sequence[str]) -> tuple[str, str, list[str]]:
+def _film_texts(
+    meta: Metadata, unmasked: Sequence[tuple[str, str]], aliases: Sequence[str]
+) -> tuple[str, str, list[str]]:
     """``(现行简介, 原文, 必需名字)``."""
     plot = (meta.plot or "").strip()
     source = _source_plot(meta, unmasked).strip() or plot
@@ -247,9 +249,7 @@ def _bad_actors(texts: Sequence[_ActorText], known: KnownNames, target: Language
     return [
         actor_id
         for actor_id, name, aliases, source, shown in texts
-        if check_translation(
-            shown, source, target, actor_terms(name, aliases, source, known)[0], bio=True, stored=True
-        )
+        if check_translation(shown, source, target, actor_terms(name, aliases, source, known)[0], bio=True, stored=True)
     ]
 
 
