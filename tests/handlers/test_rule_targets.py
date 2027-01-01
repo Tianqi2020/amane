@@ -814,6 +814,7 @@ async def test_films_whose_masked_series_has_unequal_plain_text(
         {"dmm": {"series": masked}},
         {"dmm": {"series": masked}, "prestige": {"series": "別のシリーズ"}},
         {"dmm": {"series": masked}, "mgstage": {"series": plain}},
+        {"dmm": {"series": masked, "series_id": "212426"}},
     ]
     ids: list[int] = []
     for i, raw in enumerate(raws):
@@ -827,6 +828,14 @@ async def test_films_whose_masked_series_has_unequal_plain_text(
 
     assert await movie_targets(["unmask-unequal-source"], repo, lineage, sources) == {ids[0]}
     assert await movie_targets(["unmask-official-series"], repo, lineage, sources) == {ids[3]}
+
+    # 同一 DMM 系列号的系列目录记了 mgstage 系列名: 同片没有明文的也挑 (A-32, 用户 12-31)
+    series = (await repo.list_series_without_catalog())[0]
+    catalog = await repo.link_series_catalog(series.id, "212426", masked)
+    assert catalog.id is not None
+    await repo.set_series_catalog_mgstage(catalog.id, f"{plain}_0")
+    assert await repo.series_catalog_mgstage_name("212426") == plain
+    assert await movie_targets(["unmask-official-series"], repo, lineage, sources) == {ids[3], ids[4]}
 
 
 @pytest.mark.asyncio

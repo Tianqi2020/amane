@@ -88,7 +88,7 @@ from ..aggregate.stale import IDENTITY_MARK, STALE_MARK, retry_decision
 from ..aggregate.title_completion import is_truncated
 from ..aggregate.tunables import actor_settings, llm_settings, scraping_settings, unmask_settings  # (fork)
 from ..aggregate.unmask import (
-    OFFICIAL_SERIES_REASON,
+    SERIES_NAME_REASONS,
     UNEQUAL_SOURCE_REASON,
     UNRECOGNIZED_COUNT,
     UNRECOGNIZED_GENERIC,
@@ -104,6 +104,7 @@ from ..aggregate.unmask import (
     UnmaskOptions,
     UnmaskSpan,
     UnmaskStatus,
+    dmm_series_id_of,
     load_lexicon,
     new_rules_touch,
     unmask_value,
@@ -685,7 +686,7 @@ async def _unmask_unequal_films(repo: Repository, lineage: LineageStore, sources
 async def _unmask_official_series_films(
     repo: Repository, lineage: LineageStore, sources: SourcesStore | None
 ) -> set[int]:
-    """(Q524) 系列名的打码还原记录里还没填上、按库里快照重判能取官方站字数不同明文的片."""
+    """(Q524) 系列名的打码还原记录里还没填上、按库里快照与系列目录重判能取官方系列名的片."""
     rows = await repo.list_unmask_originals()
     candidates = {
         metadata_id
@@ -704,10 +705,14 @@ async def _unmask_official_series_films(
         meta = await repo.get_metadata(metadata_id) if series else None
         if meta is None:
             continue
+        dmm_series_id = dmm_series_id_of(meta.raw or {})
+        catalog = await repo.series_catalog_mgstage_name(dmm_series_id) if dmm_series_id else ""
         for record in series:
             own = (meta.field_sources or {}).get(str(record.field))
-            _, spans = unmask_value(record.original, meta.raw or {}, record.field, own, options, lexicon=lexicon)
-            if any(span.reason == OFFICIAL_SERIES_REASON for span in spans):
+            _, spans = unmask_value(
+                record.original, meta.raw or {}, record.field, own, options, lexicon=lexicon, catalog_name=catalog
+            )
+            if any(span.reason in SERIES_NAME_REASONS for span in spans):
                 found.add(metadata_id)
     return found
 

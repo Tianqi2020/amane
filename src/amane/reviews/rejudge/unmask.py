@@ -24,6 +24,7 @@ from ...aggregate.unmask import (
     FieldUnmask,
     UnmaskOptions,
     UnmaskSpan,
+    dmm_series_id_of,
     load_lexicon,
     original_sha256,
     unmask_value,
@@ -121,6 +122,7 @@ class UnmaskRejudger:
             decisions, _ = decisions_by_field(await self._repo.list_unmask_decisions(row.metadata_id))
             mine = decisions.get((row.field, original_sha256(row.original)))
             lexicon = load_lexicon()
+            dmm_series_id = dmm_series_id_of(meta.raw or {}) if row.field is MetadataField.SERIES else ""
             restored, spans = unmask_value(
                 row.original,
                 meta.raw or {},
@@ -129,6 +131,7 @@ class UnmaskRejudger:
                 _options(self._hot),
                 mine,
                 lexicon,
+                await self._repo.series_catalog_mgstage_name(dmm_series_id) if dmm_series_id else "",
             )
             record = FieldUnmask(
                 field=row.field, original=row.original, restored=restored, spans=spans, lexicon_version=lexicon.version

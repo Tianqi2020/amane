@@ -104,6 +104,7 @@ from ..aggregate.unmask import (
     UnmaskOptions,
     UnmaskSpan,
     UnmaskStatus,
+    dmm_series_id_of,
     has_word_mask,
     load_lexicon,
     set_field_value,
@@ -1315,7 +1316,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         unmasked: list[FieldUnmask] = []
         restored_tags: TagRestore | None = None
         if scope.reads_text:  # (fork) 只重做图片时文本字段不动, 还原打码字词与它的记录都不碰
-            unmasked = self._unmask(result, start_hot, text_decisions)
+            unmasked = self._unmask(result, start_hot, text_decisions, await self._series_catalog_name(result.raw))
             unmasked = await self._word_unmask(result, unmasked)  # (fork) 全库同一打码的人工判定
             fresh_unmask = unmasked  # (fork) 沿用库里填字之前的判定
             unmasked = await self._keep_filled(result, unmasked, prior.id if prior is not None else None)
@@ -3081,12 +3082,21 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 continue
         return out
 
+    async def _series_catalog_name(self, raw: Mapping[str, Mapping[str, object]]) -> str:
+        """(fork) 这部片的 DMM 系列号在系列目录里记的 mgstage 系列名 (打码的系列名没有同片官方明文时用); 没有为空."""
+        dmm_series_id = dmm_series_id_of(raw)
+        return await self._repo.series_catalog_mgstage_name(dmm_series_id) if dmm_series_id else ""
+
     @staticmethod
-    def _unmask(result: AggregateResult, hot: HotSettings, decisions: Decisions | None = None) -> list[FieldUnmask]:
+    def _unmask(
+        result: AggregateResult, hot: HotSettings, decisions: Decisions | None = None, catalog_name: str = ""
+    ) -> list[FieldUnmask]:
         """按设置就地还原标题、系列、简介原文里的打码, 返回每个字段的判定 (关闭时为空, 写库时清掉旧记录)."""
         if not hot.unmask.enabled:
             return []
-        unmasked = unmask_metadata(result.metadata, result.raw, _unmask_options(hot), decisions=decisions)
+        unmasked = unmask_metadata(
+            result.metadata, result.raw, _unmask_options(hot), decisions=decisions, catalog_name=catalog_name
+        )
         if unmasked:
             spans = [span for item in unmasked for span in item.spans]
             current().info(

@@ -13,6 +13,7 @@ import pytest
 
 from amane.aggregate.unmask import (
     OFFICIAL_SERIES_REASON,
+    SERIES_CATALOG_REASON,
     UNEQUAL_SOURCE_REASON,
     UNRECOGNIZED_GENERIC,
     UNRECOGNIZED_PLACEHOLDER,
@@ -21,6 +22,7 @@ from amane.aggregate.unmask import (
     UnmaskMethod,
     UnmaskOptions,
     UnmaskStatus,
+    dmm_series_id_of,
     unmask_text,
     unmask_value,
 )
@@ -110,3 +112,58 @@ def test_official_series_fill_is_sustained_when_the_source_goes_away() -> None:
 
     [merged] = keep_filled([judged({})], [judged({"prestige": {"series": PLAIN}})], {})
     assert merged.restored == PLAIN and merged.spans[0].status is UnmaskStatus.APPLIED
+
+
+# ── (A-32, 用户 12-31) 同片没有官方明文: 取同一 DMM 系列号的系列目录记的 mgstage 系列名 ──────
+
+_CATALOG = "女子マネージャーは、僕達の性処理ペット。"
+_SERIES = "●●は、僕達の性処理ペット。"
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        {"r18dev:jp": {"series": _SERIES, "series_id": "212426"}},
+        {"r18dev:jp": {"series": _SERIES, "series_id": "212426"}, "javbus": {"series": _CATALOG}},
+    ],
+)
+def test_series_catalog_name_fills_a_series_without_official_writing(raw: dict[str, dict[str, object]]) -> None:
+    assert dmm_series_id_of(raw) == "212426"
+    restored, [span] = unmask_value(
+        _SERIES, raw, MetadataField.SERIES, "r18dev:jp", UnmaskOptions(), catalog_name=_CATALOG
+    )
+    assert restored == _CATALOG and span.status is UnmaskStatus.APPLIED and span.fill == "女子マネージャー"
+    assert span.reason == SERIES_CATALOG_REASON and span.sources == {"mgstage": "女子マネージャー"}
+    record = FieldUnmask(field=MetadataField.SERIES, original=_SERIES, restored=restored, spans=[span])
+    fresh_restored, fresh = unmask_value(_SERIES, raw, MetadataField.SERIES, "r18dev:jp", UnmaskOptions())
+    # 下次没取到目录名时, 已填的照旧
+    [kept] = keep_filled(
+        [FieldUnmask(field=MetadataField.SERIES, original=_SERIES, restored=fresh_restored, spans=fresh)], [record], {}
+    )
+    assert kept.restored == _CATALOG
+
+
+@pytest.mark.parametrize(
+    ("field", "raw", "name"),
+    [
+        (MetadataField.SERIES, {}, ""),  # 目录没记 mgstage 系列名
+        (MetadataField.TITLE, {}, _CATALOG),  # 只限系列名
+        (MetadataField.SERIES, {}, "別のシリーズ"),  # 打码前后对不上
+        (MetadataField.SERIES, {"javbus": {"series": "女子社員は、僕達の性処理ペット。"}}, _CATALOG),  # 同片写法不同
+    ],
+)
+def test_series_catalog_name_is_not_used(field: MetadataField, raw: dict[str, dict[str, object]], name: str) -> None:
+    restored, [span] = unmask_value(_SERIES, raw, field, "r18dev:jp", UnmaskOptions(), catalog_name=name)
+    assert restored == _SERIES and span.reason != SERIES_CATALOG_REASON
+
+
+def test_official_writing_on_the_film_beats_the_catalog_name() -> None:
+    raw = {"mgstage": {"series": "女子社員は、僕達の性処理ペット。"}}
+    restored, [span] = unmask_value(_SERIES, raw, MetadataField.SERIES, None, UnmaskOptions(), catalog_name=_CATALOG)
+    assert restored == "女子社員は、僕達の性処理ペット。" and span.reason == OFFICIAL_SERIES_REASON
+
+
+@pytest.mark.parametrize("ids", [("212426", "1"), ()], ids=["几份快照不一致", "没有系列号"])
+def test_dmm_series_id_must_be_single(ids: tuple[str, ...]) -> None:
+    raw = {f"r18dev:{n}": {"series_id": value} for n, value in enumerate(ids)}
+    assert dmm_series_id_of(raw) == ""
