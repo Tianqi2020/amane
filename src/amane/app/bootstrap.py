@@ -1044,7 +1044,7 @@ async def start_app(
     # 告警栏在进程内, 重启后补算只扫描库的同番号提醒. 候选组要读盘, NAS 离线时会卡住, 所以放后台并限时, 不拖启动.
     scan_alert_task = asyncio.create_task(_rebuild_scan_alerts(repo, alerts))
     reparse_backfill_task = asyncio.create_task(_backfill_reparsed_raw(repo))  # (fork) 只做一次, 后台, 不挡启动
-    facet_check_task = asyncio.create_task(_check_facet_links(repo))  # (fork) 同上
+    facet_check_task = asyncio.create_task(_check_facet_links(repo))  # (fork) 每次启动只读核对一遍, 后台, 不挡启动
 
     cron_scheduler = CronScheduler(repo)
     cron_task = asyncio.create_task(cron_scheduler.start())
