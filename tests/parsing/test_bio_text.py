@@ -135,7 +135,8 @@ def test_drop_other_birthday(text: str, shown: str | None) -> None:
 
 def test_drop_other_birthday_needs_full_adopted_date() -> None:
     text = "樱美雪（1992年10月1日—），日本AV女优。"
-    assert drop_other_birthday(text, "1991-00-00") == text
+    assert drop_other_birthday(text, "1992-00-00") == text  # 年份对得上, 月日说不出矛盾
+    assert drop_other_birthday(text, "1991-00-00") != text  # (Q527) 年份就对不上
     assert drop_other_birthday(text, None) == text
 
 

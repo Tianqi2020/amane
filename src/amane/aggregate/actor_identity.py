@@ -76,7 +76,7 @@ from .actor_identity_rules import (
 )
 from .actor_overview_pick import prefer_wiki_overview, skip_thin_minnano  # (fork)
 from .actor_profile_fix import PROFILE_KEYS, sane_profile
-from .birthday_precision import PlaceholderTable, lone_new_year, new_year_reduced
+from .birthday_precision import PlaceholderTable, lone_new_year, new_year_reduced, shift_survivors
 from .birthday_slip import (  # (fork)
     SLIP_DAYS,
     agreeing_sites,
@@ -84,6 +84,7 @@ from .birthday_slip import (  # (fork)
     days_apart,
     outnumbering_sites,
     pooled_days,
+    shifted_birthday,
     slipped_placeholders,
     widest_backed,
 )
@@ -176,6 +177,9 @@ INDEPENDENCE_GROUPS: Mapping[str, str] = {
 PASSIVE_SITES: frozenset[str] = frozenset({"tmdb", "xslist"})
 """(fork) 资料被动的站 (tmdb 是志愿者编辑、多半抄自别处; xslist 是聚合站, 数据来源不明): 生日只在库里与别的站都没有时参与计票; 只凭名字对上的页面
 不替别的页面作证, 不算「另有来源」. 作品表例外见 ``WORKS_WITNESS_SITES``."""
+
+BIRTHDAY_PASSIVE_SITES: frozenset[str] = PASSIVE_SITES - {"xslist"}
+"""(fork, Q538, 清单 B-14) 生日只在别处都没有时才计票的站. xslist 生日和别的低可信站一样参与投票 (先按早一天的规律往后挪, ``birthday_slip``)."""
 
 WORKS_WITNESS_SITES: frozenset[str] = frozenset({"xslist"})
 """(fork, 用户 12-27) ``PASSIVE_SITES`` 里作品表在身份判断中与别的站同等算数的站: 页面经作品表核对通过时 (``_works_confirmed``),
@@ -537,7 +541,7 @@ class Assessment:
     library_empty: bool = False
     """(fork) 页面有作品列表, 但库里这位演员没有任何影片 (没有可对照的作品): 通用名页面也可采用 (``judge_unsettled_source``)."""
     detail: Mapping[str, object] = field(default_factory=dict)
-    """判定依据 (存进 ``actor_identity_records.detail``): 页面是否列全、最早日期、窗口内库里影片数、排除的实体、命中的番号 (前 20 个)."""
+    """判定依据 (存进 ``actor_identity_records.detail``): 页面是否列全、最早日期、窗口内库里影片数、排除的实体、命中的番号与按片名对上的作品 (各前 20 个)."""
 
 
 def assess_film_overlap(meta: ActorMetadata, refs: FilmRefs, rules: IdentityRules | None = None) -> Assessment:
@@ -579,6 +583,8 @@ def assess_film_overlap(meta: ActorMetadata, refs: FilmRefs, rules: IdentityRule
         common = len(dated)
         detail["matched_titles_by_date"] = dated[:_MATCHED_SAMPLE]
     detail["matched_numbers"] = matched[:_MATCHED_SAMPLE]
+    if by_title := sorted(titles & refs.title_keys):  # (fork, Q530④) 按片名对上的也写进判定记录, 否则核不了
+        detail["matched_titles"] = by_title[:_MATCHED_SAMPLE]
     if common >= MIN_COMMON_FILMS:
         rules_ = rules or IdentityRules()
         checked, conflicts = refs.official_checkable, len(refs.official_conflicts)
@@ -738,6 +744,31 @@ def apply_year_only_rule(votes: dict[str, FieldVote]) -> None:
     alts = [(v, sites) for v, sites in vote.candidates.items() if v != str(vote.winner) and _month_day(v) == md]
     if alts:
         votes["birthday"] = dataclasses.replace(vote, alt_years=tuple(alts))
+
+
+def _shift_for_vote(
+    voting: Mapping[str, ActorMetadata],
+    library: Mapping[str, LibraryValue] | None,
+    res: Resolution,
+    written: Mapping[str, str | None],
+) -> tuple[dict[str, ActorMetadata], Mapping[str, LibraryValue] | None]:
+    """(fork, Q538) 进生日计票的页面里, ``birthday_slip.SHIFTED_SITES`` 的完整生日换成往后挪一天的值.
+
+    (Q538 第四轮) 挪一天只用在计票: 拿生日认人、判占位都已按页面原值 (``written``) 做完, 降过精度的 (``res.birthday_demoted``) 不挪;
+    挪后成了只有它一家写的 1 月 1 日的只算到年份, 同样记进 ``res.birthday_demoted``, 库内值与它相同的一起降 (``demote_birthdays`` 同一做法).
+    计票用的生日已清空的页 (弱页面) 不动."""
+    out = dict(voting)
+    demoted_values: dict[str, str] = {}
+    for site, day in shift_survivors(written, res.birthday_demoted, source_group).items():
+        meta = out.get(site)
+        if meta is None or not meta.birthday or meta.birthday != written.get(site):
+            continue
+        out[site] = meta.model_copy(update={"birthday": day})
+        if date_precision(day) != "day":
+            res.birthday_demoted[site] = (meta.birthday, day)
+            demoted_values[meta.birthday] = day
+            demoted_values[shifted_birthday(site, meta.birthday) or meta.birthday] = day
+    return out, _demoted_library(library, demoted_values) if demoted_values else library
 
 
 def _settle_birthday_day(
@@ -1788,7 +1819,7 @@ def resolve_site_results(
     res.borrowed_names = tuple(dict.fromkeys((*res.borrowed_names, *links.names)))  # (fork)
     weak = weak_sites(res, usable)
     # (fork) 以下只管生日计票; 别名与外部编号仍按弱页面处理
-    birthdays = {site: meta.birthday for site, meta in usable.items() if site not in PASSIVE_SITES}
+    birthdays = {site: meta.birthday for site, meta in usable.items() if site not in BIRTHDAY_PASSIVE_SITES}
 
     def is_placeholder(site: str, day: str) -> bool:
         return placeholders is not None and placeholders.unwitnessed(site, day)
@@ -1804,11 +1835,11 @@ def resolve_site_results(
         }
         weak -= outnumbering_sites(weak & prefer, birthdays, direct, is_placeholder, source_group)
     if "birthday" in {**(library or {}), **(stored or {})} or any(birthdays.values()):
-        weak |= PASSIVE_SITES  # (fork)
+        weak |= BIRTHDAY_PASSIVE_SITES  # (fork)
     voting_input = {s: m.model_copy(update={"birthday": None}) if s in weak else m for s, m in usable.items()}
-    voting, library = demote_birthdays(
-        voting_input, library, res, placeholders, {s: m.birthday for s, m in usable.items()}
-    )
+    written = {s: m.birthday for s, m in usable.items()}
+    voting, library = demote_birthdays(voting_input, library, res, placeholders, written)
+    voting, library = _shift_for_vote(voting, library, res, written)  # (fork, Q538) 占位按页面原值判过之后才挪
     votes = vote_fields(voting, evidence, order=order, preferred=prefer, tiebreak_fields=TIEBREAK_FIELDS)
 
     # 无证据、冲突、名字孤立: 视同错人. 冲突各方都孤立时谁也不判.

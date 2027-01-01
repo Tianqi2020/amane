@@ -494,9 +494,13 @@ class FacetRuleRerun:
         applied = [c for c in self._actor_changes if c.id in rule_ids]
         refetch = [site for c in applied if not c.affected_only for site in c.refetch]  # (fork) 默认空
         targeted: dict[int, list[str]] = {}  # (fork) 只算受影响的登记, 只给它挑中的人补取
+        absent: dict[
+            int, list[str]
+        ] = {}  # (fork, Q529) 登记要补取、自己又不重新解析的站: 挑中的人还没有快照就联网取一次
         for change in (c for c in applied if c.affected_only and c.refetch):
             for actor_id in sorted(await self._targets_of(change.id) & set(actor_ids)):
                 targeted.setdefault(actor_id, []).extend(change.refetch)
+                absent.setdefault(actor_id, []).extend(s for s in change.refetch if s not in change.reparse)
         capped = [site for c in self._actor_changes if c.id in rule_ids for site in c.refetch_truncated]  # (fork)
         truncated = await self._repo.actors_with_truncated_films(actor_ids, capped, OLD_FILM_LIST_CAP)
         tasks = [
@@ -510,6 +514,7 @@ class FacetRuleRerun:
                     refetch_sites=[
                         *dict.fromkeys([*refetch, *targeted.get(i, []), *truncated.get(i, [])])
                     ],  # (fork) 没存原文才联网补抓
+                    fetch_absent_sites=[*dict.fromkeys(absent.get(i, []))],
                 ).model_dump(mode="json"),
             )
             for i in actor_ids

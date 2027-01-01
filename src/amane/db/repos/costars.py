@@ -312,7 +312,7 @@ PAGE_ADDED = "actor_pages"
 
 
 def page_listed() -> ColumnElement[bool]:
-    """(fork) 名单里只凭演员资料页补进的人: ``ADOPTED`` 的, 和认不出页面条目是不是本片、但没自动撤下在等人定的."""
+    """(fork) 名单里只凭演员资料页补进的人: ``ADOPTED`` 的, 和当初这样补进、后来认不出页面条目或有反证而撤下在等人定的 (Q517、Q567)."""
     added = (col(CostarRecord.status) == CostarStatus.ADOPTED) & (col(CostarRecord.reason) == PAGE_ADDED)
     return or_(added, col(CostarRecord.reason) == CostarReason.PAGE_UNMATCHED_LISTED)
 
@@ -824,6 +824,24 @@ class CostarsRepoMixin(RepositoryMixinBase):
     async def revoked_costar_names(self, metadata_id: int) -> list[str]:
         """用户撤回过的补入共演 (重刮不再补)."""
         return await self._costar_names(metadata_id, CostarStatus.REVOKED)
+
+    async def costar_films_basis_contains(self, text: str) -> set[int]:
+        """(fork) 有一条共演记录的依据里含 ``text`` 的影片."""
+        async with self._session() as session:
+            rows = await session.exec(
+                select(col(CostarRecord.metadata_id)).where(col(CostarRecord.basis).contains(text))
+            )
+            return set(rows.all())
+
+    async def costar_films_pending(self, reasons: Collection[str]) -> set[int]:
+        """(fork) 有这几类原因的共演待审的影片."""
+        async with self._session() as session:
+            rows = await session.exec(
+                select(col(CostarRecord.metadata_id)).where(
+                    col(CostarRecord.status) == CostarStatus.PENDING, col(CostarRecord.reason).in_(sorted(reasons))
+                )
+            )
+            return set(rows.all())
 
     async def approved_costar_names(self, metadata_id: int) -> list[str]:
         """用户在待审里采纳的共演 (重刮时来源里有他就补进名单)."""

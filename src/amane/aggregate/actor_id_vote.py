@@ -10,8 +10,11 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from ..parsing.actor_name import year_marked_base
+from ..utils.name_key import match_key
 from .actor_dup import normalize_id
 from .actor_identity import source_group
+from .actor_site_ids import credit_parts
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Mapping
@@ -19,7 +22,7 @@ if TYPE_CHECKING:
     from ..crawlers.actor import ActorMetadata
     from .actor import AggregatedActor
 
-__all__ = ["pick_provider_id", "settle_provider_ids", "stored_form", "tie_unadopted"]
+__all__ = ["is_foreign_page", "pick_provider_id", "settle_provider_ids", "stored_form", "tie_unadopted"]
 
 _BARE_KEYS = frozenset({"wikidata", "imdb", "tmdb", "twitter", "instagram"})
 """库里按裸编号 / 用户名存的键. 别的键照页面原样 (minnano 项目里存整条网址; iafd 等的网址最后一段不是编号)."""
@@ -122,6 +125,21 @@ def pick_provider_id(
     return stored_form(key, first[top[0]])
 
 
+def _name_keys(names: Collection[str]) -> set[str]:
+    return {key for name in names for part in credit_parts(year_marked_base(name) or name) if (key := match_key(part))}
+
+
+def is_foreign_page(page: ActorMetadata | None, stored: str | None, own_names: Collection[str]) -> bool:
+    """(fork, Q529) 按库里女优编号 ``stored`` 取到的 DMM 女优页, 页上的名字 (含旧名与读音) 没有一个是她的名字或别名.
+    只凭名字: 也可能是她没记下的旧名, 或接口改了; 调用方只据此记待审, 不换号."""
+    if page is None or (kept := normalize_id("fanza", stored)) is None:
+        return False
+    if normalize_id("fanza", page.provider_ids.get("fanza")) != kept:
+        return False
+    theirs = _name_keys([page.name or "", *page.aliases])
+    return bool(theirs) and not theirs & _name_keys(own_names)
+
+
 def settle_provider_ids(
     merged: AggregatedActor,
     fetched: AggregatedActor,
@@ -134,6 +152,8 @@ def settle_provider_ids(
 
     ``adopted`` 是本次全部采用页 (``Resolution.kept``). ``unadopted`` 收下因不同来源组打平而不采用的键 (``fix_profile`` 据此记撤销记录).
     ``signed`` 是她的 DMM 女优编号 (``get_actor_dmm_ids``); 只有一个时, 带着它的名字页不算「只凭名字」.
+    (fork, Q529) 不因署名对不上而改号: 演员改名、重复登记会有几个都是她本人的官方号, 库里存哪一个都不算错; 库里的号存疑时只记待审
+    (``handlers/actor_scrape._fanza_doubt``).
     """
     ids = dict(merged.provider_ids)
     official = set(signed) if len(signed) == 1 else set()

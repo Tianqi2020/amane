@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import pytest
@@ -55,6 +56,29 @@ def test_vote_treats_the_day_before_a_placeholder_as_a_placeholder() -> None:
         placeholders=PlaceholderTable({"minnano": frozenset({"11-30"}), "avbase": frozenset({"11-30"})}),
     )
     assert vote is not None and vote.winner == "1990-00-00"
+
+
+@pytest.mark.parametrize(
+    ("candidates", "expected"),
+    [
+        pytest.param({"1990-07-06": ["xslist"]}, "1990-07-06", id="挪后撞上它自己的占位写法"),
+        pytest.param({"1990-07-07": ["xslist"]}, "1990-00-00", id="原值是它自己的占位写法"),
+        pytest.param({"1991-01-01": ["xslist"]}, "1991-00-00", id="挪后是只有它写的1月1日"),
+        pytest.param({"1991-01-01": ["xslist", "javdb"]}, "1991-00-00", id="另一家单独写的1月1日-它原值是前一天"),
+        pytest.param({"1991-01-01": ["xslist", "javdb", "minnano"]}, "1991-01-01", id="另有两家写同一天"),
+    ],
+)
+def test_q538_rejudge_checks_placeholders_on_the_xslist_page_value(
+    candidates: dict[str, list[str]], expected: str
+) -> None:
+    """(fork, Q538 第四轮) 待审候选里 xslist 是挪后一天的值: 重审与刮削一样按页面原值 (挪前) 查占位, 不拿挪后的月日查按原值统计的占位表."""
+    vote = vote_for_candidates(
+        "birthday",
+        candidates,
+        order=[*ORDER, "xslist"],
+        placeholders=PlaceholderTable({"xslist": frozenset({"07-06"})}),
+    )
+    assert vote is not None and vote.winner == expected
 
 
 def test_vote_body_data_tie_uses_source_order() -> None:
@@ -549,3 +573,46 @@ async def test_contradicting_wiki_entry_only_holds_a_winner_from_the_wiki_group(
         actor_id, [ActorFieldReviewDraft("birthday", ActorFieldReviewKind.CONFLICT, candidates, None, "冲突")]
     )
     assert _nz((await preview(repo, RejudgeKind.ACTOR_FIELD)).counts) == outcome
+
+
+async def test_q538_rejudge_settles_with_the_shifted_xslist_birthday(repo: Repository) -> None:
+    """(fork, Q538 第四轮) 重审按各站快照定生日时, xslist 和刮削一样先挪一天再计票 (快照里是页面原值)."""
+    pages = {"xslist": "1995-01-30", "wikipedia": "1995-01-30", "avwiki_perfect": "1995-01-31"}
+    raw = {site: {"name": "x", "birthday": day} for site, day in pages.items()}
+    raw["javdb"] = {"name": "x", "birthday": "1995-01-31"}  # 只填空的页: 候选只剩它时计票没有票, 走按快照定值
+    actor_id = await _actor(repo, "挪一天", raw=raw)
+    await repo.replace_actor_identity_records(
+        actor_id,
+        [
+            *(ActorIdentityDraft(site, "confirmed", "accepted", 1, 0, "", {}, None) for site in pages),
+            ActorIdentityDraft("javdb", "confirmed", "accepted", 0, 0, "", {FILL_ONLY: True}, None),
+        ],
+    )
+    await repo.replace_actor_field_reviews(
+        actor_id,
+        [ActorFieldReviewDraft("birthday", ActorFieldReviewKind.CONFLICT, {"1995-01-31": ["javdb"]}, None, "冲突")],
+    )
+    (row,) = await repo.list_actor_field_reviews(actor_id=actor_id)
+    assert row.id is not None
+    (verdict,) = await ActorFieldRejudger(repo, HotSettings()).judge_all([row.id])
+    assert (verdict.outcome, verdict.detail.get("winner")) == (RejudgeOutcome.AUTO, "1995-01-31"), verdict.reason
+
+
+async def test_q538_settle_does_not_shift_a_day_before_another_sites_placeholder(repo: Repository) -> None:
+    """(fork, Q538 第四轮) xslist 写着别站占位日期的前一天: 与刮削一样降成年份, 不挪成那个占位日期当确切生日."""
+    raw = {
+        "xslist": {"name": "x", "birthday": "1995-07-05"},
+        "minnano": {"name": "x", "birthday": "1995-07-06"},
+    }
+    actor = SimpleNamespace(raw=raw, birthday=None)
+    row = SimpleNamespace(field="birthday")
+    settled = ActorFieldRejudger(repo, HotSettings())._settle(
+        row,  # type: ignore[arg-type]
+        actor,
+        [],
+        ["minnano", "xslist"],
+        None,
+        False,
+        PlaceholderTable({"minnano": frozenset({"07-06"})}),
+    )
+    assert settled is None or settled.winner == "1995-00-00", settled

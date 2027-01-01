@@ -320,7 +320,7 @@ def parse_minnano_detail(html_text: str, *, page_url: str, base_url: str) -> Act
     for alias_name, alias_readings, work_title in _alias_rows(profile, tags):
         if work_title:
             continue  # (fork) 作品名 / 出演称呼 / 编辑留言: 连同读音一起不要
-        if alias_name and alias_name not in tags:
+        if alias_name:  # (fork, Q529) 別名行的正文与タグ同名也照收: 只丢正文、留下读音就前后不一致了
             aliases.append(alias_name)
         aliases.extend(alias_readings)
     aliases = _dedupe_preserve([a for a in aliases if a and a != name])

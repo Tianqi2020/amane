@@ -39,9 +39,12 @@ from ..aggregate.actor_identity import (
 from ..aggregate.actor_identity_rules import IdentityRules
 from ..aggregate.actor_merge import (
     ACTOR_MIN_INDEPENDENT_SOURCES,
+    CAST_CLEANED_SITES,
+    LEGACY_NFO_KEY,
     NON_INDEPENDENT_SITES,
     OFFICIAL_ACTOR_SITES,
     corroborate_only,
+    is_role_name,
     site_group,
 )
 from ..aggregate.actor_overview_pick import has_facts, is_thin_overview
@@ -52,7 +55,7 @@ from ..aggregate.actor_vote import holds_level_figure  # (fork)
 from ..aggregate.birthday_precision import PlaceholderTable, lone_new_year, table_from_entries
 from ..aggregate.birthday_slip import EARLY_DAY_SITES, SLIP_DAYS, days_apart
 from ..aggregate.cast_counter import MIN_NAME_PART
-from ..aggregate.cast_ruling import named_in, writing_key
+from ..aggregate.cast_ruling import is_stand_in, named_in, writing_key
 from ..aggregate.costar_gate import COMPLETE_CAST_SITES, weakly_supported
 from ..aggregate.edition_decision import (
     DEFAULT_TOLERANCE,
@@ -114,9 +117,10 @@ from ..config import HotSettings
 from ..crawlers.actor import ActorMetadata
 from ..crawlers.actor.avbase_credits import label_alias
 from ..crawlers.actor.minnano_overview import parse_minnano_overview
-from ..crawlers.editions import FORMAT_KINDS, EditionKind, marker_kind
+from ..crawlers.editions import FORMAT_KINDS, EditionKind, marker_kind, strip_edition_markers
 from ..crawlers.models import FilmActor, MediaMetadata
 from ..crawlers.parsing import fold_number
+from ..crawlers.same_number import norm_text
 from ..crawlers.site_roles import STUDIO_OFFICIAL_SITES
 from ..db.actor_person import locked_fields_of
 from ..db.models import ActorFieldReviewStatus, CostarStatus
@@ -133,7 +137,7 @@ from ..media.duga_cover import DIFFERENT_PICTURE_NOTE, UNREADABLE_NOTE, USED_NOT
 from ..media.pipeline import first_samples
 from ..media.placeholders import is_placeholder_url
 from ..parsing.bio_template import figures_only  # (fork)
-from ..parsing.bio_text import not_intro_tagline
+from ..parsing.bio_text import corrected_birthday, not_intro_tagline
 from ..parsing.duration import MGS_RUNTIME_SITES
 from ..release_version.detect import usable_snapshots
 from ..release_version.service import load_file_facts
@@ -2225,6 +2229,189 @@ async def _hmv_cast_films(repo: Repository, lineage: LineageStore, sources: Sour
 
 
 MOVIE_TARGETS["costar-hmv-corroborate"] = _hmv_cast_films
+
+
+async def _sougou_work_entry_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork, Q522) sougouwiki 演员页快照记了作品条目里其他出演者的演员: 只有这些页要用存着的原文重读 (漏掉的「?」新建链接名字)."""
+    return {
+        actor.id
+        for actor in await repo.get_actors(actor_ids)
+        if actor.id is not None
+        and isinstance(page := (actor.raw or {}).get(SiteName.SOUGOUWIKI), Mapping)
+        and page.get("film_costars")
+    }
+
+
+ACTOR_TARGETS["actor-q522-sougou-add-links"] = _sougou_work_entry_pages
+
+
+async def _q529_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork, Q529) 有 minnano / DMM 女优页快照的演员 (重读别名与读音)."""
+    return {
+        actor.id
+        for actor in await repo.get_actors(actor_ids)
+        if actor.id is not None and {SiteName.MINNANO, SiteName.DMM} & set(actor.raw or {})
+    }
+
+
+ACTOR_TARGETS["actor-q529-profile-fields"] = _q529_pages
+
+
+async def _q529_doubtful_fanza(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork, Q529) 库里女优编号从没以她本人的名字署过名、而别的官方编号署过的演员: 要取库里编号的 DMM 女优页核对 (存疑的记待审,
+    ``handlers/actor_scrape._fanza_doubt``; 口径两边一致)."""
+    accepted: dict[int, set[str]] = {}
+    for row in await repo.list_actor_identity_records():
+        if row.status == SiteStatus.ACCEPTED and row.site != SiteName.DMM:
+            accepted.setdefault(row.actor_id, set()).add(row.site)
+    found: set[int] = set()
+    for actor in await repo.get_actors(actor_ids):
+        if actor.id is None or not (kept := normalize_id("fanza", (actor.provider_ids or {}).get("fanza"))):
+            continue
+        names = [actor.name, *await repo.get_actor_aliases(actor.id)]
+        for site in accepted.get(actor.id, ()):
+            page = (actor.raw or {}).get(site)
+            if isinstance(page, Mapping) and isinstance(name := page.get("name"), str):
+                names.append(name)
+        credited = await repo.get_actor_credit_ids(actor.id, names)
+        if credited and kept not in credited and kept not in await repo.get_actor_recorded_dmm_ids(actor.id):
+            found.add(actor.id)
+    return found
+
+
+ACTOR_TARGETS["actor-q529-fanza-check"] = _q529_doubtful_fanza
+
+
+async def _q535_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork, Q535) 官方署名全是占位 / 只写名 / 角色名形态而别的来源写着别人的片, 与网上名单里有连写共演名的片."""
+    found: set[int] = set()
+    async for metadata_id, _, raw in repo.iter_live_raws():
+        official: set[str] = set()
+        others: set[str] = set()
+        joined = False
+        for key, snapshot in (raw or {}).items():
+            site = key.split(":", 1)[0]
+            if site == LEGACY_NFO_KEY or not isinstance(snapshot, Mapping):
+                continue
+            names = [str(a.get("name") or "") for a in snapshot.get("actors") or () if isinstance(a, Mapping)]
+            (official if site in OFFICIAL_ACTOR_SITES else others).update(n for n in names if n)
+            joined = joined or (site in CAST_CLEANED_SITES and any("・" in n or "･" in n for n in names))
+        stand_ins = bool(official) and all(is_role_name(n) or is_stand_in(n) for n in official)
+        if joined or (stand_ins and others - official):
+            found.add(metadata_id)
+    return found
+
+
+MOVIE_TARGETS["cast-q535-stand-in"] = _q535_films
+
+
+async def _xslist_birthday_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork, Q538) xslist 页给了生日的演员."""
+    return {
+        actor.id
+        for actor in await repo.get_actors(actor_ids)
+        if actor.id is not None
+        and isinstance(page := (actor.raw or {}).get(SiteName.XSLIST), Mapping)
+        and page.get("birthday")
+    }
+
+
+ACTOR_TARGETS["actor-q538-xslist-birthday"] = _xslist_birthday_pages
+
+
+async def _q527_overviews(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork, Q527) 简介只有名字、身材、日期、出道引退一栏的, 与取自 minnano 而不成介绍、不含经历事实的."""
+    found = await _figures_only_overviews(repo, actor_ids)
+    for actor in await repo.get_actors(actor_ids):
+        text = actor.overview
+        if actor.id is None or not text or (actor.field_sources or {}).get("overview") != SiteName.MINNANO:
+            continue
+        if is_thin_overview(text) and not has_facts(text):
+            found.add(actor.id)
+    return found
+
+
+ACTOR_TARGETS["actor-q527-bio"] = _q527_overviews
+
+
+async def _q566_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork, Q566) 身份待审里的同号候选标题只差版次附注的片: 按现行挑法重刮."""
+    found: set[int] = set()
+    for review in await repo.list_pending_identity_reviews():
+        titles = {
+            norm_text(strip_edition_markers(parts[4]))
+            for row in review.differences or []
+            if len(parts := str(row.get("online") or "").split(" / ", 4)) == 5
+        }
+        if review.metadata_id is not None and len(titles) == 1 and len(review.differences or []) > 1:
+            found.add(review.metadata_id)
+    return found
+
+
+MOVIE_TARGETS["film-q566-editions"] = _q566_films
+
+
+async def _q517_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork, Q517) 共演记录写明「已在名单里」而照旧保留的片 (零交集反证或认不出是本片)."""
+    return await repo.costar_films_basis_contains("已在名单里")
+
+
+MOVIE_TARGETS["cast-q517-strangers"] = _q517_films
+
+
+async def _q531_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork, Q531) 有资料页简介写明生日改正的, 与各站身高相差到进审核门槛 (设置 ``height_review_gap_cm``) 的演员."""
+    gap = actor_settings().height_review_gap_cm
+    found: set[int] = set()
+    for actor in await repo.get_actors(actor_ids):
+        pages = [page for page in (actor.raw or {}).values() if isinstance(page, Mapping)]
+        heights = [h for page in pages if isinstance(h := page.get("height"), int)]
+        if actor.id is not None and (
+            any(corrected_birthday(str(page.get("overview") or "")) for page in pages)
+            or (heights and max(heights) - min(heights) >= gap)
+        ):
+            found.add(actor.id)
+    return found
+
+
+ACTOR_TARGETS["actor-q531-stated-dissent"] = _q531_pages
+
+
+async def _q600_labels(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork, Q600) 头像来源记号指着一张图也没留下的站的演员 (手填的除外)."""
+    found: set[int] = set()
+    for actor in await repo.get_actors(actor_ids):
+        origin = (actor.field_sources or {}).get("image_urls")
+        if actor.id is None or not origin or not actor.image_urls or origin.split(":", 1)[0] == "manual":
+            continue
+        page = _stored_snapshot((actor.raw or {}).get(origin))
+        if page is None or not set(page.image_urls) & set(actor.image_urls):
+            found.add(actor.id)
+    return found
+
+
+ACTOR_TARGETS["actor-q600-avatar-label"] = _q600_labels
+
+
+async def _q595_unchecked(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork, Q595) 性别已知而判定记录里还有 ``unchecked`` 站的演员."""
+    unchecked = {row.actor_id for row in await repo.list_actor_identity_records() if row.status == SiteStatus.UNCHECKED}
+    return {
+        actor.id
+        for actor in await repo.get_actors([i for i in actor_ids if i in unchecked])
+        if actor.id is not None and actor.gender is not ActorGender.UNKNOWN
+    }
+
+
+ACTOR_TARGETS["actor-q595-gender-settled"] = _q595_unchecked
+
+
+async def _q567_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork, Q567) 共演待审因「有反证 / 发行早于出道 / 只有镜像站写」挂着的片 (按现行规则重判, 定不定得下由规则决定)."""
+    return await repo.costar_films_pending(("page_counter", "before_debut", "mirror_unchecked"))
+
+
+MOVIE_TARGETS["cast-q567-counter"] = _q567_films
 
 
 _ANGLE_WORD = re.compile(r"<[A-Za-z][^<>]{0,30}>")

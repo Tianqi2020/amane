@@ -918,6 +918,38 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
         """(fork) ``list_actor_dmm_ids`` 的单人版."""
         return (await self.list_actor_dmm_ids([actor_id])).get(actor_id, frozenset())
 
+    async def get_actor_recorded_dmm_ids(self, actor_id: int) -> frozenset[str]:
+        """(fork, Q529) ``dmm`` / ``r18dev`` 记在她名下的全部女优编号, 不问署名与影片还在不在库."""
+        async with self._session() as session:
+            stmt = select(col(ActorSiteId.site_person_id)).where(
+                col(ActorSiteId.actor_id) == actor_id, col(ActorSiteId.site).in_(("dmm", "r18dev"))
+            )
+            rows = (await session.exec(stmt)).all()
+        return frozenset(value for pid in rows if (value := normalize_id("dmm", str(pid))))
+
+    async def get_actor_credit_ids(self, actor_id: int, names: Collection[str]) -> frozenset[str]:
+        """(fork, Q529) 她的影片里 ``dmm`` / ``r18dev`` 以 ``names`` 任一写法署名给过的女优编号."""
+        return frozenset(await self.get_actor_credit_id_sites(actor_id, names))
+
+    async def get_actor_credit_id_sites(self, actor_id: int, names: Collection[str]) -> dict[str, frozenset[str]]:
+        """(fork, Q529) 同 ``get_actor_credit_ids``, 每个编号带上署名给它的站 (``dmm`` / ``r18dev``)."""
+        keys = ("dmm", "r18dev", "r18dev:jp", "r18dev:en", "r18dev:zh_cn")
+        stmt = (
+            select(*(func.json_extract(col(Metadata.raw), f'$."{key}"') for key in keys))
+            .join(MetadataActor, col(MetadataActor.metadata_id) == col(Metadata.id))
+            .where(col(MetadataActor.actor_id) == actor_id, col(Metadata.discarded_at).is_(None))
+        )
+        found: dict[str, set[str]] = {}
+        async with self._session() as session:
+            for snapshots in (await session.exec(stmt)).all():
+                raw = {k: d for k, v in zip(keys, snapshots, strict=True) if (d := _json_dict(v)) is not None}
+                for name in names:
+                    for site in ("dmm", "r18dev"):
+                        for pid in signed_person_ids(raw, name, site=site):
+                            if value := normalize_id("dmm", pid):
+                                found.setdefault(value, set()).add(site)
+        return {pid: frozenset(sites) for pid, sites in found.items()}
+
     async def list_actor_dmm_ids(self, actor_ids: Collection[int] | None = None) -> dict[int, frozenset[str]]:
         """(fork) 演员 id -> 能当身份证据的 DMM 女优编号 (``actor_ids`` 为 ``None`` = 全库).
 

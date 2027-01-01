@@ -1824,6 +1824,9 @@ class ActorScrapePayload(BaseModel):
     """(fork) 排任务的调度器自己管退避: 执行器不再叠一层网络重试."""
     refetch_sites: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     """(fork) ``reparse_sites`` 里没存原文时允许联网补抓的站 (``RuleChange.refetch``); 默认空 = 不联网, 等缓存到期."""
+    fetch_absent_sites: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """(fork, Q529) 她还没有这几个站的快照时另排一次只取它们的联网刮削 (同一代码版本只排一次): 登记的 ``refetch`` 里不在它自己 ``reparse``
+    里的站 (``handlers/facet_rule_rerun._queue_actors``); 有快照的不动."""
     backfill: bool = Field(default=False, exclude_if=lambda v: not v)
     """(fork) 缺项补问 (``handlers/actor_site_backfill.py``): 开关 ``scraping.online_backfill`` 关掉后排着的直接跳过."""
     daily_share: dict[str, int] = Field(default_factory=dict, exclude_if=lambda v: not v)
