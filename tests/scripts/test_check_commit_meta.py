@@ -21,7 +21,7 @@ def _git(*args: str, env: dict[str, str] | None = None) -> str:
     ).stdout.strip()
 
 
-def _commit(author: str = "amane-fork", committer: str = "amane-fork", zone: str = "+0000") -> str:
+def _commit(author: str = "amane-fork", committer: str = "amane-fork", zone: str = "+0000", message: str = "x") -> str:
     date = f"2026-01-02T03:04:05 {zone}"
     env = {
         "GIT_AUTHOR_NAME": author,
@@ -31,7 +31,7 @@ def _commit(author: str = "amane-fork", committer: str = "amane-fork", zone: str
         "GIT_COMMITTER_EMAIL": "a@example.invalid",
         "GIT_COMMITTER_DATE": date,
     }
-    _git("-c", "commit.gpgsign=false", "commit", "--allow-empty", "--no-verify", "-qm", "x", env=env)
+    _git("-c", "commit.gpgsign=false", "commit", "--allow-empty", "--no-verify", "-qm", message, env=env)
     return _git("rev-parse", "HEAD")
 
 
@@ -74,3 +74,59 @@ def test_pre_push_skips_upstream_and_already_pushed(base: str, monkeypatch: pyte
     assert push(bad) == 1
     _git("update-ref", "refs/remotes/origin/x", bad)
     assert push(bad) == 0
+
+
+@pytest.mark.parametrize(
+    ("message", "word"),
+    [
+        ("x\n\nClaude-Session: https://example.invalid/s", "会话链接行"),
+        ("x\n\nCo-Authored-By: Claude <noreply@example.invalid>", "署名行"),
+        ("x\n\nco-authored-by: Someone <a@anthropic.com>", "署名行"),
+        ("x\n\n\U0001f916 Generated with [Claude Code](https://example.invalid)", "署名行"),
+    ],
+)
+def test_session_link_and_signature_are_reported(
+    base: str, capsys: pytest.CaptureFixture[str], message: str, word: str
+) -> None:
+    _commit(message=message)
+    assert check_commit_meta.main([f"{base}..HEAD"]) == 1
+    assert word in capsys.readouterr().err
+
+
+def test_mentioning_claude_in_text_passes(base: str) -> None:
+    _commit(message="docs: Claude 相关说明\n\nCo-Authored-By: Claudette <c@example.invalid>")
+    assert check_commit_meta.main([f"{base}..HEAD"]) == 0
+
+
+def test_only_listed_commits_are_excepted(base: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    listed = _commit(zone="-0400")
+    monkeypatch.setitem(check_commit_meta.KNOWN_EXCEPTIONS, listed, "test")
+    assert check_commit_meta.main([f"{base}..HEAD"]) == 0
+    _commit(zone="-0400")
+    assert check_commit_meta.main([f"{base}..HEAD"]) == 1
+
+
+def test_known_exceptions_are_exactly_three_full_shas() -> None:
+    listed = check_commit_meta.KNOWN_EXCEPTIONS
+    assert sorted(sha[:9] for sha in listed) == ["74e2c02d2", "8a7057bf3", "ce1f07110"]
+    assert all(len(sha) == 40 and "Q575" in why for sha, why in listed.items())
+
+
+def test_ci_range_skips_upstream(base: str) -> None:
+    theirs = _commit(author="someone", committer="someone", zone="+0800")
+    _git("update-ref", "refs/remotes/upstream/main", theirs)
+    head = _commit()
+    assert check_commit_meta.main([head, "--not", base, "--remotes=upstream"]) == 0
+    assert check_commit_meta.main([f"{base}..{head}"]) == 1
+
+
+def test_push_to_main_ignores_other_remote_branches(base: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    bad = _commit(zone="-0400")
+    _git("update-ref", "refs/remotes/origin/integ", bad)
+
+    def push(target: str) -> int:
+        monkeypatch.setattr("sys.stdin", io.StringIO(f"refs/heads/x {bad} {target} {base}\n"))
+        return check_commit_meta.main(["--pre-push", "origin"])
+
+    assert push("refs/heads/x") == 0
+    assert push("refs/heads/main") == 1
