@@ -37,7 +37,7 @@ from ..crawlers.sites.dmm_cdn import PICS_CDN
 from .cover_check import JACKET_RATIO_MAX
 from .cover_ratio import short_hash
 from .cover_watermark import is_watermarked_url
-from .duga_cover import NEAR_FRONT, clearly_larger, front_correlation, same_front, same_shape
+from .duga_cover import NEAR_FRONT, SAME_FRONT, clearly_larger, front_correlation, same_front, same_shape
 from .images import probe_oriented_size
 from .placeholders import extrafanart_kind
 from .resource_store import META_PLACEHOLDER, RESOURCE_URL_PREFIX, internal_url_hash
@@ -451,7 +451,11 @@ async def sample_jacket(
     ]
     if not paths:
         return None
+    judged: set[str] = set()  # (fork) DMM 两个图床的同一张剧照: 前一张读到了就不再下另一张
     for url in samples:
+        picture = dmm_picture_key(url)
+        if picture in judged:
+            continue
         local = (
             await store.resolve(url)
             if client is None
@@ -460,19 +464,28 @@ async def sample_jacket(
             )
         )
         size = await asyncio.to_thread(probe_oriented_size, local) if local is not None else None
-        if local is None or size is None or not is_dvd_jacket(size):
+        if local is None or size is None:
+            continue
+        judged.add(picture)
+        if not is_dvd_jacket(size):
             continue
         best = 0.0
         for path in paths:
-            if await asyncio.to_thread(same_front, path, local, front_ratio=front_ratio):
+            value = await asyncio.to_thread(front_correlation, path, local, front_ratio=front_ratio)
+            if value is not None and value >= SAME_FRONT:
                 return url, size
-            if notes is not None:
-                best = max(
-                    best, await asyncio.to_thread(front_correlation, path, local, front_ratio=front_ratio) or 0.0
-                )
+            best = max(best, value or 0.0)
         if notes is not None and best >= NEAR_FRONT:
             notes.append(f"cover_orient:sample_jacket:near:{best:.2f}:{short_hash(url)}")
     return None
+
+
+def dmm_picture_key(url: str) -> str:
+    """(fork) DMM 普通图床 (``pics``) 与高清图床 (``awsimgsrc/pics_dig``) 的同一张图给同一个键; 别的网址原样返回."""
+    parts = urlsplit(url)
+    if (parts.hostname or "") not in DMM_IMAGE_HOSTS:
+        return url
+    return parts.path.removeprefix("/pics_dig")
 
 
 def lift_note(lift: Lift, *, source: str | None, url_hash: str) -> str:

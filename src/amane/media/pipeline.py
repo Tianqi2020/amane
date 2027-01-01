@@ -1258,6 +1258,7 @@ async def _materialize_images(
                 orient_notes.append(f"cover_orient:sample_jacket:{site}:{size[0]}x{size[1]}:{short_hash(url)}")
                 logger.info("sample picture used as jacket", url=url, site=site, size=size)
                 if (local := await store.resolve(url)) is not None:
+                    larger_notes.clear()  # 换成借来的封套重比, 拿原来那张比出的留痕作废
                     for _note, pick in await larger_picks((url, local, size)):
                         ordered_thumbs = [pick.url, *(u for u in ordered_thumbs if u != pick.url)]
                         thumb_winner = pick.url

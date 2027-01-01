@@ -104,7 +104,9 @@ async def test_borrowed_jacket_is_compared_with_duga(
         assert out.thumb_urls[: len(expected)] == expected
         thumbs, posters = out.thumb_urls, out.poster_urls
         if _ == 0:
-            assert any(n.startswith("duga_cover:used:") for n in out.ratio_notes["thumb_urls"]) is used
+            notes = [n for n in out.ratio_notes["thumb_urls"] if n.startswith("duga_cover:")]
+            assert any(n.startswith("duga_cover:used:") for n in notes) is used
+            assert len(notes) == 1  # 只留借到封套后那次比对
             assert out.borrowed_thumbs == {STILL: "dmm"}
 
 
@@ -122,7 +124,6 @@ async def test_source_of_a_shared_first_still_is_the_first_site(resource_store: 
 async def test_nearly_matching_still_leaves_a_note(
     resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(cover_orient, "same_front", lambda *_a, **_k: False)
     monkeypatch.setattr(cover_orient, "front_correlation", lambda *_a, **_k: 0.85)
     client = cast("WebClient", _FrontClient({PORTRAIT_URL: PORTRAIT, STILL: SCAN}))
     out = await materialize_images(
@@ -131,3 +132,32 @@ async def test_nearly_matching_still_leaves_a_note(
     )  # fmt: skip
     assert out.cover_missing
     assert any(n.startswith("cover_orient:sample_jacket:near:0.85:") for n in out.ratio_notes["thumb_urls"])
+
+
+@pytest.mark.parametrize(
+    ("first", "downloads"),
+    [
+        pytest.param((800, 450), 1, id="读到了是截图: 另一个图床不再下"),
+        pytest.param(None, 2, id="取不到: 另一个图床照下"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_the_same_dmm_still_is_fetched_once(
+    resource_store: ResourceStore, tmp_path: Path, first: tuple[int, int] | None, downloads: int
+) -> None:
+    mirror = "https://awsimgsrc.dmm.co.jp/pics_dig/digital/video/tst001/tst001jp-1.jpg"
+    sizes = {PORTRAIT_URL: PORTRAIT, STILL: SCAN, **({mirror: first} if first else {})}
+    client = _FrontClient(sizes)
+    asked: list[str] = []
+    download = client.download
+
+    async def counted(url: str, dest: Path, **kwargs) -> bool:
+        asked.append(url)
+        return await download(url, dest, **kwargs)
+
+    client.download = counted
+    await resource_store.acquire(PORTRAIT_URL, cast("WebClient", client), recheck_hours=None, kind="poster")
+    await cover_orient.sample_jacket(
+        resource_store, [mirror, STILL], [PORTRAIT_URL], front_ratio=0.7, client=cast("WebClient", client)
+    )
+    assert len({u for u in asked if u.endswith("jp-1.jpg")}) == downloads

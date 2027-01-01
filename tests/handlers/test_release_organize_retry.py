@@ -12,7 +12,7 @@ from amane import failures
 from amane.app.alerts import AlertBoard
 from amane.config import VideoInfoConfig
 from amane.db.models import MediaFileStatus, TaskStatus, TaskType
-from amane.handlers import duration_review, release_retry
+from amane.handlers import release_retry
 from amane.handlers.duration_review import check_durations, restore_held_organize, retry_released
 
 if TYPE_CHECKING:
@@ -24,7 +24,6 @@ DEFAULT = VideoInfoConfig()
 @pytest_asyncio.fixture
 async def board(tmp_path: Path):
     board = AlertBoard()
-    duration_review._left_to_user.clear()  # 进程级记录: 同一进程里别的用例留下的文件号会冒进告警
     failures.bind(board)
     release_retry.configure(tmp_path)
     yield board

@@ -91,11 +91,11 @@ _MIN_TEXTURED = 40
 _MAX_RATIO_DIFF = 0.03
 """宽高比的相对差超过它是拉伸或裁过的, 不用."""
 _FRONT_SIZE = (24, 34)
-_SAME_FRONT = 0.9
-NEAR_FRONT = 0.8
-"""(fork, Q625) 正面相关系数落在它与 ``_SAME_FRONT`` 之间的是「差一点」, 借封套时留痕, 门槛不动."""
+SAME_FRONT = 0.9
 """``same_front`` 的缩图尺寸与相关系数门槛. 实测 (2026-12-29 开发版已下载的图): 同一正面的都不低于 0.9
 (多数 0.98 以上), 只有封底或另一幅正面的不超过 0.8, 无关的两张不超过 0.5."""
+NEAR_FRONT = 0.8
+"""(fork, Q625) 正面相关系数落在它与 ``SAME_FRONT`` 之间的是「差一点」, 借封套时留痕, 门槛不动."""
 _BAR_WINDOW = (16, 36)
 """认条形码的窗 (沿条纹 x 跨条纹)."""
 _BAR_CONTRAST = 12.0
@@ -387,7 +387,7 @@ def same_front(a: Path, b: Path, *, front_ratio: float) -> bool:
     """两张封套的正面 (右侧, 宽为高的 ``front_ratio`` 倍, 即海报裁切比例 ``poster_ratio``) 是不是同一幅画: 只看大的构图, 条形码、价格、角标的差别不算;
     读不出为假. 要求逐字一致的是 ``compare_covers``."""
     value = front_correlation(a, b, front_ratio=front_ratio)
-    return value is not None and value >= _SAME_FRONT
+    return value is not None and value >= SAME_FRONT
 
 
 def front_correlation(a: Path, b: Path, *, front_ratio: float) -> float | None:
