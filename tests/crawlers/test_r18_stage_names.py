@@ -7,6 +7,7 @@ import pytest
 
 from amane.crawlers.r18dev.readings import R18ReadingSource
 from amane.crawlers.r18dev.stage_names import StageName, split_stage_names
+from amane.net.errors import SourceError
 from amane.performer_flag.r18 import lookup_by_names
 from amane.utils.name_variants import Reading
 
@@ -47,9 +48,13 @@ _YUKI = (
         (("三咲まお", "みさきまお", None), []),
         (("甲（乙", None, None), []),
         (("甲（）", None, None), []),
+        ((" （乙）", None, None), []),
+        (("\u3000（乙）", None, None), []),
     ],
 )
-def test_split_stage_names(row: tuple[str, str | None, str | None], expected: list[tuple[str, str, str]]) -> None:
+def test_split_stage_names(
+    row: tuple[str, str | None, str | None], expected: list[tuple[str, str | None, str | None]]
+) -> None:
     assert split_stage_names(*row) == [StageName(*item) for item in expected]
 
 
@@ -127,6 +132,42 @@ async def test_an_exact_reading_is_not_mixed_with_split_ones() -> None:
 
     assert found == {"川村みなみ": [Reading("川村みなみ", "r18dev", "かわむらみなみ", None)]}
     assert not any("name_kanji ~" in sql for sql in db.log)
+
+
+@pytest.mark.asyncio
+async def test_an_exact_row_without_a_reading_in_the_other_table_blocks_the_split() -> None:
+    db = _Db([(1, *_MAO)], [(1, "川村みなみ", None, None)])
+
+    assert await R18ReadingSource(db).readings(["川村みなみ"]) == {}  # type: ignore[arg-type]
+    assert not any("name_kanji ~" in sql for sql in db.log)
+
+
+@pytest.mark.asyncio
+async def test_the_split_lookup_asks_the_director_table_first_for_directors() -> None:
+    db = _Db([(1, "女優（旧名）", "じょゆう（きゅう）", None)], [(1, "監督（旧名）", "かんとく（まえ）", None)])
+
+    found = await R18ReadingSource(db).readings(["旧名"], kind="director")  # type: ignore[arg-type]
+
+    assert [reading.kana for reading in found["旧名"]] == ["まえ", "きゅう"]
+    split = [sql for sql in db.log if "name_kanji ~" in sql]
+    assert "derived_director" in split[0] and "derived_actress" in split[1]
+
+
+class _BreaksOnBrackets(_Db):
+    async def execute(self, stmt: Any, params: dict[str, Any] | None = None) -> _Result:
+        if "name_kanji ~" in str(stmt):
+            raise ConnectionRefusedError
+        return await super().execute(stmt, params)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_split_lookup_is_not_an_empty_answer() -> None:
+    db = _BreaksOnBrackets([(1, *_MAO)])
+
+    with pytest.raises(SourceError):
+        await R18ReadingSource(db).readings(["川村みなみ"])  # type: ignore[arg-type]
+    with pytest.raises(ConnectionRefusedError):  # 判定那边整次不重算 (``service._r18_for``)
+        await lookup_by_names(db, ["川村みなみ"])  # type: ignore[arg-type]
 
 
 @pytest.mark.asyncio

@@ -28,10 +28,11 @@ _SELECT = (  # (fork) 按名字与按 id 两种条件共用
     "FROM derived_actress a JOIN derived_video_actress va ON va.actress_id = a.id "
     "WHERE "
 )
-_ROWS = text(_SELECT + "a.name_kanji = ANY(:names)")
+_ORDER = " ORDER BY a.id, va.content_id"  # (fork) 判定并列时结果稳定
+_ROWS = text(_SELECT + "a.name_kanji = ANY(:names)" + _ORDER)
 # (fork) ↓ 精确没有行的名字, 按「現名（旧名）」拆开对上 actress id
 _BRACKETED = text(f"SELECT id, name_kanji FROM derived_actress WHERE {BRACKETED_NAME_SQL} ORDER BY id")
-_ROWS_BY_ID = text(_SELECT + "a.id = ANY(:ids)")
+_ROWS_BY_ID = text(_SELECT + "a.id = ANY(:ids)" + _ORDER)
 # (fork) ↑
 
 

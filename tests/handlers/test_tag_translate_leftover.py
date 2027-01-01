@@ -431,6 +431,7 @@ async def test_genre_table_decides_before_translation_and_never_syncs_nfo(
 
 def test_thanksgiving_sale_categories_are_noise() -> None:
     """(fork) 「感謝祭」是促销类别, 不送翻译; 「ファン感謝・訪問」是类型."""
-    for name in ("ネクストグループ感謝祭", "GW大感謝祭"):
+    for name in ("ネクストグループ感謝祭", "GW大感謝祭", "年末 感謝祭", "FANZA感謝祭"):
         assert noise_reason(name) == REASON_PROMO
-    assert noise_reason("ファン感謝・訪問") is None
+    for name in ("感謝祭", "ファン感謝祭", "ファン感謝・訪問"):
+        assert noise_reason(name) is None

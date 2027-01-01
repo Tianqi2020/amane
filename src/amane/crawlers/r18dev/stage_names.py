@@ -24,7 +24,8 @@ def _bracketed(value: str) -> list[str] | None:
     if (match := _BRACKETED_RE.match(value)) is None:
         return None
     formers = [part.strip() for part in _SEPARATOR_RE.split(match["inner"]) if part.strip()]
-    return [match["head"], *formers] if formers else None
+    head = match["head"].strip()  # 连全角空格
+    return [head, *formers] if head and formers else None
 
 
 def _align(value: str | None, count: int) -> list[str | None]:
