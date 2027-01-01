@@ -211,6 +211,9 @@ def test_split_glued_tag_requires_known_head_when_asked() -> None:
             "\u3000感謝祭",
             "感謝祭",
             "ファン感謝・訪問",
+            "感谢祭",
+            " 感谢祭 ",
+            "ファン感谢祭",
         )
     ]
     + [
@@ -223,6 +226,8 @@ def test_split_glued_tag_requires_known_head_when_asked() -> None:
             "GW大感謝祭",
             "年末 感謝祭",
             "ネクストグループ感謝祭",
+            "GW大感谢祭",
+            "ネクストグループ感谢祭",
         )
     ],
 )

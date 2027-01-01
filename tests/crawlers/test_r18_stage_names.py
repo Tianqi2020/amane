@@ -203,6 +203,7 @@ def test_the_works_queries_keep_a_stable_order() -> None:
     for query in (r18_module._ROWS, r18_module._ROWS_BY_ID):
         assert "ORDER BY a.id, va.content_id" in str(query)
         assert "array_agg(DISTINCT c.name_ja ORDER BY c.name_ja)" in str(query)
+    assert str(r18_module._BRACKETED).endswith("ORDER BY id")
 
 
 @pytest.mark.asyncio

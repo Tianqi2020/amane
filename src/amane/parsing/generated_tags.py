@@ -110,9 +110,9 @@ _THANKSGIVING_RE = re.compile(r"(?<!ファン)感謝祭")
 def _is_thanksgiving_sale(name: str) -> bool:
     """「ネクストグループ感謝祭」一类的限时促销. 单独的「感謝祭」是 javdb 繁中对 DMM「ファン感謝・訪問」的译名, 不算.
 
-    先做 NFKC (半角片假名) 再去掉全部空白, 只用于这一项: 别的促销词按原样匹配.
+    先做 NFKC (半角片假名)、去掉全部空白、简体「谢」折成「謝」, 只用于这一项: 别的促销词按原样匹配.
     """
-    text = "".join(unicodedata.normalize("NFKC", name).split())
+    text = "".join(unicodedata.normalize("NFKC", name).split()).replace("谢", "謝")
     return text != "感謝祭" and _THANKSGIVING_RE.search(text) is not None
 
 
