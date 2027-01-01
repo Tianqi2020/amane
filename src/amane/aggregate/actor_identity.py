@@ -1947,6 +1947,7 @@ def resolve_site_results(
         if (
             a.window < MIN_TITLE_ONLY_REVIEW_FILMS  # 标题窗口内零重合的只进审核, 不靠生日放行
             and key in stored_known  # 通用名别名也算: 还要生日一致; 页面不必列新艺名
+            and _trusted(key, stored_known[key], source_group(site))  # 只有本站记过的别名不能反过来降级本站的页
             and (backer := _birthday_backed_by(site, res, usable, anchored, placeholders))
         ):
             res.reasons[site] = f"页面主名不是这个演员, 主名是已知别名, 生日与 {backer} 一致, 只填空"
