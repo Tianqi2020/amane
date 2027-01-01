@@ -1323,8 +1323,9 @@ class LLMTranslator:
                 MODEL_NOT_FOUND_STATUS,
                 retry,
             )
-        if time.monotonic() < self._model_missing_until.get(str(model.model_name), 0.0):
-            # (fork) 没有看守时的兜底 (英译模型总走这里): 刚确认过这个模型不存在 (404), 冷却期内不再发请求, 直接记同一个固定失败
+        guarded = self._gate.supervised and model is self._model  # (fork) 主模型有看守时只听闸: 开闸即恢复 (E-15)
+        if not guarded and time.monotonic() < self._model_missing_until.get(str(model.model_name), 0.0):
+            # (fork) 没有看守时的兜底 (英译、备用模型总走这里): 刚确认过这个模型不存在 (404), 冷却期内不再发请求, 直接记同一个固定失败
             cause = FailureCause.LOCAL_MODEL_MISSING if self._local_service else FailureCause.MODEL_UNAVAILABLE
             return _Miss(Failure.of(cause), TranslationFailureKind.MODEL_NOT_FOUND, MODEL_NOT_FOUND_STATUS, retry)
         system_parts = [SystemPromptPart(content=system_prompt)] if system_prompt else []  # (fork) 空的不发
