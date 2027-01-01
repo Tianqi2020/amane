@@ -251,3 +251,19 @@ async def test_mirror_fill_fails_when_mirror_is_unreachable() -> None:
 
 async def test_report_returns_the_normalised_error() -> None:
     assert isinstance(report_read_failure("步骤", "对象", TimeoutError()), R18Unavailable)
+
+
+async def test_connect_timeout_reaches_the_engine(monkeypatch: pytest.MonkeyPatch) -> None:
+    from amane.crawlers.r18dev import database as database_module
+
+    seen: list[dict[str, Any]] = []
+    real = database_module.create_async_engine
+
+    def capture(url: str, **kwargs: Any):  # type: ignore[no-untyped-def]
+        seen.append(kwargs)
+        return real(url, **kwargs)
+
+    monkeypatch.setattr(database_module, "create_async_engine", capture)
+    R18Database("postgresql+asyncpg://u:p@127.0.0.1:1/x", connect_timeout=7)
+    R18Database("postgresql+asyncpg://u:p@127.0.0.1:1/x", connect_timeout=2)
+    assert [kw["connect_args"]["timeout"] for kw in seen] == [7, 2]

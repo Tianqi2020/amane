@@ -936,6 +936,14 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/crawlers/test_r18dev_weekly.py::test_the_previous_version_is_kept_and_older_ones_dropped",
         "tests/crawlers/test_r18dev_weekly.py::test_without_keep_previous_only_the_live_database_remains",
     ),
+    "r18.connect_timeout": ("tests/crawlers/test_r18_unavailable.py::test_connect_timeout_reaches_the_engine",),
+    "r18.swap_retries": ("tests/crawlers/test_r18_unavailable.py::test_connect_retries_with_growing_wait",),
+    "r18.breaker_failures": (
+        "tests/crawlers/test_r18_unavailable.py::test_pause_after_consecutive_failures_and_resume",
+    ),
+    "r18.breaker_pause_minutes": (
+        "tests/crawlers/test_r18_unavailable.py::test_pause_after_consecutive_failures_and_resume",
+    ),
     "r18.max_row_drop_pct": ("tests/crawlers/test_r18dev_weekly.py::test_row_drop_threshold",),
     "r18.max_lost_hits": ("tests/crawlers/test_r18dev_weekly.py::test_lost_films_threshold",),
     "r18.late_retry_hours": (
