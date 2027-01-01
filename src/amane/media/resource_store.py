@@ -437,12 +437,26 @@ _SIZE_REJECTED: ContextVar[dict[tuple[str, str | None], _SizeSeen] | None] = Con
 不管带不带大小判据都先拿这笔重新判, 仍不采用的不再下第二遍. 不跨任务 (判据与内容都可能变)."""
 
 
+class _Judged(NamedTuple):
+    check: str
+    cause: str
+    code: int | None
+    stamped: bool
+    sha256: str | None
+
+
+_JUDGED: ContextVar[dict[str, _Judged] | None] = ContextVar("resource_judged", default=None)
+"""(fork, Q593) 本任务里下过、判定与大小判据无关地不采用的网址 (占位图、水印图、坏文件、上游没有). 下载失败不记.
+和 ``_SIZE_REJECTED`` 一样是刚判过的结果: ``retry_scope`` 与 ``recheck_hours=0`` 只让持久记录作废, 不让它作废."""
+
+
 def track_local_failures() -> list[str]:
     """(fork) 从现在起把本上下文 (含它起的子任务) 里写盘 / 写库没写成的网址记进返回的列表."""
     failures: list[str] = []
     _LOCAL_FAILURES.set(failures)
     _REQUESTED.set(set())
     _SIZE_REJECTED.set({})  # (fork, Q593)
+    _JUDGED.set({})  # (fork, Q593)
     return failures
 
 
@@ -877,10 +891,17 @@ class ResourceStore:
             record.size if record is not None and not placeholder_row and not self.has_legacy_marker(record) else None
         )
         if (
-            recheck_hours != 0
-            and not retry_requested()
-            and (seen := (_SIZE_REJECTED.get() or {}).get((url, kind))) is not None
-            and self._rejects_seen(url, kind, seen, size_policy, record, old_size)
+            judged := (_JUDGED.get() or {}).get(url)
+        ) is not None and judged.sha256 not in self._ledger.confirmed_normal():
+            logger.debug("resource judged earlier in this task, not downloading again", url=url)
+            self._note_problem(url, judged.cause, judged.code)
+            if verdict_out is not None:
+                verdict_out.append(judged.check)
+                if judged.stamped:
+                    verdict_out.append(VERDICT_STAMPED)
+            return fallback
+        if (seen := (_SIZE_REJECTED.get() or {}).get((url, kind))) is not None and self._rejects_seen(
+            url, kind, seen, size_policy, record, old_size
         ):
             logger.debug("resource judged by size earlier in this task, not downloading again", url=url)
             self._note_problem(url, "rejected")
@@ -931,6 +952,10 @@ class ResourceStore:
                 memo[(url, kind)] = _SizeSeen(sha256, size, seen_dims)
             cause, code, transient = _problem_of(check, info, status)  # (fork)
             self._note_problem(url, cause, code, transient=transient)
+            # (fork, Q593) 其余判出来的结论 (不是下载失败, 也不是瞬时的) 本任务里同样记一下
+            if not by_size and not transient and not info.get("download") and (judged_now := _JUDGED.get()) is not None:
+                stamped = info.get("suspect") == META_STAMP
+                judged_now[url] = _Judged(check, cause, code, stamped, sha256)
             # (fork) 只按大小怀疑的 (min_bytes / ratio) 随设置与下一份内容而变, 不记; 水印疑似记
             remembered = outcome in _REMEMBERED_REJECTIONS or info.get("suspect") == META_STAMP
             if remembered and not info.get("download"):
