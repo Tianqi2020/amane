@@ -14,7 +14,7 @@ from sqlmodel import col
 
 from amane.api.app import create_app
 from amane.api.routes import API_PREFIX
-from amane.app.resume import RESUME_TYPES, restart_unfinished, snapshot_unfinished, summarize_unfinished
+from amane.app.resume import restart_unfinished, snapshot_unfinished, summarize_unfinished
 from amane.config import HotSettings
 from amane.db.models import MediaFileStatus, Task, TaskStatus, TaskType, is_cancel_error
 from amane.db.repository import Repository
@@ -184,6 +184,7 @@ class TestStartup:
                 "organize": 0,
                 "actor_scrape": 0,
                 "refresh": 0,
+                "others": {},
                 "root_task_ids": [],
             }
 
@@ -415,7 +416,7 @@ class TestDecision:
             with pytest.raises(RuntimeError):
                 await restart_unfinished(repo, scope)
             monkeypatch.undo()
-            queued = {t.id for t in await repo.find_tasks(statuses=[TaskStatus.QUEUED], task_types=RESUME_TYPES)}
+            queued = {t.id for t in await repo.find_tasks(statuses=[TaskStatus.QUEUED])}  # (Q617) 快照含各类型
             assert scope <= queued
             assert queued - scope == set()
 
