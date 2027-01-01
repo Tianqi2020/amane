@@ -42,6 +42,7 @@ from ...handlers.unresolved import enabled_kinds
 from ...media.file_type import detect_media_type, is_image_mime
 from ...media.pipeline import crop_poster_from_cover
 from ...media.resource_store import internal_url_hash
+from ...undo import new_batch  # (fork)
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..human_only import require_approval  # (fork)
 from ..models.unresolved_reviews import (
@@ -239,8 +240,9 @@ async def resolve_actor_field_review(review_id: int, repo: RepoDep) -> ActorFiel
 async def adopt_actor_field_review(review_id: int, repo: RepoDep) -> ActorFieldResolveResponse:
     """确认演员资料来源待审「页面就是这个演员」: 结案, 这个站的身份判定记为采用 (之后每次演员刮削按它认), 并排一次按缓存的演员刮削把它并进字段.
     与「建议批量确认」里的「是同一人」同一条路径 (``ReviewSuggestService.confirm``)."""
+    batch = new_batch()  # (fork) 确认和之后合并加的别名同一批, 撤销时一起退
     try:
-        row = await repo.adopt_actor_source(review_id)
+        row = await repo.adopt_actor_source(review_id, batch=batch)
     except ActorFieldAlreadyResolved as e:
         raise HTTPException(status_code=409, detail="这条演员字段待审已处理") from e
     except ValueError as e:
@@ -250,7 +252,7 @@ async def adopt_actor_field_review(review_id: int, repo: RepoDep) -> ActorFieldR
     await repo.create_task(
         task_type=TaskType.ACTOR_SCRAPE,
         payload=ActorScrapePayload(
-            actor_id=row.actor_id, use_cache={CacheKind.metadata, CacheKind.trans}, sync_nfo=True
+            actor_id=row.actor_id, use_cache={CacheKind.metadata, CacheKind.trans}, sync_nfo=True, undo_batch=batch
         ),
     )
     return ActorFieldResolveResponse(id=review_id, status=row.status.value)

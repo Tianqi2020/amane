@@ -186,7 +186,7 @@ async def get_undo_record(record_id: int, repo: RepoDep) -> UndoRecordDetail:
 @router.post("/{record_id}/restore")
 async def restore_undo_record(record_id: int, repo: RepoDep, runtime: RuntimeDep) -> UndoRestoreResponse:
     try:
-        result = await repo.restore_undo(record_id)
+        result = await repo.restore_undo_with_group(record_id)  # (fork)
     except RestoreBlocked as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     if result is None:

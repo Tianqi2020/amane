@@ -6,10 +6,18 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock
 
 import pytest
+from sqlmodel import col, update
 
 from amane.config import ActorScrapingConfig, HotSettings
 from amane.crawlers.actor import ActorMetadata
-from amane.db.models import FacetKind, ReviewSuggestionKind, TaskStatus, TaskType
+from amane.db.models import (
+    ActorFieldReview,
+    ActorFieldReviewStatus,
+    FacetKind,
+    ReviewSuggestionKind,
+    TaskStatus,
+    TaskType,
+)
 from amane.db.repos.review_suggestions import SuggestionDraft
 from amane.enums import ActorGender, SiteName
 from amane.handlers.actor_scrape import ActorScrapeHandler
@@ -84,6 +92,14 @@ async def test_undone_adoption_rolls_back_the_merged_profile(
     client: AsyncClient, repo: Repository, stop_worker: None, how: str
 ) -> None:
     actor_id, review_id = await _held_actor(repo)
+    if how == "batch":  # 批量确认只收待处理的行
+        async with repo._write_session() as session:
+            await session.exec(
+                update(ActorFieldReview)
+                .where(col(ActorFieldReview.id) == review_id)
+                .values(status=ActorFieldReviewStatus.PENDING, resolution=None)
+            )
+            await session.commit()
     before = await _state(repo, actor_id)
     assert before["actor"]["height"] is None and before["aliases"] == []
 
@@ -108,7 +124,8 @@ async def test_undone_adoption_rolls_back_the_merged_profile(
     if how == "batch":
         undone = await client.post(f"undo/batch/{batch}/restore")
     else:
-        [record], _ = await repo.list_undo_records(kind="review_actor")
+        records, _ = await repo.list_undo_records(kind="review_actor")
+        record = records[-1]  # 新的在前: 最早那条是确认本身
         undone = await client.post(f"undo/{record.id}/restore")
     assert undone.status_code == 200, undone.text
     # 合并任务重新核过身份, 只有核对时间这一列「之后又改过」

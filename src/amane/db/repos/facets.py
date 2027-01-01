@@ -2,6 +2,7 @@ import contextlib
 import json
 import unicodedata
 from collections.abc import AsyncGenerator, Callable, Collection, Mapping, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, NamedTuple, Unpack, cast
@@ -166,6 +167,7 @@ from .facet_rename_record import (  # (fork)
 from .facet_rename_record import (
     snapshot as rename_snapshot,
 )
+from .review_record import reviewing  # (fork)
 from .undoable import capture_links, in_recorded_batches, note_new_links
 
 
@@ -379,6 +381,19 @@ def _clear_record(actors: Sequence[Actor], batch: str | None) -> dict[str, Any]:
         "entity_id": actors[0].id if len(actors) == 1 else None,
         "batch": batch,
     }
+
+
+@asynccontextmanager
+async def _recording_aliases(session: AsyncSession, actor_id: int, batch: str) -> AsyncGenerator[None]:
+    """(fork) 正常走完才提交; ``batch`` 非空时别名行的变化记进这个修改记录批次."""
+    if not batch:
+        yield
+        await session.commit()
+        return
+    async with reviewing(session, "review_actor", batch=batch) as keep:
+        await keep.watch_aliases(actor_id)
+        yield
+        await keep.commit(f"确认同一人后并进的别名: 演员 {actor_id}", "actors", actor_id)
 
 
 async def _write_actor_person(session: AsyncSession, actor: Actor) -> Actor | None:
@@ -1480,20 +1495,23 @@ class FacetsRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             return await browse_actors(session, params, id_subquery_sql=id_subquery_sql)
 
-    async def save_actor(self, actor: Actor, *, aliases: Sequence[str] | None = None) -> Actor | None:
+    async def save_actor(
+        self, actor: Actor, *, aliases: Sequence[str] | None = None, record_batch: str = ""
+    ) -> Actor | None:
         """不存在返回 None. ``aliases`` 提供时整表替换别名行; 省略或别名已锁则不动别名.
 
         AUTO 写入 (演员刮削), 锁定字段保留库内值与来源; 手动字段写入经 ``update_actor``.
+        (fork) ``record_batch``: 别名的变化记进这个修改记录批次 (确认「是同一人」后的合并, 撤销时一起退回).
         """
         if actor.id is None:
             return None
         async with self._write_session() as session:
-            db = await _write_actor_person(session, actor)
-            if db is None:
-                return None
-            if aliases is not None and ActorField.ALIASES not in locked_fields_of(db):
-                await replace_actor_aliases(session, db, aliases)
-            await session.commit()
+            async with _recording_aliases(session, actor.id, record_batch):
+                db = await _write_actor_person(session, actor)
+                if db is None:
+                    return None
+                if aliases is not None and ActorField.ALIASES not in locked_fields_of(db):
+                    await replace_actor_aliases(session, db, aliases)
             await session.refresh(db)
             return db
 
@@ -1505,6 +1523,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
         rebase: Callable[[list[str]], tuple[list[str], Sequence[ActorCorrectionDraft]]],
         batch_id: str,
         applied_by: str,
+        record_batch: str = "",
     ) -> tuple[Actor | None, ActorCorrectionResult]:
         """(fork) 同 ``save_actor(aliases=...)``, 但既有别名行在同一个写事务里 (持写锁) 重读: ``rebase(当前行)`` 给出写回的既有行与
         要移进 ``actor_corrections`` 的纠正; 纠正、演员字段与别名行一起提交.
@@ -1517,15 +1536,15 @@ class FacetsRepoMixin(RepositoryMixinBase):
             return None, result
         async with self._write_session() as session:
             await acquire_write_lock(session)
-            db = await _write_actor_person(session, actor)
-            if db is None:
-                return None, result
-            if ActorField.ALIASES not in locked_fields_of(db):
-                kept, drafts = rebase(await list_actor_aliases(session, actor.id))
-                if drafts:
-                    result = await apply_corrections_in_session(session, batch_id, drafts, applied_by=applied_by)
-                await replace_actor_aliases(session, db, [*kept, *site_aliases])
-            await session.commit()
+            async with _recording_aliases(session, actor.id, record_batch):
+                db = await _write_actor_person(session, actor)
+                if db is None:
+                    return None, result
+                if ActorField.ALIASES not in locked_fields_of(db):
+                    kept, drafts = rebase(await list_actor_aliases(session, actor.id))
+                    if drafts:
+                        result = await apply_corrections_in_session(session, batch_id, drafts, applied_by=applied_by)
+                    await replace_actor_aliases(session, db, [*kept, *site_aliases])
             await session.refresh(db)
             return db, result
 

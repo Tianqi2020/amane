@@ -205,12 +205,15 @@ class ReviewSuggestService:
     def _ok(self, s: ReviewSuggestion, updated_at: datetime) -> bool:
         return s.confidence >= self._threshold and self._fresh(s, updated_at)
 
-    async def _queue_actor_merge(self, actor_id: int) -> None:
+    async def _queue_actor_merge(self, actor_id: int, batch: str = "") -> None:
         """确认「是同一人」后排一次按缓存的演员刮削 (不请求站点): 把这个站的资料按新的身份结论并进字段."""
         await self._repo.create_task(
             task_type=TaskType.ACTOR_SCRAPE,
             payload=ActorScrapePayload(
-                actor_id=actor_id, use_cache={CacheKind.metadata, CacheKind.trans}, sync_nfo=True
+                actor_id=actor_id,
+                use_cache={CacheKind.metadata, CacheKind.trans},
+                sync_nfo=True,
+                undo_batch=batch,
             ),
         )
 
@@ -236,7 +239,7 @@ class ReviewSuggestService:
                     if review is None:
                         result.failed[item.ref_id] = "记录已不存在"
                         continue
-                    await self._queue_actor_merge(review.actor_id)
+                    await self._queue_actor_merge(review.actor_id, batch or "")
                 else:
                     review = await self._repo.resolve_actor_field_review(item.ref_id, batch=batch)
                     if review is None:

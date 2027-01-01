@@ -1355,7 +1355,9 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         cleaned_aliases: list[AliasDrop] = []
         alias_batch: str | None = None
         if ActorField.ALIASES in locked_fields_of(actor):
-            saved = await self._repo.save_actor(actor, aliases=[*existing_aliases, *merged.aliases])
+            saved = await self._repo.save_actor(
+                actor, aliases=[*existing_aliases, *merged.aliases], record_batch=payload.undo_batch
+            )
         else:
             if minnano_titles is None and SiteName.MINNANO.value in fresh:
                 # 这次才真取到 minnano 演员页 (此前的快照没留原页): 上面已写进第一层, 现在就能认
@@ -1368,7 +1370,12 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             )
             batch = new_batch_id(payload.actor_id)
             saved, corrected = await self._repo.save_actor_rebasing_aliases(
-                actor, site_aliases=merged.aliases, rebase=rebase, batch_id=batch, applied_by=ALIAS_CLEAN_APPLIED_BY
+                actor,
+                site_aliases=merged.aliases,
+                rebase=rebase,
+                batch_id=batch,
+                applied_by=ALIAS_CLEAN_APPLIED_BY,
+                record_batch=payload.undo_batch,
             )
             cleaned_aliases = rebase.log(corrected, batch)
             alias_batch = batch if cleaned_aliases else None

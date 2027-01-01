@@ -196,10 +196,20 @@ class UndoRepoMixin(RepositoryMixinBase):
                     await self.notify_media_changed(row["id"])
         return result
 
-    async def restore_undo_batch(self, batch: str) -> RestoreResult | None:
-        """整批放回 (后做的先放, 每条一个事务); 没有这个批次返回 None."""
+    async def restore_undo_with_group(self, record_id: int) -> RestoreResult | None:
+        """(fork) 界面点一条「放回」: 演员待审的确认和它之后并进的别名是同一批的两条, 一起放回."""
+        async with self._session() as session:
+            record = await session.get(UndoRecord, record_id)
+        if record is None or record.kind != "review_actor" or not record.batch:
+            return await self.restore_undo(record_id)
+        return await self.restore_undo_batch(record.batch, entity_id=record.entity_id)
+
+    async def restore_undo_batch(self, batch: str, *, entity_id: int | None = None) -> RestoreResult | None:
+        """整批放回 (后做的先放, 每条一个事务); 没有这个批次返回 None. (fork) ``entity_id``: 只放批次里这一个对象的几条."""
         async with self._session() as session:
             stmt = select(UndoRecord.id).where(col(UndoRecord.batch) == batch).order_by(col(UndoRecord.id).desc())
+            if entity_id is not None:
+                stmt = stmt.where(col(UndoRecord.entity_id) == entity_id)
             ids = [i for i in (await session.exec(stmt)).all() if i is not None]
         if not ids:
             return None

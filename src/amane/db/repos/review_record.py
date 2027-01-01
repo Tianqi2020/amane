@@ -41,6 +41,10 @@ class ReviewRecord:
             column = "id" if name == table else "metadata_id" if table == "metadata" else "actor_id"
             await self._recorder.capture_rows(name, column, [row_id], full=True)
 
+    async def watch_aliases(self, actor_id: int) -> None:
+        """(fork) 只记一位演员的别名行 (字段撤销后由重算改回, 并进去的别名重算去不掉)."""
+        await self._recorder.capture_rows("actor_aliases", "actor_id", [actor_id], full=True)
+
     def bind(self, session: AsyncSession) -> None:
         """动作分几个事务做的: 改完后换到新事务里取后像."""
         self._session = self._recorder._session = session
