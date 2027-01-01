@@ -66,6 +66,7 @@ from .actor_page_claims import not_fill_only
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 from .orphans import prune_recorded, scan_orphans
 from .ownership import library_numbers
+from .review_record import ReviewRecord, reviewing  # (fork)
 
 logger = structlog.get_logger()
 
@@ -138,6 +139,27 @@ def costar_change_trigger(origin: str, kind: TriggerKind) -> CastTrigger:
         return cast_trigger.trigger_for_origin(origin, task_id=task_id, operator=operator)
     except NotImplementedError:  # S1 合入前
         return CastTrigger(kind=kind, task_id=task_id, operator=operator, refs={"origin": origin})
+
+
+async def _commit_costar_decision(
+    session: AsyncSession,
+    keep: ReviewRecord,
+    row: CostarRecord,
+    status: CostarStatus,
+    reason: str | None,
+    verb: str,
+) -> None:
+    """(fork) 人定的一条共演决定: 改状态并记进修改记录 (提交事务). 结论没变的不记."""
+    assert row.id is not None
+    if (row.status, row.reason) != (status, reason):
+        await keep.watch("costar_records", row.id)
+    row.status = status
+    row.reason = reason
+    row.updated_at = _utcnow()
+    session.add(row)
+    number = (await session.exec(select(Metadata.number).where(col(Metadata.id) == row.metadata_id))).first()
+    await keep.commit(f"共演待审{verb}: {number} {row.name}", "metadata", row.metadata_id)
+    await session.refresh(row)
 
 
 def _protected(row: CostarRecord) -> bool:
@@ -580,6 +602,23 @@ class CostarsRepoMixin(RepositoryMixinBase):
                 entity_ids=entity_ids,
             )
 
+    async def note_costar_restored(self, restored: Sequence[tuple[Mapping[str, Any], Mapping[str, Any]]]) -> None:
+        """(fork) 从修改记录放回的共演决定 (放回前, 放回后的行) 记进第二层的演员表改动."""
+        transitions: list[tuple[int, str, CostarTransition]] = []
+        for before, after in restored:
+            row = await self.get_costar_record(after["id"])
+            if row is None:
+                continue
+            was = (str(CostarStatus[before["status"]]), before["reason"], row.basis)
+            if was[:2] != (str(row.status), row.reason):
+                transitions.append((row.metadata_id, row.name, _transition(row, was)))
+        if transitions:
+            await self.note_costar_transitions(
+                transitions,
+                reason=Reason.COSTAR_DECIDED,
+                trigger=costar_change_trigger("costar_decision", TriggerKind.COSTAR_DECISION),
+            )
+
     async def note_costar_transitions(
         self,
         transitions: Sequence[tuple[int, str, CostarTransition]],
@@ -865,16 +904,22 @@ class CostarsRepoMixin(RepositoryMixinBase):
             return list(rows.all())
 
     async def set_costar_decision(
-        self, record_id: int, decision: CostarStatus, *, pending_name: str | None = None, pending_only: bool = False
+        self,
+        record_id: int,
+        decision: CostarStatus,
+        *,
+        pending_name: str | None = None,
+        pending_only: bool = False,
+        batch: str | None = None,
     ) -> CostarRecord | None:
         """用户对一条记录的决定: ``REVOKED`` 撤回 / ``ADOPTED`` 采纳 (记 ``reason=approved``, 下次重刮补进名单). 记录不存在返回空.
 
         (fork) 批量处理在写锁内复核: ``pending_only`` 时记录不是待审就不动; ``pending_name`` (整组处理) 还要求在这个名字下.
-        不动时返回空.
+        不动时返回空. 决定记进修改记录, 可放回待审; 批量操作给同一个 ``batch`` 就能整批放回.
         """
         if decision is CostarStatus.PENDING:
             raise ValueError("pending is not a decision")
-        async with self._write_session() as session:
+        async with self._write_session() as session, reviewing(session, "review_costar", batch=batch) as keep:
             await acquire_write_lock(session)
             row = await session.get(CostarRecord, record_id)
             if row is None:
@@ -884,18 +929,16 @@ class CostarsRepoMixin(RepositoryMixinBase):
             if pending_name is not None and row.name != pending_name:
                 return None  # (fork)
             before = (str(row.status), row.reason, row.basis)  # (fork, Q336)
-            row.status = decision
-            row.reason = APPROVED if decision is CostarStatus.ADOPTED else None
-            row.updated_at = _utcnow()
-            session.add(row)
-            await session.commit()
-            await session.refresh(row)
+            adopted = decision is CostarStatus.ADOPTED
+            await _commit_costar_decision(
+                session, keep, row, decision, APPROVED if adopted else None, "采纳" if adopted else "撤回"
+            )
         await self._note_costar_decision(row, before)  # (fork, Q336)
         return row
 
     async def revoke_costar(self, metadata_id: int, name: str) -> bool:
         """按名字撤回一条共演记录 (已补入或待审): 置为 ``REVOKED``; 下次重刮不再补这个人. 记录不存在返回假."""
-        async with self._write_session() as session:
+        async with self._write_session() as session, reviewing(session, "review_costar") as keep:  # (fork)
             await acquire_write_lock(session)
             row = (
                 await session.exec(
@@ -907,29 +950,20 @@ class CostarsRepoMixin(RepositoryMixinBase):
             if row is None:
                 return False
             before = (str(row.status), row.reason, row.basis)  # (fork, Q336)
-            row.status = CostarStatus.REVOKED
-            row.reason = None
-            row.updated_at = _utcnow()
-            session.add(row)
-            await session.commit()
-            await session.refresh(row)
+            await _commit_costar_decision(session, keep, row, CostarStatus.REVOKED, None, "撤回")
         await self._note_costar_decision(row, before)  # (fork, Q336)
         return True
 
     async def unrevoke_costar(self, record_id: int) -> bool:
         """撤销撤回: 记录转为 ``WITHDRAWN`` (``unrevoked``, 不删), 下次重刮按规则重新判定. 不是撤回状态的记录不动, 返回假."""
-        async with self._write_session() as session:
+        async with self._write_session() as session, reviewing(session, "review_costar") as keep:  # (fork)
             await acquire_write_lock(session)
             row = await session.get(CostarRecord, record_id)
             if row is None or row.status is not CostarStatus.REVOKED:
                 return False
             before = (str(row.status), row.reason, row.basis)  # (fork, Q336)
-            row.status = CostarStatus.WITHDRAWN  # (fork) 不删: 留记录
-            row.reason = UNREVOKED
-            row.updated_at = _utcnow()
-            session.add(row)
-            await session.commit()
-            await session.refresh(row)
+            # (fork) 不删: 留记录
+            await _commit_costar_decision(session, keep, row, CostarStatus.WITHDRAWN, UNREVOKED, "撤销撤回")
         await self._note_costar_decision(row, before)  # (fork, Q336)
         return True
 

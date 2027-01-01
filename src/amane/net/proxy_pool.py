@@ -849,8 +849,10 @@ class ExitRouter:
         network_rates: Mapping[str, float] | None = None,
         account_exits: Mapping[str, ExitSpec] | None = None,
         account_hosts: Mapping[str, str] | None = None,
+        shared_groups: Mapping[str, str] | None = None,  # (fork, Q485) 代理地址 → 显式填的出口分组
     ) -> None:
         self._plans = dict(plans)
+        self._shared_groups = dict(shared_groups or {})
         self._account_exits = dict(account_exits or {})
         """(fork) 多账号: 会话键 (``javdb`` / ``javdb@<名>``) → 该账号固定的出口."""
         self._current_exits = health.extra(ACCOUNT_EXITS_KEY, dict[str, str])
@@ -1138,15 +1140,20 @@ class ExitRouter:
             return self.limiters.get(host)
         return self._exit_limiter(plan, host, lease.spec)
 
-    def shared_limiter(self, host: str, proxy: str | None) -> SpacedLimiter | None:
-        """(fork, G-14) 不走出口路由的请求 (浏览器 / solver) 经 ``proxy`` 发出时, 若按出口限速的计划里有同一地址的出口,
-        返回那个出口的限速桶: 它同时占这个桶, 同一个 IP 不会有两份节奏. 没有这样的出口返回 ``None``."""
+    def rendered_limiter(self, host: str, proxy: str | None) -> SpacedLimiter | None:
+        """(fork, G-14 / Q485) 不走出口路由的请求 (浏览器 / solver) 经 ``proxy`` (``None`` = 直连) 发出时该占哪个桶:
+        与从同一个出口组直连的请求同一个. ``None`` = 整站那一个 (不按出口限速的计划、主账号的出口、计划里没有这个 IP).
+
+        层次与依据: 站点层按 IP 还是整站由计划的 ``scope`` 定 (用户 12-30, 见 ``_whole_site``); 账号层另算 (非主账号
+        按它的出口组一份, 会话的请求预算照旧另计). ``proxy`` 是按设置推的: 过盾请求和复用直连没指定代理时按直连算."""
         plan = self.plan_for(host)
-        if plan is None or plan.scope != "exit" or plan.accounts:
+        if plan is None or plan.scope != "exit":
             return None
-        address = None if not proxy else _proxy_address(proxy)
+        group = _address_group(proxy, self._shared_groups)
         for spec in plan.exits:
-            if (None if not spec.proxy else _proxy_address(spec.proxy)) == address:
+            if spec.group == group:
+                if plan.accounts and plan.is_primary(spec):
+                    return None
                 return self._exit_limiter(plan, host, spec)
         return None
 
@@ -1286,6 +1293,7 @@ class ExitRouter:
             network_rates=network.rate_limits,
             account_exits=account_exits,
             account_hosts=account_hosts,
+            shared_groups=_shared_groups(network),
         )
 
 

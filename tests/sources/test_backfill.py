@@ -656,6 +656,24 @@ def test_resource_items_history_and_sr_legacy_each_get_a_row_with_prior_hash() -
     assert '"reason": "local_missing"' in json.dumps(items[1].detail)
 
 
+def test_resource_items_no_restored_row_while_the_legacy_marker_is_still_there() -> None:
+    """(fork) 取回原图没做完 (``sr`` 标记还在、没有 ``file``): 盘上仍是超分结果, 不记 ``restored``."""
+    meta = {
+        "sr": {"scale": 2},
+        "sr_legacy": {"file": {"sha256": "srprod"}, "archived_at": "2026-12-06T00:00:00+00:00"},
+    }
+    items = backfill.resource_items(
+        url="https://s/a.jpg",
+        content_hash="srprod",
+        size=3,
+        mime_type="image/jpeg",
+        meta=meta,
+        downloaded_at=datetime(2026, 12, 5, tzinfo=UTC),
+        windows=backfill.TaskWindowIndex(),
+    )
+    assert "restored" not in [i.outcome for i in items]
+
+
 def test_resource_items_sr_marker_sha_rules() -> None:
     index = backfill.TaskWindowIndex()
     base = {

@@ -1460,7 +1460,12 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             )
             batch = new_batch_id(payload.actor_id)
             saved, corrected = await self._repo.save_actor_rebasing_aliases(
-                actor, site_aliases=merged.aliases, rebase=rebase, batch_id=batch, applied_by=ALIAS_CLEAN_APPLIED_BY
+                actor,
+                site_aliases=merged.aliases,
+                rebase=rebase,
+                batch_id=batch,
+                applied_by=ALIAS_CLEAN_APPLIED_BY,
+                record_aliases=True,  # (fork) 还有没放回的「是同一人」确认时记进修改记录, 撤销确认时一起退回
             )
             cleaned_aliases = rebase.log(corrected, batch)
             alias_batch = batch if cleaned_aliases else None

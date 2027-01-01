@@ -268,7 +268,7 @@ mgstage 的 `459TEN-019` (DIEGO) 与 DMM 配信 `h_859ten00019` 不是同一部�
 
 浏览器通道: `HttpClient` 的渲染视图把 `SiteConfig.proxy` 逐请求交给 `BrowserPool.get_page(proxy=)`, 浏览器池的重建判据仍只看全局配置.
 
-- patchright / camoufox: 站点代理在该来源 context 创建时设置, 站点代理变化则重建该来源的 context; 未设置时沿用浏览器启动时的全局代理. 凭据按 Playwright 要求与地址分开传 (`net/browser.py::playwright_proxy`). 启动时不需要全局代理 (Playwright 文档的 context 代理示例即无全局代理启动).
+- patchright / camoufox: 站点代理在该来源 context 创建时设置, 站点代理变化则重建该来源的 context; 未设置时直连 (过盾一律直连, 不用全局代理). 凭据按 Playwright 要求与地址分开传 (`net/browser.py::playwright_proxy`). 启动时不需要全局代理 (Playwright 文档的 context 代理示例即无全局代理启动).
 - solver: 站点代理写入 `request.get` 请求体与 `sessions.create` 命令 (带会话的请求忽略请求体里的代理), 代理变化则销毁并重建会话; clearance 直连复用同样改用站点代理 (clearance 绑定出口). 未设站点代理时不带 `proxy`, 出口由服务自身配置决定.
 - bsk: 驱动用户自己的浏览器, 不接受代理, 只记警告.
 - 站点级 `use_proxy=false` 只作用于直连 (`WebClient`), 不改变浏览器后端的出口. 图片等资源下载 (`download`) 的 host 不在站点集合内时用全局代理.

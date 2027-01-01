@@ -6,7 +6,6 @@ import { useUrlEnum, useUrlPage, useUrlSort } from "@/lib/url-state";
 import { useTranslation } from "react-i18next";
 import {
   adoptCostarRecordMutation,
-  decideCostarGroupMutation,
   listCostarGroupsOptions,
   listCostarGroupsQueryKey,
   listCostarRecordsOptions,
@@ -14,6 +13,7 @@ import {
   revokeCostarRecordMutation,
   unrevokeCostarRecordMutation,
 } from "@/client/@tanstack/react-query.gen";
+import { decideCostarGroup } from "@/client/sdk.gen";
 import type { CostarGroup, CostarItem, CostarSortField } from "@/client/types.gen";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { ListPagination } from "@/components/common/list-pagination";
@@ -25,6 +25,7 @@ import { RejudgeButton } from "@/components/reviews/rejudge-button";
 import { RejudgeNote } from "@/components/reviews/rejudge-note";
 import { ReviewSuggestButtons } from "@/components/reviews/review-suggest-buttons";
 import { ReviewTabLayout } from "@/components/reviews/review-tab-layout";
+import { useUndoToast, withUndoBatch } from "@/lib/undo-toast";
 import { extractErrorMessage } from "@/lib/api-error";
 import { OriginLink } from "@/components/common/origin-link";
 
@@ -44,19 +45,21 @@ const STATUS_VALUE = {
 export function CostarGroups() {
   const { t } = useTranslation(["nfoReviews", "common"]);
   const queryClient = useQueryClient();
+  const showUndo = useUndoToast();
   const { data, error, refetch } = useQuery(listCostarGroupsOptions());
   const [page, setPage] = useState(1);
   const decide = useMutation({
-    ...decideCostarGroupMutation(),
+    mutationFn: (options: Parameters<typeof decideCostarGroup>[0]) =>
+      withUndoBatch(decideCostarGroup({ ...options, throwOnError: true })),
     onSuccess: (res) => {
       const skipped = res.skipped?.length ?? 0;
-      notifications.show({
-        message:
-          skipped > 0
-            ? t("costars.groups.doneSkipped", { num: res.records, skipped })
-            : t("costars.groups.done", { num: res.records }),
-        color: skipped > 0 ? "yellow" : "teal",
-      });
+      showUndo(
+        skipped > 0
+          ? t("costars.groups.doneSkipped", { num: res.records, skipped })
+          : t("costars.groups.done", { num: res.records }),
+        skipped > 0 ? "yellow" : "teal",
+        res.undoBatch,
+      );
     },
     onError: (err) =>
       notifications.show({

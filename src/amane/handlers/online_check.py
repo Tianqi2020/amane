@@ -209,12 +209,16 @@ def _accepts(hot: HotSettings, site: str, query: SearchQuery) -> bool:
         return True
 
 
-def accepted_sites(hot: HotSettings, meta: Metadata, sites: Iterable[str]) -> set[str]:
-    """(fork) ``sites`` 里会为这部片发请求的. 参照 (片商、发行商、演员名) 取库里现值."""
-    content_type = ContentType(meta.content_type)
+def reference_query(meta: Metadata) -> SearchQuery:
+    """(fork) 判爬虫收不收这部片用的查询. 参照 (片商、发行商、演员名) 取库里现值: 有的爬虫没有演员名就不收."""
     actors = [FilmActor(name=name) for name in meta.actors or ()]
     partial = AggregatedMetadata(number=meta.number, studio=meta.studio, publisher=meta.publisher, actors=actors)
-    query = SearchQuery(number=meta.number, content_type=content_type, partial_result=partial)
+    return SearchQuery(number=meta.number, content_type=ContentType(meta.content_type), partial_result=partial)
+
+
+def accepted_sites(hot: HotSettings, meta: Metadata, sites: Iterable[str]) -> set[str]:
+    """(fork) ``sites`` 里会为这部片发请求的 (见 ``reference_query``)."""
+    query = reference_query(meta)
     return {site for site in sites if _accepts(hot, site, query)}
 
 

@@ -18,7 +18,6 @@ import { useState } from "react";
 import { useUrlEnum, useUrlPage, useUrlSort } from "@/lib/url-state";
 import { useTranslation } from "react-i18next";
 import {
-  batchConfirmMutation,
   getBatchSuggestionsOptions,
   getBatchSuggestionsQueryKey,
   getConfigOptions,
@@ -29,6 +28,7 @@ import {
   rejectFacetDedupReviewMutation,
   undoFacetDedupReviewMutation,
 } from "@/client/@tanstack/react-query.gen";
+import { batchConfirm } from "@/client/sdk.gen";
 import type {
   FacetDedupReviewItem,
   FacetDedupSortField,
@@ -48,6 +48,7 @@ import { RejudgeButton } from "@/components/reviews/rejudge-button";
 import { RejudgeNote } from "@/components/reviews/rejudge-note";
 import { ReviewTabLayout } from "@/components/reviews/review-tab-layout";
 import { extractErrorMessage } from "@/lib/api-error";
+import { useUndoToast, withUndoBatch } from "@/lib/undo-toast";
 import { confirm, confirmWithCheckbox } from "@/lib/confirm";
 import { exhaustiveRecord } from "@/lib/exhaustive";
 import { toneColor } from "@/lib/ui-colors";
@@ -121,21 +122,24 @@ const SORT_FIELDS = ["kind", "names", "verdict"] as const satisfies readonly Fac
 export function BatchConfirmButton() {
   const { t } = useTranslation(["nfoReviews", "common"]);
   const queryClient = useQueryClient();
+  const showUndo = useUndoToast();
   const { data } = useQuery(getBatchSuggestionsOptions());
   const run = useMutation({
-    ...batchConfirmMutation(),
+    mutationFn: (options: Parameters<typeof batchConfirm>[0]) =>
+      withUndoBatch(batchConfirm({ ...options, throwOnError: true })),
     onSuccess: (res) => {
       const failed = Object.keys(res.failed).length;
       const skipped = res.skipped?.length ?? 0;
-      notifications.show({
-        message: [
+      showUndo(
+        [
           t("facetDedup.batch.done", { merged: res.merged.length, failed }),
           skipped > 0 ? t("facetDedup.batch.skipped", { skipped }) : null,
         ]
           .filter(Boolean)
           .join(" "),
-        color: failed > 0 || skipped > 0 ? "yellow" : "teal",
-      });
+        failed > 0 || skipped > 0 ? "yellow" : "teal",
+        res.undoBatch,
+      );
     },
     onError: (err) =>
       notifications.show({

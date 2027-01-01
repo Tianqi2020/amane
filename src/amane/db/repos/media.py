@@ -27,10 +27,21 @@ from ...parsing.file_info import SUBTITLE_MATCH_VERSION
 from ...undo import BATCH_SIZE, new_batch, staged  # (fork)
 from ...utils.collections import unique_ids
 from ...utils.path import nfc_path, path_is_under, path_key
-from ..models import Library, MediaFile, MediaFileStatus, MediaSortField, Metadata, OrganizeIntent, SortOrder
+from ..models import (
+    DuplicateReview,
+    DuplicateReviewStatus,
+    Library,
+    MediaFile,
+    MediaFileStatus,
+    MediaSortField,
+    Metadata,
+    OrganizeIntent,
+    SortOrder,
+)
 from ..removal_log import record_media
 from ..repo_types import (
     _MEDIA_SORT_COLUMNS,
+    DuplicateOutcome,
     MediaFileUpdates,
     RemovedMediaFiles,
     _apply_media_phase_filters,
@@ -449,22 +460,29 @@ class MediaRepoMixin(RepositoryMixinBase):
             return MediaFilePathWrite(updated=media, occupant=None)
 
     async def delete_media_file(
-        self, media_id: int, *, record: bool = True, moved: Sequence[tuple[Path, Path]] = ()
+        self,
+        media_id: int,
+        *,
+        record: bool = True,
+        moved: Sequence[tuple[Path, Path]] = (),
+        duplicate: DuplicateOutcome | None = None,
     ) -> RemovedMediaFiles:
         """删一行; 不存在时返回空结果 (假值). 删后须交给 ``recheck_after_removal`` (见 ``RemovedMediaFiles``).
 
         这一行的整理意图记录同事务删掉: 意图表没有外键, 留着的记录在 id 复用后会被对账套到别的片上.
         ``record=False``: 整理 / 对账时程序自己换行或清失效行, 不记进修改记录.
-        ``moved`` (fork): 删行之前挪进回收目录的 ``(原路径, 现路径)``, 恢复这条记录时先搬回来."""
+        ``moved`` (fork): 删行之前挪进回收目录的 ``(原路径, 现路径)``, 恢复这条记录时先搬回来.
+        ``duplicate`` (fork): 这次删除是一条重复审核的处理: 审核项同事务记为已处理, 进同一条修改记录, 恢复时一起退回待处理."""
         async with self._write_session() as session, staged(session) as records:
             media = await session.get(MediaFile, media_id)
             if media is None:
                 return RemovedMediaFiles()
             metadata_id = media.metadata_id
             if record:  # (fork)
+                name = PurePath(media.path).name
                 entry = records.new(
                     kind="media_delete",
-                    title=f"删除文件记录: {PurePath(media.path).name}",
+                    title=f"重复审核 ({duplicate.label}): {name}" if duplicate else f"删除文件记录: {name}",
                     action="delete",
                     entity="media_files",
                     entity_id=media_id,
@@ -475,6 +493,16 @@ class MediaRepoMixin(RepositoryMixinBase):
             record_media(media.id, media.created_at)  # (fork)
             await session.delete(media)
             await session.exec(sqla_delete(OrganizeIntent).where(col(OrganizeIntent.media_file_id) == media_id))
+            if duplicate is not None:  # (fork) 删行时外键置空已进了前像, 状态和路径跟着记
+                await session.flush()
+                if review := await session.get(DuplicateReview, duplicate.review_id, populate_existing=True):
+                    review.status = DuplicateReviewStatus.RESOLVED
+                    review.resolution = duplicate.resolution
+                    review.approved_other_ids = None
+                    review.path = duplicate.path or review.path
+                    review.other_path = duplicate.other_path or review.other_path
+                    review.updated_at = _utcnow()
+                    session.add(review)
             if record:
                 await entry.stage()
             await records.commit()

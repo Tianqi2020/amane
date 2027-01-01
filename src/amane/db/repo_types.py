@@ -26,6 +26,7 @@ from ..utils.dates import normalize_calendar_date
 from .models import (
     ActorOverviewFilter,
     ActorSortField,
+    DuplicateResolution,
     FacetDedupReview,
     FacetDedupSource,
     FacetKind,
@@ -297,6 +298,8 @@ class FacetChange(BaseModel):
     item: FacetItem | None = None
     renames: list[FacetRename] = Field(default_factory=list)
     changes: list[MetadataFacetChange] = Field(default_factory=list)
+    relinked: list[MetadataFacetChange] = Field(default_factory=list)
+    """(fork) 名单 / 标签文字没变 (锁住的、按别名挂着的) 而关联行被改到合并后实体的影片; 只给撤销重建关联行用."""
     aliased: list[str] = Field(default_factory=list)
     """爬取侧分类: 写成指向目标的别名规则的来源名."""
     added_aliases: list[str] = Field(default_factory=list)
@@ -514,6 +517,8 @@ class MergeRecord(BaseModel):
     renamed_from: str | None = None
     """标准名是新名字时, 被改名的实体原来的名字."""
     changes: list[MetadataFacetChange] = Field(default_factory=list)
+    relinked: list[MetadataFacetChange] = Field(default_factory=list)
+    """(fork) 见 ``FacetChange.relinked``."""
     rule_changes: list[RuleChange] = Field(default_factory=list)
     added_aliases: list[str] = Field(default_factory=list)
     source_aliases: dict[str, list[str]] = Field(default_factory=dict)
@@ -767,6 +772,19 @@ class DurationSyncResult:
     @property
     def cleared(self) -> int:
         return len(self.cleared_files)
+
+
+@dataclass(frozen=True)
+class DuplicateOutcome:
+    """(fork) 删文件行同时结掉的重复审核: 与删行同一事务、同一条修改记录."""
+
+    review_id: int
+    resolution: DuplicateResolution
+    label: str
+    """修改记录标题里的处理方式."""
+    path: str | None = None
+    """移进回收目录后的位置 (被拦下的文件 / 库里已有的文件), 没动的一侧为空."""
+    other_path: str | None = None
 
 
 @dataclass(frozen=True)

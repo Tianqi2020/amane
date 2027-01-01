@@ -66,7 +66,7 @@ from ..repo_types import _utcnow
 from ..series_state import active_names
 from .actor_field_reviews import SPLIT_REVIEW_FIELD, ActorFieldReviewDraft, draft_fingerprint
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
-from .review_record import reviewing  # (fork)
+from .review_record import ADOPT_ACTION, REVIEW_ACTOR, reviewing  # (fork)
 
 ALL_KINDS: frozenset[UnresolvedKind] = frozenset(UnresolvedKind)
 
@@ -1009,11 +1009,13 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
             blocked.update(r[0] for r in rows.all())
         return [f for f in files if f.path in blocked]
 
-    async def resolve_actor_field_review(self, review_id: int, resolution: str = "kept") -> ActorFieldReview | None:
+    async def resolve_actor_field_review(
+        self, review_id: int, resolution: str = "kept", *, batch: str | None = None
+    ) -> ActorFieldReview | None:
         """人工确认「保留库里现值」: 待审行结案并记下结论与时间 (之后的演员刮削候选没变就不重开).
 
         不存在返回 ``None``; 已经不是待审抛 ``ActorFieldAlreadyResolved`` (并发重复点击在写事务里判, 不重复写)."""
-        async with self._write_session() as session, reviewing(session, "review_actor") as keep:  # (fork)
+        async with self._write_session() as session, reviewing(session, REVIEW_ACTOR, batch=batch) as keep:  # (fork)
             await acquire_write_lock(session)
             row = await session.get(ActorFieldReview, review_id)
             if row is None:
@@ -1046,13 +1048,16 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
             await session.refresh(row)
             return row
 
-    async def adopt_actor_source(self, review_id: int) -> ActorFieldReview | None:
+    async def adopt_actor_source(self, review_id: int, *, batch: str | None = None) -> ActorFieldReview | None:
         """(fork) 人工 / 建议批量确认「这个站点页面就是这个演员」(演员资料来源待审的「是同一人」): 与 ``resolve_actor_field_review`` 对称的另一个方向.
 
         待审行结案 (``resolution='adopted'``); 这个站的身份判定记 ``accepted`` 并带 ``detail['adopted']`` 标记 (之后每次演员刮削按它认, 不会被
         重判成未采用, 见 ``resolve_site_results`` 的 ``adopted_sites``), 页面作品表对库里影片零重合 (``foreign``) 的判定不能靠它翻过来.
         不是来源待审 (``source:`` 开头) 抛 ``ValueError``; 不存在返回 ``None``; 已处理抛 ``ActorFieldAlreadyResolved``. 之后要排一次演员刮削 (按缓存) 才会并进字段."""
-        async with self._write_session() as session, reviewing(session, "review_actor") as keep:  # (fork)
+        async with (
+            self._write_session() as session,
+            reviewing(session, REVIEW_ACTOR, batch=batch, action=ADOPT_ACTION) as keep,  # (fork)
+        ):
             await acquire_write_lock(session)
             row = await session.get(ActorFieldReview, review_id)
             if row is None:

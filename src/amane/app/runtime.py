@@ -322,7 +322,6 @@ def build_network_stack(
             corner = CornerWindowBackend(
                 settings=CornerWindowSettings.from_config(hot.network.browser.corner_window),
                 profile_dir_for=lambda site, base=data_dir: base / "browser-profiles" / site,
-                proxy=hot.network.proxy,
                 on_pending=on_corner_pending,
             )
         browser = BrowserPool(

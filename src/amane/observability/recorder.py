@@ -20,7 +20,7 @@ import structlog
 
 from ..net.errors import FailureReason
 from ..net.recording import bind_http_recorder_lookup, skip_http_body
-from ..secret_scrub import scrub_text
+from ..secret_scrub import account_names, scrub_body, scrub_names, scrub_text
 from ..version import get_version
 from . import shared_config  # (fork)
 from .logging import SHARED_PROCESSORS
@@ -471,6 +471,8 @@ class Recorder:
     def _flush_http(self, http_dir: Path, *, capture_images: bool = False, capture_videos: bool = False) -> None:
         http_dir.mkdir(parents=True, exist_ok=True)
         (http_dir / "bodies").mkdir(parents=True, exist_ok=True)
+        # (fork, Q490) 账号名先从全部正文里认出来: 别的页面里不在链接上的同一个名字也要换掉
+        names = set().union(*(account_names(item.body) for item in self._exchanges if item.body is not None))
         with (http_dir / "index.jsonl").open("w", encoding="utf-8") as f:
             for item in self._exchanges:
                 if item.body is not None and item.meta.body_file:
@@ -483,8 +485,8 @@ class Recorder:
                         item.meta.body_note = "正文未保存（二进制）"
                         item.body = None
                 if item.body is not None and item.meta.body_file:
-                    (http_dir / item.meta.body_file).write_bytes(item.body)
-                f.write(scrub_text(item.meta.model_dump_json()) + "\n")
+                    (http_dir / item.meta.body_file).write_bytes(scrub_body(item.body, names))
+                f.write(scrub_names(scrub_text(item.meta.model_dump_json()), names) + "\n")  # (fork, Q490)
 
     def _discard_http_bodies(self) -> None:
         for item in self._exchanges:

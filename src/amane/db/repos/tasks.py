@@ -1643,6 +1643,22 @@ class TasksRepoMixin(RepositoryMixinBase):
         self._notify_groups([group])
         return [slot for slot in slots if slot is not None]
 
+    async def has_queued_offline_scrape(self, number: str, variant: str = "") -> bool:
+        """(fork) 这部片已经有一条排着、还没开跑的按缓存重算."""
+        stmt = (
+            select(col(Task.id))
+            .where(
+                col(Task.type) == TaskType.SCRAPE,
+                col(Task.status) == TaskStatus.QUEUED,
+                func.json_extract(col(Task.payload), "$.number") == number,
+                func.coalesce(func.json_extract(col(Task.payload), "$.variant"), "") == variant,
+                func.json_extract(col(Task.payload), "$.offline") == 1,
+            )
+            .limit(1)
+        )
+        async with self._session() as session:
+            return (await session.exec(stmt)).first() is not None
+
     async def queued_scrape_tasks_for_files(self, media_ids: Sequence[int]) -> list[Task]:
         """这些文件的 QUEUED 刮削任务 (载荷 ``media_file_id`` 命中), 按 id 升序. 过滤在 SQL 里做, 不读其它排队行."""
         if not media_ids:

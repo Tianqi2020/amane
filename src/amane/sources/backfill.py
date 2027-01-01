@@ -712,7 +712,9 @@ def resource_items(
             inferred=index in guessed,
         )
     legacy = meta.get("sr_legacy")
-    if isinstance(legacy, Mapping):
+    sr = meta.get("sr")
+    # (fork) 旧超分标记还在 (``sr`` 没有 ``file``) = 取回原图没做完, 盘上仍是超分结果: 不记 ``restored``
+    if isinstance(legacy, Mapping) and not (isinstance(sr, Mapping) and "file" not in sr):
         moment = _parse_time(legacy.get("archived_at")) or _utc(downloaded_at)
         file_info = legacy.get("file")
         prior_sha = file_info.get("sha256") if isinstance(file_info, Mapping) else None

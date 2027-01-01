@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+from collections import Counter
 from contextlib import suppress  # (fork)
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -297,6 +298,7 @@ class AppSession:
     _janitor_task: asyncio.Task[None] | None = field(default=None, repr=False)
     _scan_alert_task: asyncio.Task[None] | None = field(default=None, repr=False)
     _reparse_backfill_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
+    _facet_check_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _outputs_fill_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _performer_flag_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _compilation_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
@@ -357,6 +359,8 @@ class AppSession:
             await _finish(self._janitor_task)
         if self._reparse_backfill_task is not None:  # (fork) 进度按批记着, 下次接着做
             await _finish(self._reparse_backfill_task)
+        if self._facet_check_task is not None:  # (fork) 只读
+            await _finish(self._facet_check_task)
         if self._scan_alert_task is not None:
             await _finish(self._scan_alert_task)
         if self._outputs_fill_task is not None:  # (fork)
@@ -422,6 +426,21 @@ async def _backfill_reparsed_raw(repo: Repository) -> None:
     except Exception as exc:
         logger.warning("reparsed snapshot backfill failed", exc_info=True)
         failures.note("startup:reparsed_backfill", "重新解析的结果没补进库", exc, threshold=1, hint=failures.NEXT_START)
+
+
+async def _check_facet_links(repo: Repository) -> None:
+    """(fork) 启动时只读核对名单 / 标签文字与关联行, 对不上只记 WARNING (不改)."""
+    try:
+        found = await repo.check_facet_links()
+        if found:
+            logger.warning(
+                "facet links disagree with film fields",
+                films=len({item.metadata_id for item in found}),
+                by_kind=dict(Counter(str(item.kind) for item in found)),
+                numbers=sorted({item.number for item in found})[:20],
+            )
+    except Exception:
+        logger.warning("facet link check failed", exc_info=True)
 
 
 async def _rebuild_scan_alerts(repo: Repository, alerts: AlertBoard) -> None:
@@ -1031,6 +1050,7 @@ async def start_app(
     # 告警栏在进程内, 重启后补算只扫描库的同番号提醒. 候选组要读盘, NAS 离线时会卡住, 所以放后台并限时, 不拖启动.
     scan_alert_task = asyncio.create_task(_rebuild_scan_alerts(repo, alerts))
     reparse_backfill_task = asyncio.create_task(_backfill_reparsed_raw(repo))  # (fork) 只做一次, 后台, 不挡启动
+    facet_check_task = asyncio.create_task(_check_facet_links(repo))  # (fork) 每次启动只读核对一遍, 后台, 不挡启动
 
     cron_scheduler = CronScheduler(repo)
     cron_task = asyncio.create_task(cron_scheduler.start())
@@ -1168,6 +1188,7 @@ async def start_app(
         _janitor_task=janitor_task,
         _scan_alert_task=scan_alert_task,
         _reparse_backfill_task=reparse_backfill_task,
+        _facet_check_task=facet_check_task,  # (fork)
         _outputs_fill_task=outputs_fill_task,  # (fork)
         _performer_flag_task=performer_flag_task,  # (fork)
         _compilation_task=compilation_task,  # (fork)
