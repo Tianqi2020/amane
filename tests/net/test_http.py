@@ -2086,3 +2086,32 @@ class TestPeekBytes:
         result = await client.peek_bytes(self.URL, 100)
         assert (result.data, result.status) == (None, None)
         assert session.calls == []
+
+
+class TestLoggedUrlsRedacted:
+    """(fork) 换指纹、重试、失败三处日志记脱敏后的地址: 订阅地址的 passkey 之类不进日志."""
+
+    _URL = "https://tracker.example/rss?passkey=abc123def456&cat=4"
+
+    @staticmethod
+    def _assert_clean(logs: list[dict[str, object]], *events: str) -> None:
+        seen = {e["event"] for e in logs}
+        assert set(events) <= seen, seen
+        for entry in logs:
+            assert "abc123def456" not in str(entry), entry
+
+    @pytest.mark.asyncio
+    async def test_rotation_and_failure(self, monkeypatch: pytest.MonkeyPatch):
+        session = _StubSession(_StubResponse(status=403, content=b"forbidden"))
+        client = _blocked_client(monkeypatch, session)
+        with structlog.testing.capture_logs() as logs, pytest.raises(RequestError):
+            await client.request("GET", self._URL, challenge_fails_fast=True)
+        self._assert_clean(logs, "impersonate rotated", "request failed")
+
+    @pytest.mark.asyncio
+    async def test_retry(self, monkeypatch: pytest.MonkeyPatch):
+        session = _StubSession(_StubResponse(status=503, content=b"busy"))
+        client = _blocked_client(monkeypatch, session, max_retries=2)
+        with structlog.testing.capture_logs() as logs, pytest.raises(RequestError):
+            await client.request("GET", self._URL)
+        self._assert_clean(logs, "request retry", "request failed")

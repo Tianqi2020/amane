@@ -29,6 +29,7 @@ from .. import (
 )
 from ..concurrency.net_activity import current_activity, net_waiting  # (fork) 任务层让位
 from ..concurrency.priority import PrioritySemaphore  # (fork) 限速门前按任务优先级排队
+from ..secret_scrub import redact_url
 from .egress import EgressPolicy, ensure_http_scheme
 from .errors import FailureKind, FailureReason, RequestError, RequestFailure, SourceError, classify_block
 from .exit_errors import ExitsUnavailable, curl_failure_message  # (fork) 代理池
@@ -1180,7 +1181,7 @@ class WebClient:
                     rotations += 1
                     (logger.info if challenged else logger.warning)(
                         "impersonate rotated",
-                        url=url,
+                        url=redact_url(url),
                         status=resp.status_code,
                         rejected=impersonate,
                         impersonate=rotated,
@@ -1197,7 +1198,7 @@ class WebClient:
             logger.info(
                 "request retry",
                 method=method,
-                url=url,
+                url=redact_url(url),
                 attempt=retries,
                 max_attempts=attempts,
                 error=failure.message if failure else None,
@@ -1219,7 +1220,7 @@ class WebClient:
         log_failed(
             "request failed",
             method=method,
-            url=url,
+            url=redact_url(url),
             error=failure.message if failure else None,
             attempts=sent,
             duration_s=round(time.monotonic() - t0 - queue_s, 2),

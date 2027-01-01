@@ -211,21 +211,21 @@ class TestListRoots:
 class TestUncRejectedBeforeResolve:
     """(fork) UNC 路径在碰文件系统之前按字面判: 外站图片标签发来的 GET 不能让本机去连别的主机的 SMB."""
 
+    _FORMS = (r"\\evil.example\share\x", "//evil.example/share/x", r"\\?\UNC\evil.example\share\x")
+
     @staticmethod
-    def _count_resolve(monkeypatch: pytest.MonkeyPatch, *, fail: bool) -> list[str]:
+    def _count_resolve(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         calls: list[str] = []
 
         def fake_resolve(self: Path, strict: bool = False) -> Path:
             calls.append(str(self))
-            if fail:
-                raise OSError("stop before touching the network")
-            return self
+            raise OSError("stop before touching the network")
 
         monkeypatch.setattr(Path, "resolve", fake_resolve)
         return calls
 
     @pytest.mark.asyncio(loop_scope="function")
-    @pytest.mark.parametrize("raw", [r"\\evil.example\share", "//evil.example/share/x", r"\\?\UNC\evil.example\share"])
+    @pytest.mark.parametrize("raw", _FORMS)
     async def test_outside_safe_dirs_refused_without_resolve(
         self, raw: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ):
@@ -233,54 +233,84 @@ class TestUncRejectedBeforeResolve:
 
         from amane.api.routes.files import _list_files_sync
 
-        calls = self._count_resolve(monkeypatch, fail=True)
+        calls = self._count_resolve(monkeypatch)
         for path, base in ((raw, None), ("sub", raw)):
             with pytest.raises(HTTPException) as exc:
-                await _list_files_sync(path, base, False, [tmp_path], trusted_source=True)
+                await _list_files_sync(path, base, False, [tmp_path])
             assert exc.value.status_code == 403
         assert calls == []
 
     @pytest.mark.asyncio(loop_scope="function")
-    async def test_allow_all_refuses_untrusted_source_without_resolve(self, monkeypatch: pytest.MonkeyPatch):
+    @pytest.mark.parametrize("safe_dirs", [[Path("//nas/share")], None], ids=["under-unc-safe-dir", "allow-all"])
+    async def test_allowed_unc_goes_on_to_resolve(self, safe_dirs: list[Path] | None, monkeypatch: pytest.MonkeyPatch):
+        """字面上就在安全目录里的 UNC (映射盘解析出来的安全目录就是这种), 以及不设边界时, 照旧往下走."""
         from fastapi import HTTPException
 
         from amane.api.routes.files import _list_files_sync
 
-        calls = self._count_resolve(monkeypatch, fail=True)
+        calls = self._count_resolve(monkeypatch)
         with pytest.raises(HTTPException) as exc:
-            await _list_files_sync("//evil.example/share", None, False, None, trusted_source=False)
-        assert exc.value.status_code == 403
-        assert calls == []
-
-    @pytest.mark.asyncio(loop_scope="function")
-    @pytest.mark.parametrize(
-        ("safe_dirs", "trusted"),
-        [([Path("//nas/share")], False), (None, True)],
-        ids=["under-unc-safe-dir", "allow-all-trusted"],
-    )
-    async def test_allowed_unc_goes_on_to_resolve(
-        self, safe_dirs: list[Path] | None, trusted: bool, monkeypatch: pytest.MonkeyPatch
-    ):
-        """字面上就在安全目录里的 UNC (映射盘解析出来的就是这种), 以及不设边界时的可信来源, 照旧往下走."""
-        from fastapi import HTTPException
-
-        from amane.api.routes.files import _list_files_sync
-
-        calls = self._count_resolve(monkeypatch, fail=True)
-        with pytest.raises(HTTPException) as exc:
-            await _list_files_sync("//nas/share/movies", None, False, safe_dirs, trusted_source=trusted)
+            await _list_files_sync("//nas/share/movies", None, False, safe_dirs)
         assert exc.value.status_code == 400  # 走到了 resolve (被假的 resolve 拦下)
         assert len(calls) == 1
 
+    @pytest.mark.skipif(os.name != "nt", reason="realpath / _getfinalpathname 是 Windows 上真正连网的两步")
     @pytest.mark.asyncio(loop_scope="function")
-    async def test_cross_site_image_request_refused(
+    @pytest.mark.parametrize("raw", _FORMS)
+    async def test_windows_never_reaches_realpath(self, raw: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        import nt  # pyright: ignore[reportMissingImports]
+
+        from fastapi import HTTPException
+
+        from amane.api.routes.files import _list_files_sync
+
+        calls: list[str] = []
+        real_realpath, real_final = os.path.realpath, nt._getfinalpathname  # pyright: ignore[reportAttributeAccessIssue]
+
+        def count_realpath(p, *a, **k):
+            calls.append(f"realpath:{p}")
+            return real_realpath(p, *a, **k)
+
+        def count_final(p):
+            calls.append(f"final:{p}")
+            return real_final(p)
+
+        monkeypatch.setattr(os.path, "realpath", count_realpath)
+        monkeypatch.setattr(nt, "_getfinalpathname", count_final)
+        with pytest.raises(HTTPException) as exc:
+            await _list_files_sync(raw, None, False, [tmp_path])
+        assert exc.value.status_code == 403
+        assert calls == []
+
+
+class TestFilesSourceCheck:
+    """(fork) 文件浏览接口不论什么方法都查来源; 脚本不带这些头照常放行."""
+
+    @pytest.mark.asyncio(loop_scope="function")
+    @pytest.mark.parametrize(
+        ("headers", "expected"),
+        [
+            ({"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Dest": "image"}, 403),
+            ({"Origin": "https://evil.example"}, 403),
+            ({"Sec-Fetch-Site": "same-origin"}, 200),
+            ({}, 200),
+        ],
+    )
+    async def test_list_and_roots(
+        self, allow_all_client: AsyncClient, tmp_path: Path, headers: dict[str, str], expected: int
+    ):
+        resp = await allow_all_client.get("files", params={"path": str(tmp_path)}, headers=headers)
+        assert resp.status_code == expected
+        resp = await allow_all_client.get("files/roots", headers=headers)
+        assert resp.status_code == expected
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_cross_site_unc_refused_before_resolve(
         self, allow_all_client: AsyncClient, monkeypatch: pytest.MonkeyPatch
     ):
-        calls = self._count_resolve(monkeypatch, fail=True)
+        calls = TestUncRejectedBeforeResolve._count_resolve(monkeypatch)
         resp = await allow_all_client.get(
-            "files",
-            params={"path": "//evil.example/share"},
-            headers={"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Dest": "image"},
+            "files", params={"path": "//evil.example/share"}, headers={"Sec-Fetch-Site": "cross-site"}
         )
         assert resp.status_code == 403
         assert calls == []
