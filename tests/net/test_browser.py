@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import time
 import types
@@ -2118,7 +2119,14 @@ async def test_solver_reports_site_error_statuses_as_failures(status: int, body:
     assert classify_request_error(failure) is reason
 
 
-# (fork) ``solver_only`` 来源 (xslist): 只走 solver.
+# (fork) ``solver_only`` 来源: 只走 solver. 现在没有来源声明它, 用改了声明的 xslist 测这套机制.
+
+
+def _force_solver_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    from amane.crawlers.actor.sites.xslist import XsListActorCrawler
+
+    profile = dataclasses.replace(XsListActorCrawler.profile(), solver_only=True)
+    monkeypatch.setattr(XsListActorCrawler, "profile", classmethod(lambda cls: profile))
 
 
 def _solver_only_setup(
@@ -2139,6 +2147,7 @@ def _solver_only_setup(
     )
     engine = _ScriptedBackend([("<html>engine</html>", None)])
     _install(monkeypatch, pool, {_S: solver, _P: engine})
+    _force_solver_only(monkeypatch)
     configs = {"javlibrary": SiteConfig()}
     if xslist:
         configs["xslist"] = SiteConfig(**xslist)
