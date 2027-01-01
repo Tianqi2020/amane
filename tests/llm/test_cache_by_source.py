@@ -92,12 +92,13 @@ async def test_library_text_stays_first(tmp_path: Path, repo: Repository) -> Non
 
 @pytest.mark.parametrize(("retried", "asked"), [(0, 0), (1, 1)])
 @pytest.mark.asyncio
-async def test_queued_retry_skips_cached_text_with_wrong_names(tmp_path: Path, retried: int, asked: int) -> None:
+async def test_queued_retry_skips_cached_text_with_a_rewritten_name(tmp_path: Path, retried: int, asked: int) -> None:
+    source = "涼子は朝に家を出た。夕方になって涼子は帰った。"
     cache, calls = TranslationCache(tmp_path / "t.db"), []
-    await cache.put(SOURCE, T, F, "p", "架空铃和老师涼子相遇了。两个人就这样出门旅行了。", "m1")
-    translator = _translator(cache, calls)
+    await cache.put(source, T, F, "p", "涼子早上出了门。到傍晚凉子回来了。", "m1")
+    translator = _translator(cache, calls, "⟦T1⟧早上出了门。到傍晚⟦T1⟧回来了。")
     with asking_from(retried):
-        await translator.translate(protect(SOURCE, ["架空りん"]).text, T, F)
+        await translator.translate(protect(source, ["涼子"]).text, T, F)
     assert len(calls) == asked
     await cache.close()
 

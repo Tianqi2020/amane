@@ -555,13 +555,13 @@ def _merge_key(text: str) -> str:
 
 
 def _names_wrong(translation: str, guard: GuardedText) -> bool:
-    """(fork, Q602) 缓存里这份译文的必需名字丢了, 或有一处被改写."""
+    """(fork, Q602) 缓存里这份译文有必需名字的某一处被改写. 名字整个丢了的不在这里管: 刮削自己会跳过缓存再问一次."""
     plain = guard.restore(translation)
     if plain is None:
         return True
     original = cast(SentText, guard.text).original
     required = [t for i, t in enumerate(guard.terms) if i not in guard.optional]
-    return bool(guard.missing(plain) or rewritten_names(plain, original, required, stored=True))
+    return bool(rewritten_names(plain, original, required, stored=True))
 
 
 def _as_sent(plain: str, guard: GuardedText) -> str:
@@ -948,7 +948,7 @@ class LLMTranslator:
         found = [*(replace(c, translation=_as_sent(c.translation, text.guard)) for c in keyed), *legacy]
         if _FIRST_METHOD.get() == 0:
             return found
-        # 排队重译: 名字丢了或被改写的缓存译文不再沿用 (按原文做键后它总能命中, 会永远换不掉)
+        # 排队重译: 有名字被改写的缓存译文不再沿用 (按原文做键后它总能命中, 会永远换不掉)
         return [c for c in found if not _names_wrong(c.translation, text.guard)]
 
     async def _store(
