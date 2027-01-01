@@ -314,7 +314,14 @@ JAVStash (`javstash`) 与 StashDB (`stashdb`) 各有一个影片来源 (`crawler
 
 `src/amane/crawlers/r18dev/` + `sites/r18dev.py`. r18.dev 不提供逐番号 HTTP 接口, 而是发布完整 **PostgreSQL dump**; dump 是 PG 专用 (COPY / Identity / 角色系统), 无法转为 SQLite, 因此使用独立的只读 PG 镜像: 用户自备 PG 实例并提供连接串 (`hot.r18.dsn`, 需 CREATEDB / CREATEROLE), 项目负责建库 / 导入 / 原子换名 / 创建只读角色. 该库不纳入 Alembic (外部只读镜像, 见 [database.md](database.md)); 配置在 Hot, 修改 dsn 经由 `AppRuntime.apply_rebuild()`.
 
-`R18DevCrawler` override `fetch()` 用 SQL 替代 HTTP 两步; 只读 `R18Database` 由 `CrawlerFactory` 构造期特判注入. PG 未配置或镜像未导入时 `fetch()` 返回 `None`, 不中断多源聚合.
+`R18DevCrawler` override `fetch()` 用 SQL 替代 HTTP 两步; 只读 `R18Database` 由 `CrawlerFactory` 构造期特判注入. PG 未配置时 `fetch()` 返回 `None`, 不中断多源聚合; (fork) 配置了而读不出时见下面「读库失败」.
+
+### 读库失败不当成「没有」(fork)
+
+- **`R18Database`** (`crawlers/r18dev/database.py`): 建连超时 `r18.connect_timeout`; `session()` 先取连接, 连接类错误 (`is_connection_error`: 超时、拒绝、库不存在、认证失败、被管理员终止等; 语句超时与表缺失不算) 按 `r18.swap_retries` 重试 (换库那一刻连接会被断开). 连续 `r18.breaker_failures` 次取不到连接就暂停 `r18.breaker_pause_minutes` 分钟, 期间直接抛错不等超时; 到点放行, 仍连不上立刻再暂停. 查询中途断开的同样转成 `R18Unavailable` (`SourceError`, `NETWORK`), 它不带连接串.
+- **刮削来源** (`sites/r18dev.py`): 连不上抛 `NETWORK`, 其它读库异常抛 `UNEXPECTED`, 聚合记成这个站失败 (没取到), 不是没找到.
+- **辅助查询**: 用 `report_read_failure` 记进当前任务的警告 (连不上另上告警栏). 结果里能标「没取全」的标 `partial` (缓存模式下次再请求); 查不到就会下「没有」结论的地方改为抛错: DMM 检索为空时的通販编号、网页存档没有快照时的商品编号. 查系列失败抛 `SeriesLookupError`; 读音查不出时分类查重只追加待审、不整体替换.
+- **后台任务**: 离线补项连不上时任务失败; 来源库回填的 `r18dev_recheck` 读不出时停下、不记「镜像里没有」, 用 `r18dev_after_id` 接着跑.
 
 **固定 SQL 契约, 不映射全表**: r18 schema 不受本项目控制, 列可能随时变更, 因此用**固定显式列 SQL** 作为与 r18 schema 的唯一契约 (只点名用到的列), 某列变 NULL / 缺失降级为空而非崩溃. `R18Repository.schema_probes()` 提供与运行时**同源**的探针 SQL, 导入器用它校验刚导入的临时库; 任一探针失败则拒绝原子换名, 线上停留在上一个 good 版本.
 
