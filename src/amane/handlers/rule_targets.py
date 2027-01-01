@@ -2657,6 +2657,8 @@ async def _q526_unbacked_birthday(repo: Repository, actor_ids: Sequence[int]) ->
 
 
 ACTOR_TARGETS["actor-q526-unbacked-birthday"] = _q526_unbacked_birthday
+
+
 async def _b07_second_source_rename(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
     """(fork, B-07) 现名是按单人作品时间自动改来的演员: 新名只有一个独立来源的要改回."""
     rows, _ = await repo.list_facet_dedup_reviews(
