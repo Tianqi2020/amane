@@ -92,3 +92,26 @@ def test_folder_check_compares_only_with_the_series(tmp_path: Path, folder: str)
     meta = Metadata(number="ABC-001", series="系列乙", studio="片商甲", publisher="片商甲")
     video = tmp_path / folder / "ABC-001" / "ABC-001.mp4"
     assert mismatched_folder(video, meta, tmp_path) == folder
+
+
+@pytest.mark.parametrize(
+    ("folder", "series", "same"),
+    [
+        ("(自定义)デカ尻家政婦", "デカ尻家政婦", True),
+        ("(自定义)乳首をず～っと性交", "乳首をず〜っと性交", True),  # 全角波浪线和波浪号
+        ("（自定义）スカート巾着固定痴漢", "スカート巾着 固定痴漢", True),  # 只差空格
+        ("(自定义)就職活動面接", "新就職活動面接", False),
+        ("(自定义)固定バイブ痴漢", "固定バイブ中出し痴漢", False),
+        ("(自定义)我的收藏", "系列乙", False),
+        ("(自定义)優等生調教", "優等生調教", True),
+        ("(自定义)優等生調教", "優等生調教 卑猥な夏休み", False),  # 同一个文件夹名, 系列字段不同的片仍拦
+    ],
+)
+def test_the_custom_marker_is_not_part_of_the_folder_name(tmp_path: Path, folder: str, series: str, same: bool) -> None:
+    """(fork, Q584 / 清单 A-22) 「(自定义)」只是手加的标记, 去掉后再和系列字段比."""
+    from amane.db.models import Metadata
+    from amane.handlers.series_folder import mismatched_folder
+
+    meta = Metadata(number="ABC-001", series=series)
+    video = tmp_path / folder / "ABC-001" / "ABC-001.mp4"
+    assert (mismatched_folder(video, meta, tmp_path) is None) is same
