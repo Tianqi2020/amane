@@ -18,7 +18,10 @@ from ..db.discard import DiscardRecord
 from ..db.models import Library, Metadata, MetadataSortField, SortOrder
 from ..library.trash import TrashBatch, TrashBatchKind
 from ..media.movie_nfo import MirrorOutcome, MirrorResult, ensure_movie_nfo, remove_movie_nfo
-from ._common import LibraryTaskLocks
+from ._common import (
+    LibraryTaskLocks,
+    stalled_library,  # (fork, Q425)
+)
 from .models import (
     DISCARD_MOVIE_NFO_ITEM_LIMIT,
     DiscardMovieNfoItem,
@@ -205,7 +208,7 @@ class DiscardMovieNfoHandler(TaskHandler[DiscardMovieNfoPayload, DiscardMovieNfo
             if archive.library_id not in libraries:
                 libraries[archive.library_id] = await self._repo.get_library(archive.library_id)
             lock = await self._locks.get(archive.library_id)
-            if lock.locked():
+            if lock.locked() or await stalled_library(self._repo, [archive.library_id]):  # (fork, Q425)
                 outcome = MirrorOutcome.SKIPPED_BUSY
                 reason = "该库有整理 / 删除 / 弃置任务正在执行, 已跳过, 请稍后重试"
                 items.append(

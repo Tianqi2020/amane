@@ -202,6 +202,18 @@ class TestMiddleware:
             app.state.runtime.config.hot = HotSettings.model_validate({"access": {"allowed_hosts": ["evil.example"]}})
             assert (await client.get("/api/health", headers={"host": "evil.example"})).status_code == 200
 
+    def test_ws_refuses_unknown_host_name(self):
+        """(Q501) WebSocket 握手同样查主机名: 重绑定后的网页连不上实时日志."""
+        app = _guarded_app([])
+        with TestClient(app, client=("127.0.0.1", 50000)) as client:
+            with (
+                pytest.raises(WebSocketDisconnect),
+                client.websocket_connect("/api/ws", headers={"host": "evil.example"}) as ws,
+            ):
+                ws.receive_text()
+            with client.websocket_connect("/api/ws") as ws:
+                assert ws.receive_text() == "hi"
+
     @pytest.mark.asyncio(loop_scope="function")
     async def test_http_table(self):
         app = _guarded_app(["192.168.0.0/16"])

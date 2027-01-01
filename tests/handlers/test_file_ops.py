@@ -683,7 +683,7 @@ def test_write_into_library_fails_on_write_failure(tmp_path: Path, monkeypatch: 
     def record(event: str, **fields: object) -> None:
         recorded.append((event, fields))
 
-    monkeypatch.setattr("amane.handlers.file.shutil.copyfile", reject)
+    monkeypatch.setattr("amane.handlers.file.fsops.copy_content", reject)
     monkeypatch.setattr("amane.handlers.file.logger.error", record)
 
     with pytest.raises(OSError):

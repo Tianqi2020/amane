@@ -40,7 +40,10 @@ from ..media.nfo import render_nfo_text
 from ..media.packs import Packed, PackJob, pack_files, withdraw_packs
 from ..utils.path import path_is_under, resolved_path
 from ..version import get_version
-from ._common import LibraryTaskLocks
+from ._common import (
+    LibraryTaskLocks,
+    stalled_library,  # (fork, Q425)
+)
 from .models import DiscardDataPackItem, DiscardDataPackPayload, DiscardDataPackResult
 from .protocol import TaskHandler, TaskResult
 
@@ -199,6 +202,10 @@ class DiscardDataPackHandler(TaskHandler[DiscardDataPackPayload, DiscardDataPack
         except ValidationError:
             result.failed += 1
             self._note(result, film, "", "弃置记录已损坏")
+            return
+        if name := await stalled_library(self._repo, [a.library_id for a in record.archives]):  # (fork, Q425)
+            result.skipped += 1
+            self._note(result, film, "", f"片库「{name}」读写卡住, 这次没做, 请稍后重试")
             return
         async with AsyncExitStack() as stack:
             for library_id in sorted({a.library_id for a in record.archives}):

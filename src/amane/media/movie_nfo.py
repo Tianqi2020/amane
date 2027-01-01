@@ -30,6 +30,7 @@ import structlog
 from pydantic import BaseModel, Field
 
 from .. import task_issues  # (fork)
+from ..concurrency import stall  # (fork, Q425)
 from ..library import fsops, outputs
 from ..library.journal import get_journal
 from ..library.recycle import DEFAULT_BATCH_TTL_SECONDS
@@ -194,6 +195,7 @@ def _locate_source(video: Path, files: list[Path], trailer_pattern: str | None) 
     return None
 
 
+@stall.watching
 def _write_bytes(target: Path, data: bytes, library_root: Path | None) -> None:
     """测试模式: 经 ``fsops.create`` (已有的原件先挪进存放处, 撤回即恢复); 否则先写临时文件再改名顶替."""
     if get_journal().active:

@@ -161,12 +161,8 @@ def _wait_for(stuck: int) -> float:
     return _RETRY_S if stuck < _MAX_STUCK else _RETRY_FULL_S
 
 
-async def within[R](fn: Callable[[], R], *, path: Path, patience: float | None = None) -> R:
-    """只读地看一下 ``path``. ``patience`` 秒没有返回抛 ``Stalled``.
-
-    同一个盘上超时的读取还没返回时直接抛, 过一阵放一次新的去试: 那一个调用可能永远不返回, 而盘早已恢复.
-    """
-    key = _drive(path)
+def _gate(key: str, path: Path) -> None:
+    """(fork) 开新的读取前问一下这个盘: 超时的读取还没返回时抛 ``Stalled``, 过了等待期放这一次."""
     if waiting := [event for event in _ABANDONED.get(key, ()) if not event.is_set()]:
         _ABANDONED[key] = waiting
         now = time.monotonic()
@@ -174,6 +170,21 @@ async def within[R](fn: Callable[[], R], *, path: Path, patience: float | None =
             raise Stalled(path)
         if key in _HELD_OFF:
             _HELD_OFF[key] = now + _wait_for(len(waiting))  # 这一次放行; 它返回以前别的照样直接抛
+
+
+def _abandon(key: str, returned: threading.Event) -> None:
+    """(fork) 记下放下的读取线程 (返回时它自己置 ``returned``), 并开始等待期."""
+    _ABANDONED.setdefault(key, []).append(returned)
+    _HELD_OFF[key] = time.monotonic() + _wait_for(len(_ABANDONED[key]))
+
+
+async def within[R](fn: Callable[[], R], *, path: Path, patience: float | None = None) -> R:
+    """只读地看一下 ``path``. ``patience`` 秒没有返回抛 ``Stalled``.
+
+    同一个盘上超时的读取还没返回时直接抛, 过一阵放一次新的去试: 那一个调用可能永远不返回, 而盘早已恢复.
+    """
+    key = _drive(path)
+    _gate(key, path)
     returned = threading.Event()
 
     def look() -> R:
@@ -185,8 +196,7 @@ async def within[R](fn: Callable[[], R], *, path: Path, patience: float | None =
     work = start_detached(look)
     try:
         if not (await asyncio.wait({work}, timeout=_THERE_S if patience is None else patience))[0]:
-            _ABANDONED.setdefault(key, []).append(returned)
-            _HELD_OFF[key] = time.monotonic() + _wait_for(len(_ABANDONED[key]))
+            _abandon(key, returned)
             raise Stalled(path)
         _HELD_OFF.pop(key, None)
         return work.result()

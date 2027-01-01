@@ -899,7 +899,10 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/net/test_http.py::TestTlsVerify::test_network_stack_wires_setting",
         "tests/net/test_http.py::TestTlsVerify::test_request_passes_verify_per_host",
     ),
-    "access.allowed_hosts": ("tests/api/test_access_settings.py::test_allowed_hosts",),  # (fork)
+    "access.allowed_hosts": (
+        "tests/api/test_access_settings.py::test_allowed_hosts",
+        "tests/api/test_client_access.py::TestMiddleware::test_api_refuses_unknown_host_name",
+    ),  # (fork)
     "access.ui_session_days": ("tests/api/test_access_settings.py::test_session_lifetime",),  # (fork)
     "access.ui_session_max": ("tests/api/test_access_settings.py::test_session_count",),  # (fork)
     "access.ui_launch_nonce_seconds": ("tests/api/test_access_settings.py::test_launch_nonce_lifetime",),  # (fork)
@@ -1028,6 +1031,9 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "worker.type_concurrency": (
         "tests/scheduler/test_start_interval_exempt.py::test_type_concurrency_caps_one_type_but_not_others",
         "tests/scheduler/test_start_interval_exempt.py::test_type_concurrency_hot_change_applies_on_next_claim",
+    ),
+    "worker.library_io_timeout_seconds": (
+        "tests/api/test_stall_wiring.py::test_startup_takes_the_library_io_timeout_from_settings",
     ),
     "worker.offline_scrape_concurrency": (
         "tests/scheduler/test_offline_lane.py::test_offline_cap_skips_offline_and_claims_others",

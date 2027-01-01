@@ -2513,6 +2513,10 @@
           }
         }
       },
+      "library_io_timeout_seconds": {
+        "label": "Library I/O timeout (seconds)",
+        "description": "Library reads or writes with no progress for this long count as a stuck network share. Read-only lookups are abandoned and the task reports the drive as not responding; writes keep waiting, a banner is shown, and no new write task starts for that library meanwhile. Applies immediately"
+      },
       "offline_scrape_concurrency": {
         "label": "Offline scrape concurrency",
         "description": "How many offline scrapes (e.g. writing back a library-wide recompute, no network) run at once, never above Concurrency or the Scrape per-type cap. They skip the start interval and do not delay online tasks. Applies immediately"

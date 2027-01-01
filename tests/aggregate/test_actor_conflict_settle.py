@@ -74,3 +74,19 @@ def test_library_birthday_written_only_by_name_only_pages_is_not_kept() -> None:
             verified=True,
         )
         assert (found is not None and found.winner_site == LIBRARY_SITE) is kept
+
+
+def test_q538_shifted_xslist_birthday_does_not_back_a_stored_value_a_day_later() -> None:
+    """(fork, Q538) 传进来的 xslist 生日已挪过一天, 不再容许早一天: 库值是它页面原值 +2 时不算它支持."""
+    metas = _birthdays(xslist="1995-02-11", minnano="1995-02-12")  # xslist 页面原值 02-10
+    assert (
+        settle_conflict(
+            "birthday",
+            metas,
+            evidence={},
+            stored=LibraryValue("1995-02-12", "av_league"),
+            order=["minnano", "xslist"],
+            verified=True,
+        )
+        is None
+    )

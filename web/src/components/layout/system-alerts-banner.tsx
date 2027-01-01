@@ -189,6 +189,9 @@ function alertTitle(t: CommonT, alert: SystemAlertResponse): string {
   if (alert.code === "database_backup_daily") return t("systemAlerts.backupDaily.title"); // (fork)
   if (alert.code === "manual_ops_recovered") return t("systemAlerts.manualOpsRecovered.title"); // (fork)
   if (alert.code === "cloud115_apply_stale") return t("systemAlerts.cloud115ApplyStale.title"); // (fork)
+  if (alert.code === "library_io_stuck") {
+    return t("systemAlerts.libraryIoStuck.title", { library: alert.params.library ?? "" }); // (fork)
+  }
   if (alert.code === "library_trash_clear_stuck") {
     return t("systemAlerts.trashClearStuck.title", { library: alert.params.library ?? "" }); // (fork)
   }
@@ -256,6 +259,7 @@ function alertBody(t: CommonT, alert: SystemAlertResponse, language?: string): s
     // (fork)
     return t("systemAlerts.surfsharkUnavailable.body", { reason: alert.params.reason ?? "" });
   }
+  if (alert.code === "library_io_stuck") return t("systemAlerts.libraryIoStuck.body"); // (fork)
   if (alert.code === "library_trash_clear_stuck") return t("systemAlerts.trashClearStuck.body"); // (fork)
   if (alert.code === "cloud115_apply_stale") {
     return t("systemAlerts.cloud115ApplyStale.body", { value: alert.params.count ?? "" }); // (fork)
