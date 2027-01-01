@@ -358,7 +358,12 @@ class DvdCoverMemory:
             except ValueError:
                 # 坏文件: 记 warning, 改名留底 (不覆盖掉, 供查), 从空记录重来
                 backup = self._path.with_name(f"{self.FILE}.bad")
-                logger.warning("dmm dvd cover memory unreadable, set aside", path=str(self._path), backup=str(backup))
+                logger.warning(
+                    "dmm dvd cover memory unreadable, set aside",
+                    path=str(self._path),
+                    backup=str(backup),
+                    exc_info=True,
+                )
                 with suppress(OSError):
                     self._path.replace(backup)
             except OSError:

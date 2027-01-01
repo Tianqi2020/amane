@@ -129,7 +129,7 @@ from ..net.recording import clear_exit, last_exit
 from ..net.site_session import backfill_share_scope  # (fork)
 from ..net.urls import normalize_detail_url
 from ..observability import current, get_task_id, invoke_source
-from ..observability.models import SiteOutcomeKind
+from ..observability.models import SiteOutcomeKind, failed_site_reasons
 from ..parsing.actor_name import normalize_actor_name
 from ..parsing.bio_text import not_intro_tagline  # (fork)
 from ..parsing.placeholder import is_placeholder
@@ -1298,7 +1298,9 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                     if landed and (is_minnano_thumbnail(url) or is_stashbox_image(url)):
                         # (fork) 前面已有图落盘: 125px 缩略图 (minnano 主机门每 6 秒一次) 与 stash-box 的图 (占查询额度) 留在候选里,
                         # 界面要用时经图片代理按需下载
-                        rec.info("actor image skipped: slow image host (earlier image landed)", url=url)
+                        rec.debug(
+                            "actor image skipped: slow image host (earlier image landed)", url=url
+                        )  # (fork, Q492) 逐图明细
                         continue
                     with retry_scope(CacheKind.metadata not in payload.use_cache):  # (fork)
                         got = await self._resource_store.acquire(
@@ -1468,6 +1470,12 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             not_configured_sites=sorted(not_configured),
             image_count=len(merged.image_urls),
         )
+        if failed_sites:  # (fork, Q492) 部分失败的任务至少有一条 WARNING
+            rec.warning(
+                "actor scrape completed with failures",
+                actor_id=payload.actor_id,
+                sites=failed_site_reasons(failed_sites, current().site_outcomes()),
+            )
         await queue_performer_flag_recompute(self._repo, self._config, actor_id=pushed_actor_id)  # (fork)
         return TaskResult(
             success=True,
@@ -2475,7 +2483,7 @@ async def _fetch_site(
         # 离线重算身份: 库里的快照就是结果 (带失败 / 身份标记的也照用, 只重算判定), 没有快照的站不请求
         stored = _actor_from_raw(snapshot)
         if stored is not None:
-            rec.info("actor site cache hit (offline)", site=site)
+            rec.debug("actor site cache hit (offline)", site=site)  # (fork, Q492) 次数另由 note_cache_hit 记
             rec.note_cache_hit(site)
         return stored, stored is not None
     if resumed is not None:

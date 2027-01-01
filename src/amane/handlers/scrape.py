@@ -244,7 +244,7 @@ from ..media.resource_store import (
 from ..net.errors import FailureReason, SourceError
 from ..net.site_session import backfill_share_scope  # (fork)
 from ..observability import current
-from ..observability.models import SiteOutcomeKind, SiteOutcomeRecord
+from ..observability.models import SiteOutcomeKind, SiteOutcomeRecord, failed_site_reasons
 from ..observability.provenance import ProvenanceStage
 from ..observability.recorder import get_task_id
 from ..organize.legacy_assets import find_legacy_assets
@@ -2306,6 +2306,13 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             actor_followups=len(actor_followups),
             organize_followups=len(organize_followups),
         )
+        if result.failed_sites or translation_failures:  # (fork, Q492) 部分失败的任务至少有一条 WARNING
+            current().warning(
+                "scrape completed with failures",
+                number=payload.number,
+                sites=failed_site_reasons(result.failed_sites, current().site_outcomes()),
+                translation=[f"{item.field}: {item.kind}" for item in translation_failures],
+            )
 
         await queue_performer_flag_recompute(self._repo, self._hot(), metadata_id=meta.id)  # (fork)
         await record_rescue_report(  # (fork) 兜底站失败记录与恢复后自动补抓 (Q214)
@@ -3233,7 +3240,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 {key: value for key, value in snapshot.items() if not key.startswith("_")}
             )
         except ValueError:
-            current().warning("stored legacy nfo snapshot unusable", number=number)
+            current().warning("stored legacy nfo snapshot unusable", number=number, exc_info=True)
             return None
         old_rows = [row.review for row in (await self._repo.list_nfo_reviews(metadata_id=prior.id, limit=1000))[0]]
         frozen = {field for field in map(_lock_field, user_locked(prior, old_rows)) if field is not None}
@@ -4011,7 +4018,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         try:
             return await self._repo.maker_lexicon()
         except Exception:
-            current().warning("maker lexicon unavailable, splitting by same-film evidence only")
+            current().warning("maker lexicon unavailable, splitting by same-film evidence only", exc_info=True)
             return None
 
     async def _series_census(self) -> SeriesCensus:
@@ -4020,7 +4027,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         try:
             return await self._repo.series_census()
         except Exception:
-            current().warning("series census unavailable, third-party series cannot be verified")
+            current().warning("series census unavailable, third-party series cannot be verified", exc_info=True)
             return SeriesCensus(unavailable=True)
 
     async def _load_rules(self, names: RuleQuery) -> RulesByKind | None:
@@ -4031,7 +4038,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         try:
             return await self._repo.load_rules_for_names(names)
         except Exception:
-            current().warning("facet rules unavailable, resolving without rules", kinds=sorted(str(k) for k in names))
+            current().warning(
+                "facet rules unavailable, resolving without rules", kinds=sorted(str(k) for k in names), exc_info=True
+            )
             return None
 
     def failure_result(self, payload: ScrapePayload) -> ScrapeResult | None:
@@ -4117,7 +4126,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 for actor_id in actors_needing_scrape(self._hot(), actors)
             ]
         except Exception:
-            current().warning("failed to build actor scrape followups", actors=actor_names)
+            current().warning("failed to build actor scrape followups", actors=actor_names, exc_info=True)
             return []
 
     async def _unasked_cast_followups(
@@ -4147,7 +4156,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             if not sites:
                 return []
         except Exception:
-            current().warning("failed to build cast refetch followup", number=payload.number)
+            current().warning("failed to build cast refetch followup", number=payload.number, exc_info=True)
             return []
         return [
             FollowupTask(
@@ -4198,7 +4207,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 for actor_id, sites in sorted(pages.items())
             ]
         except Exception:
-            current().warning("failed to build film page followups", actors=sorted(names))
+            current().warning("failed to build film page followups", actors=sorted(names), exc_info=True)
             return []
 
     async def translate_value(

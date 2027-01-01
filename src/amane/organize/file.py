@@ -159,5 +159,5 @@ def execute_organize(
         return OrganizeResult(outcome=PlaceOutcome.PLACED, dest=dest)
 
     except Exception as e:
-        logger.error("organize failed", source=str(source), target_dir=str(target_dir), error=str(e))
+        logger.error("organize failed", source=str(source), target_dir=str(target_dir), error=str(e), exc_info=True)
         return OrganizeResult(outcome=PlaceOutcome.FAILED, error=str(e))

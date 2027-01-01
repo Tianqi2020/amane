@@ -483,7 +483,9 @@ async def _ensure_sidecar_organize(repo: Repository, media: MediaFile) -> bool:
         await repo.enqueue_organize(OrganizePayload(library_id=media.library_id, media_file_ids=[media.id]))
     except Exception as exc:
         task_issues.warn("排附属文件的整理 (下次启动对账再排)", f"文件 {media.id}", exc)  # (fork)
-        logger.error("organize follow-up enqueue failed, intent kept", media_file_id=media.id, error=str(exc))
+        logger.error(
+            "organize follow-up enqueue failed, intent kept", media_file_id=media.id, error=str(exc), exc_info=True
+        )
         return False
     return True
 

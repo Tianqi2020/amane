@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
+import structlog
 from pydantic import ValidationError
 
 from amane.aggregate import AggregatedMetadata
@@ -30,8 +31,9 @@ from amane.library import (
     scan_inventory,
     subtitle_judgement,
 )
-from amane.net.errors import FailureKind, RequestError, RequestFailure
+from amane.net.errors import FailureKind, FailureReason, RequestError, RequestFailure
 from amane.observability import Recorder
+from amane.observability.models import SiteOutcomeKind, SiteOutcomeRecord, failed_site_reasons
 from amane.parsing import ContentType
 from amane.plugins.models import SourceDescriptor
 
@@ -286,13 +288,16 @@ class TestScrapeHandler:
             tmp_path, Task(id=91, type=TaskType.SCRAPE, status=TaskStatus.RUNNING, payload={}), HotSettings()
         )
         try:
-            result = await h.handle(
-                ScrapePayload(media_file_id=media.id, number="TEST-001", content_type=ContentType.CENSORED)
-            )
+            with structlog.testing.capture_logs() as logs:
+                result = await h.handle(
+                    ScrapePayload(media_file_id=media.id, number="TEST-001", content_type=ContentType.CENSORED)
+                )
         finally:
             recorder.close()
 
         assert result.success is False
+        (warned,) = [e for e in logs if e["event"] == "no data found from any source"]
+        assert warned["log_level"] == "warning"
         # 失败也要带结果载荷, 否则界面只剩一句错误, 说不清是哪个站点怎么了.
         assert result.result is not None
         assert result.result.metadata_id is None
@@ -2334,3 +2339,12 @@ class TestScrapeUnmask:
         assert len(meta.tags) == 1
         [row] = [r for r in await repo.list_unmask_records(meta.id) if r.field is MetadataField.TAGS]
         assert [(i["code"], i["status"], i["manual"]) for i in row.spans] == [("ne", "kept", True)]
+
+
+def test_failed_site_reasons_names_the_cause_of_each_site() -> None:
+    """Q492: 任务结束的汇总 WARNING 写每个失败站点的原因."""
+    rows = [
+        SiteOutcomeRecord(site="a", outcome=SiteOutcomeKind.FAILED, reason=FailureReason.HTTP_ERROR, http_status=503),
+        SiteOutcomeRecord(site="b", outcome=SiteOutcomeKind.FAILED, reason=FailureReason.TIMEOUT),
+    ]
+    assert failed_site_reasons(["a", "b", "c"], rows) == {"a": "http_error 503", "b": "timeout", "c": "unknown"}

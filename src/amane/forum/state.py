@@ -70,7 +70,7 @@ class ForumStateStore:
         except FileNotFoundError:
             return ForumState()
         except OSError, ValueError, AttributeError:
-            logger.warning("forum state unreadable, reset", path=self._path.name)
+            logger.warning("forum state unreadable, reset", path=self._path.name, exc_info=True)
             return ForumState()
 
     def _save(self, state: ForumState) -> None:

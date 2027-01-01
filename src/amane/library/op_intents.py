@@ -92,7 +92,7 @@ def pending() -> list[dict[str, Any]]:
         try:
             out.append(json.loads(path.read_text(encoding="utf-8")))
         except OSError, ValueError:
-            logger.error("op intent unreadable", path=str(path))
+            logger.error("op intent unreadable", path=str(path), exc_info=True)
     return out
 
 

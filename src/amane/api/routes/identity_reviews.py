@@ -96,7 +96,7 @@ def _duration_gap(review: IdentityReview) -> IdentityDurationGap | None:
             try:
                 return IdentityDurationGap.model_validate(item)
             except ValidationError:
-                logger.warning("bad duration_gap detail ignored", review_id=review.id)
+                logger.warning("bad duration_gap detail ignored", review_id=review.id, exc_info=True)
                 return None
     return None
 
@@ -109,7 +109,7 @@ def _mgs_edition(review: IdentityReview) -> IdentityMgsEdition | None:
             try:
                 return IdentityMgsEdition.model_validate(item)
             except ValidationError:
-                logger.warning("bad mgs_edition detail ignored", review_id=review.id)
+                logger.warning("bad mgs_edition detail ignored", review_id=review.id, exc_info=True)
                 return None
     return None
 

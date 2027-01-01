@@ -241,6 +241,8 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
             failed=result.failed,
             unchanged=result.unchanged,
         )
+        if result.failed:  # (fork, Q492) 部分失败的任务至少有一条 WARNING
+            logger.warning("actor overview translate finished with failures", failures=result.failures)
         push_ids = sorted(set(payload.actor_ids) if payload.push_after else set(changed))
         followups = self._push_followups(hot, push_ids)
         if flawed and payload.retried < MAX_QUALITY_RETRIES:
