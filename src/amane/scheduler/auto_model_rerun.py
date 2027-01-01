@@ -139,6 +139,8 @@ class AutoModelRerun:
             task_types=[TaskType.RECOMPUTE], statuses=[TaskStatus.QUEUED, TaskStatus.RUNNING]
         ):
             return None
+        if await self._repo.has_active_adopt_scrapes():  # (fork, Q337) 上一组重算排出的采用刮削做完再算
+            return None
         pending = set().union(*(films for _, films, _ in due))
         group = await self._repo.create_task_group(
             TaskGroupKind.RECOMPUTE, "", {"source": SOURCE, "pending": len(pending)}

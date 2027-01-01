@@ -618,6 +618,27 @@ async def _queued_overview_translate(session: AsyncSession, payload: Mapping[str
     return next((t for t in (await session.exec(stmt)).all() if t.payload == payload), None)
 
 
+def _adopt_identity(payload: Mapping[str, object]) -> str | None:
+    """(fork, Q337) 离线采用刮削的同一性: 除 ``adopt_run_id`` (来自哪次重算) 以外的载荷; 不是离线采用返回 ``None``."""
+    if payload.get("offline") is not True or not payload.get("number"):
+        return None
+    return json.dumps({k: v for k, v in payload.items() if k != "adopt_run_id"}, sort_keys=True, ensure_ascii=False)
+
+
+async def _queued_adopt_scrapes(session: AsyncSession) -> dict[str, Task]:
+    """(fork, Q337) 还在排队的离线采用刮削 (已经在跑的可能读过旧的输入, 不算)."""
+    stmt = (
+        select(Task)
+        .where(
+            col(Task.type) == TaskType.SCRAPE,
+            col(Task.status) == TaskStatus.QUEUED,
+            func.json_extract(col(Task.payload), "$.offline") == 1,
+        )
+        .order_by(col(Task.id).desc())
+    )
+    return {key: task for task in (await session.exec(stmt)).all() if (key := _adopt_identity(task.payload))}
+
+
 async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) -> list[Task]:
     """一批入队, 返回值与 ``pending`` 同序.
 
@@ -1432,6 +1453,20 @@ class TasksRepoMixin(RepositoryMixinBase):
         self._notify_groups([group])
         return task
 
+    async def has_active_adopt_scrapes(self) -> bool:
+        """(fork, Q337) 有没有重算排出的离线采用刮削还在排队或运行."""
+        async with self._session() as session:
+            found = await session.exec(
+                select(Task.id)
+                .where(
+                    col(Task.type) == TaskType.SCRAPE,
+                    col(Task.status).in_(_ACTIVE_STATUSES),
+                    func.json_extract(col(Task.payload), "$.adopt_run_id").is_not(None),
+                )
+                .limit(1)
+            )
+            return found.first() is not None
+
     async def create_task_unless_same_active(
         self,
         task_type: TaskType,
@@ -1974,6 +2009,7 @@ class TasksRepoMixin(RepositoryMixinBase):
             # 位置 -> 复用的既有排队任务 (Q07: 同一文件已有排队整理时不再新建; 补译简介同理).
             reused: dict[int, Task] = {}
             claimed_reuse: set[int] = set()
+            queued_adopts: dict[str, Task] | None = None  # (fork, Q337) 用到时读一次
             for key, task_type, payload, priority in followups:
                 if key in seen_keys:
                     continue
@@ -1986,6 +2022,16 @@ class TasksRepoMixin(RepositoryMixinBase):
                         _retarget_organize(existing, payload, priority, root_id, group)
                         session.add(existing)
                         reused[len(keys)] = existing
+                        keys.append(key)
+                        continue
+                elif task_type is TaskType.SCRAPE and (identity := _adopt_identity(payload)) is not None:
+                    # (fork, Q337) 同一部片的离线采用还排着就并进去: 它开跑时才读快照, 一次够用
+                    if queued_adopts is None:
+                        queued_adopts = await _queued_adopt_scrapes(session)
+                    if (queued := queued_adopts.get(identity)) is not None:
+                        queued.priority = max(queued.priority, priority)
+                        session.add(queued)
+                        reused[len(keys)] = queued
                         keys.append(key)
                         continue
                 elif task_type is TaskType.ACTOR_OVERVIEW_TRANSLATE:
