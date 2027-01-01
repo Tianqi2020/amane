@@ -62,6 +62,7 @@ READ_METHODS: frozenset[str] = frozenset(
     {
         # 不以读前缀开头、但只读的仓库方法 (刮削管线里用到的). 新增的只读方法要先在这里登记, 否则沙盒里调用会被拒绝.
         "movie_compilations",  # (fork) 合集识别
+        "series_catalog_mgstage_name",  # (fork) 打码系列名按系列目录补
         "actor_ids_by_name",
         "actors_with_undated_film_pages",
         "actors_with_unread_film_pages",
