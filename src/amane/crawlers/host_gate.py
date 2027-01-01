@@ -15,7 +15,7 @@ from weakref import WeakKeyDictionary
 from ..concurrency.priority import PrioritySemaphore
 from ..live_setting import live
 from ..net.errors import RequestError
-from ..net.proxy_pool import EXIT_PACED_HOSTS, ExitRouter, host_limits
+from ..net.proxy_pool import EXIT_PACED_HOSTS, ExitRouter, host_interval
 from .archive import COOLDOWN_DEFAULT, COOLDOWN_MAX, ArchiveGate, gate_scope
 from .queue_clock import queued_semaphore
 
@@ -123,9 +123,9 @@ async def paced[T](client: HttpClient, host: str, interval: float, call: Callabl
     if getattr(client.web_client, "offline_replay", False) is True:  # (fork) 重新解析只读存着的网页, 不排队
         return await call()
     slot_interval = SLOT_PACED_HOSTS.get(host)
-    if host in EXIT_PACED_HOSTS and (limits := host_limits(host)) is not None:  # (fork, Q576) 间隔按设置
-        interval = limits.interval
-        slot_interval = interval if slot_interval is not None else None
+    interval = host_interval(host, interval)  # (fork, Q576) 间隔按设置
+    if slot_interval is not None:
+        slot_interval = host_interval(host, slot_interval)
     gate = gate_for(client, host)
     exits = getattr(client.web_client, "exit_router", None)  # (fork)
     request = call

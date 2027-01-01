@@ -529,6 +529,12 @@ _LIMIT_SETTINGS = {
 }
 
 
+def host_interval(host: str, constant: float) -> float:
+    """(fork, Q576) ``host`` 的每 IP 间隔: 有设置项的按设置, 否则是调用方给的 ``constant``."""
+    fields = _LIMIT_SETTINGS.get(host)
+    return live(fields[0], constant) if fields else constant
+
+
 def host_limits(host: str) -> HostLimits | None:
     """(fork, Q576) ``HOST_LIMITS`` 里这个主机现在生效的限速层次 (按设置)."""
     limits = HOST_LIMITS.get(host)
