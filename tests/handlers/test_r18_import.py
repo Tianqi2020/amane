@@ -206,8 +206,9 @@ class TestR18ImportHandler:
 
     async def test_comparison_goes_into_the_result_and_the_list_file(self, tmp_path, fake, monkeypatch):
         report = AffectedReport(
-            checked=3,
+            checked=4,
             unchanged=1,
+            both_missing=1,
             changed=[{"metadata_id": 2, "number": "ABC-002", "fields": {}}],
             lost=[{"metadata_id": 3, "number": "ABC-003"}],
         )
@@ -218,11 +219,14 @@ class TestR18ImportHandler:
         result = await handler.handle(R18ImportPayload(allow_lost_hits=True))
 
         assert result.result is not None and fake.runs[0]["allow_lost_hits"] is True
-        assert (result.result.checked, result.result.changed, result.result.lost) == (3, 1, 1)
+        r = result.result
+        assert (r.checked, r.changed, r.lost, r.both_missing) == (4, 1, 1, 1)
+        assert r.unchanged + r.changed + r.newly + r.lost + r.both_missing == r.checked
         assert result.result.lost_numbers == ["ABC-003"] and result.warnings[0].count == 1
         assert result.result.affected_file is not None
         body = json.loads(read_text(tmp_path / result.result.affected_file))
         assert body["dump_date"] == "2026-01-06" and body["counts"]["changed"] == 1
+        assert sum(body["counts"].values()) == body["checked"] == 4
         assert load_state(tmp_path)["affected"]["file"] == result.result.affected_file
 
 
@@ -231,7 +235,7 @@ class TestR18RollbackHandler:
         restored = {"etag": "old", "dump_date": "2025-12-30", "imported_at": _NOW}
         monkeypatch.setattr(
             "amane.handlers.r18_rollback.R18Importer.rollback",
-            AsyncMock(return_value=RollbackOutcome(True, replaced_etag="new", restored=restored)),
+            AsyncMock(return_value=RollbackOutcome(True, replaced={"etag": "new"}, restored=restored)),
         )
         update_state(tmp_path, etag="new", last_check_at="x")
         handler = R18RollbackHandler(R18Config(dsn=_DSN), AsyncMock(), tmp_path)
@@ -252,3 +256,57 @@ class TestR18RollbackHandler:
         result = await handler.handle(R18RollbackPayload())
         assert result.success is False and result.error == "没有上一版可退回"
         assert not (tmp_path / "r18_import.json").exists()
+
+
+class TestR18VersionRecords:
+    async def test_import_keeps_the_replaced_version_and_rollback_swaps_them(self, tmp_path, fake, make, monkeypatch):
+        """手工导入的库换下时记「不明」; 有记录的换下时记进 ``previous``; 退回时两份对调."""
+        await make(auto_import=True).handle(R18ImportPayload())
+        assert load_state(tmp_path)["previous"]["source"] == "unknown"
+        fake.remote = _meta("def", "2026-01-07")
+        await make(auto_import=True).handle(R18ImportPayload())
+        state = load_state(tmp_path)
+        assert state["etag"] == "def"
+        assert (state["previous"]["etag"], state["previous"]["imported_at"]) == ("abc", _NOW.isoformat())
+
+        monkeypatch.setattr(  # 两版库都没有记录表
+            "amane.handlers.r18_rollback.R18Importer.rollback", AsyncMock(return_value=RollbackOutcome(True))
+        )
+        handler = R18RollbackHandler(R18Config(dsn=_DSN), AsyncMock(), tmp_path)
+        result = await handler.handle(R18RollbackPayload())
+        state = load_state(tmp_path)
+        assert result.result is not None and result.result.skipped_etag == "def"
+        assert (state["etag"], state["dump_date"], state["previous"]["etag"]) == ("abc", "2026-01-06", "def")
+        assert (state["filename"], state["skip_etag"]) == ("r18dotdev_dump_2026-01-06.sql.gz", "def")
+        await handler.handle(R18RollbackPayload())
+        state = load_state(tmp_path)
+        assert (state["etag"], state["previous"]["etag"], state["skip_etag"]) == ("def", "abc", "abc")
+
+    async def test_rolling_back_to_and_from_an_unknown_version(self, tmp_path, fake, make, monkeypatch):
+        await make(auto_import=True).handle(R18ImportPayload())  # 换下手工导入的库
+        monkeypatch.setattr(
+            "amane.handlers.r18_rollback.R18Importer.rollback", AsyncMock(return_value=RollbackOutcome(True))
+        )
+        handler = R18RollbackHandler(R18Config(dsn=_DSN), AsyncMock(), tmp_path)
+        await handler.handle(R18RollbackPayload())
+        state = load_state(tmp_path)
+        assert (state["source"], state["etag"], state["filename"]) == ("unknown", None, None)
+        assert imported_at(tmp_path) is None
+        assert state["previous"]["etag"] == state["skip_etag"] == "abc"
+
+        result = await handler.handle(R18RollbackPayload())  # 换下的是不明版本: 不留着 skip_etag
+        state = load_state(tmp_path)
+        assert result.result is not None and result.result.skipped_etag is None
+        assert (state["etag"], state["skip_etag"], state["previous"]["source"]) == ("abc", None, "unknown")
+
+    async def test_previous_record_is_untouched_when_nothing_is_kept(self, tmp_path, fake, make):
+        update_state(tmp_path, previous={"etag": "older"}, last_check_at="x")
+        await make(auto_import=True, keep_previous=False).handle(R18ImportPayload())
+        assert load_state(tmp_path)["previous"] == {"etag": "older"}
+
+    async def test_only_films_still_in_the_library_are_compared(self, tmp_path):
+        repo = AsyncMock()
+        repo.list_metadata_ids.return_value = []
+        handler = R18ImportHandler(R18Config(dsn=_DSN), AsyncMock(), tmp_path, repo=repo)
+        assert await handler._library_films() == []
+        repo.list_metadata_ids.assert_awaited_once_with(discarded=False)

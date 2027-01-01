@@ -317,9 +317,9 @@ async def test_rolling_back_twice_returns_to_where_it_was(monkeypatch, server: _
     )
 
     first = await importer.rollback()
-    assert first.success and first.replaced_etag == "new" and versions == {"r18dev": "old", "r18dev_prev": "new"}
+    assert first.success and first.replaced == {"etag": "new"} and versions == {"r18dev": "old", "r18dev_prev": "new"}
     second = await importer.rollback()
-    assert second.replaced_etag == "old" and versions == {"r18dev": "new", "r18dev_prev": "old"}
+    assert second.replaced == {"etag": "old"} and versions == {"r18dev": "new", "r18dev_prev": "old"}
     assert server.databases == {"r18dev", "r18dev_prev"}
 
 
@@ -502,3 +502,46 @@ def test_import_and_rollback_run_one_at_a_time_and_apart_from_recompute() -> Non
     together = {TaskType.R18_IMPORT, TaskType.R18_ROLLBACK, TaskType.RECOMPUTE, TaskType.FACET_NAMES_SYNC}
     assert any(together <= group for group in MUTUALLY_EXCLUSIVE_TYPES)
     assert TaskType.R18_ROLLBACK not in NETWORK_RETRY_TYPES  # 重跑会又换回去
+
+
+# -- 比对前与退回后的索引、授权 ----------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_live_indexes_are_built_before_comparing(monkeypatch, server: _Server) -> None:
+    importer = _importer(monkeypatch)
+    order: list[str] = []
+
+    async def indexes(db_name: str) -> None:  # 建失败返回 None, 不挡导入
+        order.append(db_name)
+
+    async def compare(_old: str, _new: str) -> AffectedReport:
+        order.append("compare")
+        return _report()
+
+    monkeypatch.setattr(importer, "_ensure_indexes", indexes)
+    ok, error, _ = await importer.run(meta=_REMOTE, compare=compare)
+    assert ok, error
+    assert order == ["r18dev_import_42", "r18dev", "compare"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("grant_fails", [False, True])
+async def test_rollback_restores_grants_and_indexes(monkeypatch, server: _Server, grant_fails: bool) -> None:
+    server.databases.add("r18dev_prev")
+    importer = _importer(monkeypatch)
+    grant = AsyncMock(side_effect=RuntimeError("no grant for FAKE-PW") if grant_fails else None)
+    indexes = AsyncMock(return_value=[])
+    monkeypatch.setattr(importer, "_ensure_readonly_role", grant)
+    monkeypatch.setattr(importer, "_ensure_indexes", indexes)
+    monkeypatch.setattr(importer, "read_meta", AsyncMock(return_value=None))
+    warned = MagicMock()
+    monkeypatch.setattr(importer_module.task_issues, "warn", warned)
+
+    outcome = await importer.rollback()
+
+    assert outcome.success and server.databases == {"r18dev", "r18dev_prev"}
+    grant.assert_awaited_once()
+    indexes.assert_awaited_once_with("r18dev")
+    assert warned.call_count == int(grant_fails)
+    assert "FAKE-PW" not in str(warned.call_args_list)

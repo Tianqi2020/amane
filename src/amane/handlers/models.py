@@ -1424,11 +1424,13 @@ class R18ImportResult(BaseModel):
     dump_date: str | None = None
     """(fork) 远端最新一份数据包的日期."""
     checked: int = 0
-    """(fork) 换库前比对过的本库影片数 (以下四项同)."""
+    """(fork) 换库前比对过的本库影片数 (= 下面四项 + ``both_missing``)."""
     unchanged: int = 0
     changed: int = 0
     newly: int = 0
     lost: int = 0
+    both_missing: int = 0
+    """(fork) 新旧两版都查不到的部数."""
     lost_numbers: list[str] = Field(default_factory=list)
     """(fork) 查不到了的番号 (前 ``R18_LOST_SAMPLE_LIMIT`` 个; 全部在清单文件里)."""
     affected_file: str | None = None

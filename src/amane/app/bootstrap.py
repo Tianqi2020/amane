@@ -927,7 +927,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     scan_alert_task = asyncio.create_task(_rebuild_scan_alerts(repo, alerts))
     reparse_backfill_task = asyncio.create_task(_backfill_reparsed_raw(repo))  # (fork) 只做一次, 后台, 不挡启动
 
-    cron_scheduler = CronScheduler(repo)
+    cron_scheduler = CronScheduler(repo, r18=lambda: config.hot.r18, data_dir=cold.data_dir)  # (fork)
     cron_task = asyncio.create_task(cron_scheduler.start())
 
     outputs_fill_task = asyncio.create_task(_fill_output_numbers(outputs_store, cold.db_path))  # (fork)

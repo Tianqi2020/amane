@@ -21,7 +21,14 @@ from ..config.manager import VideoInfoConfig
 from ..crawlers.models import FileDuration
 from ..crawlers.r18dev import R18Importer, RemoteMeta
 from ..crawlers.r18dev.affected import CONCURRENCY, AffectedReport, LibraryFilm, compare_libraries, write_report
-from ..crawlers.r18dev_version import instance_id, load_state, reset_version_cache, update_state
+from ..crawlers.r18dev_version import (
+    imported_at,
+    instance_id,
+    load_state,
+    reset_version_cache,
+    update_state,
+    version_snapshot,
+)
 from ..enums import SiteName
 from ..task_warnings import TaskWarning
 from .facet_names_sync import FacetNamesSyncPayload, facet_names_followup
@@ -130,7 +137,8 @@ class R18ImportHandler(TaskHandler[R18ImportPayload, R18ImportResult]):
             return TaskResult(success=False, error="连不上数据包地址, 取不到远端数据包信息")
 
         state = load_state(self._state_dir)
-        current = _meta_from(await importer.read_meta()) or _meta_from(state)
+        live_meta = await importer.read_meta()
+        current = _meta_from(live_meta) or _meta_from(state)
         changed = payload.force or not meta.same_as(current)
 
         if changed and not payload.force and meta.etag and meta.etag == state.get("skip_etag"):
@@ -139,7 +147,8 @@ class R18ImportHandler(TaskHandler[R18ImportPayload, R18ImportResult]):
             return await self._skip(importer, meta, "update_available", available=meta._asdict())
         if not changed:
             return await self._skip(importer, meta, "unchanged", available=None)
-        return await self._import(importer, meta, payload)
+        replaced = version_snapshot(live_meta, {**state, "imported_at": imported_at(self._state_dir)})
+        return await self._import(importer, meta, payload, replaced)
 
     async def _skip(
         self, importer: R18Importer, meta: RemoteMeta, status: R18ImportStatus, *, available: dict[str, Any] | None
@@ -170,7 +179,7 @@ class R18ImportHandler(TaskHandler[R18ImportPayload, R18ImportResult]):
         )
 
     async def _import(
-        self, importer: R18Importer, meta: RemoteMeta, payload: R18ImportPayload
+        self, importer: R18Importer, meta: RemoteMeta, payload: R18ImportPayload, replaced: dict[str, Any]
     ) -> TaskResult[R18ImportResult]:
         outcome = R18ImportResult(imported=False, etag=meta.etag, dump_date=meta.dump_date)
 
@@ -181,6 +190,7 @@ class R18ImportHandler(TaskHandler[R18ImportPayload, R18ImportResult]):
             outcome.changed = len(report.changed)
             outcome.newly = report.newly_count
             outcome.lost = len(report.lost)
+            outcome.both_missing = report.both_missing
             outcome.lost_numbers = report.lost_numbers[:R18_LOST_SAMPLE_LIMIT]
             outcome.affected_file = await asyncio.to_thread(write_report, self._state_dir, meta.dump_date, report)
             return report
@@ -205,6 +215,8 @@ class R18ImportHandler(TaskHandler[R18ImportPayload, R18ImportResult]):
                 "newly": outcome.newly,
                 "lost": outcome.lost,
             }
+        # 没开「保留上一版」时这次不动 ``<库名>_prev``, 它的记录也不动
+        kept = {"previous": replaced} if self._config.keep_previous else {}
         self._record_check(
             "imported",
             success=True,
@@ -215,6 +227,7 @@ class R18ImportHandler(TaskHandler[R18ImportPayload, R18ImportResult]):
             late_retry=None,
             remote_latest=meta.dump_date,
             affected=affected,
+            **kept,
         )
         warnings = []
         if outcome.lost:
@@ -284,7 +297,7 @@ class R18ImportHandler(TaskHandler[R18ImportPayload, R18ImportResult]):
                 preferred_cid=preferred.get(SiteName.R18DEV.value),
             )
 
-        ids = await repo.list_metadata_ids()
+        ids = await repo.list_metadata_ids(discarded=False)  # 只核对现存的影片
         for begin in range(0, len(ids), _FILM_BATCH):
             chunk = ids[begin : begin + _FILM_BATCH]
             metas = await repo.get_metadata_by_ids(chunk)

@@ -331,10 +331,11 @@ JAVStash (`javstash`) 与 StashDB (`stashdb`) 各有一个影片来源 (`crawler
 
 - 取包: 入口地址带程序自己的 `User-Agent` (`amane/<版本>`, 不带邮箱与网址) 跟跳转; 被质询或连不上时改查 `bucket_list_url` (S3 ListObjectsV2), 取文件名日期最新的一份.
 - 开头清掉上次中断残留的 `<库名>_import_N` / `<库名>_old_N` (正式库不在、或还有连接的不删) 和超过 12 小时的下载临时目录.
-- 换库前核对: 文件 MD5 / 分段 ETag; 三张主表行数减少不超过 `max_row_drop_pct`; 本库影片在旧库与新库各查一次 (`affected.py`, 参数与刮削时相同), 查不到的超过 `max_lost_hits` 且任务没带 `allow_lost_hits` 时拒绝换库. 清单写在 `数据目录/r18_affected/`.
+- 换库前核对: 文件 MD5 / 分段 ETag; 三张主表行数减少不超过 `max_row_drop_pct`; 本库影片在旧库与新库各查一次 (`affected.py`, 参数与刮削时相同, 不含弃置片; 比对前先给正式库补建缺的索引), 查不到的超过 `max_lost_hits` 且任务没带 `allow_lost_hits` 时拒绝换库. 清单写在 `数据目录/r18_affected/`.
 - `keep_previous` 时旧库留作 `<库名>_prev`; 任务 `r18_rollback` 把两者对调, 并记下换下的版本, 定时导入不再装它 (`force` 可以).
 - 导入记录写进库内 `amane_import_meta` 表, `r18dev_version.mirror_version` 先读它, 读不到退回数据目录的 `r18_import.json`; 表里带实例标识, 连接页据此提醒两个实例在导入同一份库.
-- 结局 (`R18ImportResult.status`): `no_url` / `unchanged` / `remote_late` (超过 7 天 6 小时没有新包) / `update_available` (`auto_import` 关着) / `skipped_version` / `imported`. `remote_late` 时按 `late_retry_hours` / `late_retry_max` 只在状态文件记下次检查时刻: 任务系统没有长延时重试, 实际由下一次定时检查照办.
+- 版本记录与退回: 状态文件的 `previous` 记被换下那一版, 退回时与当前对调; 认不出的版本记 `source="unknown"`. `skip_etag` 记被换下那版的 ETag, 它没有 ETag 就清掉. 退回换名后对新正式库补只读授权和索引, 没做成记任务警告.
+- 结局 (`R18ImportResult.status`): `no_url` / `unchanged` / `remote_late` (超过 7 天 6 小时没有新包) / `update_available` (`auto_import` 关着) / `skipped_version` / `imported`. `remote_late` 时按 `late_retry_hours` / `late_retry_max` 只在状态文件记下次检查时刻: 定时任务循环 (`scheduler/cron.py`) 每轮看一眼, 到点且没有排队 / 在跑的导入就提交一次 `R18_IMPORT`.
 
 **同号配信 / 通販两条**: 同一番号库里有 `service_code` 为 digital 与 mono 的两行时都取 (`repository.py::pick_rows`: 配信行为主, 通販行补实体发售日与封面, 封面通販排前), 不再按日期最新碰巧取一行; 导入器在换名前补建 `upper(dvd_id)` 表达式索引, 没有它 `find_video_rows` 是全表扫描.
 

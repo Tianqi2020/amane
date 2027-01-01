@@ -5,12 +5,18 @@
 
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import structlog
 
 from ..crawlers.r18dev import R18Importer
-from ..crawlers.r18dev_version import reset_version_cache, update_state
+from ..crawlers.r18dev_version import (
+    imported_at,
+    load_state,
+    reset_version_cache,
+    update_state,
+    version_snapshot,
+)
 from .models import R18RollbackPayload, R18RollbackResult
 from .protocol import TaskHandler, TaskResult
 
@@ -21,8 +27,6 @@ if TYPE_CHECKING:
 logger = structlog.get_logger()
 
 __all__ = ["R18RollbackHandler"]
-
-_META_KEYS = ("filename", "size", "etag", "last_modified", "dump_date", "source")
 
 
 class R18RollbackHandler(TaskHandler[R18RollbackPayload, R18RollbackResult]):
@@ -38,20 +42,24 @@ class R18RollbackHandler(TaskHandler[R18RollbackPayload, R18RollbackResult]):
         outcome = await R18Importer(self._config, self._web).rollback()
         if not outcome.success:
             return TaskResult(success=False, error=outcome.error)
-        restored = outcome.restored or {}
-        changes: dict[str, Any] = {key: restored.get(key) for key in _META_KEYS}
-        stamp = restored.get("imported_at")
-        changes["imported_at"] = stamp.isoformat(timespec="seconds") if isinstance(stamp, datetime) else None
-        changes["last_status"] = "rolled_back"
-        changes["last_check_at"] = datetime.now(UTC).isoformat(timespec="seconds")
-        changes["affected"] = None
-        changes["available"] = None
-        if outcome.replaced_etag is not None:
-            changes["skip_etag"] = outcome.replaced_etag
+        state = load_state(self._state_dir)
+        previous = state.get("previous")
+        # 库里的导入记录优先; 没有记录表的库看状态文件: 换下的是「当前」那组键, 换回来的是 ``previous``
+        replaced = version_snapshot(outcome.replaced, {**state, "imported_at": imported_at(self._state_dir)})
+        restored = version_snapshot(outcome.restored, previous if isinstance(previous, dict) else None)
+        changes = {
+            **restored,
+            "previous": replaced,
+            "skip_etag": replaced["etag"],  # 换下的那版没有 ETag 就清掉, 不留上一次的
+            "last_status": "rolled_back",
+            "last_check_at": datetime.now(UTC).isoformat(timespec="seconds"),
+            "affected": None,
+            "available": None,
+        }
         update_state(self._state_dir, **changes)
         reset_version_cache()
-        logger.info("r18 rolled back", dump_date=restored.get("dump_date"))
+        logger.info("r18 rolled back", dump_date=restored["dump_date"])
         return TaskResult(
             success=True,
-            result=R18RollbackResult(dump_date=restored.get("dump_date"), skipped_etag=outcome.replaced_etag),
+            result=R18RollbackResult(dump_date=restored["dump_date"], skipped_etag=replaced["etag"]),
         )

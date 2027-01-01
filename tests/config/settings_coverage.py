@@ -948,6 +948,7 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "r18.max_lost_hits": ("tests/crawlers/test_r18dev_weekly.py::test_lost_films_threshold",),
     "r18.late_retry_hours": (
         "tests/handlers/test_r18_import.py::TestR18ImportHandler::test_overdue_dump_is_reported_and_rechecks_are_counted",
+        "tests/scheduler/test_cron.py::test_late_retry_is_queued_once_when_due",
     ),
     "r18.late_retry_max": (
         "tests/handlers/test_r18_import.py::TestR18ImportHandler::test_overdue_dump_is_reported_and_rechecks_are_counted",

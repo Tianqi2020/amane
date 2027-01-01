@@ -26,6 +26,7 @@ export function R18ImportCounts({
             changed: result.changed ?? 0,
             newly: result.newly ?? 0,
             lost: result.lost ?? 0,
+            bothMissing: result.both_missing ?? 0,
           })}
         </Text>
       ) : null}

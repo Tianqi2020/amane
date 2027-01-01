@@ -101,6 +101,23 @@ def imported_at(state_dir: Path | None) -> str | None:
     return _mtime_stamp(state_dir)
 
 
+VERSION_KEYS = ("filename", "size", "etag", "last_modified", "dump_date", "source", "imported_at")
+"""(fork) 状态文件里描述「这一版」的键."""
+SOURCE_UNKNOWN = "unknown"
+"""(fork) 这一版不是经 amane 导入的, 什么都不知道."""
+
+
+def version_snapshot(*records: Mapping[str, Any] | None) -> dict[str, Any]:
+    """(fork) 依次取第一份认得出是哪个数据包 (有文件名或 ETag) 的记录 (库里的导入记录、状态文件); 都认不出记 ``source="unknown"``."""
+    for record in records:
+        if record and (record.get("filename") or record.get("etag")):
+            out = {key: record.get(key) for key in VERSION_KEYS}
+            if isinstance(stamp := out["imported_at"], datetime):
+                out["imported_at"] = stamp.isoformat(timespec="seconds")
+            return out
+    return {**dict.fromkeys(VERSION_KEYS), "source": SOURCE_UNKNOWN}
+
+
 def read_instance_id(data_dir: Path | None) -> str | None:
     """(fork) 本实例的编号; 还没有为 ``None``."""
     if data_dir is None:

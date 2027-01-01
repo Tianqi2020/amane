@@ -1688,7 +1688,7 @@
     "skipped_version": "远端是退回时换下的那版, 没有导入",
     "imported": "已导入 {{date}}",
     "restored": "已退回到 {{date}}",
-    "compare": "核对 {{checked}} 部: 仍能查到 {{found}} (其中有变化 {{changed}})、新查到 {{newly}}、查不到 {{lost}}",
+    "compare": "核对 {{checked}} 部: 仍能查到 {{found}} (其中有变化 {{changed}})、新查到 {{newly}}、查不到 {{lost}}、两边都查不到 {{bothMissing}}",
     "lostList": "查不到: {{value}}",
     "file": "受影响清单: {{value}}"
   }

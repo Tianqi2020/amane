@@ -102,8 +102,8 @@ type CompareDatabases = Callable[[str, str], Awaitable[AffectedLike]]
 class RollbackOutcome(NamedTuple):
     success: bool
     error: str = ""
-    replaced_etag: str | None = None
-    """(fork) 被换下的那一版的 ETag: 之后定时检查遇到它不自动导入."""
+    replaced: Mapping[str, Any] | None = None
+    """(fork) 被换下的那一版的导入记录 (没有记录表为 ``None``)."""
     restored: Mapping[str, Any] | None = None
     """(fork) 换回来的那一版的导入记录 (没有记录表为 ``None``)."""
 
@@ -256,6 +256,8 @@ class R18Importer:
                 async with admin_template.connect() as conn:
                     has_live = await _db_exists(conn, self.config.db_name)
                 if has_live:
+                    if compare is not None:  # (fork) 手工灌的正式库缺索引时单条查询要几秒, 比对前先补 (失败只告警)
+                        await self._ensure_indexes(self.config.db_name)
                     if error := await self._check_row_counts(temp_db):
                         return False, error, None
                     if compare is not None and (
@@ -494,11 +496,15 @@ class R18Importer:
                             logger.error("r18 rollback names not restored", current=new, wanted=old)
                             raise _LiveDbLost(f"退回失败且库名改不回: {new} 应为 {old}") from restore
                     raise exc
-            return RollbackOutcome(
-                True,
-                replaced_etag=(current or {}).get("etag"),
-                restored=await self.read_meta(live),
-            )
+            # 名字已经换完: 补授权 / 索引没做成只记警告 (报失败会引人重跑, 重跑又换回去)
+            try:
+                await self._ensure_readonly_role(admin)
+            except Exception as exc:
+                message = self._scrub(str(exc))
+                task_issues.warn("r18 退回后补只读授权", live, message)
+                logger.warning("r18 rollback readonly grant failed", db=live, error=message)
+            await self._ensure_indexes(live)
+            return RollbackOutcome(True, replaced=current, restored=await self.read_meta(live))
         except Exception as exc:
             logger.exception("r18 rollback failed", db=live)
             return RollbackOutcome(False, f"退回异常: {self._scrub(str(exc))}")

@@ -1814,7 +1814,7 @@
     "skipped_version": "Remote dump is the rolled-back version; not imported",
     "imported": "Imported {{date}}",
     "restored": "Rolled back to {{date}}",
-    "compare": "Checked {{checked}} films: still found {{found}} ({{changed}} changed), newly found {{newly}}, missing {{lost}}",
+    "compare": "Checked {{checked}} films: still found {{found}} ({{changed}} changed), newly found {{newly}}, missing {{lost}}, in neither version {{bothMissing}}",
     "lostList": "Missing: {{value}}",
     "file": "Affected list: {{value}}"
   }
