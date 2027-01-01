@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from random import Random
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -23,6 +24,9 @@ from amane.aggregate.actor_dup import (
     one_char_candidates,
 )
 from amane.utils.name_key import has_han_or_kana, match_key
+
+if TYPE_CHECKING:
+    from amane.db.repository import Repository
 
 MINNANO = {"minnano": "https://www.minnano-av.com/actress100.html"}
 
@@ -1064,3 +1068,21 @@ def test_q548_films_attached_only_by_legacy_nfo_are_not_overlap() -> None:
         {"local_nfo": {"actors": [{"name": "甲野花子"}]}, "dmm": {"actors": [{"name": "甲野花子"}]}}, ["甲野花子"]
     )
     assert not nfo_only_cast({"dmm": {"actors": [{"name": "乙"}]}}, ["甲野花子"])
+
+
+@pytest.mark.asyncio
+async def test_q548_loader_marks_films_only_the_legacy_nfo_attached(repo: Repository) -> None:
+    """(fork, Q548) 读快照那一层: 只靠旧 NFO 挂上的共同作品记进 ``nfo_films``, 不算「有作品重合」."""
+    await repo.upsert_metadata("Q548-0", actors=["春野さくら"])  # 只在旧 NFO 里的名字不建实体, 先让她在别的片上有实体
+    await repo.upsert_metadata(
+        "Q548-1",
+        actors=["春野さくら", "春野さくや"],
+        raw={
+            "local_nfo": {"number": "Q548-1", "actors": [{"name": "春野さくら"}]},
+            "dmm": {"number": "Q548-1", "actors": [{"name": "春野さくや"}]},
+        },
+    )
+    inputs = await repo.list_actor_dup_inputs()
+    marked = {a.name: len(a.nfo_films) for a in inputs}
+    assert marked == {"春野さくら": 1, "春野さくや": 0}
+    assert one_char_candidates(inputs) == {}
