@@ -318,7 +318,16 @@ JAVStash (`javstash`) 与 StashDB (`stashdb`) 各有一个影片来源 (`crawler
 
 **固定 SQL 契约, 不映射全表**: r18 schema 不受本项目控制, 列可能随时变更, 因此用**固定显式列 SQL** 作为与 r18 schema 的唯一契约 (只点名用到的列), 某列变 NULL / 缺失降级为空而非崩溃. `R18Repository.schema_probes()` 提供与运行时**同源**的探针 SQL, 导入器用它校验刚导入的临时库; 任一探针失败则拒绝原子换名, 线上停留在上一个 good 版本.
 
-**导入流程** (`importer.py`, 经 `TaskType.R18_IMPORT` 由 worker 非内联执行): HEAD 探测 ETag → 与已导入版本比对 (相同则跳过) → 下载 → gunzip → 写入临时库 (`psql -f` 子进程) → schema 探针校验 → 旧库改名让位 → 临时库改为正式名 (失败时旧库改回原名) → 删旧库; 失败或任务取消时删掉临时库 → 创建 / 授权只读角色. 依赖外部 `psql` (容器需 `postgresql-client`). **定时导入无专属配置**: 通过 Schedule API 手动创建 `r18_import` 例行任务, 与 cleanup / upscale 无区别.
+**导入流程** (`importer.py`, 经 `TaskType.R18_IMPORT` 由 worker 非内联执行): HEAD 探测版本 → 与库里这版比对 (相同则跳过) → 下载 → 校验文件 → gunzip → 写入临时库 (`psql -f` 子进程) → schema 探针校验 → 换库前核对 → 写导入记录表 → 旧库改名让位 → 临时库改为正式名 (失败时旧库改回原名) → 创建 / 授权只读角色. 失败或任务取消时删掉临时库. 依赖外部 `psql` (容器需 `postgresql-client`). **定时导入无专属配置**: 通过 Schedule API 手动创建 `r18_import` 例行任务, 与 cleanup / upscale 无区别.
+
+**每周更新 (fork)**:
+
+- 取包: 入口地址带程序自己的 `User-Agent` (`amane/<版本>`, 不带邮箱与网址) 跟跳转; 被质询或连不上时改查 `bucket_list_url` (S3 ListObjectsV2), 取文件名日期最新的一份.
+- 开头清掉上次中断残留的 `<库名>_import_N` / `<库名>_old_N` (正式库不在、或还有连接的不删) 和超过 12 小时的下载临时目录.
+- 换库前核对: 文件 MD5 / 分段 ETag; 三张主表行数减少不超过 `max_row_drop_pct`; 本库影片在旧库与新库各查一次 (`affected.py`, 参数与刮削时相同), 查不到的超过 `max_lost_hits` 且任务没带 `allow_lost_hits` 时拒绝换库. 清单写在 `数据目录/r18_affected/`.
+- `keep_previous` 时旧库留作 `<库名>_prev`; 任务 `r18_rollback` 把两者对调, 并记下换下的版本, 定时导入不再装它 (`force` 可以).
+- 导入记录写进库内 `amane_import_meta` 表, `r18dev_version.mirror_version` 先读它, 读不到退回数据目录的 `r18_import.json`; 表里带实例标识, 连接页据此提醒两个实例在导入同一份库.
+- 结局 (`R18ImportResult.status`): `no_url` / `unchanged` / `remote_late` (超过 7 天 6 小时没有新包) / `update_available` (`auto_import` 关着) / `skipped_version` / `imported`. `remote_late` 时按 `late_retry_hours` / `late_retry_max` 只在状态文件记下次检查时刻: 任务系统没有长延时重试, 实际由下一次定时检查照办.
 
 **同号配信 / 通販两条**: 同一番号库里有 `service_code` 为 digital 与 mono 的两行时都取 (`repository.py::pick_rows`: 配信行为主, 通販行补实体发售日与封面, 封面通販排前), 不再按日期最新碰巧取一行; 导入器在换名前补建 `upper(dvd_id)` 表达式索引, 没有它 `find_video_rows` 是全表扫描.
 
