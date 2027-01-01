@@ -1934,34 +1934,34 @@ function NfoFieldSyncCounts({
   const problems = result.problems ?? []; // (fork) 没改成的逐项: 番号 路径: 原因
   return (
     <Stack gap={4}>
-    <Group gap="xs">
-      <Badge variant="light" color="teal">
-        {t("result.nfoSync.patched", { value: result.patched ?? 0 })}
-      </Badge>
-      <Badge variant="light" color="gray">
-        {t("result.nfoSync.unchanged", { value: result.unchanged ?? 0 })}
-      </Badge>
-      {notFound > 0 && (
-        <Badge variant="light" color="yellow">
-          {t("result.nfoSync.notFound", { value: notFound })}
+      <Group gap="xs">
+        <Badge variant="light" color="teal">
+          {t("result.nfoSync.patched", { value: result.patched ?? 0 })}
         </Badge>
-      )}
-      {skipped > 0 && (
         <Badge variant="light" color="gray">
-          {t("result.nfoSync.skippedUnorganized", { value: skipped })}
+          {t("result.nfoSync.unchanged", { value: result.unchanged ?? 0 })}
         </Badge>
-      )}
-      {failed > 0 && (
-        <Badge variant="light" color="red">
-          {t("result.nfoSync.failed", { value: failed })}
-        </Badge>
-      )}
-      {reorganize > 0 && (
-        <Badge variant="light" color="blue">
-          {t("result.nfoSync.reorganize", { value: reorganize })}
-        </Badge>
-      )}
-    </Group>
+        {notFound > 0 && (
+          <Badge variant="light" color="yellow">
+            {t("result.nfoSync.notFound", { value: notFound })}
+          </Badge>
+        )}
+        {skipped > 0 && (
+          <Badge variant="light" color="gray">
+            {t("result.nfoSync.skippedUnorganized", { value: skipped })}
+          </Badge>
+        )}
+        {failed > 0 && (
+          <Badge variant="light" color="red">
+            {t("result.nfoSync.failed", { value: failed })}
+          </Badge>
+        )}
+        {reorganize > 0 && (
+          <Badge variant="light" color="blue">
+            {t("result.nfoSync.reorganize", { value: reorganize })}
+          </Badge>
+        )}
+      </Group>
       {problems.slice(0, 20).map((p) => (
         <Text key={p} size="xs" c="orange" style={{ wordBreak: "break-all" }}>
           {p}
