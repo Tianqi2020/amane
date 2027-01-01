@@ -152,6 +152,7 @@ from .facet_helpers import (
     replace_actor_aliases,
     set_facets_favorite,
 )
+from .facet_link_check import FacetLinkMismatch, find_facet_link_mismatches, rebuild_facet_links
 from .facet_rename_record import (  # (fork)
     FACET_TABLES,
     RENAME_KIND,
@@ -837,6 +838,18 @@ class FacetsRepoMixin(RepositoryMixinBase):
             changed = await relink_unlinked_actor_films(session, await film_ids_with_unlinked_actor_names(session))
             await session.commit()
         return len(changed)
+
+    async def repair_facet_links(self) -> list[FacetLinkMismatch]:
+        """(fork) 名单 / 标签文字与关联行对不上的影片按文字重建关联行; 返回处理前对不上的条目. 不联网、不改文字."""
+        async with self._session() as session:
+            if not await find_facet_link_mismatches(session):
+                return []
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            found = await find_facet_link_mismatches(session)
+            await rebuild_facet_links(session, found)
+            await session.commit()
+        return found
 
     async def get_actor_film_numbers(self, actor_id: int) -> list[str]:
         """该演员出演的影片番号 (按番号升序); 演员不存在或没有影片为空."""

@@ -1649,6 +1649,7 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                 item=merged.item,
                 renames=[*change.renames, *merged.renames],
                 changes=_combine_changes(change.changes, merged.changes),
+                relinked=merged.relinked,
                 aliased=sorted(
                     {*merged.aliased, *([renamed_from] if renamed_from and kind != FacetKind.ACTOR else [])}
                 ),
@@ -1662,6 +1663,9 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                 sources=[e.name for e in sources] + ([renamed_from] if renamed_from else []),
                 renamed_from=renamed_from,
                 changes=combined.changes,
+                relinked=[  # (fork)
+                    c for c in combined.relinked if c.metadata_id not in {d.metadata_id for d in combined.changes}
+                ],
                 rule_changes=combined.rule_changes,
                 added_aliases=combined.added_aliases,
                 source_aliases=combined.source_aliases,
@@ -1824,8 +1828,12 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                     target_restore = await restore_target_fields(session, record.actor_archive, canonical_entity)
                     await take_back_tags(session, record.actor_archive, canonical_entity.id or 0)  # (fork)
             if record.entity_rows is not None:  # (fork) 先按原行建回实体, 改回影片时才不会另建一个
-                await restore_source_rows(session, kind, record.entity_rows, record.changes)
-            restored = await restore_facet_values(session, kind, record.changes, adopt_aliases=kind == FacetKind.ACTOR)
+                await restore_source_rows(session, kind, record.entity_rows, [*record.changes, *record.relinked])
+            restored = await restore_facet_values(
+                session, kind, [*record.changes, *record.relinked], adopt_aliases=kind == FacetKind.ACTOR
+            )
+            relinked = {c.metadata_id for c in record.relinked}  # (fork) 只重建关联行, 不算改回的片
+            restored = [c for c in restored if c.metadata_id not in relinked]
             # (fork) 撤销后标准名已不存在 (改名撤回): 涉及它的待审行作废, 免得和撤回后重新提出的同组待审重复
             if record.canonical not in await _entities_by_name(session, kind, [record.canonical]):
                 await _void_sougouwiki_pending(session, kind, [record.canonical], keep_id=review.id)

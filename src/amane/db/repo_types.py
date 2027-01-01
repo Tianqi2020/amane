@@ -298,6 +298,8 @@ class FacetChange(BaseModel):
     item: FacetItem | None = None
     renames: list[FacetRename] = Field(default_factory=list)
     changes: list[MetadataFacetChange] = Field(default_factory=list)
+    relinked: list[MetadataFacetChange] = Field(default_factory=list)
+    """(fork) 名单 / 标签文字没变 (锁住的、按别名挂着的) 而关联行被改到合并后实体的影片; 只给撤销重建关联行用."""
     aliased: list[str] = Field(default_factory=list)
     """爬取侧分类: 写成指向目标的别名规则的来源名."""
     added_aliases: list[str] = Field(default_factory=list)
@@ -515,6 +517,8 @@ class MergeRecord(BaseModel):
     renamed_from: str | None = None
     """标准名是新名字时, 被改名的实体原来的名字."""
     changes: list[MetadataFacetChange] = Field(default_factory=list)
+    relinked: list[MetadataFacetChange] = Field(default_factory=list)
+    """(fork) 见 ``FacetChange.relinked``."""
     rule_changes: list[RuleChange] = Field(default_factory=list)
     added_aliases: list[str] = Field(default_factory=list)
     source_aliases: dict[str, list[str]] = Field(default_factory=dict)

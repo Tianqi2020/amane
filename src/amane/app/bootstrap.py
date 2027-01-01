@@ -295,6 +295,7 @@ class AppSession:
     _janitor_task: asyncio.Task[None] | None = field(default=None, repr=False)
     _scan_alert_task: asyncio.Task[None] | None = field(default=None, repr=False)
     _reparse_backfill_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
+    _facet_link_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _outputs_fill_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _performer_flag_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _compilation_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
@@ -351,6 +352,8 @@ class AppSession:
             await _finish(self._janitor_task)
         if self._reparse_backfill_task is not None:  # (fork) 进度按批记着, 下次接着做
             await _finish(self._reparse_backfill_task)
+        if self._facet_link_task is not None:  # (fork) 一个事务, 没做完下次启动重来
+            await _finish(self._facet_link_task)
         if self._scan_alert_task is not None:
             await _finish(self._scan_alert_task)
         if self._outputs_fill_task is not None:  # (fork)
@@ -416,6 +419,27 @@ async def _backfill_reparsed_raw(repo: Repository) -> None:
     except Exception as exc:
         logger.warning("reparsed snapshot backfill failed", exc_info=True)
         failures.note("startup:reparsed_backfill", "重新解析的结果没补进库", exc, threshold=1, hint=failures.NEXT_START)
+
+
+_FACET_LINK_REPAIR_MARK = "facet-links-repair"
+
+
+async def _repair_facet_links(repo: Repository) -> None:
+    """(fork) 撤销分类合并留下的「文字与关联行对不上」的影片修一次 (``db/repos/facet_link_check.py``)."""
+    try:
+        if _FACET_LINK_REPAIR_MARK in await repo.site_backfill_origins():
+            return
+        found = await repo.repair_facet_links()
+        for item in found:
+            logger.info(
+                "facet links rebuilt", number=item.number, kind=str(item.kind), linked=item.linked, listed=item.listed
+            )
+        await repo.record_site_backfill(
+            _FACET_LINK_REPAIR_MARK, origin="backfill", actors=len(found), now=datetime.now(UTC)
+        )
+    except Exception as exc:
+        logger.warning("facet link repair failed", exc_info=True)
+        failures.note("startup:facet_link_repair", "分类关联没核对修好", exc, threshold=1, hint=failures.NEXT_START)
 
 
 async def _rebuild_scan_alerts(repo: Repository, alerts: AlertBoard) -> None:
@@ -1025,6 +1049,7 @@ async def start_app(
     # 告警栏在进程内, 重启后补算只扫描库的同番号提醒. 候选组要读盘, NAS 离线时会卡住, 所以放后台并限时, 不拖启动.
     scan_alert_task = asyncio.create_task(_rebuild_scan_alerts(repo, alerts))
     reparse_backfill_task = asyncio.create_task(_backfill_reparsed_raw(repo))  # (fork) 只做一次, 后台, 不挡启动
+    facet_link_task = asyncio.create_task(_repair_facet_links(repo))  # (fork) 同上
 
     cron_scheduler = CronScheduler(repo)
     cron_task = asyncio.create_task(cron_scheduler.start())
@@ -1160,6 +1185,7 @@ async def start_app(
         _janitor_task=janitor_task,
         _scan_alert_task=scan_alert_task,
         _reparse_backfill_task=reparse_backfill_task,
+        _facet_link_task=facet_link_task,  # (fork)
         _outputs_fill_task=outputs_fill_task,  # (fork)
         _performer_flag_task=performer_flag_task,  # (fork)
         _compilation_task=compilation_task,  # (fork)
