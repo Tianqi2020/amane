@@ -239,3 +239,25 @@ class TestTokenOffCORS:
             )
             assert preflight.status_code == 200
             assert preflight.headers["access-control-allow-origin"] == "*"
+
+
+class TestTokenOffWriteSource:
+    """(fork, Q501) token 关着时 /api 写请求同样查来源: 外站网页的表单提交不带请求体也会执行; 脚本不带这些头照常放行."""
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_untrusted_browser_write_refused(self, tmp_path: Path):
+        app = make_app(HotSettings(), tmp_path / "data", tmp_path / "logs", tmp_path / "files")
+        async with _running_client(app) as client:
+            assert app.state.runtime.api_token is None
+            for headers, expected in (
+                ({"Sec-Fetch-Site": "cross-site"}, 403),
+                ({"Sec-Fetch-Site": "same-site"}, 403),
+                ({"Origin": "https://evil.example"}, 403),
+                ({"Sec-Fetch-Site": "same-origin"}, 200),
+                ({}, 200),
+            ):
+                resp = await client.post(WRITE_ENDPOINT, headers=headers)
+                assert resp.status_code == expected, headers
+            # 安全方法不查来源
+            resp = await client.get("libraries", headers={"Sec-Fetch-Site": "cross-site"})
+            assert resp.status_code == 200

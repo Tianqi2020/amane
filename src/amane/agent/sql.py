@@ -21,13 +21,25 @@ from ..sources.safeopen import sqlite_uri
 #   authorizer 拦截.
 
 
-def _readonly_authorizer(action: int, arg1: str | None, *_rest: object) -> int:
-    """解析层只读授权: 拒绝 ATTACH/DETACH 与除 query_only 外的 PRAGMA.
+# (fork) 订阅地址与条目链接常带 passkey 之类的令牌: 查询结果交给大模型, 这几列一律读成 NULL
+_HIDDEN_COLUMNS: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("feeds", "url"),
+        ("feed_items", "link"),
+        ("feed_items", "item_key"),
+        ("feed_items", "description"),
+    }
+)
+
+
+def _readonly_authorizer(action: int, arg1: str | None, *rest: object) -> int:
+    """解析层只读授权: 拒绝 ATTACH/DETACH 与除 query_only 外的 PRAGMA; 带令牌的列读成 NULL.
 
     ``query_only`` 是沙箱自身建立的连接态, 必须放行; 其余 PRAGMA (含
     journal_mode / schema_version 等写文件类) 一律拒绝.
     """
-    del _rest  # 回调签名由 sqlite3 C 层固定, 多余位置参数无用
+    if action == sqlite3.SQLITE_READ and rest and (arg1, rest[0]) in _HIDDEN_COLUMNS:
+        return sqlite3.SQLITE_IGNORE
     if action in (sqlite3.SQLITE_ATTACH, sqlite3.SQLITE_DETACH):
         return sqlite3.SQLITE_DENY
     if action == sqlite3.SQLITE_PRAGMA and arg1 != "query_only":

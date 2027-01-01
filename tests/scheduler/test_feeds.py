@@ -589,3 +589,30 @@ async def test_poll_does_not_overwrite_published_at(repo: Repository):
     rows, _ = await repo.list_feed_items(feed.id, state="all")
     by_key = {item.item_key: item for item, _ in rows}
     assert _as_utc(by_key["new"].published_at) == original
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    ("web", "event"),
+    [
+        (FakeWeb(FakeResp(200, RSS_TWO_ITEMS)), "feed polled"),
+        (FakeWeb(FakeResp(304)), "feed not modified"),
+        (FakeWeb(failure=RequestFailure(kind=FailureKind.CURL, message="curl: (7) refused")), "feed fetch failed"),
+    ],
+    ids=["polled", "not-modified", "failed"],
+)
+async def test_poll_logs_never_carry_feed_credentials(repo: Repository, web: FakeWeb, event: str):
+    """(fork) 订阅地址带的 passkey / rsskey 不进日志: 拉取完成、未变化、拉取失败三处都记脱敏后的地址."""
+    import structlog
+
+    feed = await repo.create_feed(
+        name="t", url="https://tracker.example/rss.xml?passkey=abc123def456&rsskey=zyx987wvu654", auto_enqueue=False
+    )
+    assert feed.id is not None
+    with structlog.testing.capture_logs() as logs:
+        await _service(repo, web).poll_one(feed.id)
+    hits = [e for e in logs if e["event"] == event]
+    assert hits, [e["event"] for e in logs]
+    assert "tracker.example" in str(hits[0]["url"])
+    for entry in logs:
+        assert "abc123def456" not in str(entry) and "zyx987wvu654" not in str(entry), entry
