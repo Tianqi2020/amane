@@ -880,6 +880,7 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         rerun_task=TaskType.ACTOR_SCRAPE,
         affected_only=True,
         refetch=("dmm",),
+        note="联网: 库里没有 DMM 女优页快照的, 按库里编号取一次女优页; 页上是她本人就什么都不改",
     ),
     RuleChange(
         id="actor-q538-xslist-birthday",
