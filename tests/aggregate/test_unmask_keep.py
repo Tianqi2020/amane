@@ -358,9 +358,7 @@ async def test_a_source_that_shows_up_later_beats_a_model_kept_mask() -> None:
 @pytest.mark.parametrize(
     ("text", "options"),
     [
-        ("隙だらけの女●生は", ("学",)),
         ("生徒たちからも慕われている美人●師・", ("教",)),
-        ("今回は、●活終わりの素人娘", ("部",)),
         ("人形の秘部から染み出る●汁。", ("淫",)),
         ("赤毛の●毛少女", ("剛", "陰")),
     ],
@@ -384,5 +382,8 @@ def test_fallback_words_leave_other_judgements_alone() -> None:
     assert span.options == ["中", "校", "高"]
     [span] = _record("射精便女調教●連続アクメ").spans  # 「教師」盖住的该是「教」, 不给「師」
     assert span.status is UnmaskStatus.REVIEW and span.options == []
+    for value in ("隙だらけの女●生は", "今回は、●活終わりの素人娘"):  # 没有备选词: 只问是不是审查打码
+        [span] = _record(value).spans
+        assert span.status is UnmaskStatus.REVIEW and span.options == []
     [span] = _record("T●KT●K").spans[:1]
     assert span.status is UnmaskStatus.KEPT and span.options == []
