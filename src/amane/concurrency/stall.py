@@ -20,7 +20,7 @@ from ..utils.path import path_is_under
 from .detached import _HELD_OFF, Stalled, _abandon, _drive, _gate, progressing, within
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Coroutine, Iterable, Iterator
+    from collections.abc import Callable, Coroutine, Generator, Iterable
 
 DEFAULT_LIMIT_S = 30.0
 
@@ -57,7 +57,7 @@ def limit() -> float:
 
 
 @contextmanager
-def watched(*paths: Path) -> Iterator[None]:
+def watched(*paths: Path) -> Generator[None]:
     """在工作线程里包住一段读写. 久没有进展 (进出里层的 ``watched`` 或调 ``beat``) 就算卡住."""
     ident = threading.get_ident()
     with _lock:
