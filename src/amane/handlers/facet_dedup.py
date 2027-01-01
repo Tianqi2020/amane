@@ -732,6 +732,8 @@ class _Run:
         """写法变体候选组 → 依据: 这类组一律进人工审核."""
         self.readings: Mapping[str, Sequence[Reading]] = {}
         """汉字名字的外部读音 (复用给大模型组的自动合并前核对)."""
+        self.readings_failed = False
+        """(fork) 读音没取到 (r18 镜像读不出): 凭读音提过的待审这次看不到, 不能整体替换掉."""
         self.merged: set[str] = set()
         """本次已自动合并掉的名字."""
         self.distinct_groups: set[frozenset[str]] = set()
@@ -910,7 +912,7 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         ]
         if run.kind is not FacetKind.ACTOR:
             run.pending = [(draft, counts) for draft, counts in run.pending if not _names_empty(draft.names, counts)]
-        if run.unattended:
+        if run.unattended or run.readings_failed:  # (fork)
             for draft, _counts in run.pending:
                 await self._repo.add_pending_facet_dedup(draft)
             await self._repo.withdraw_stale_pending_facet_dedup(
@@ -931,7 +933,11 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         self, run: _Run, entities: Sequence[FacetDedupEntity], declined: Sequence[frozenset[str]]
     ) -> list[frozenset[str]]:
         """算出写法变体候选 (记进 ``run.variants``), 返回没被用户判过「不是同一个」的组."""
-        run.readings = await self._readings(run.kind, entities)
+        try:
+            run.readings = await self._readings(run.kind, entities)
+        except Exception:  # (fork) 读音没取到: 这次少一类依据, 待审只追加不整体替换 (``_save_pending``)
+            logger.warning("facet dedup readings unavailable", kind=str(run.kind), exc_info=True)
+            run.readings, run.readings_failed = {}, True
         groups = []
         for found in find_variant_groups(
             [e.name for e in entities], run.readings, weights={e.name: e.count for e in entities}

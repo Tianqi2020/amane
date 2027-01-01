@@ -378,7 +378,6 @@ async def test_list_works_without_r18_database() -> None:
         (R18Named(id=7, name_en="English"), True, SeriesRef(id="7", name="English")),
         (R18Named(id=None), True, None),
         (None, True, None),
-        (RuntimeError("down"), True, None),
         (R18Named(id=1), False, None),
     ],
 )
@@ -387,6 +386,13 @@ async def test_r18_series(
 ) -> None:
     _fake_repo(monkeypatch, series=series)
     assert await _source([], with_r18=with_r18).r18_series("YMDD-454") == expected
+
+
+@pytest.mark.asyncio
+async def test_r18_series_lookup_failure_is_not_no_series(monkeypatch: pytest.MonkeyPatch) -> None:
+    _fake_repo(monkeypatch, series=RuntimeError("down"))
+    with pytest.raises(SeriesLookupError):
+        await _source([], with_r18=True).r18_series("YMDD-454")
 
 
 @pytest.mark.parametrize(

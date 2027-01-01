@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 
 from amane.crawlers.r18dev.readings import R18ReadingSource
+from amane.net.errors import SourceError
 from amane.utils.name_variants import Reading
 
 pytestmark = pytest.mark.asyncio(loop_scope="function")
@@ -76,7 +77,8 @@ async def test_table_order_follows_the_kind(kind: str | None, first: str) -> Non
 
 async def test_unavailable_database_or_failure_returns_empty() -> None:
     assert await R18ReadingSource(None).readings(["愛"]) == {}
-    assert await R18ReadingSource(_Db({}, fail=True)).readings(["愛"]) == {}  # type: ignore[arg-type]
+    with pytest.raises(SourceError):  # (fork) 查询失败和「库里没有读音」分开
+        await R18ReadingSource(_Db({}, fail=True)).readings(["愛"])  # type: ignore[arg-type]
     assert await R18ReadingSource(_Db({})).readings([]) == {}  # type: ignore[arg-type]
 
 

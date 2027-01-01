@@ -342,6 +342,7 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
 
     async def _resolve(self, source: SeriesCatalogSource, ref: SeriesRef, run: _Run) -> int | None:
         """确定本地系列的 DMM 系列 ID 并关联清单, 返回清单 id; 无法确定则记下原因, 返回 None."""
+        lookup_failed: SeriesLookupError | None = None  # (fork)
         try:
             found = await self._find_series(source, ref)
         except SourceError as e:
@@ -350,12 +351,10 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
             await self._repo.mark_series_unresolved(ref.id, f"DMM 请求失败: {describe_source_error(e)}")
             logger.warning("series id lookup failed", series=ref.name, error=str(e))
             return None
-        except SeriesLookupError as e:  # (fork) 查失败不当成「解析不出」
-            run.unresolved += 1
-            run.warnings.append(f"系列 {ref.name}: {e}")
-            await self._repo.mark_series_unresolved(ref.id, str(e))
-            return None
-        run.consecutive_failures = 0
+        except SeriesLookupError as e:  # (fork) 查失败不当成「解析不出」; 下面按本地影片反查仍可试
+            found, lookup_failed = None, e
+        else:
+            run.consecutive_failures = 0
         if found is None:
             # 按名字解析不出时用本地影片反查: 影片的番号大多出现在某个清单的作品里 (门槛见 ``catalog_by_films``).
             by_films = await self._repo.find_catalog_by_films(ref.name)
@@ -364,6 +363,11 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
                 logger.info(
                     "series linked by films", series=ref.name, catalog=by_films.catalog_id, matched=by_films.matched
                 )
+        if found is None and lookup_failed is not None:  # (fork)
+            run.unresolved += 1
+            run.warnings.append(f"系列 {ref.name}: {lookup_failed}")
+            await self._repo.mark_series_unresolved(ref.id, str(lookup_failed))
+            return None
         if found is None:
             run.unresolved += 1
             films = await self._repo.list_series_films(ref.name, _PROBE_FILMS)
@@ -386,8 +390,13 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
             series_id = _raw_series_id(film)
             if series_id is not None:
                 return SourceSeries(id=series_id, name=ref.name)
+        mirror_failed: SeriesLookupError | None = None  # (fork) 镜像读不出时照常问 DMM, 都没认出来才报
         for film in films:
-            found = await source.r18_series(film.number)
+            try:
+                found = await source.r18_series(film.number)
+            except SeriesLookupError as e:
+                mirror_failed = e
+                break
             if found is not None:
                 return found
         lookups = 0
@@ -412,6 +421,8 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
             found = named_like(ref.name, await source.r18_maker_series(film.number))
             if found is not None:
                 return found
+        if mirror_failed is not None:  # (fork)
+            raise mirror_failed
         return None
 
     async def _refresh(self, source: SeriesCatalogSource, catalog_id: int, run: _Run) -> None:
