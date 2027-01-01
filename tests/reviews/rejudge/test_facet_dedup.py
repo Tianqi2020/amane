@@ -1018,3 +1018,24 @@ async def test_q328_site_id_row_stays_while_both_still_hold_the_same_id(repo: Re
     assert row is not None and row.id is not None
     p = await preview(repo, RejudgeKind.FACET_DEDUP, _hot())
     assert outcome_of(p, row.id) is RejudgeOutcome.KEEP, {k: [s.reason for s in v] for k, v in p.samples.items()}
+
+
+async def test_q569_pair_with_settled_and_differing_profiles_is_withdrawn(repo: Repository) -> None:
+    """(fork, Q569) 两边各有三个独立站点组写定不同的生日与身高, 只有一个站把两个名字挂在同一页: 重审撤回."""
+    names = ("春野さくら子", "夏川ひまわり")
+    for number, name in zip(("Q569-1", "Q569-2"), names, strict=True):
+        await repo.upsert_metadata(number, actors=[name])
+    for name, birthday, height in ((names[0], "2001-11-08", 155), (names[1], "1998-06-30", 161)):
+        actor_id = await _female(repo, name)
+        for site in ("minnano", "javstash", "av_league"):
+            page = ActorMetadata(name=name, birthday=birthday, height=height)
+            await _give_snapshot(repo, actor_id, site, page)
+        await _give_snapshot(repo, actor_id, "javdb", ActorMetadata(name=name, provider_ids={"javdb": "AbCdE"}))
+    row = await repo.add_pending_facet_dedup(
+        FacetGroupDraft(
+            kind=FacetKind.ACTOR, names=list(names), reason="两人给着同一个 javdb 编号", source=FacetDedupSource.SITE_ID
+        )
+    )
+    assert row is not None and row.id is not None
+    p = await preview(repo, RejudgeKind.FACET_DEDUP, _hot())
+    assert outcome_of(p, row.id) is RejudgeOutcome.WITHDRAW, {k: [s.reason for s in v] for k, v in p.samples.items()}

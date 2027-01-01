@@ -593,7 +593,13 @@ class StageNameUpdater:
         actors = await self._repo.get_actors_by_names(list(names))
         if len(actors) != 2:
             return []
-        return pages_sharing_id((await self._held_pages(actors[0]), await self._held_pages(actors[1])))
+        held = (await self._held_pages(actors[0]), await self._held_pages(actors[1]))
+        sites = pages_sharing_id(held)
+        if sites and profiles_apart(held):  # (fork, Q569) 资料已写定是两个人, 又没有挂起待结的页: 不必留给人工
+            records = [r for a in actors if a.id is not None for r in await self._repo.list_actor_identity_records(a.id)]
+            if not any(r.status == SiteStatus.HELD for r in records):
+                return []
+        return sites
 
     async def second_evidence(self, first_id: int, second_id: int) -> SecondEvidence:
         """两个演员之间的第二条独立证据 (只读库里已存的快照, 不联网); 演员不存在时为空."""
