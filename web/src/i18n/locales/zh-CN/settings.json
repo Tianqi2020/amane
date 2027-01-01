@@ -2322,15 +2322,15 @@
       },
       "minnano_interval_seconds": {
         "label": "みんなのAV 每个 IP 间隔 (秒)",
-        "description": "同一个 IP 相邻两次请求至少相隔多少秒. 范围 1~600 秒, 默认 6"
+        "description": "同一个 IP 相邻两次请求至少相隔多少秒. 范围 1~600 秒, 默认 6. 默认是实测没被拦的频率, 调快没核实, 可能被按 IP 拦"
       },
       "minnano_total_multiple": {
         "label": "みんなのAV 整站合计倍数",
-        "description": "使用节点时整站合计频率最多是单个 IP 的几倍. 范围 1~64 倍, 默认 4"
+        "description": "使用节点时整站合计频率最多是单个 IP 的几倍. 范围 1~64 倍, 默认 4 (本项目取的值, 没核实)"
       },
       "seesaawiki_interval_seconds": {
         "label": "seesaawiki.jp 每个 IP 间隔 (秒)",
-        "description": "三个 wiki 来源合计, 同一个 IP 相邻两次请求至少相隔多少秒. 范围 1~600 秒, 默认 5"
+        "description": "三个 wiki 来源合计, 同一个 IP 相邻两次请求至少相隔多少秒. 范围 1~600 秒, 默认 5. 默认是实测没被拦的频率, 调快没核实, 可能被按 IP 拦"
       },
       "archive_min_interval_seconds": {
         "label": "网页存档请求间隔 (秒)",
@@ -5037,7 +5037,7 @@
       },
       "min_films": {
         "label": "系列最少影片数",
-        "description": "片库里至少有这么多部影片的系列才算启用; 已启用的不会因调高而停用. 范围 1~5 部, 默认 2"
+        "description": "片库里至少有这么多部影片的系列才算启用; 已启用的不会因调高而停用; 调低后下次启动才生效, 只升不降. 范围 1~5 部, 默认 2"
       }
     },
     "dependencies": {

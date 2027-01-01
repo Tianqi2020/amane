@@ -289,14 +289,15 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 | --- | --- | --- |
 | `llm.retry_hold_streak` / `retry_hold_base_seconds` / `retry_hold_max_seconds` | 3 / 30 / 300 | 简介译文连续不合格时重译任务的退避 |
 | `scraping.rescue_timeout_seconds` / `rescue_queue_max_seconds` | 180 / 1200 | 第三段取回限时与排队顺延上限 |
-| `network.minnano_interval_seconds` / `minnano_total_multiple` | 6 / 4 | みんなのAV 每个 IP 间隔与整站倍数 |
-| `network.seesaawiki_interval_seconds` | 5 | seesaawiki.jp 每个 IP 间隔 |
+| `network.minnano_interval_seconds` / `minnano_total_multiple` | 6 / 4 | みんなのAV 每个 IP 间隔与整站倍数. 默认间隔是实测没被拦的频率 ([proxy-pool.md](proxy-pool.md)), 调快没核实; 4 倍是本项目取的值, 没核实 |
+| `network.seesaawiki_interval_seconds` | 5 | seesaawiki.jp 每个 IP 间隔. 默认是实测没被拦的频率 ([proxy-pool.md](proxy-pool.md)), 调快没核实 |
 | `network.archive_*` | 见设置页 | 网页存档的间隔、429 等待、排队、暂停、出口休息与换出口次数 |
 | `cloud115.read_retry_waits` | `5,15,45,90,180,300` | 后台任务读 115 连不上时的重发等待 |
 | `cloud115.repack_parallel` | 1 | 同时解压打包份数 |
 | `forum.window_check_seconds` | 0.25 | 论坛浏览器窗口稳定在屏外后的检查间隔 |
 | `actor_scraping.xslist_concurrent_actors` | 2 | 同时用 xslist 查询的演员任务数 |
-| `series_shelf.min_films` | 2 | 系列启用门槛 (已启用的不因调高而停用) |
+| `series_shelf.min_films` | 2 | 系列启用门槛 (已启用的不因调高而停用; 调低后下次启动才生效, 只升不降) |
 
 来源各自的主机门间隔 (avwiki、javdatabase、javtrailers、surugaya、av_league、dmm、wikidata) 不另设字段:
 站点的 `rate_limit` (或 `network.rate_limits` 里该主机) 比默认快几倍, 间隔就缩短几倍 (`host_gate.site_interval`, Q577).
+av_league、dmm (演员) 的门间隔与默认限速本来不是一个值, 同样跟着站点限速一起缩.

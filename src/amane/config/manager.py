@@ -1150,14 +1150,13 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
     # 依据分三层: 站点层照 javlibrary 定 (本站自己的限制没核实); 账号层不适用 (不登录); IP 层 Cloudflare 门槛没核实.
     SiteName.JAVTEN: {"rate_limit": 0.2, "jitter_seconds": 2, "max_concurrency": 1},
 }
+"""个别站点的默认站点配置, 其余站点用 ``SiteConfig`` 的默认值."""
 
 
 def default_site_rate(site: SiteName) -> float:
     """(fork) 这个站点的默认限速 (req/s)."""
     return SiteConfig(**_SITE_CONFIG_DEFAULTS.get(site, {})).rate_limit or 0.0
 
-
-"""个别站点的默认站点配置, 其余站点用 ``SiteConfig`` 的默认值."""
 
 _SITE_DEFAULTS_FILL_MISSING: frozenset[SiteName] = frozenset(
     {SiteName.JAVDB, SiteName.JAVLIBRARY, SiteName.HMV, SiteName.XSLIST, SiteName.JAVTEN}
@@ -2038,15 +2037,24 @@ class SurfsharkConfig(SettingsModel):
 
 class NetworkConfig(SettingsModel):
     minnano_interval_seconds: float = Field(
-        default=6.0, ge=1, le=600, description="みんなのAV 每个 IP 相邻两次请求至少相隔多少秒"
+        default=6.0,
+        ge=1,
+        le=600,
+        description="みんなのAV 每个 IP 相邻两次请求至少相隔多少秒. 默认是实测没被拦的频率, 调快没核实, 可能被按 IP 拦",
     )  # (fork, Q576)
 
     minnano_total_multiple: float = Field(
-        default=4.0, ge=1, le=64, description="みんなのAV 用节点时, 整站合计频率最多是单个 IP 的几倍"
+        default=4.0,
+        ge=1,
+        le=64,
+        description="みんなのAV 用节点时, 整站合计频率最多是单个 IP 的几倍. 4 倍是本项目取的值, 没核实",
     )  # (fork, Q576)
 
     seesaawiki_interval_seconds: float = Field(
-        default=5.0, ge=1, le=600, description="seesaawiki.jp (三个 wiki 来源合计) 每个 IP 相邻两次请求至少相隔多少秒"
+        default=5.0,
+        ge=1,
+        le=600,
+        description="seesaawiki.jp (三个 wiki 来源合计) 每个 IP 相邻两次请求至少相隔多少秒. 默认是实测没被拦的频率, 调快没核实, 可能被按 IP 拦",
     )  # (fork, Q576)
 
     archive_min_interval_seconds: float = Field(

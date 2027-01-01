@@ -2322,15 +2322,15 @@
       },
       "minnano_interval_seconds": {
         "label": "minnano-av interval per IP (seconds)",
-        "description": "Minimum time between two requests from the same IP. 1-600 s, default 6"
+        "description": "Minimum time between two requests from the same IP. 1-600 s, default 6. The default is a rate measured not to get blocked; going faster is unverified and may get the IP blocked"
       },
       "minnano_total_multiple": {
         "label": "minnano-av site-wide multiple",
-        "description": "With nodes, the total rate is at most this many times the single-IP rate. 1-64, default 4"
+        "description": "With nodes, the total rate is at most this many times the single-IP rate. 1-64, default 4 (chosen by this project, unverified)"
       },
       "seesaawiki_interval_seconds": {
         "label": "seesaawiki.jp interval per IP (seconds)",
-        "description": "Three wiki sources combined: minimum time between two requests from the same IP. 1-600 s, default 5"
+        "description": "Three wiki sources combined: minimum time between two requests from the same IP. 1-600 s, default 5. The default is a rate measured not to get blocked; going faster is unverified and may get the IP blocked"
       },
       "archive_min_interval_seconds": {
         "label": "Web archive request interval (seconds)",
@@ -5037,7 +5037,7 @@
       },
       "min_films": {
         "label": "Minimum titles per series",
-        "description": "A series is active once the library has this many titles; raising it does not deactivate active ones. 1-5, default 2"
+        "description": "A series is active once the library has this many titles; raising it does not deactivate active ones; lowering it takes effect at the next start, and activation is never reverted. 1-5, default 2"
       }
     },
     "dependencies": {

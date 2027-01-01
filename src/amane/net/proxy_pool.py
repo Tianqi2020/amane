@@ -522,6 +522,8 @@ def missing_image(host: str | None, url: str, status: int | None, challenged: bo
 
 
 EXIT_PACED_HOSTS: Mapping[str, float] = {host: limits.interval for host, limits in HOST_LIMITS.items()}
+"""(fork) 主机门 (``crawlers/host_gate.py``) 按出口各算间隔的主机 → 同一个 IP 相邻两次发出请求的最小间隔 (秒). 站点按出口限速且有几个出口能用时,
+各个出口的请求可以同时进行, 每个 IP 仍不快过这个间隔; 其余主机整站一个一个来."""
 # (fork, Q576) 设置里能改的那几项: 主机 -> (间隔字段, 整站倍数字段)
 _LIMIT_SETTINGS = {
     "www.minnano-av.com": ("network.minnano_interval_seconds", "network.minnano_total_multiple"),
@@ -547,8 +549,6 @@ def host_limits(host: str) -> HostLimits | None:
     return replace(limits, interval=live(interval_field, limits.interval), total_multiple=multiple)
 
 
-"""(fork) 主机门 (``crawlers/host_gate.py``) 按出口各算间隔的主机 → 同一个 IP 相邻两次发出请求的最小间隔 (秒). 站点按出口限速且有几个出口能用时,
-各个出口的请求可以同时进行, 每个 IP 仍不快过这个间隔; 其余主机整站一个一个来."""
 EXIT_SINGLE_FLIGHT_HOSTS = frozenset(host for host, limits in HOST_LIMITS.items() if limits.single_flight)
 """(fork) 按出口各算时, 每个 IP 同时在途最多一个请求的主机."""
 DIRECT_AND_DEFAULT_SITES: Mapping[str, tuple[str, ...]] = {
