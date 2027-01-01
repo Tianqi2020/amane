@@ -991,15 +991,6 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         affected_only=True,
     ),
     RuleChange(
-        id="actor-q547-dmm-id-page",
-        title="带着唯一 DMM 署名编号的无作品证据名字页按作品级证据计",
-        effective_at=datetime(2027, 1, 1, 19, 0, tzinfo=UTC),
-        commit="",
-        subject="actor",
-        rerun_task=TaskType.ACTOR_SCRAPE,
-        affected_only=True,
-    ),
-    RuleChange(
         id="actor-b07-second-source",
         title="最新艺名: 合辑不计, 换主名要两个独立来源, 员工名排除",
         effective_at=datetime(2027, 1, 1, 20, 0, tzinfo=UTC),

@@ -2419,9 +2419,9 @@ def _paused_followup(payload: ActorScrapePayload, sites: Sequence[str]) -> Follo
 def _rescued_by_dmm_id(
     results: Mapping[str, ActorMetadata | None], resolution: Resolution, ids: Collection[str]
 ) -> list[str]:
-    """(fork) 没采用的页、以及采用了但没有任何作品证据的页 (Q547) 里, 给的 FANZA 编号就是她唯一的 DMM 女优编号的站.
+    """(fork) 没采用的页里, 给的 FANZA 编号就是她唯一的 DMM 女优编号的站.
 
-    有作品证据的已采用页不动: 编号一致的判定不带作品重合明细, 换上去会丢掉认人依据.
+    只动没采用的页: 编号一致的判定不带作品重合明细, 换到已采用的页上会丢掉认人依据、让它带的生日反过来否掉别的页.
     有两个以上编号 (名下混了人或官方重复登记) 时一个都不用."""
     if len(ids) != 1:
         return []
@@ -2429,10 +2429,7 @@ def _rescued_by_dmm_id(
         site
         for site, meta in results.items()
         if meta is not None
-        and (
-            resolution.status.get(site) is not SiteStatus.ACCEPTED
-            or ((found := resolution.assessments.get(site)) is not None and found.evidence is Evidence.NONE)
-        )
+        and resolution.status.get(site) is not SiteStatus.ACCEPTED
         and str(meta.provider_ids.get("fanza") or "").strip() in ids
     ]
 
