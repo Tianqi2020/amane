@@ -110,6 +110,34 @@ async def test_borrowed_jacket_is_compared_with_duga(
             assert out.borrowed_thumbs == {STILL: "dmm"}
 
 
+MAKER = "https://maker.example.test/pb_tst-001.jpg"
+MAKER_POSTER = "https://maker.example.test/pf_tst-001.jpg"
+
+
+@pytest.mark.parametrize(
+    ("official_size", "expected"),
+    [
+        pytest.param((2000, 2842), MAKER_POSTER, id="官网海报明显更大: 一起换"),
+        pytest.param(PORTRAIT, PORTRAIT_URL, id="官网海报不更大: 留来源海报"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_borrowed_jacket_upgraded_to_the_edition_cover_takes_its_poster(
+    resource_store: ResourceStore, tmp_path: Path, official_size: tuple[int, int], expected: str
+) -> None:
+    """(fork, Q625) 借来的封套换成版次官网的同一张大图后, 海报和原来的路径一样: 来源海报明显比同一快照的官网海报小就改用官网那张."""
+    sizes = {PORTRAIT_URL: PORTRAIT, STILL: SCAN, MAKER: (1600, 1074), MAKER_POSTER: official_size}
+    out = await materialize_images(
+        [PORTRAIT_URL], [PORTRAIT_URL], [], resource_store, cast("WebClient", _FrontClient(sizes)), HotSettings(),
+        tmp_path, content_type=ContentType.CENSORED, extrafanart_urls={"dmm": [STILL]},
+        edition_covers=[MAKER], edition_posters={MAKER: MAKER_POSTER},
+    )  # fmt: skip
+    assert out.thumb_urls[:2] == [MAKER, STILL]
+    assert out.borrowed_thumbs == {STILL: "dmm"}
+    assert any(n.startswith("edition_cover:used:") for n in out.ratio_notes["thumb_urls"])
+    assert out.poster_urls[0] == expected
+
+
 @pytest.mark.asyncio
 async def test_source_of_a_shared_first_still_is_the_first_site(resource_store: ResourceStore, tmp_path: Path) -> None:
     client = cast("WebClient", _FrontClient({PORTRAIT_URL: PORTRAIT, STILL: SCAN}))

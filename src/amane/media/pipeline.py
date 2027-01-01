@@ -1259,9 +1259,25 @@ async def _materialize_images(
                 logger.info("sample picture used as jacket", url=url, site=site, size=size)
                 if (local := await store.resolve(url)) is not None:
                     larger_notes.clear()  # 换成借来的封套重比, 拿原来那张比出的留痕作废
-                    for _note, pick in await larger_picks((url, local, size)):
+                    edition_upgrade: str | None = None
+                    for note, pick in await larger_picks((url, local, size)):
                         ordered_thumbs = [pick.url, *(u for u in ordered_thumbs if u != pick.url)]
                         thumb_winner = pick.url
+                        if note == EDITION_NOTE:
+                            edition_upgrade = pick.url
+                    # 借来的封套换成了版次官网图: 海报照上面 ``official_poster`` 那条办 (海报已经挑完, 在这里补比一次); 裁出来的海报不换
+                    official_poster = (edition_posters or {}).get(edition_upgrade) if edition_upgrade else None
+                    if (
+                        official_poster is not None
+                        and DownloadableResource.poster in kinds
+                        and pinned_posters is None
+                        and result_poster_urls
+                        and result_poster_urls[0] != official_poster
+                        and result_poster_urls[0] not in origins
+                        and await _larger_poster(official_poster, result_poster_urls[0], store, client, recheck, policy)
+                    ):
+                        result_poster_urls = [official_poster, *(u for u in result_poster_urls if u != official_poster)]
+                        low_pick = None
     # (fork) 现用海报是同一画面、新挑出的 (含裁出来的) 明显更小: 留用现用这张, 不用小图换掉大图
     if (
         current_poster is not None
