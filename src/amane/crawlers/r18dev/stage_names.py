@@ -37,26 +37,26 @@ def _align(value: str | None, count: int) -> list[str | None]:
     return [None] * count
 
 
-def _agreeing_romaji(kana: str | None, romaji: str | None) -> str | None:
-    """同一段两种读音都有时核对一下, 对不上不给罗马字. 任一边转不出罗马字键则没法核对, 照给.
+def _readings_conflict(kana: str | None, romaji: str | None) -> bool:
+    """同一段两种读音对不上. 缺一种或任一边转不出罗马字键则没法核对, 不算对不上.
 
     只比整串 (两段时连颠倒顺序一起比), 姓名断点错位的 (``Yuki Makimotochi`` 对 ``まきもとちゆき``) 查不出.
     """
-    if kana and romaji:
-        spoken, written = romaji_keys(kana), romaji_keys(romaji)
-        if spoken and written and spoken.isdisjoint(written):
-            return None
-    return romaji
+    if not (kana and romaji):
+        return False
+    spoken, written = romaji_keys(kana), romaji_keys(romaji)
+    return bool(spoken and written and spoken.isdisjoint(written))
 
 
 def split_stage_names(kanji: str, kana: str | None = None, romaji: str | None = None) -> list[StageName]:
-    """现名排第一, 后面是各旧名. 不是「現名（旧名）」写法返回空表."""
+    """现名排第一, 后面是各旧名. 不是「現名（旧名）」写法返回空表.
+
+    任一段的 kana 与 romaji 对不上, 这一行的读音全部不给: 多半是两边的现名旧名写反了, 哪一边对分不出来.
+    """
     names = _bracketed(kanji)
     if names is None:
         return []
-    return [
-        StageName(name, kana_part, _agreeing_romaji(kana_part, romaji_part))
-        for name, kana_part, romaji_part in zip(
-            names, _align(kana, len(names)), _align(romaji, len(names)), strict=True
-        )
-    ]
+    kanas, romajis = _align(kana, len(names)), _align(romaji, len(names))
+    if any(map(_readings_conflict, kanas, romajis, strict=True)):
+        kanas = romajis = [None] * len(names)
+    return [StageName(*item) for item in zip(names, kanas, romajis, strict=True)]

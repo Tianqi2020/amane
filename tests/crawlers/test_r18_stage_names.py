@@ -8,6 +8,7 @@ import pytest
 from amane.crawlers.r18dev.readings import R18ReadingSource
 from amane.crawlers.r18dev.stage_names import StageName, split_stage_names
 from amane.net.errors import SourceError
+from amane.performer_flag import r18 as r18_module
 from amane.performer_flag.r18 import lookup_by_names
 from amane.utils.name_variants import Reading
 
@@ -69,11 +70,12 @@ _YUKI = (
             ("浅岡沙希（浅岡沙季）", "あさおかさき", "Kasaki Asaoka"),
             [("浅岡沙希", None, None), ("浅岡沙季", None, None)],
         ),
-        # 同一段 romaji 和 kana 对不上: 只给 kana
-        (
-            ("甲（乙）", "こうの（おつの）", "Hinano Kikuchi (Otsuno)"),
-            [("甲", "こうの", None), ("乙", "おつの", "Otsuno")],
-        ),
+        # 任一段 romaji 和 kana 对不上: 这一行的读音全部不给
+        (("甲（乙）", "こうの（おつの）", "Hinano Kikuchi (Otsuno)"), [("甲", None, None), ("乙", None, None)]),
+        # 没法核对 (kana 对不齐所以没有): romaji 照给
+        (("甲（乙）", "こうの", "Kono (Otsuno)"), [("甲", None, "Kono"), ("乙", None, "Otsuno")]),
+        # 没法核对 (kana 转不出罗马字键): 两样照给
+        (("甲（乙）", "甲野（乙野）", "Kono (Otsuno)"), [("甲", "甲野", "Kono"), ("乙", "乙野", "Otsuno")]),
         ((" （乙）", None, None), []),
         (("\u3000（乙）", None, None), []),
     ],
@@ -194,6 +196,13 @@ async def test_a_failed_split_lookup_is_not_an_empty_answer() -> None:
         await R18ReadingSource(db).readings(["川村みなみ"])  # type: ignore[arg-type]
     with pytest.raises(ConnectionRefusedError):  # 判定那边整次不重算 (``service._r18_for``)
         await lookup_by_names(db, ["川村みなみ"])  # type: ignore[arg-type]
+
+
+def test_the_works_queries_keep_a_stable_order() -> None:
+    """判定并列时取第一个: 行顺序和类目顺序都要固定."""
+    for query in (r18_module._ROWS, r18_module._ROWS_BY_ID):
+        assert "ORDER BY a.id, va.content_id" in str(query)
+        assert "array_agg(DISTINCT c.name_ja ORDER BY c.name_ja)" in str(query)
 
 
 @pytest.mark.asyncio

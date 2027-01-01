@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 
 _SELECT = (  # (fork) 按名字与按 id 两种条件共用
     "SELECT a.name_kanji AS name, a.id AS aid, va.content_id AS cid, "
-    "COALESCE((SELECT array_agg(DISTINCT c.name_ja) FROM derived_video_category vc "
+    "COALESCE((SELECT array_agg(DISTINCT c.name_ja ORDER BY c.name_ja) FROM derived_video_category vc "
     "JOIN derived_category c ON c.id = vc.category_id "
     "WHERE vc.content_id = va.content_id AND vc.category_id = ANY(:cats)), ARRAY[]::text[]) AS flagged "
     "FROM derived_actress a JOIN derived_video_actress va ON va.actress_id = a.id "

@@ -5,6 +5,7 @@
 """
 
 import re
+import unicodedata  # (fork)
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING
 
@@ -47,11 +48,7 @@ _VALUE = "{value}"
 _BUILTIN_VALUELESS = frozenset({"中文字幕"})
 """MDCx 写的无值标记; 与本程序默认写法相同, 但不依赖设置."""
 
-# (fork) ↓ 感謝祭只认前面还有别的字且不是「ファン」的: 单独的「感謝祭」是 javdb 繁中对 DMM「ファン感謝・訪問」的译名
-_PROMO_RE = re.compile(
-    r"[%％]\s*(?:OFF|オフ)|セール(?!ス)|キャンペーン(?!ガール)|(?<!^)(?<!ファン)感謝祭", re.IGNORECASE
-)
-# (fork) ↑
+_PROMO_RE = re.compile(r"[%％]\s*(?:OFF|オフ)|セール(?!ス)|キャンペーン(?!ガール)", re.IGNORECASE)
 """DMM / MGS 的促销活动名 (``50％OFFセール第7弾`` 等), 不是影片类型. ``セールスマン`` 与 DMM 分类 ``キャンペーンガール`` 不算."""
 
 _GLUE_DOTS = "·・･•‧∙"
@@ -103,7 +100,23 @@ def number_prefixes(number: str | None) -> set[str]:
 
 
 def is_promo_tag(name: str) -> bool:
-    return _PROMO_RE.search(name.strip()) is not None  # (fork) strip
+    return _PROMO_RE.search(name) is not None or _is_thanksgiving_sale(name)  # (fork) 感謝祭
+
+
+# (fork) ↓
+_THANKSGIVING_RE = re.compile(r"(?<!ファン)感謝祭")
+
+
+def _is_thanksgiving_sale(name: str) -> bool:
+    """「ネクストグループ感謝祭」一类的限时促销. 单独的「感謝祭」是 javdb 繁中对 DMM「ファン感謝・訪問」的译名, 不算.
+
+    先做 NFKC (半角片假名) 再去掉全部空白, 只用于这一项: 别的促销词按原样匹配.
+    """
+    text = "".join(unicodedata.normalize("NFKC", name).split())
+    return text != "感謝祭" and _THANKSGIVING_RE.search(text) is not None
+
+
+# (fork) ↑
 
 
 def is_generated_tag(name: str, rule_sets: Iterable[NfoTagRules] = (), number: str | None = None) -> bool:
