@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 import csv
 import os
+import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
 
+from amane import task_issues
 from amane.config import HotSettings, LegacyCleanupConfig, NfoConfig
 from amane.db.models import MediaFileStatus
 from amane.enums import MoveMode
@@ -23,6 +25,7 @@ from amane.handlers import (
     OrganizeHandler,
     OrganizePayload,
     build_preview,
+    legacy_cleanup,
 )
 from amane.handlers.legacy_cleanup import backfill_history_from_worklog
 from amane.handlers.models import LegacyCleanupResult, OrganizeResult
@@ -37,6 +40,7 @@ from amane.library import (
 )
 from amane.library.rules import WORK_LOG_FILENAME
 from amane.organize.legacy_cleanup import LegacySkipReason
+from tests.helpers import LOAD_TOLERANT_TIMEOUT, wait_until
 
 if TYPE_CHECKING:
     from amane.db.models import Library
@@ -761,3 +765,172 @@ async def test_products_are_rendered_with_the_film_actor_genders(env: _Env, monk
     await env.preview(_hot())
     assert len(seen) >= 2
     assert all(isinstance(g, dict) and g.get("Guy") is ActorGender.MALE for g in seen)
+
+
+async def _cancel_inside_film(
+    env: _Env, monkeypatch: pytest.MonkeyPatch, *, fail: bool = False
+) -> tuple[LegacyCleanupHandler, LegacyCleanupPayload, asyncio.Task]:
+    """跑清除任务, 第一部挪文件的线程里停住时取消, 再放行 (``fail`` 时这一部随后出错)."""
+    hot = _hot()
+    preview = await env.preview(hot)
+    include = [plan.inputs.media_file_id for plan in preview.plans]
+    handler = env.handler(hot)
+    payload = LegacyCleanupPayload(library_id=env.src.id or 0, preview_id=preview.preview_id, include=include)
+    entered, release = threading.Event(), threading.Event()
+    real = legacy_cleanup.execute_film
+
+    def blocked(*args, **kwargs):
+        entered.set()
+        release.wait(LOAD_TOLERANT_TIMEOUT)
+        if fail:
+            raise OSError("network share gone")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(legacy_cleanup, "execute_film", blocked)
+    task = asyncio.create_task(task_issues.run_collecting(handler, payload))
+    await wait_until(entered.is_set)
+    task.cancel()
+    await asyncio.sleep(0)
+    release.set()
+    await asyncio.wait({task}, timeout=LOAD_TOLERANT_TIMEOUT)
+    return handler, payload, task
+
+
+async def _cleaned_at(env: _Env, media_id: int) -> datetime | None:
+    (row,) = await env.repo.list_organize_history(media_file_id=media_id)
+    return row.cleaned_at
+
+
+async def _organized_films(env: _Env, *numbers: str) -> dict[str, int]:
+    await env.build()
+    ids = {}
+    for number in numbers:
+        ids[number] = await env.add_film(number, number)
+        env.leave_legacy(number, names=(f"{number}.nfo",))
+    await env.organize(_hot())
+    return ids
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_cancel_while_moving_the_last_film_is_recorded_done(env: _Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    """(Q610) 挪的途中取消且后面没有别的片: 挪完、记清除、按完成记, 结果里写明取消来晚了."""
+    ids = await _organized_films(env, NUMBER)
+
+    _handler, _payload, task = await _cancel_inside_film(env, monkeypatch)
+
+    result = task.result()
+    assert result.success, result.error
+    assert result.result is not None and result.result.films == 1 and result.result.batches
+    assert [w.code for w in result.warnings] == ["cancel_too_late"]
+    assert await _cleaned_at(env, ids[NUMBER]) is not None
+    assert not (env.src_root / NUMBER / f"{NUMBER}.nfo").exists()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_cancel_with_films_left_stops_after_the_current_one(env: _Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    """(Q610) 后面还有片时取消: 手上这部做完并记清除, 任务仍记取消, 结果有已清部数和批次."""
+    ids = await _organized_films(env, NUMBER, "AARM-166")
+
+    handler, payload, task = await _cancel_inside_film(env, monkeypatch)
+
+    assert task.cancelled()
+    assert await _cleaned_at(env, ids[NUMBER]) is not None
+    assert await _cleaned_at(env, ids["AARM-166"]) is None
+    assert (env.src_root / "AARM-166" / "AARM-166.nfo").exists()
+    partial = handler.failure_result(payload)
+    assert partial is not None
+    assert (partial.films, partial.moved, len(partial.batches)) == (1, 2, 1)  # 每部: NFO 和一张剧照
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_cancel_with_a_failing_last_film_stays_cancelled(env: _Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    ids = await _organized_films(env, NUMBER)
+
+    handler, payload, task = await _cancel_inside_film(env, monkeypatch, fail=True)
+
+    assert task.cancelled()
+    assert await _cleaned_at(env, ids[NUMBER]) is None
+    partial = handler.failure_result(payload)
+    assert partial is not None and (partial.films, partial.failed) == (0, 1)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_cancel_before_moving_moves_nothing(env: _Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    ids = await _organized_films(env, NUMBER, "AARM-166")
+    hot = _hot()
+    preview = await env.preview(hot)
+    handler = env.handler(hot)
+    payload = LegacyCleanupPayload(
+        library_id=env.src.id or 0, preview_id=preview.preview_id, include=list(ids.values())
+    )
+    entered = asyncio.Event()
+
+    async def stuck(*_args: object) -> None:
+        entered.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(handler, "_replan", stuck)
+    task = asyncio.create_task(task_issues.run_collecting(handler, payload))
+    await asyncio.wait_for(entered.wait(), LOAD_TOLERANT_TIMEOUT)
+    task.cancel()
+    await asyncio.wait({task}, timeout=LOAD_TOLERANT_TIMEOUT)
+
+    assert task.cancelled()
+    for number, media_id in ids.items():
+        assert (env.src_root / number / f"{number}.nfo").exists()
+        assert await _cleaned_at(env, media_id) is None
+    assert handler.failure_result(payload) is None
+
+
+@pytest.mark.parametrize(
+    ("step", "films", "done", "cleaned"),
+    [
+        ("execute_film", 1, True, True),  # 最后一部清到一半: 清完, 按完成记
+        ("plan_history_rows", 1, True, False),  # 清除还没动手: 不再清, 整理按完成记 (Q100)
+        ("execute_film", 2, False, True),  # 后面还有片: 手上这部清完并记下, 记取消
+    ],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_cancel_during_auto_cleanup(
+    env: _Env, monkeypatch: pytest.MonkeyPatch, step: str, films: int, done: bool, cleaned: bool
+) -> None:
+    """(Q610) 整理里的自动清除: 挪了的一定记清除; 整理全做完了的任务按完成记."""
+    await env.build()
+    for number in (NUMBER, "AARM-166")[:films]:
+        await env.add_film(number, number)
+        env.leave_legacy(number, names=(f"{number}.nfo",))
+    entered, release = threading.Event(), threading.Event()
+    stuck = asyncio.Event()
+    real = getattr(legacy_cleanup, step)
+
+    def blocked_move(*args, **kwargs):
+        entered.set()
+        release.wait(LOAD_TOLERANT_TIMEOUT)
+        return real(*args, **kwargs)
+
+    async def blocked_plan(*_args, **_kwargs):
+        entered.set()
+        await stuck.wait()
+
+    monkeypatch.setattr(legacy_cleanup, step, blocked_move if step == "execute_film" else blocked_plan)
+    handler = OrganizeHandler(
+        env.repo, _hot(after_organize=True), env.store, None, library_locks=env.locks, data_dir=env.data_dir
+    )
+    payload = OrganizePayload(library_id=env.src.id or 0, path=str(env.src_root))
+    task = asyncio.create_task(task_issues.run_collecting(handler, payload))
+    await wait_until(entered.is_set)
+    task.cancel()
+    await asyncio.sleep(0)
+    release.set()
+    await asyncio.wait({task}, timeout=LOAD_TOLERANT_TIMEOUT)
+
+    assert task.cancelled() is not done
+    rows = await env.repo.list_organize_history_by_source_library(env.src.id or 0)
+    assert [row.cleaned_at is not None for row in rows] == [cleaned]
+    (first, *_) = _records(env.done_root)
+    if done:
+        result = task.result().result
+        assert result is not None and result.cancelled_after_finish
+        assert (result.legacy_cleaned > 0) is cleaned
+        assert result.legacy_cleanup_problems == (0 if cleaned else 1)
+        assert ("已清除旧文件" if cleaned else "任务取消") in first["说明"]

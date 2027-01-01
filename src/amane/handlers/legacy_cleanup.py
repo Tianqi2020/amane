@@ -17,8 +17,10 @@ import csv
 import os
 import secrets
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -43,7 +45,7 @@ from ..organize.legacy_cleanup import (
     plan_film,
 )
 from ..utils.path import is_descendant, path_key
-from ..utils.settle import settle_before_cancel
+from ..utils.settle import finish_despite_cancel, settle_before_cancel
 from ..utils.threads import in_thread, path_is_dir
 from ._common import LibraryTaskLocks
 from .models import LEGACY_CLEANUP_SKIP_LIMIT, LegacyCleanupPayload, LegacyCleanupResult, LegacyCleanupSkip
@@ -470,6 +472,15 @@ class RunSummary:
         return text
 
 
+class _FilmFailed(Exception):
+    """(fork, Q610) 最后一部没做成: 让 ``finish_despite_cancel`` 照记取消, 不按完成记."""
+
+
+def _note_late_cancel(number: str | None) -> None:
+    """(fork, Q610) 取消来时已在最后一部: 任务按完成记, 在结果里说明."""
+    task_issues.warn("取消来晚了", number or "", "取消来时已在最后一段, 已经做完", code="cancel_too_late")
+
+
 async def run_plans(
     repo: Repository,
     plans: Sequence[FilmPlan],
@@ -478,29 +489,34 @@ async def run_plans(
     retain_dir: Path | None,
     remove_empty_dirs: bool,
     progress: Callable[[int, int, str], Awaitable[None]] | None = None,
+    summary: RunSummary | None = None,
+    finish: Callable[[RunSummary], Awaitable[None]] | None = None,
 ) -> RunSummary:
-    """逐部执行; 一部片的失败不影响其它. 旧文件全部挪走的影片记为已清除."""
-    summary = RunSummary()
+    """逐部执行; 一部片的失败不影响其它. 旧文件全部挪走的影片记为已清除.
+
+    (fork, Q610) 一部片的挪文件和记清除是一个整体: 开始了就做完再抛取消, 做成的部分记在 ``summary`` 里.
+    给了 ``finish`` (挪完后的收尾) 时, 最后一部连同收尾期间来的取消作罢, 任务按完成记; 没做成则照记取消.
+    """
+    summary = RunSummary() if summary is None else summary
     total = len(plans)
-    batches: dict[str, None] = {}
-    for index, plan in enumerate(plans, start=1):
+
+    async def clean_film(plan: FilmPlan) -> bool:
+        """返回这一部是否做成 (没有挪不动的文件, 该记的清除记录记上了)."""
         inputs = plan.inputs
         try:
-            outcome = await settle_before_cancel(
-                asyncio.to_thread(
-                    execute_film,
-                    plan,
-                    plan.files,
-                    batch=batch,
-                    retain_dir=retain_dir,
-                    remove_empty_dirs=remove_empty_dirs,
-                )
+            outcome = await asyncio.to_thread(
+                execute_film,
+                plan,
+                plan.files,
+                batch=batch,
+                retain_dir=retain_dir,
+                remove_empty_dirs=remove_empty_dirs,
             )
         except Exception as exc:  # 单部片出错 (权限、网络盘断开等): 记下继续下一部
             logger.error("legacy cleanup: film failed", number=inputs.number, error=str(exc), exc_info=exc)
             summary.failed += 1
             summary.skips.append((inputs.number, SkippedItem(LegacySkipReason.MOVE_FAILED, None, str(exc))))
-            continue
+            return False
         if outcome.moved:
             summary.films += 1
         summary.moved += len(outcome.moved)
@@ -508,18 +524,62 @@ async def run_plans(
         summary.dirs_removed += outcome.dirs_removed
         summary.failed += len(outcome.failed)
         summary.skips.extend((inputs.number, item) for item in (*outcome.skipped, *outcome.failed))
-        if outcome.batch:
-            batches[outcome.batch] = None
+        if outcome.batch and outcome.batch not in summary.batches:
+            summary.batches.append(outcome.batch)
         if len(outcome.moved) == len(plan.files) and not outcome.skipped and not outcome.failed and not plan.incomplete:
             try:
                 with failures.watch("cleanup_mark", "旧文件已挪走但没能标记为已清理"):
                     await repo.mark_organize_history_cleaned([inputs.history_id], batch=outcome.batch)
             except Exception as exc:
                 logger.warning("legacy cleanup: marking history failed", history_id=inputs.history_id, error=str(exc))
+                return False
+        return not outcome.failed
+
+    async def report(index: int, plan: FilmPlan) -> None:
         if progress is not None:
-            await progress(index, total, inputs.number or "")
-    summary.batches = list(batches)
+            await progress(index, total, plan.inputs.number or "")
+
+    async def last_step(plan: FilmPlan, finish: Callable[[RunSummary], Awaitable[None]]) -> None:
+        ok = await clean_film(plan)
+        await report(total, plan)
+        await finish(summary)
+        if not ok:
+            raise _FilmFailed
+
+    for index, plan in enumerate(plans, start=1):
+        if finish is not None and index == total:
+            late = partial(_note_late_cancel, plan.inputs.number)
+            with suppress(_FilmFailed):  # 没有取消: 失败已记在 summary 里
+                await finish_despite_cancel(last_step(plan, finish), on_dropped=late)
+            return summary
+        await settle_before_cancel(clean_film(plan))
+        await report(index, plan)
+    if finish is not None:  # 一部都不用挪
+        await finish(summary)
     return summary
+
+
+def _run_result(library_id: int, summary: RunSummary, excluded: int) -> LegacyCleanupResult:
+    return LegacyCleanupResult(
+        library_id=library_id,
+        films=summary.films,
+        moved=summary.moved,
+        moved_bytes=summary.moved_bytes,
+        dirs_removed=summary.dirs_removed,
+        skipped=summary.skipped,
+        failed=summary.failed,
+        excluded=excluded,
+        batches=summary.batches,
+        skips=[
+            LegacyCleanupSkip(
+                reason=item.reason,
+                number=number,
+                path=str(item.path) if item.path is not None else None,
+                detail=item.detail,
+            )
+            for number, item in summary.skips[:LEGACY_CLEANUP_SKIP_LIMIT]
+        ],
+    )
 
 
 class LegacyCleanupHandler(TaskHandler[LegacyCleanupPayload, LegacyCleanupResult]):
@@ -545,6 +605,13 @@ class LegacyCleanupHandler(TaskHandler[LegacyCleanupPayload, LegacyCleanupResult
         self._data_dir = data_dir
         self._library_locks = library_locks if library_locks is not None else LibraryTaskLocks()
         self._hot_source = hot_source
+        # (fork, Q610) 按预览编号记做到哪了, 取消或崩溃时 ``failure_result`` 取走
+        self._reports: dict[str, tuple[RunSummary, int]] = {}
+
+    def failure_result(self, payload: LegacyCleanupPayload) -> LegacyCleanupResult | None:
+        """取消或崩溃时留下已清的部分."""
+        report = self._reports.pop(payload.preview_id, None)
+        return None if report is None else _run_result(payload.library_id, *report)
 
     def _hot(self) -> HotSettings:
         return self._hot_source.hot() if self._hot_source is not None else self._config
@@ -633,28 +700,25 @@ class LegacyCleanupHandler(TaskHandler[LegacyCleanupPayload, LegacyCleanupResult
             plans, replan_skips = await self._replan(library, chosen, hot)
             batch = TrashBatch.start(TrashBatchKind.LEGACY_CLEANUP)
             await self.report_progress(0, len(plans), "legacy_cleanup")
-            summary = await run_plans(
+            summary = RunSummary(skips=list(replan_skips))
+            self._reports[payload.preview_id] = (summary, excluded)
+
+            async def finish(_summary: RunSummary) -> None:
+                if preview.clean_history_ids:
+                    await self._repo.mark_organize_history_cleaned(preview.clean_history_ids, batch=None)
+                await self.report_progress(len(plans), len(plans), "done")
+
+            await run_plans(
                 self._repo,
                 plans,
                 batch=batch,
                 retain_dir=retain_dir_for(self._data_dir),
                 remove_empty_dirs=hot.legacy_cleanup.remove_empty_dirs,
                 progress=self.report_progress,
+                summary=summary,
+                finish=finish,
             )
-            summary.skips.extend(replan_skips)
-            if preview.clean_history_ids:
-                await self._repo.mark_organize_history_cleaned(preview.clean_history_ids, batch=None)
-            await self.report_progress(len(plans), len(plans), "done")
 
-        skips = [
-            LegacyCleanupSkip(
-                reason=item.reason,
-                number=number,
-                path=str(item.path) if item.path is not None else None,
-                detail=item.detail,
-            )
-            for number, item in summary.skips[:LEGACY_CLEANUP_SKIP_LIMIT]
-        ]
         logger.info(
             "legacy cleanup completed",
             library_id=library.id,
@@ -668,21 +732,8 @@ class LegacyCleanupHandler(TaskHandler[LegacyCleanupPayload, LegacyCleanupResult
             batches=summary.batches,
             trash=str(preview.library_root / TRASH_DIRNAME),
         )
-        return TaskResult(
-            True,
-            result=LegacyCleanupResult(
-                library_id=library.id,
-                films=summary.films,
-                moved=summary.moved,
-                moved_bytes=summary.moved_bytes,
-                dirs_removed=summary.dirs_removed,
-                skipped=summary.skipped,
-                failed=summary.failed,
-                excluded=excluded,
-                batches=summary.batches,
-                skips=skips,
-            ),
-        )
+        self._reports.pop(payload.preview_id, None)
+        return TaskResult(True, result=_run_result(library.id, summary, excluded))
 
 
 # --- 整理成功后自动清除 ---
@@ -699,6 +750,7 @@ async def clean_after_organize(
     data_dir: Path | None,
     known_titles: Mapping[str, frozenset[str]],
     video_extensions: frozenset[str],
+    ran: RunSummary | None = None,
 ) -> RunSummary | None:
     """整理里某部片完全落盘并提交后清除它的旧文件. 设置没开 (或「整理成功后自动清除」没开) 时什么都不做返回 None.
 
@@ -722,15 +774,16 @@ async def clean_after_organize(
             summary.skips.append((plan.inputs.number, SkippedItem(plan.film_skip, None, plan.film_skip_detail)))
     runnable = [plan for plan in plans if plan.film_skip is None]
     if runnable:
-        ran = await run_plans(
+        done = await run_plans(
             repo,
             runnable,
             batch=batch,
             retain_dir=retain_dir_for(data_dir),
             remove_empty_dirs=hot.legacy_cleanup.remove_empty_dirs,
+            summary=ran,
         )
-        ran.skips.extend(summary.skips)
-        summary = ran
+        done.skips.extend(summary.skips)
+        summary = done
         if not any(plan.files or plan.skips for plan in runnable):
             await repo.mark_organize_history_cleaned([row.id or 0], batch=None)
     return summary

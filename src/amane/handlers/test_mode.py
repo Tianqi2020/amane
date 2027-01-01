@@ -136,45 +136,50 @@ class TestModeUndoHandler(TaskHandler[TestModeUndoPayload, TestModeUndoResult]):
                         if lib_id is not None and lib_id not in locked:
                             # 拿锁之后才出现的库: 留在账本里等下一次.
                             continue
-                        outcome = await self._undo_one(entry, blocked.get(entry.seq))
-                        processed.append(entry)
-                        match outcome.status:
-                            case UndoStatus.UNDONE:
-                                result.undone += 1
-                                resolved.add(entry.seq)
-                                if entry.op is JournalOp.MEDIA_PATH and entry.path and entry.dest:
-                                    restored.append(entry)
-                                await settle_before_cancel(asyncio.to_thread(journal.mark_undone, entry.seq))
-                                if lib_id is not None:
-                                    touched.add(lib_id)
-                            case UndoStatus.NOOP:
-                                result.noop += 1
-                                resolved.add(entry.seq)
-                                await settle_before_cancel(asyncio.to_thread(journal.mark_undone, entry.seq))
-                            case UndoStatus.SKIPPED | UndoStatus.FAILED:
-                                if outcome.status is UndoStatus.SKIPPED:
-                                    result.skipped += 1
-                                else:
-                                    result.failed += 1
-                                reason = outcome.reason or ""
-                                logger.warning(
-                                    "test mode undo not applied",
-                                    seq=entry.seq,
-                                    op=str(entry.op),
-                                    path=entry.path,
-                                    status=str(outcome.status),
-                                    reason=reason,
-                                )
-                                if len(result.items) < TEST_MODE_UNDO_REPORT_LIMIT:
-                                    result.items.append(
-                                        UndoReportItem(
-                                            path=entry.path or entry.dest or "",
-                                            status="skipped" if outcome.status is UndoStatus.SKIPPED else "failed",
-                                            reason=reason,
-                                        )
+
+                        # (fork, Q610) 撤回一条和记下它撤过了是一个整体: 开始了就做完再抛取消
+                        async def undo(entry: JournalEntry, lib_id: int | None) -> None:
+                            outcome = await self._undo_one(entry, blocked.get(entry.seq))
+                            processed.append(entry)
+                            match outcome.status:
+                                case UndoStatus.UNDONE:
+                                    result.undone += 1
+                                    resolved.add(entry.seq)
+                                    if entry.op is JournalOp.MEDIA_PATH and entry.path and entry.dest:
+                                        restored.append(entry)
+                                    await asyncio.to_thread(journal.mark_undone, entry.seq)
+                                    if lib_id is not None:
+                                        touched.add(lib_id)
+                                case UndoStatus.NOOP:
+                                    result.noop += 1
+                                    resolved.add(entry.seq)
+                                    await asyncio.to_thread(journal.mark_undone, entry.seq)
+                                case UndoStatus.SKIPPED | UndoStatus.FAILED:
+                                    if outcome.status is UndoStatus.SKIPPED:
+                                        result.skipped += 1
+                                    else:
+                                        result.failed += 1
+                                    reason = outcome.reason or ""
+                                    logger.warning(
+                                        "test mode undo not applied",
+                                        seq=entry.seq,
+                                        op=str(entry.op),
+                                        path=entry.path,
+                                        status=str(outcome.status),
+                                        reason=reason,
                                     )
-                                else:
-                                    result.truncated = True
+                                    if len(result.items) < TEST_MODE_UNDO_REPORT_LIMIT:
+                                        result.items.append(
+                                            UndoReportItem(
+                                                path=entry.path or entry.dest or "",
+                                                status="skipped" if outcome.status is UndoStatus.SKIPPED else "failed",
+                                                reason=reason,
+                                            )
+                                        )
+                                    else:
+                                        result.truncated = True
+
+                        await settle_before_cancel(undo(entry, lib_id))
                         await self.report_progress(index, total, entry.path or "")
                 finally:
                     # 取消 / 异常时也要把已撤回的条目从账本里去掉, 未处理的原样留下.

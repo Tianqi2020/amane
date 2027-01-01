@@ -1,17 +1,20 @@
 """测试模式撤回中途崩溃后重跑: 已放回的原件不能被后面的 CREATE 删掉; 撤回进度落盘后重跑跳过已撤回的条目."""
 
 import asyncio
+import threading
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
 
 from amane.handlers import LibraryTaskLocks, TestModeUndoHandler, TestModeUndoPayload
+from amane.handlers import test_mode as test_mode_handlers
 from amane.library import TrashBatch, TrashBatchKind, fsops
 from amane.library.journal import ChangeJournal, JournalOp
 from amane.library.trash import move_to_trash
 from amane.media.nfo_backup import NfoBackupOutcome, backup_existing_nfo
-from tests.helpers import tree_snapshot
+from tests.helpers import LOAD_TOLERANT_TIMEOUT, tree_snapshot, wait_until
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -173,3 +176,35 @@ async def test_undo_cleans_empty_dirs_off_the_event_loop(
     await _undo_handler(repo).handle(TestModeUndoPayload())
 
     assert on_loop == [False]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_cancel_while_undoing_an_entry_records_it(
+    repo: Repository, test_mode_journal: ChangeJournal, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(Q610) 撤回一条做到一半取消: 做完并从账本里去掉, 没动手的原样留下."""
+    root = tmp_path / "lib"
+    root.mkdir()
+    files = [root / "a.jpg", root / "b.jpg"]
+    for file in files:
+        fsops.create(file, partial(file.write_bytes, b"new"), library_root=root)
+    entered, release = threading.Event(), threading.Event()
+    real = test_mode_handlers.undo_fs_entry
+
+    def blocked(*args, **kwargs):
+        entered.set()
+        release.wait(LOAD_TOLERANT_TIMEOUT)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(test_mode_handlers, "undo_fs_entry", blocked)
+    task = asyncio.create_task(_undo_handler(repo).handle(TestModeUndoPayload()))
+    await wait_until(entered.is_set)
+    task.cancel()
+    await asyncio.sleep(0)
+    release.set()
+    await asyncio.wait({task}, timeout=LOAD_TOLERANT_TIMEOUT)
+
+    assert task.cancelled()
+    left = [file for file in files if file.exists()]
+    assert len(left) == 1
+    assert [e.path for e in test_mode_journal.entries()] == [str(left[0])]
