@@ -43,7 +43,7 @@ from ..media.video_probe import media_report, probe_video_size
 from ..organize.subtitles import discover_subtitles
 from ..parsing.file_info import parse_file_info
 from ..utils.path import path_key
-from ..utils.settle import settle_before_cancel  # (fork)
+from ..utils.settle import finish_despite_cancel  # (fork)
 from ..utils.threads import existing_disk_path
 from ._common import LibraryTaskLocks, finalize_media_file, register_media_file
 from .discard_data_pack import build_pack_material, data_job
@@ -310,7 +310,7 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
                 raise files.DiscardError(f"打包失败, 已撤掉写出的包, 原文件未动: {exc}") from exc
             raise
         # 从这里起动原文件: 整段不可被取消打断, 否则会停在「原文件已改名、数据库未记」的中间态.
-        return await settle_before_cancel(
+        return await finish_despite_cancel(
             self._commit(payload, media_files, libraries, plans, discarded_at, packed, pictures, token, reused)
         )
 
@@ -684,7 +684,7 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
                     logger.info("discard restore step", archive=str(pack), detail=line)
                 moves.extend((temp / Path(m.path).name, Path(m.path)) for m in archive.members)
             # 放回、登记与清状态不可被取消打断, 否则会停在「文件已放回、状态还是弃置」.
-            return await settle_before_cancel(
+            return await finish_despite_cancel(
                 self._place_and_finish(payload, record, libraries, moves, prepared, notes, pending)
             )
         finally:

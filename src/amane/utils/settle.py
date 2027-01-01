@@ -72,6 +72,22 @@ async def settle_before_cancel[R](write: Coroutine[Any, Any, R], *, what: str | 
         _stops.reset(token)
 
 
+async def finish_despite_cancel[R](write: Coroutine[Any, Any, R]) -> R:
+    """(fork, Q610) 不可打断的最后一段: 这期间来的取消等它做完后作罢 —— 做成了就照常返回结果 (任务按完成记, 不报「已取消」).
+
+    不置 ``stop_requested``: 这一段必须整段做完. 做失败时照 ``settle`` 抛取消."""
+    task = asyncio.ensure_future(write)
+    try:
+        return await settle(task)
+    except asyncio.CancelledError:
+        if not task.done() or task.cancelled() or task.exception() is not None:
+            raise
+        current = asyncio.current_task()
+        while current is not None and current.cancelling():
+            current.uncancel()
+        return task.result()
+
+
 class write_in_thread[**P, R](in_thread[P, R]):
     """写盘用的 ``in_thread``: 调用方被取消时等线程做完才抛取消."""
 

@@ -91,7 +91,7 @@ def _require_not_current(key_id: str, discard: DiscardConfig) -> None:
 
 
 @router.delete("/{key_id}", status_code=204)
-async def delete_discard_key(key_id: str, repo: RepoDep, config: ConfigDep) -> None:
+async def delete_discard_key(key_id: str, repo: RepoDep, config: ConfigDep, runtime: RuntimeDep) -> None:
     """删掉一把不再用的钥匙. 现在打包还在用它、有打包任务、或还有没退役的包用它时 409; 删了就解不开用它打的包了."""
     discard = config.hot.discard
     if all(key.id != key_id for key in discard.keys):
@@ -111,6 +111,7 @@ async def delete_discard_key(key_id: str, repo: RepoDep, config: ConfigDep) -> N
     _require_not_current(key_id, discard)
     remaining = [key.model_dump() for key in discard.keys if key.id != key_id]
     config.update({"discard": {"keys": remaining}}, confirm_clear=["discard.keys"])
+    await runtime.apply_rebuild(skip_if_unchanged=True)  # (fork, Q610) 处理器持有的是构造时的设置
 
 
 @router.get("/{key_id}/packs")
@@ -192,7 +193,7 @@ async def _note_exported(repo: RepoDep, runtime: RuntimeDep, key_ids: list[str])
 
 @router.post("/import")
 async def import_discard_keys(
-    req: DiscardKeyImportRequest, repo: RepoDep, config: ConfigDep
+    req: DiscardKeyImportRequest, repo: RepoDep, config: ConfigDep, runtime: RuntimeDep
 ) -> DiscardKeyImportResponse:
     """按编号合并钥匙 (同编号密码不同则整个拒绝, 什么都不改), 缺的包登记补上, 已有的不动."""
     master = _master_key(req.master_key)
@@ -218,6 +219,7 @@ async def import_discard_keys(
     if added:
         merged = [key.model_dump() for key in (*discard.keys, *added)]
         config.update({"discard": {"keys": merged}})
+        await runtime.apply_rebuild(skip_if_unchanged=True)  # (fork, Q610) 不重建的话还原仍按旧钥匙表找密码
     return DiscardKeyImportResponse(keys_added=len(added), packs_added=await repo.import_discard_packs(packs))
 
 
