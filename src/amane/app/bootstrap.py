@@ -981,7 +981,6 @@ async def start_app(
     # (fork) javdb 按需: 队列里不满足条件的补抓任务撤掉
     await steps.run("followups", "启动时过时的补抓任务没撤掉", partial(cancel_unneeded_followups, repo, hot), None)
     await label_legacy_translations(repo, translation_cache)  # (fork) 译文缓存旧行标上刮削来历里记的模型 (只跑一次)
-    await rekey_translations(repo, translation_cache, config.hot)  # (fork, Q570) 旧行按原文补键 (只跑一次)
     try:  # (fork) 规则登记还没重跑过的: 影片 → 演员 → 分类依次排上 (不调模型); 上次做完没来得及记的先补记
         with failures.startup("rule_rerun", "规则登记的自动重跑没排上, 库里数据停在旧规则"):
             await facet_rule_rerun.queue()
@@ -1132,9 +1131,13 @@ async def start_app(
     model_rerun_task = asyncio.create_task(
         AutoModelRerun(repo, lambda: config.hot, lambda: runtime.lineage_store, counts=retry_counts).run()
     )  # (fork) 自动重跑里「要模型」的片, 模型可用时补一次带模型的重算
-    rejudge_task = asyncio.create_task(  # (fork) 存量译文按译后检查重判一次, 不合格的排队重译
-        rejudge_translations(repo, lineage_store, config.hot, facet_rule_rerun.settled)
-    )
+
+    async def rekey_then_rejudge() -> None:  # (fork)
+        # (Q570) 补键要几分钟, 放后台; 没补完的旧行照旧按送翻译写法认. 重判排的重译在补键之后
+        await rekey_translations(repo, translation_cache, config.hot)
+        await rejudge_translations(repo, lineage_store, config.hot, facet_rule_rerun.settled)
+
+    rejudge_task = asyncio.create_task(rekey_then_rejudge())  # (fork) 存量译文按译后检查重判一次, 不合格的排队重译
     orphan_sweep_task = asyncio.create_task(  # (fork) 没有影片用的空条目: 有请求时与每天各清一次
         OrphanSweep(
             repo,
