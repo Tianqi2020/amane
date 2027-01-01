@@ -167,7 +167,7 @@ from .facet_rename_record import (  # (fork)
 from .facet_rename_record import (
     snapshot as rename_snapshot,
 )
-from .review_record import reviewing  # (fork)
+from .review_record import ALIASES_ACTION, REVIEW_ACTOR, open_adoption, reviewing  # (fork)
 from .undoable import capture_links, in_recorded_batches, note_new_links
 
 
@@ -384,16 +384,21 @@ def _clear_record(actors: Sequence[Actor], batch: str | None) -> dict[str, Any]:
 
 
 @asynccontextmanager
-async def _recording_aliases(session: AsyncSession, actor_id: int, batch: str) -> AsyncGenerator[None]:
-    """(fork) 正常走完才提交; ``batch`` 非空时别名行的变化记进这个修改记录批次."""
-    if not batch:
+async def _recording_aliases(session: AsyncSession, actor_id: int, record: bool) -> AsyncGenerator[None]:
+    """(fork) 正常走完才提交. ``record`` 且这位演员还有没放回的「是同一人」确认 (``open_adoption``) 时, 别名行的变化记进修改记录
+    (批次同那次确认); 撤销确认时, 确认之后各次记下的别名变化按时间倒序一起退回 (``UndoRepoMixin._restore_adoption``).
+
+    要不要记按演员在修改记录里查, 不靠任务载荷带批次号: 哪条任务 (确认排的、并进去的、派生的) 来写都一样记,
+    确认放回之后就查不到, 不用去清排着的任务. 调用方须已取得写锁: 查询与放回都在写锁下, 放回提交之后写的一定查不到."""
+    adoption = await open_adoption(session, actor_id) if record else None
+    if adoption is None:
         yield
         await session.commit()
         return
-    async with reviewing(session, "review_actor", batch=batch) as keep:
+    async with reviewing(session, REVIEW_ACTOR, batch=adoption.batch, action=ALIASES_ACTION) as keep:
         await keep.watch_aliases(actor_id)
         yield
-        await keep.commit(f"确认同一人后并进的别名: 演员 {actor_id}", "actors", actor_id)
+        await keep.commit(f"确认同一人之后并进的别名: 演员 {actor_id}", "actors", actor_id)
 
 
 async def _write_actor_person(session: AsyncSession, actor: Actor) -> Actor | None:
@@ -1488,23 +1493,20 @@ class FacetsRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             return await browse_actors(session, params, id_subquery_sql=id_subquery_sql)
 
-    async def save_actor(
-        self, actor: Actor, *, aliases: Sequence[str] | None = None, record_batch: str = ""
-    ) -> Actor | None:
+    async def save_actor(self, actor: Actor, *, aliases: Sequence[str] | None = None) -> Actor | None:
         """不存在返回 None. ``aliases`` 提供时整表替换别名行; 省略或别名已锁则不动别名.
 
         AUTO 写入 (演员刮削), 锁定字段保留库内值与来源; 手动字段写入经 ``update_actor``.
-        (fork) ``record_batch``: 别名的变化记进这个修改记录批次 (确认「是同一人」后的合并, 撤销时一起退回).
         """
         if actor.id is None:
             return None
         async with self._write_session() as session:
-            async with _recording_aliases(session, actor.id, record_batch):
-                db = await _write_actor_person(session, actor)
-                if db is None:
-                    return None
-                if aliases is not None and ActorField.ALIASES not in locked_fields_of(db):
-                    await replace_actor_aliases(session, db, aliases)
+            db = await _write_actor_person(session, actor)
+            if db is None:
+                return None
+            if aliases is not None and ActorField.ALIASES not in locked_fields_of(db):
+                await replace_actor_aliases(session, db, aliases)
+            await session.commit()
             await session.refresh(db)
             return db
 
@@ -1516,20 +1518,21 @@ class FacetsRepoMixin(RepositoryMixinBase):
         rebase: Callable[[list[str]], tuple[list[str], Sequence[ActorCorrectionDraft]]],
         batch_id: str,
         applied_by: str,
-        record_batch: str = "",
+        record_aliases: bool = False,
     ) -> tuple[Actor | None, ActorCorrectionResult]:
         """(fork) 同 ``save_actor(aliases=...)``, 但既有别名行在同一个写事务里 (持写锁) 重读: ``rebase(当前行)`` 给出写回的既有行与
         要移进 ``actor_corrections`` 的纠正; 纠正、演员字段与别名行一起提交.
 
         刮削期间别的任务加的别名 (年份同名写法、手动加的、合并带来的) 不会被刮削开始时读的旧行冲掉; 中途出错整体回滚,
         不会出现「脏行已删、改写的写法还没写」. 别名已锁时不动别名行、不记纠正.
+        (fork) ``record_aliases``: 见 ``_recording_aliases`` (演员刮削传真).
         """
         result = ActorCorrectionResult()
         if actor.id is None:
             return None, result
         async with self._write_session() as session:
             await acquire_write_lock(session)
-            async with _recording_aliases(session, actor.id, record_batch):
+            async with _recording_aliases(session, actor.id, record_aliases):
                 db = await _write_actor_person(session, actor)
                 if db is None:
                     return None, result

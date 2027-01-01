@@ -7,9 +7,18 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import Any
 
+from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ...undo import Recorder, recording
+from ..undo_models import UndoRecord
+
+REVIEW_ACTOR = "review_actor"
+"""演员待审 (保留现值 / 是同一人) 的修改记录种类."""
+ADOPT_ACTION = "adopt"
+"""(fork) 「是同一人」(采用这个站) 那一条的 ``action``: 之后演员刮削改的别名按它记 (``open_adoption``)."""
+ALIASES_ACTION = "aliases"
+"""(fork) 确认「是同一人」之后演员刮削改的别名行: 随确认一起放回, 不单独整批放回 (``UndoRepoMixin._restore_adoption``)."""
 
 _UNGUARDED = frozenset(
     {
@@ -85,7 +94,36 @@ async def _alias_names(session: AsyncSession, actors: set[int]) -> dict[str, lis
 
 
 @asynccontextmanager
-async def reviewing(session: AsyncSession, kind: str, *, batch: str | None = None) -> AsyncGenerator[ReviewRecord]:
+async def reviewing(
+    session: AsyncSession, kind: str, *, batch: str | None = None, action: str = "update"
+) -> AsyncGenerator[ReviewRecord]:
     """一次审核动作的记录范围: 改之前 ``watch``, 用 ``commit`` 提交. 同一次批量操作的几条给同一个 ``batch``, 可整批放回."""
-    async with recording(session, kind=kind, title="", action="update", batch=batch) as recorder:
+    async with recording(session, kind=kind, title="", action=action, batch=batch) as recorder:
         yield ReviewRecord(session, recorder)
+
+
+def is_adoption(record: UndoRecord) -> bool:
+    """(fork) 演员待审「是同一人」那一条."""
+    return record.kind == REVIEW_ACTOR and record.action == ADOPT_ACTION and record.entity_id is not None
+
+
+def is_adoption_aliases(record: UndoRecord) -> bool:
+    """(fork) 确认「是同一人」之后记下的别名变化."""
+    return record.kind == REVIEW_ACTOR and record.action == ALIASES_ACTION
+
+
+async def open_adoption(session: AsyncSession, actor_id: int) -> UndoRecord | None:
+    """(fork) 这位演员最近一次还没放回的「是同一人」确认; 没有返回 None. 放回了一半 (被挡下) 的仍算没放回."""
+    stmt = (
+        select(UndoRecord)
+        .where(
+            col(UndoRecord.entity_id) == actor_id,
+            col(UndoRecord.entity) == "actors",
+            col(UndoRecord.kind) == REVIEW_ACTOR,
+            col(UndoRecord.action) == ADOPT_ACTION,
+            col(UndoRecord.restored_at).is_(None),
+        )
+        .order_by(col(UndoRecord.id).desc())
+        .limit(1)
+    )
+    return (await session.exec(stmt)).first()

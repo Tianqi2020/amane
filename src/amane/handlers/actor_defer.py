@@ -74,7 +74,7 @@ def cap_for(site: str, *, enabled: bool, seconds: int, retry: bool) -> float | N
 
 
 def deferred_followups(
-    actor_id: int, sites: Collection[str], found_urls: Mapping[str, str] | None = None, *, undo_batch: str = ""
+    actor_id: int, sites: Collection[str], found_urls: Mapping[str, str] | None = None
 ) -> list[FollowupTask]:
     """被放一边的站各排一个补抓 (同一演员只留一条, 站再多也只是一次完整演员刮削).
 
@@ -89,7 +89,6 @@ def deferred_followups(
                 actor_id=actor_id,
                 no_defer=True,
                 no_organize=True,
-                undo_batch=undo_batch,  # (fork) 补抓并进的别名记进同一批
                 known_urls={site: url for site, url in (found_urls or {}).items() if site in sites},
                 only_sites=sorted(sites),  # Q232: 补抓只请求被推迟的站, 其它站用库里快照
             ).model_dump(mode="json"),

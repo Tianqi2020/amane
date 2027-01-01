@@ -1824,8 +1824,6 @@ class ActorScrapePayload(BaseModel):
     """(fork) 排任务的调度器自己管退避: 执行器不再叠一层网络重试."""
     refetch_sites: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     """(fork) ``reparse_sites`` 里没存原文时允许联网补抓的站 (``RuleChange.refetch``); 默认空 = 不联网, 等缓存到期."""
-    undo_batch: str = Field(default="", exclude_if=lambda v: not v)
-    """(fork) 确认「是同一人」排的合并: 它加的别名记进这个修改记录批次, 撤销确认时一起退回."""
     backfill: bool = Field(default=False, exclude_if=lambda v: not v)
     """(fork) 缺项补问 (``handlers/actor_site_backfill.py``): 开关 ``scraping.online_backfill`` 关掉后排着的直接跳过."""
     daily_share: dict[str, int] = Field(default_factory=dict, exclude_if=lambda v: not v)

@@ -240,7 +240,7 @@ async def resolve_actor_field_review(review_id: int, repo: RepoDep) -> ActorFiel
 async def adopt_actor_field_review(review_id: int, repo: RepoDep) -> ActorFieldResolveResponse:
     """确认演员资料来源待审「页面就是这个演员」: 结案, 这个站的身份判定记为采用 (之后每次演员刮削按它认), 并排一次按缓存的演员刮削把它并进字段.
     与「建议批量确认」里的「是同一人」同一条路径 (``ReviewSuggestService.confirm``)."""
-    batch = new_batch()  # (fork) 确认和之后合并加的别名同一批, 撤销时一起退
+    batch = new_batch()  # (fork) 确认和之后刮削并进的别名记在同一批, 撤销确认时一起退
     try:
         row = await repo.adopt_actor_source(review_id, batch=batch)
     except ActorFieldAlreadyResolved as e:
@@ -252,7 +252,7 @@ async def adopt_actor_field_review(review_id: int, repo: RepoDep) -> ActorFieldR
     await repo.create_task(
         task_type=TaskType.ACTOR_SCRAPE,
         payload=ActorScrapePayload(
-            actor_id=row.actor_id, use_cache={CacheKind.metadata, CacheKind.trans}, sync_nfo=True, undo_batch=batch
+            actor_id=row.actor_id, use_cache={CacheKind.metadata, CacheKind.trans}, sync_nfo=True
         ),
     )
     return ActorFieldResolveResponse(id=review_id, status=row.status.value)
