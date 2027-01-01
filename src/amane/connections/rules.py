@@ -181,11 +181,18 @@ def judge_r18(
     available: str | None = None,
     remote_late: str | None = None,
     affected: dict[str, str] | None = None,
+    external: dict[str, str] | None = None,  # (fork) 库由外部程序导入: ``state`` 加说明用的参数
 ) -> Verdict:
     if not enabled:
         return Verdict("off", "disabled")
     if not reachable:
         return Verdict("error", "unreachable", paused=True)
+    # (fork) ↓
+    outside = dict(external or {})
+    state = outside.pop("state", None)
+    if state == "over_limit":
+        return Verdict("error", "external_over_limit", outside)
+    # (fork) ↑
     if data_age_days is not None and data_age_days > stale_days:
         return Verdict("error", "data_stale", {"days": str(data_age_days)})
     if other_instance:
@@ -196,6 +203,12 @@ def judge_r18(
         return Verdict("warn", "update_available", {"date": available})
     if remote_late is not None:
         return Verdict("warn", "remote_late", {"date": remote_late})
+    if state == "lost":  # (fork) ↓
+        return Verdict("warn", "external_lost", outside)
+    if state == "pending":
+        return Verdict("ok", "external_pending", outside)
+    if state == "checked":
+        return Verdict("ok", "external_checked", outside)  # (fork) ↑
     if affected is not None:
         return Verdict("ok", "affected_pending", affected)
     if not imported:

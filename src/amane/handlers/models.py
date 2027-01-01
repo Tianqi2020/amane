@@ -1408,9 +1408,17 @@ class R18ImportPayload(BaseModel):
     """(fork) 本库影片查不到的超过门槛也照样换库 (只记不拒)."""
 
 
-R18ImportStatus = Literal[
-    "no_url", "unchanged", "remote_late", "update_available", "skipped_version", "imported"
-]  # (fork)
+R18ImportStatus = Literal[  # (fork)
+    "no_url",
+    "unchanged",
+    "remote_late",
+    "update_available",
+    "skipped_version",
+    "imported",
+    "external_unchanged",
+    "external_first",
+    "external_checked",
+]
 
 
 class R18ImportResult(BaseModel):

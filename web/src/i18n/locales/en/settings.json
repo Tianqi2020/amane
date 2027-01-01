@@ -3013,7 +3013,11 @@
       },
       "download_url": {
         "label": "Data package URL",
-        "description": "r18.dev dump download URL. When empty the import task is marked as skipped"
+        "description": "r18.dev dump download URL. When empty nothing is downloaded: if another program imports the database, the import task only checks library films against it; otherwise it is marked as skipped"
+      },
+      "external_check_hours": {
+        "label": "External import check interval (hours)",
+        "description": "When the dump URL is empty (another program imports the database), read the import record in the database this often and check library films when there is a new import; 0 = never"
       },
       "psql_path": {
         "label": "psql Path",

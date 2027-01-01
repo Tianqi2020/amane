@@ -121,7 +121,11 @@
     "no_url": "No URL",
     "update_available": "New dump",
     "remote_late": "Remote late",
-    "affected_pending": "Connected"
+    "affected_pending": "Connected",
+    "external_over_limit": "Too many missing",
+    "external_lost": "Films missing",
+    "external_pending": "Check pending",
+    "external_checked": "Connected"
   },
   "reason": {
     "guest_mode": "No login cookie set; visiting as a guest, which the site rate-limits.",
@@ -160,7 +164,11 @@
     "no_url": "No dump URL configured, so it will not update.",
     "update_available": "New dump {{date}} is waiting. Submit \"R18 import\" with \"Import now\" ticked.",
     "remote_late": "Remote not updated yet (latest is {{date}}).",
-    "affected_pending": "Connected. After the last import {{changed}} films changed, {{newly}} newly found, {{lost}} missing; the list is {{file}} in the data directory."
+    "affected_pending": "Connected. After the last import {{changed}} films changed, {{newly}} newly found, {{lost}} missing; the list is {{file}} in the data directory.",
+    "external_over_limit": "{{lost}} library films are not found in the externally imported dump {{date}} (limit {{limit}}): {{numbers}}. To go back: on the importer, swap {{db}}_prev back to {{db}} and make it skip ETag {{etag}}.",
+    "external_lost": "{{lost}} library films are not found in the externally imported dump {{date}}: {{numbers}}.",
+    "external_pending": "A new dump {{date}} was imported externally and is waiting to be checked.",
+    "external_checked": "Imported externally; latest {{date}}."
   },
   "action": {
     "login": "Log in",

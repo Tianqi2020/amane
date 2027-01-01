@@ -29,6 +29,7 @@ from ..config import SAFE_DIRS_ALLOW_ALL, ColdSettings, ConfigManager
 from ..config.access import log_access_policy  # (fork) 允许访问的网段
 from ..config.token import API_TOKEN_FILE, IMAGE_TOKEN_FILE, resolve_api_token, resolve_image_token
 from ..connections.log import connection_log
+from ..crawlers.r18dev_version import db_import_record  # (fork)
 from ..db.embeddings import EmbeddingStore
 from ..db.engine import create_async_engine_from_path
 from ..db.pool import pool_limits  # (fork)
@@ -1066,6 +1067,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         llm_service=llm_service,
     )
     live.append(runtime)  # (fork)
+    cron_scheduler.r18_record = lambda: db_import_record(runtime.r18_db)  # (fork) 热重载会换库实例, 每次现取
     agent_service.bridge.safe_dirs = None if safe_dirs is None else list(safe_dirs)
     agent_service.bridge.watcher = watcher_service
     agent_service.bridge.cancel_running_task = runtime.cancel_task

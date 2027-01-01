@@ -25,7 +25,8 @@ from amane.connections.rules import (
     judge_upstream,
     r18_other_instance,
 )
-from amane.crawlers.r18dev_version import R18Version, update_state
+from amane.crawlers.r18dev_version import R18Version, import_key, update_state
+from tests.helpers import write_text
 
 NOW = 1_800_000_000.0
 
@@ -235,6 +236,59 @@ def test_r18_notices_are_assembled_from_state_and_database(tmp_path: Path) -> No
     assert (facts["no_url"], facts["data_age_days"], facts["available"]) == (False, 14, "2026-01-13")
     assert facts["remote_late"] == "2026-01-13" and facts["other_instance"] is True
     assert facts["affected"] == {"file": "r18_affected/a.json", "changed": "1", "newly": "0", "lost": "0"}
-    assert notices(version, other_instance_days=4)["other_instance"] is False
+    assert notices(version, other_instance_days=4, download_url="https://x.test/latest")["other_instance"] is False
     same = R18Version(1, None, None, "new", None)
     assert "available" not in notices(same) and notices(same)["data_age_days"] == 19  # 库里读不到日期用状态文件
+
+
+@pytest.mark.parametrize(  # (fork) 库由外部程序导入
+    ("checked", "expected"),
+    [
+        (None, ("ok", "external_pending")),
+        ({"seen": "older"}, ("ok", "external_pending")),
+        ({"lost": 0}, ("ok", "external_checked")),
+        ({"lost": 1, "over_limit": False, "limit": 5, "lost_numbers": ["ABC-001"]}, ("warn", "external_lost")),
+        ({"lost": 7, "over_limit": True, "limit": 0, "lost_numbers": ["ABC-001"]}, ("error", "external_over_limit")),
+    ],
+)
+def test_r18_externally_imported_database(
+    tmp_path: Path, checked: dict[str, Any] | None, expected: tuple[str, str]
+) -> None:
+    now = datetime(2026, 1, 8, tzinfo=UTC)
+    version = R18Version(
+        fingerprint=1,
+        imported_at=now - timedelta(days=1),
+        basis="db_meta",
+        etag="new",
+        last_modified=None,
+        dump_date="2026-01-06",
+        filename="dump.sql.gz",
+        instance_id="nas-updater",
+    )
+    if checked is not None:
+        seen = import_key(version.etag, version.imported_at, version.filename)
+        update_state(tmp_path, external={"seen": seen, **checked}, available={"etag": "x"}, last_status="remote_late")
+    manager: Any = SimpleNamespace(hot=SimpleNamespace(r18=R18Config()), cold=SimpleNamespace(data_dir=tmp_path))
+
+    facts = _r18_notices(manager, version, scheduled=True, now=now.timestamp())
+    verdict = judge_r18(enabled=True, reachable=True, imported=True, **facts)
+
+    assert (verdict.level, verdict.code) == expected
+    assert verdict.params["date"] == "2026-01-06"
+    if verdict.code == "external_over_limit":
+        assert verdict.params == {
+            "date": "2026-01-06",
+            "lost": "7",
+            "limit": "0",
+            "numbers": "ABC-001",
+            "db": "r18dev",
+            "etag": "new",
+        }
+
+
+def test_r18_own_import_without_a_url_is_still_no_url(tmp_path: Path) -> None:  # (fork)
+    write_text(tmp_path / "r18_instance_id", "mine")
+    version = R18Version(1, datetime(2026, 1, 7, tzinfo=UTC), "db_meta", "e", None, instance_id="mine")
+    manager: Any = SimpleNamespace(hot=SimpleNamespace(r18=R18Config()), cold=SimpleNamespace(data_dir=tmp_path))
+    facts = _r18_notices(manager, version, scheduled=False, now=datetime(2026, 1, 8, tzinfo=UTC).timestamp())
+    assert facts["no_url"] is True and "external" not in facts

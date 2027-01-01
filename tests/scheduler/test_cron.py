@@ -7,7 +7,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from amane.config import R18Config
-from amane.crawlers.r18dev_version import load_state, update_state
+from amane.crawlers.r18dev_version import import_key, imported_at, load_state, update_state
 from amane.db import RoutineType, TaskType
 from amane.handlers import (
     ActorScrapePayload,
@@ -233,6 +233,93 @@ async def test_unreadable_late_retry_leaves_other_schedules_alone(repo: Reposito
     await _late_scheduler(repo, tmp_path, _DUE)._tick()
     assert await _imports(repo) == 0
     assert len(await repo.list_tasks(task_types=[TaskType.SEMANTIC_INDEX])) == 1
+
+
+# -- (fork) 外部程序导入了库 ---------------------------------------------------
+
+_RECORD = {"instance_id": "nas-updater", "etag": "e1", "imported_at": _DUE, "filename": "dump.sql.gz"}
+
+
+class _Record:
+    def __init__(self, record: dict[str, Any] | None = _RECORD) -> None:
+        self.record = record
+        self.reads = 0
+
+    async def __call__(self) -> dict[str, Any] | None:
+        self.reads += 1
+        return self.record
+
+
+def _external_scheduler(
+    repo: Repository, data_dir: Path, now: datetime, record: _Record, **config: Any
+) -> CronScheduler:
+    cfg = R18Config(**{"dsn": "postgresql://u@h/postgres", **config})
+    return CronScheduler(repo, clock=lambda: now, r18=lambda: cfg, data_dir=data_dir, r18_record=record)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "config",
+    [{"dsn": None}, {"download_url": "https://x.test/latest"}, {"external_check_hours": 0}],
+    ids=["disabled", "own_download", "switched_off"],
+)
+async def test_external_import_check_does_nothing_unless_it_applies(
+    repo: Repository, tmp_path: Path, config: dict[str, Any]
+) -> None:
+    record = _Record()
+    await _external_scheduler(repo, tmp_path, _DUE, record, **config)._tick()
+    assert record.reads == 0 and await _imports(repo) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_new_external_import_is_queued_once(repo: Repository, tmp_path: Path) -> None:
+    record = _Record()
+    scheduler = _external_scheduler(repo, tmp_path, _DUE, record)
+    await scheduler._tick()
+    await scheduler._tick()
+
+    assert record.reads == 1 and await _imports(repo) == 1
+    assert load_state(tmp_path)["external_probe_at"] == _DUE.isoformat()
+    assert imported_at(tmp_path) is None  # 只读过记录不算导入过
+
+
+@pytest.mark.asyncio
+async def test_external_import_check_waits_for_the_interval(repo: Repository, tmp_path: Path) -> None:
+    update_state(tmp_path, external_probe_at=_DUE.isoformat())
+    record = _Record()
+    await _external_scheduler(repo, tmp_path, _DUE + timedelta(hours=5), record, external_check_hours=6)._tick()
+    assert record.reads == 0
+    await _external_scheduler(repo, tmp_path, _DUE + timedelta(hours=6), record, external_check_hours=6)._tick()
+    assert record.reads == 1 and await _imports(repo) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("record", [None, {**_RECORD, "instance_id": "mine"}], ids=["unreadable", "own_import"])
+async def test_nothing_is_queued_without_an_external_import(
+    repo: Repository, tmp_path: Path, record: dict[str, Any] | None
+) -> None:
+    (tmp_path / "r18_instance_id").write_bytes(b"mine")
+    await _external_scheduler(repo, tmp_path, _DUE, _Record(record))._tick()
+    assert await _imports(repo) == 0 and load_state(tmp_path)["external_probe_at"] == _DUE.isoformat()
+
+
+@pytest.mark.asyncio
+async def test_a_checked_external_import_is_not_queued_again(repo: Repository, tmp_path: Path) -> None:
+    update_state(tmp_path, external={"seen": import_key("e1", _DUE, "dump.sql.gz")})
+    await _external_scheduler(repo, tmp_path, _DUE, _Record())._tick()
+    assert await _imports(repo) == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("running", [False, True])
+async def test_external_import_check_leaves_an_active_import_alone(
+    repo: Repository, tmp_path: Path, running: bool
+) -> None:
+    await repo.create_task(TaskType.R18_IMPORT, R18ImportPayload())
+    if running:
+        assert await repo.claim_next_task() is not None
+    await _external_scheduler(repo, tmp_path, _DUE, _Record())._tick()
+    assert await _imports(repo) == 1
 
 
 def test_a_schedule_only_carries_force_into_the_import(monkeypatch: pytest.MonkeyPatch) -> None:  # (fork)

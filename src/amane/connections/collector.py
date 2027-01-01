@@ -14,7 +14,14 @@ from typing import TYPE_CHECKING, Any, cast
 import structlog
 
 from .. import failures  # (fork)
-from ..crawlers.r18dev_version import R18Version, load_state, mirror_version, read_instance_id
+from ..crawlers.r18dev_version import (  # (fork)
+    BASIS_DB_META,
+    R18Version,
+    import_key,
+    load_state,
+    mirror_version,
+    read_instance_id,
+)
 from ..db.models import RoutineType
 from ..forum.hub import TARGET_KEY
 from ..media_server import MediaServerAuthError, MediaServerClient, MediaServerError
@@ -44,7 +51,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
     from ..app.runtime import AppRuntime
-    from ..config import ConfigManager, SiteConfig
+    from ..config import ConfigManager, R18Config, SiteConfig
     from ..config.manager import SiteAccount
     from ..db.repository import Repository
 
@@ -295,6 +302,16 @@ def _r18_notices(config: ConfigManager, version: R18Version | None, *, scheduled
     if dump_date:
         with contextlib.suppress(ValueError):
             facts["data_age_days"] = (datetime.fromtimestamp(now, UTC).date() - date.fromisoformat(dump_date)).days
+    # (fork) 外部程序导入的库: 远端 / 自带导入的那几条提示不适用
+    if (
+        not cfg.download_url
+        and version is not None
+        and version.basis == BASIS_DB_META
+        and version.instance_id != read_instance_id(data_dir)
+    ):
+        facts["no_url"] = False
+        facts["external"] = _r18_external(cfg, version, state)
+        return facts
     current_etag = version.etag if version else None
     available = state.get("available")
     if isinstance(available, dict) and (current_etag is None or available.get("etag") != current_etag):
@@ -313,6 +330,29 @@ def _r18_notices(config: ConfigManager, version: R18Version | None, *, scheduled
             within_days=cfg.other_instance_days,
         )
     return facts
+
+
+def _r18_external(cfg: R18Config, version: R18Version, state: dict[str, Any]) -> dict[str, str]:
+    """(fork) 外部导入那一版现在的状况: 还没核对 / 查不到超过门槛 / 有查不到 / 已核对."""
+    facts = {"state": "pending", "date": str(version.dump_date or "?")}
+    checked = state.get("external")
+    if not isinstance(checked, dict):
+        return facts
+    if checked.get("seen") != import_key(version.etag, version.imported_at, version.filename):
+        return facts
+    lost = checked.get("lost") or 0
+    if not lost:
+        return {**facts, "state": "checked"}
+    numbers = [str(number) for number in checked.get("lost_numbers") or []]
+    return {
+        **facts,
+        "state": "over_limit" if checked.get("over_limit") else "lost",
+        "lost": str(lost),
+        "limit": str(checked.get("limit")),
+        "numbers": ", ".join(numbers[:10]) + (" …" if lost > 10 else ""),
+        "db": cfg.db_name,
+        "etag": str(version.etag or version.filename or "?"),
+    }
 
 
 async def _r18_item(

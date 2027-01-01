@@ -2,7 +2,7 @@
 
 import asyncio
 from contextlib import suppress
-from datetime import UTC, datetime, tzinfo
+from datetime import UTC, datetime, timedelta, tzinfo  # (fork) timedelta
 from functools import partial
 from typing import TYPE_CHECKING
 
@@ -12,7 +12,14 @@ from pydantic import BaseModel
 from structlog.contextvars import bound_contextvars
 
 from .. import failures  # (fork)
-from ..crawlers.r18dev_version import load_state, update_state  # (fork)
+from ..crawlers.r18dev_version import (  # (fork)
+    external_key,
+    imported_at,
+    load_state,
+    read_instance_id,
+    reset_version_cache,
+    update_state,
+)
 from ..db import RoutineType, Schedule, TaskStatus, TaskType  # (fork) TaskStatus
 from ..db.models import TaskGroupKind
 from ..db.repo_types import ScheduleUpdates
@@ -29,8 +36,9 @@ from ..handlers import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Awaitable, Callable, Mapping  # (fork) Awaitable, Mapping
     from pathlib import Path
+    from typing import Any  # (fork)
 
     from ..config import R18Config
     from ..db.repository import Repository
@@ -89,12 +97,14 @@ class CronScheduler:
         tz: tzinfo | None = None,
         r18: Callable[[], R18Config] | None = None,  # (fork)
         data_dir: Path | None = None,  # (fork)
+        r18_record: Callable[[], Awaitable[Mapping[str, Any] | None]] | None = None,  # (fork)
     ):
         """``clock`` 与 ``tz`` 仅测试注入 (固定时刻与时区); 生产取当前时间与系统本地时区.
-        (fork) ``r18`` 与 ``data_dir`` 都给了才做 r18 数据包的延时再查."""
+        (fork) ``r18`` 与 ``data_dir`` 都给了才做 r18 数据包的延时再查; ``r18_record`` (读库里的导入记录) 也有了才查外部导入."""
         self._repo = repo
         self._r18 = r18
         self._data_dir = data_dir
+        self.r18_record = r18_record  # (fork) 启动时运行时建好之后才接上
         self._clock = clock or partial(datetime.now, UTC)
         self._tz = tz
         self._running = False
@@ -148,6 +158,10 @@ class CronScheduler:
             await self._r18_late_retry(now)
         except Exception:
             logger.debug("r18 late retry check failed", exc_info=True)
+        try:  # (fork)
+            await self._r18_external_check(now)
+        except Exception:
+            logger.warning("r18 external import check failed", exc_info=True)
 
     async def _r18_late_retry(self, now: datetime) -> None:
         """(fork) 远端还没出新包时导入器在状态文件记了再查时刻 (``late_retry.next_at``): 到点且没有排队 / 在跑的导入就提交一次.
@@ -178,6 +192,46 @@ class CronScheduler:
             update_state(self._data_dir, late_retry=late)
             raise
         logger.info("r18 late retry queued", dump_date=late.get("dump_date"))
+
+    async def _r18_external_check(self, now: datetime) -> None:
+        """(fork) 数据包地址为空 (库由外部程序导入) 时, 每 ``external_check_hours`` 小时读一次库里的导入记录;
+        是还没核对过的外部导入就提交一个 ``R18_IMPORT`` (它只核对, 不导入)."""
+        if self._r18 is None or self._data_dir is None or self.r18_record is None:
+            return
+        config = self._r18()
+        if not config.enabled or config.download_url or config.external_check_hours <= 0:
+            return
+        state = load_state(self._data_dir)
+        with suppress(KeyError, TypeError, ValueError):  # 没查过 / 时刻读不懂: 现在查
+            probed = datetime.fromisoformat(state["external_probe_at"])
+            probed = probed if probed.tzinfo else probed.replace(tzinfo=UTC)
+            if now - probed < timedelta(hours=config.external_check_hours):
+                return
+        try:
+            record = await self.r18_record()
+        except Exception:
+            logger.debug("r18 import record unavailable", exc_info=True)
+            record = None
+        # ``imported_at`` 一并写: 状态文件缺这个键时会拿文件修改时间当导入时间
+        update_state(self._data_dir, external_probe_at=now.isoformat(), imported_at=imported_at(self._data_dir))
+        key = external_key(record, read_instance_id(self._data_dir))
+        seen = state.get("external")
+        if key is None or (isinstance(seen, dict) and seen.get("seen") == key):
+            return
+        active = await self._repo.count_tasks(
+            statuses=[TaskStatus.QUEUED, TaskStatus.RUNNING], task_types=[TaskType.R18_IMPORT]
+        )
+        if active:
+            return
+        await self._repo.create_task_in_new_group(
+            TaskGroupKind.SCHEDULE,
+            "R18 导入后核对（外部导入了新数据包）",
+            {"task_type": str(RoutineType.R18_IMPORT)},
+            TaskType.R18_IMPORT,
+            R18ImportPayload(),
+        )
+        reset_version_cache()
+        logger.info("r18 external import check queued")
 
     async def _disable(self, schedule: Schedule, exc: Exception) -> None:
         """(fork) 停用坏掉的定时任务并说明怎么改."""
