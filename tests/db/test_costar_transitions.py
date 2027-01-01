@@ -132,4 +132,6 @@ async def test_rejudge_withdraw_is_recorded(repo: Repository, recorded: list[Cas
         "pending",
         "withdrawn",
     )
+    assert (change.metadata_id, change.person) == (metadata_id, "甲")
+    assert "站点组：javdb" in change.reason_text
     assert change.triggered_by is not None and change.triggered_by.kind is TriggerKind.REJUDGE

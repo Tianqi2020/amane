@@ -341,7 +341,8 @@ class CostarRejudger(RowRejudger):
                 [(after.metadata_id, after.name, transition)],
                 reason=Reason.COSTAR_RECOMPUTED,
                 trigger=costar_change_trigger("rejudge", TriggerKind.REJUDGE),
-                detail=verdict.reason,
+                # (fork, Q462) 任务清理后也要查得回当时是哪些站点组
+                detail=f"{verdict.reason}；站点组：{'、'.join(after.groups) or '无'}",
             )
         return result
 
