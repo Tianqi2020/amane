@@ -4,16 +4,19 @@ import asyncio
 import threading
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
+from amane import task_issues
+from amane.db.models import TaskType
 from amane.handlers import LibraryTaskLocks, TestModeUndoHandler, TestModeUndoPayload
 from amane.handlers import test_mode as test_mode_handlers
 from amane.library import TrashBatch, TrashBatchKind, fsops
 from amane.library.journal import ChangeJournal, JournalOp
 from amane.library.trash import move_to_trash
 from amane.media.nfo_backup import NfoBackupOutcome, backup_existing_nfo
+from amane.utils.path import path_key
 from tests.helpers import LOAD_TOLERANT_TIMEOUT, tree_snapshot, wait_until
 
 if TYPE_CHECKING:
@@ -208,3 +211,106 @@ async def test_cancel_while_undoing_an_entry_records_it(
     left = [file for file in files if file.exists()]
     assert len(left) == 1
     assert [e.path for e in test_mode_journal.entries()] == [str(left[0])]
+
+
+@pytest.mark.parametrize(
+    ("other", "fail", "done"),
+    [
+        ("before", False, False),  # 视频之后还有条目要撤: 记取消
+        ("after", False, True),  # 视频是最后一个单元: 按完成记
+        (None, False, True),
+        ("after", True, False),  # 最后一个单元没撤成: 照记取消
+    ],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_cancel_while_moving_the_video_back_still_restores_db_path(
+    repo: Repository,
+    test_mode_journal: ChangeJournal,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    other: str | None,
+    fail: bool,
+    done: bool,
+) -> None:
+    """(Q610) 挪回视频和改回库里路径是一个单元; 撤过的条目连同收尾一起做完, 取消切不开."""
+    root = tmp_path / "lib"
+    src, dest = root / "a" / "V.mp4", root / "b" / "V.mp4"
+    src.parent.mkdir(parents=True)
+    dest.parent.mkdir()
+    src.write_bytes(b"video")
+    library = await repo.create_library(name="t", path=str(root))
+    assert library.id is not None
+    media = await repo.create_media_file(library.id, path=str(src))
+    assert media.id is not None
+    extra = root / "x.jpg"
+
+    def create_extra() -> None:
+        fsops.create(extra, partial(extra.write_bytes, b"new"), library_root=root)
+
+    if other == "before":  # 账本倒序撤回: 先记的后撤
+        create_extra()
+    fsops.move(src, dest, library_root=root)
+    seq = test_mode_journal.begin(
+        JournalOp.MEDIA_PATH, path=src, dest=dest, library_root=root, media_file_id=media.id, library_id=library.id
+    )
+    await repo.update_media_file_path(media.id, str(dest))
+    test_mode_journal.done(seq, ok=True)
+    if other == "after":
+        create_extra()
+
+    entered, release = threading.Event(), threading.Event()
+    real = test_mode_handlers.undo_fs_entry
+
+    def blocked(entry, *args):
+        if entry.op is not JournalOp.MOVE:
+            return real(entry, *args)
+        entered.set()
+        release.wait(LOAD_TOLERANT_TIMEOUT)
+        if fail:
+            raise OSError("share gone")
+        return real(entry, *args)
+
+    restored: list[str] = []
+    noted: list[str] = []
+
+    class Discards:
+        async def after_test_undo(self, paths: set[str]) -> None:
+            restored.extend(paths)
+
+    async def record(_directory: Path, moves, _data_dir=None) -> bool:
+        noted.extend(move.restored_to for move in moves)
+        return True
+
+    monkeypatch.setattr(test_mode_handlers, "undo_fs_entry", blocked)
+    monkeypatch.setattr(test_mode_handlers, "record_restored", record)
+    handler = TestModeUndoHandler(repo, library_locks=LibraryTaskLocks(), discard_restore=cast("Any", Discards()))
+    payload = TestModeUndoPayload()
+    task = asyncio.create_task(task_issues.run_collecting(handler, payload))
+    await wait_until(entered.is_set)
+    task.cancel()
+    await asyncio.sleep(0)
+    release.set()
+    await asyncio.wait({task}, timeout=LOAD_TOLERANT_TIMEOUT)
+
+    assert task.cancelled() is not done
+    row = await repo.get_media_file(media.id)
+    assert row is not None
+    if fail:
+        assert dest.exists() and row.path == str(dest)
+        partial_result = handler.failure_result(payload)
+        assert partial_result is not None and partial_result.failed == 1
+        return
+    assert src.exists() and not dest.exists()
+    assert row.path == str(src)
+    left = [e.path for e in test_mode_journal.entries()]
+    assert left == ([str(extra)] if other == "before" else [])
+    assert path_key(src) in restored
+    assert noted == [str(src)]
+    if done:
+        outcome = task.result()
+        assert [w.code for w in outcome.warnings] == ["cancel_too_late"]
+        assert [f.task_type for f in outcome.followups] == [TaskType.REFRESH]
+        assert handler.failure_result(payload) is None
+    else:
+        partial_result = handler.failure_result(payload)
+        assert partial_result is not None and partial_result.undone == 2
