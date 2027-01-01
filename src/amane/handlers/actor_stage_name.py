@@ -596,7 +596,9 @@ class StageNameUpdater:
         held = (await self._held_pages(actors[0]), await self._held_pages(actors[1]))
         sites = pages_sharing_id(held)
         if sites and profiles_apart(held):  # (fork, Q569) 资料已写定是两个人, 又没有挂起待结的页: 不必留给人工
-            records = [r for a in actors if a.id is not None for r in await self._repo.list_actor_identity_records(a.id)]
+            records = [
+                r for a in actors if a.id is not None for r in await self._repo.list_actor_identity_records(a.id)
+            ]
             if not any(r.status == SiteStatus.HELD for r in records):
                 return []
         return sites
