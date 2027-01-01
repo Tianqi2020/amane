@@ -93,3 +93,8 @@ async def run_collecting[P: BaseModel | dict, R: BaseModel | dict](
     if any(event.kind in _UNREACHABLE or (event.status_code or 0) in _BUSY for event in llm.failures):
         result.llm_unreachable = "翻译 / 模型服务连不上"
     return result
+
+
+def warn_late_cancel(subject: str) -> None:
+    """(fork, Q610) 取消来时已在不可打断的最后一段: 任务按完成记, 在结果里说明."""
+    warn("取消来晚了", subject, "取消来时已在最后一段, 已经做完", code="cancel_too_late")

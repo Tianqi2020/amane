@@ -7,6 +7,7 @@ import asyncio
 import os
 import threading
 from collections.abc import Awaitable, Callable
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
@@ -268,8 +269,9 @@ async def test_cancel_waits_for_test_mode_undo_progress_record(
     root.mkdir()
     library = await repo.create_library(name="lib", path=str(root))
     assert library.id is not None
-    nfo = root / "a.nfo"
-    fsops.create(nfo, lambda: nfo.write_text("new"), library_root=root)
+    # 两条: 取消落在不是最后一个单元上 (最后一个单元的取消会作罢, Q610)
+    for nfo in (root / "a.nfo", root / "b.nfo"):
+        fsops.create(nfo, partial(nfo.write_text, "new"), library_root=root)
     locks = LibraryTaskLocks()
     await _cancel_during_write(
         monkeypatch,

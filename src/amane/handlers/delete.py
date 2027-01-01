@@ -6,8 +6,10 @@ import asyncio
 import os
 import stat
 from bisect import bisect_left
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path, PurePath
 from typing import TYPE_CHECKING
 
@@ -39,7 +41,7 @@ from ..library.delete import EMPTY_ROOT_CODE, EMPTY_ROOT_HINT  # (fork)
 from ..library.presence import RootState, confirm_missing
 from ..library.recycle import RecycleBatch, TrashBatchKind
 from ..utils.path import is_name_surrogate, path_key
-from ..utils.settle import settle_before_cancel
+from ..utils.settle import finish_despite_cancel, settle_before_cancel
 from ..utils.threads import in_thread, path_is_dir
 from ._common import LibraryTaskLocks
 from .duration_review import recheck_after_removal
@@ -85,6 +87,13 @@ class DeleteHandler(TaskHandler[DeletePayload, DeleteResult]):
         self._inventory_store = inventory_store
         self._config = config
         self._library_locks = library_locks if library_locks is not None else LibraryTaskLocks()
+        # (fork, Q610) 按清单标识记做到哪了, 取消或崩溃时 ``failure_result`` 取走
+        self._reports: dict[str, Callable[[], DeleteResult]] = {}
+
+    def failure_result(self, payload: DeletePayload) -> DeleteResult | None:
+        """取消或崩溃时留下已删的部分."""
+        report = self._reports.pop(payload.inventory_id, None)
+        return None if report is None else report()
 
     def _video_info(self) -> VideoInfoConfig | None:
         return self._config.video_info if self._config is not None else None
@@ -168,30 +177,29 @@ class DeleteHandler(TaskHandler[DeletePayload, DeleteResult]):
             root=str(library_root),
             targets=[str(entry.path) for entry in targets],
         )
-        for i, entry in enumerate(targets, start=1):
-            refusal = await _reverify(
-                entry,
-                probe=probe,
-                container=_host_container(entry.path, containers),
-                film_extensions=film_extensions,
+        indexed = pruned = 0
+        in_flight: list[Path] = []  # (fork) 正在挪的那一个
+
+        def current_result() -> DeleteResult:
+            return DeleteResult(
+                deleted=tally.deleted,
+                changed=tally.changed,
+                failed=tally.failed,
+                freed_bytes=tally.freed_bytes,
+                trashed_bytes=tally.trashed_bytes,
+                trash_batches=batch.names,
+                hardlink_items=tally.hardlink_items,
+                pruned_dirs=pruned,
+                excluded=excluded,
+                indexed=indexed,
+                reverify_rejected=reverify_rejected,
             )
-            if refusal is not None:
-                # 记成 failed 而不是跳过: 用户确认过的条目没有删除, 结果里必须看得见.
-                tally.record(DeleteOutcome(status="failed", error=refusal))
-                reverify_rejected += 1
-                logger.warning("delete reverify rejected", path=str(entry.path), reason=refusal)
-                await self.report_progress(i, total, entry.path.name)
-                continue
-            try:
-                outcome = await settle_before_cancel(_delete_noting(entry.path, library_root, batch, moved))
-            except asyncio.CancelledError:
-                # (fork) 取消时已经挪走的当场补删库记录 (连在挪的这一项), 不用等下次启动
-                await settle_before_cancel(
-                    self._drop_moved_rows(
-                        inventory.library_id, library_root, [*removed_paths, entry.path], token, moved
-                    )
-                )
-                raise
+
+        self._reports[payload.inventory_id] = current_result
+
+        async def remove(entry: InventoryEntry) -> DeleteOutcome:
+            in_flight[:] = [entry.path]
+            outcome = await _delete_noting(entry.path, library_root, batch, moved)
             tally.record(outcome)
             if outcome.status != "failed":
                 removed_paths.append(entry.path)
@@ -199,18 +207,74 @@ class DeleteHandler(TaskHandler[DeletePayload, DeleteResult]):
                 logger.warning("delete item failed", path=str(entry.path), error=outcome.error)
                 if outcome.code == EMPTY_ROOT_CODE:  # (fork) 结果里只有失败条数, 原因另给一行
                     task_issues.warn("删除", "", EMPTY_ROOT_HINT, code=EMPTY_ROOT_CODE)
-            await self.report_progress(i, total, entry.path.name)
+            in_flight.clear()
+            return outcome
 
-        indexed = await delete_index_rows(self._repo, self._video_info(), inventory.library_id, removed_paths, moved)
-        op_intents.done(token)
-        pruned = 0
-        if payload.prune_empty_dirs and removed_paths:
-            candidates: set[Path] = set()
-            for path in removed_paths:
-                candidates.update(ancestor_dirs(path, library_root=library_root))
-            if candidates:
-                pruned = (await prune_empty_dirs(candidates, library_root=library_root)).removed
-        await self.report_progress(total, total, "done")
+        async def delete_one(i: int, entry: InventoryEntry) -> DeleteOutcome:
+            # (fork, Q610) 挪和记数是一个整体: 取消时挪走的这一项也算进结果
+            outcome = await settle_before_cancel(remove(entry))
+            await self.report_progress(i, total, entry.path.name)
+            return outcome
+
+        async def finish() -> None:
+            nonlocal indexed, pruned
+            indexed = await delete_index_rows(
+                self._repo, self._video_info(), inventory.library_id, removed_paths, moved
+            )
+            op_intents.done(token)
+            if payload.prune_empty_dirs and removed_paths:
+                candidates: set[Path] = set()
+                for path in removed_paths:
+                    candidates.update(ancestor_dirs(path, library_root=library_root))
+                if candidates:
+                    pruned = (await prune_empty_dirs(candidates, library_root=library_root)).removed
+            await self.report_progress(total, total, "done")
+
+        async def delete_last(entry: InventoryEntry) -> None:
+            outcome = await delete_one(total, entry)
+            await finish()
+            if outcome.status == "failed":
+                raise _LastItemFailed
+
+        async def drop_moved(paths: Sequence[Path]) -> None:
+            nonlocal indexed
+            indexed += await self._drop_moved_rows(inventory.library_id, library_root, paths, token, moved)
+
+        finished = False
+        try:
+            for i, entry in enumerate(targets, start=1):
+                refusal = await _reverify(
+                    entry,
+                    probe=probe,
+                    container=_host_container(entry.path, containers),
+                    film_extensions=film_extensions,
+                )
+                if refusal is not None:
+                    # 记成 failed 而不是跳过: 用户确认过的条目没有删除, 结果里必须看得见.
+                    tally.record(DeleteOutcome(status="failed", error=refusal))
+                    reverify_rejected += 1
+                    logger.warning("delete reverify rejected", path=str(entry.path), reason=refusal)
+                    await self.report_progress(i, total, entry.path.name)
+                    if i == total:
+                        # (fork, Q610) 最后一个复验没过: 只剩收尾, 这期间的取消同样作罢
+                        late = partial(task_issues.warn_late_cancel, entry.path.name)
+                        await finish_despite_cancel(finish(), on_dropped=late)
+                        finished = True
+                elif i < total:
+                    await delete_one(i, entry)
+                else:
+                    # (fork, Q610) 最后一个连同删库记录不可打断: 这期间的取消作罢, 任务按完成记; 没删成则照记取消
+                    late = partial(task_issues.warn_late_cancel, entry.path.name)
+                    with suppress(_LastItemFailed):  # 没有取消: 失败已记在 tally 里
+                        await finish_despite_cancel(delete_last(entry), on_dropped=late)
+                    finished = True
+            if not finished:
+                await finish()
+        except asyncio.CancelledError:
+            # (fork) 取消时已经挪走的当场补删库记录 (连在挪的这一项), 不用等下次启动
+            if touched := [*removed_paths, *in_flight]:
+                await settle_before_cancel(drop_moved(touched))
+            raise
 
         logger.info(
             "delete completed",
@@ -228,22 +292,8 @@ class DeleteHandler(TaskHandler[DeletePayload, DeleteResult]):
             indexed=indexed,
             reverify_rejected=reverify_rejected,
         )
-        return TaskResult(
-            True,
-            result=DeleteResult(
-                deleted=tally.deleted,
-                changed=tally.changed,
-                failed=tally.failed,
-                freed_bytes=tally.freed_bytes,
-                trashed_bytes=tally.trashed_bytes,
-                trash_batches=batch.names,
-                hardlink_items=tally.hardlink_items,
-                pruned_dirs=pruned,
-                excluded=excluded,
-                indexed=indexed,
-                reverify_rejected=reverify_rejected,
-            ),
-        )
+        self._reports.pop(payload.inventory_id, None)
+        return TaskResult(True, result=current_result())
 
     def _orphan_scan(
         self,
@@ -280,14 +330,20 @@ class DeleteHandler(TaskHandler[DeletePayload, DeleteResult]):
         paths: Sequence[Path],
         token: str | None,
         moved: Sequence[tuple[Path, Path]] = (),
-    ) -> None:
+    ) -> int:
+        """返回删掉的索引行数."""
         found = await confirm_missing({path: str(path) for path in paths}, str(library_root))
         # (fork) 库文件夹是空的 (盘可能没挂上): 一行不删, 意图留着, 下次启动时核对
         if found.root is RootState.EMPTY and found.absent:
-            return
-        await delete_index_rows(self._repo, self._video_info(), library_id, found.absent, moved)
+            return 0
+        dropped = await delete_index_rows(self._repo, self._video_info(), library_id, found.absent, moved)
         if not found.unknown:
             op_intents.done(token)
+        return dropped
+
+
+class _LastItemFailed(Exception):
+    """(fork, Q610) 最后一个没删成: 让 ``finish_despite_cancel`` 照记取消, 不按完成记."""
 
 
 async def delete_index_rows(

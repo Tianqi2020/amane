@@ -132,7 +132,7 @@ from .duplicates import duplicate_gate
 from .duration_review import recheck_after_removal
 from .hot_source import HotSource, log_hot_change
 from .identity import identity_gate
-from .legacy_cleanup import clean_after_organize
+from .legacy_cleanup import RunSummary, clean_after_organize
 from .missing_files import HoldReason, RemovalBasis, judge_missing
 from .models import (
     ORGANIZE_CONFLICT_LIMIT,
@@ -2998,6 +2998,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                                 fop_result.subtitle_failures,
                             )
                             if file_hot.legacy_cleanup.enabled and file_hot.legacy_cleanup.after_organize:
+                                ran = RunSummary()  # (fork, Q610) 清到哪了, 取消时读得到
                                 try:
                                     cleanup = await self._auto_clean(
                                         media_file,
@@ -3006,22 +3007,39 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                                         file_hot,
                                         legacy_batch,
                                         legacy_ctx,
+                                        ran,
                                     )
                                 except asyncio.CancelledError:
-                                    # 整理已提交: 取消不能让这一行从整理记录里消失, 补写后再抛.
-                                    if worklog is not None:
-                                        await worklog.record(
-                                            WorkResult.MISFIT if is_misplaced else WorkResult.ORGANIZED,
-                                            number=metadata.number,
-                                            source=path_str,
-                                            dest=fop_result.dest,
-                                            note="; ".join(
-                                                part
-                                                for part in (organized_note, "任务取消, 旧文件清除可能没做完")
-                                                if part
-                                            ),
+                                    current = asyncio.current_task()
+                                    if i == total and current is not None and current.cancelling():
+                                        # (fork, Q610) 最后一个文件已整理提交: 同 Q100 按完成记; 还没动手的清除不再做
+                                        while current.cancelling():
+                                            current.uncancel()
+                                        cancel_after_finish = True
+                                        logger.info(
+                                            "organize cancel arrived after the last file settled", path=path_str
                                         )
-                                    raise
+                                        done = bool(ran.moved or ran.skips or ran.failed)
+                                        cleanup = (
+                                            ran.note() if done else "任务取消, 旧文件清除没有做",
+                                            ran.moved,
+                                            not done or bool(ran.skips or ran.failed),
+                                        )
+                                    else:
+                                        # 整理已提交: 取消不能让这一行从整理记录里消失, 补写后再抛.
+                                        if worklog is not None:
+                                            await worklog.record(
+                                                WorkResult.MISFIT if is_misplaced else WorkResult.ORGANIZED,
+                                                number=metadata.number,
+                                                source=path_str,
+                                                dest=fop_result.dest,
+                                                note="; ".join(
+                                                    part
+                                                    for part in (organized_note, "任务取消, 旧文件清除可能没做完")
+                                                    if part
+                                                ),
+                                            )
+                                        raise
                                 cleanup_note, cleaned, problem = cleanup
                                 legacy_cleaned += cleaned
                                 legacy_problems += int(problem)
@@ -3299,6 +3317,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
         hot: HotSettings,
         batch: TrashBatch,
         context: LegacyContext,
+        ran: RunSummary,
     ) -> tuple[str, int, bool]:
         """整理成功的这部片: 清除源目录里的旧文件. 返回 (工作记录说明, 挪走的文件数, 是否有没做完的).
 
@@ -3317,6 +3336,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                 data_dir=self._data_dir,
                 known_titles=context.known_titles,
                 video_extensions=context.video_extensions,
+                ran=ran,
             )
         except Exception as exc:
             logger.error(
