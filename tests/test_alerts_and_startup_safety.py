@@ -241,3 +241,19 @@ async def test_failures_stamped_after_this_start_are_not_from_the_last_run(repo:
 
     assert await revive_transient_failed(repo, (TaskType.ACTOR_PUSH,), HotSettings(), since, boot) == 0
     assert [alert.code for alert in board.items()] == ["revive_skipped_account"]
+
+
+@pytest.mark.asyncio
+async def test_a_held_account_write_is_never_requeued_later(repo: Repository, board: AlertBoard) -> None:
+    task = await repo.create_task(TaskType.ACTOR_PUSH, {})
+    assert task.id is not None
+    await repo.fail_queued_tasks(error="boom: database is locked", task_ids=[task.id])
+    now = datetime.now(UTC)
+    since, boot = now - timedelta(hours=2), now - timedelta(hours=1)
+    assert await revive_transient_failed(repo, (TaskType.ACTOR_PUSH,), HotSettings(), since, boot) == 0
+
+    later = now + timedelta(hours=1)  # 之后某次启动: 按时间比它落在上次运行里
+    assert await revive_transient_failed(repo, (TaskType.ACTOR_PUSH,), HotSettings(), boot, later) == 0
+
+    [found] = await repo.list_tasks()
+    assert found.status is TaskStatus.FAILED

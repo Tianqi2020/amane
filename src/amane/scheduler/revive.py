@@ -50,6 +50,8 @@ SYNCS_NFO = frozenset({TaskType.ACTOR_SCRAPE, TaskType.FACET_DEDUP, TaskType.ACT
 WRITES_ACCOUNT = frozenset({TaskType.JAVLIBRARY_SYNC, TaskType.JAVLIBRARY_WANT, TaskType.ACTOR_PUSH})
 """写 JavLibrary 账号 / Emby: 只放回上次运行里失败的 (用户定: 「只重试上次运行的」)."""
 START_FILE = "last-start.json"
+HELD_KEY = "_revive_held"
+"""写账号 / Emby 的任务结果里的记号: 某次启动判为不放回的, 以后启动一律不放回 (时钟走快时只按时间比, 会在以后的启动放回)."""
 
 
 def swap_start_stamp(data_dir: Path, now: datetime) -> datetime | None:
@@ -119,7 +121,10 @@ async def revive_transient_failed(
     def leave(task: Task) -> bool:
         if writes_library(task, hot):
             left.append(task)
-        elif task.type in WRITES_ACCOUNT and not _failed_since(task, previous_start, until):
+        elif task.type in WRITES_ACCOUNT and (
+            HELD_KEY in (task.result or {}) or not _failed_since(task, previous_start, until)
+        ):
+            task.result = {**(task.result or {}), HELD_KEY: True}  # 随放回那次写事务一起落库
             older.append(task)
         else:
             return False
