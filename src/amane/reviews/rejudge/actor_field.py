@@ -51,7 +51,7 @@ from ...aggregate.actor_unverified import (
 )
 from ...aggregate.actor_vote import STORED_SITE
 from ...aggregate.birthday_precision import PlaceholderTable, lone_new_year, new_year_reduced, shift_survivors
-from ...aggregate.birthday_slip import slipped_placeholders, unshifted_birthday
+from ...aggregate.birthday_slip import SHIFTED_SITES, slipped_placeholders, unshifted_birthday
 from ...crawlers.actor import ActorMetadata
 from ...db.actor_person import locked_fields_of
 from ...db.alias_films import ALIAS_REVIEW_PREFIX
@@ -380,23 +380,40 @@ class ActorFieldRejudger(RowRejudger):
         placeholders: PlaceholderTable | None,
         decided: bool = False,
     ) -> Settled | None:
-        """(fork) 用本人各站快照 (身份核对没通过的不算) 定生日 / 三围的冲突."""
+        """(fork) 用本人各站快照 (身份核对没通过的不算) 定生日 / 三围的冲突.
+
+        (fork, Q538 第四轮) 快照是页面原值: 占位按原值判完之后, 和刮削一样把 xslist 没降精度的生日挪一天再定."""
         unused = {  # 只填空的页 (``FILL_ONLY``) 不参与定值
             r.site for r in records if (r.status and r.status != "accepted") or (r.detail or {}).get(FILL_ONLY)
         }
         metas: dict[str, ActorMetadata] = {}
+        written: dict[str, str | None] = {}  # (fork) 站点 -> 页面原值生日
+        demoted: dict[str, tuple[str, str]] = {}  # (fork) 降过精度的站 -> (原值, 降后的值)
         for site, snapshot in (actor.raw or {}).items():
             if site in unused or not isinstance(snapshot, dict):
                 continue
             meta = _parse_snapshot(site, snapshot)
             if meta is None:
                 continue
+            written[site] = meta.birthday
             if placeholders and meta.birthday and (lowered := placeholders.demote(site, meta.birthday)):
+                if lowered != meta.birthday:
+                    demoted[site] = (meta.birthday, lowered)
                 meta = meta.model_copy(update={"birthday": lowered})
             metas[site] = meta
         for site, value in lone_new_year({s: m.birthday for s, m in metas.items()}, source_group).items():  # (fork)
-            metas[site] = metas[site].model_copy(update={"birthday": new_year_reduced(value)})
+            reduced = new_year_reduced(value)
+            demoted[site] = (value, reduced)
+            metas[site] = metas[site].model_copy(update={"birthday": reduced})
         evidence = {r.site: Evidence(r.evidence) for r in records if r.evidence}
+        # (fork, Q538) xslist 写着别站占位日期的前一天: 与刮削一样降精度, 不能挪成那个占位日期
+        confirmed = {site for site, found in evidence.items() if found is Evidence.CONFIRMED}
+        for site, (value, reduced) in slipped_placeholders(written, demoted, source_group, confirmed).items():
+            if site in SHIFTED_SITES:
+                demoted[site] = (value, reduced)
+                metas[site] = metas[site].model_copy(update={"birthday": reduced})
+        for site, day in shift_survivors(written, demoted, source_group).items():  # (fork, Q538)
+            metas[site] = metas[site].model_copy(update={"birthday": day})
         return settle_conflict(
             row.field,
             metas,
