@@ -13,7 +13,6 @@ from ..db.models import (
 )
 from ..organize.series_folder import folder_key, folder_matches, series_folder_of
 from ..organize.template import UNKNOWN_FIELD
-from ..utils.name_key import strip_custom_marker
 
 if TYPE_CHECKING:
     from ..db.models import MediaFile
@@ -51,10 +50,9 @@ def mismatched_folder(
     candidates = [metadata.series]
     if not (metadata.series or "").strip():
         candidates.append(UNKNOWN_FIELD)
-    named = strip_custom_marker(folder)  # 「(自定义)」是手加的标记, 不是系列名的一部分 (清单 A-22)
-    if folder_matches(named, candidates):
+    if folder_matches(folder, candidates):
         return None
-    if rules is not None and _alias_matches(named, metadata, rules):
+    if rules is not None and _alias_matches(folder, metadata, rules):
         return None
     return folder
 
@@ -66,7 +64,7 @@ async def current_mismatched_folder(
     folder = series_folder_of(video, metadata.number, library_root)
     if folder is None:
         return None
-    rules = await repo.load_rules_for_names({FacetKind.SERIES: [strip_custom_marker(folder)]})
+    rules = await repo.load_rules_for_names({FacetKind.SERIES: [folder]})
     return mismatched_folder(video, metadata, library_root, rules)
 
 
