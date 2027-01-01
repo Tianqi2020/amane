@@ -1235,7 +1235,15 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         )
 
         # 标量可以全空: 只要有来源返回结果, 海报 / 评分 / external_id 仍可入库.
-        if not result.raw and not result.identity_raw:
+        # (fork, Q594) 强制刷新时拿到的全是退回的旧快照 = 这次一个站也没取到: 与没有快照时一样记失败, 库里原值不动.
+        nothing_new = (
+            db_data is None
+            and stored is not None
+            and sb is None
+            and bool(result.stale_fallback_keys)
+            and {*result.raw, *result.identity_raw} <= set(result.stale_fallback_keys)
+        )
+        if nothing_new or (not result.raw and not result.identity_raw):
             current().warning("no data found from any source", failed_sites=result.failed_sites)
             # 全部失败也不能让库里的旧快照没有交代: 条目已存在时给它们标 _stale (只写 raw 一列).
             if sb is None:
