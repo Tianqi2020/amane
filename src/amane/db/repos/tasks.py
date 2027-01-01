@@ -1453,6 +1453,16 @@ class TasksRepoMixin(RepositoryMixinBase):
         self._notify_groups([group])
         return task
 
+    async def has_active_scrapes(self) -> bool:
+        """(fork, Q589) 有没有刮削还在排队或运行."""
+        async with self._session() as session:
+            found = await session.exec(
+                select(Task.id)
+                .where(col(Task.type) == TaskType.SCRAPE, col(Task.status).in_(_ACTIVE_STATUSES))
+                .limit(1)
+            )
+            return found.first() is not None
+
     async def has_active_adopt_scrapes(self) -> bool:
         """(fork, Q337) 有没有重算排出的离线采用刮削还在排队或运行."""
         async with self._session() as session:

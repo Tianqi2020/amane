@@ -584,3 +584,16 @@ async def test_unreadable_listing_says_the_page_is_not_recognized(store: ListSto
     with pytest.raises(SyncStopped):
         await sync_av_somurie(HostFetcher(Html(), "stop-reason.invalid", interval=0), store, report, min_kept_ratio=0.5)  # type: ignore[arg-type]
     assert report.stopped is not None and "页面认不出" in report.stopped
+
+
+async def test_recompute_waits_until_scrapes_finish(repo: Repository, tmp_path: Path) -> None:
+    """Q589: 刮削还在排队时不排标记重算, 做完后排一次."""
+    repo.set_performer_flag_pending(tmp_path / "pending")
+    auto = PerformerFlagAutoSync(repo, _Cfg(HotSettings()), tmp_path)  # type: ignore[arg-type]
+    repo.mark_performer_flags_pending()
+    scrape = await repo.create_task(TaskType.SCRAPE, {"number": "ABC-1"})
+    assert scrape.id is not None
+
+    assert not await auto.tick_recompute(now=0.0)
+    await repo.fail_task(scrape.id, "x")
+    assert await auto.tick_recompute(now=0.0)

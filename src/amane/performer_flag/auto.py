@@ -103,6 +103,8 @@ class PerformerFlagAutoSync:
             self._repo.mark_performer_flags_pending()
         if not self._repo.performer_flags_pending():
             return False
+        if await self._repo.has_active_scrapes():  # (fork, Q589) 一批刮削做完再一次重算, 不边取边算
+            return False
         now = time.monotonic() if now is None else now
         if self._last_recompute is not None and now - self._last_recompute < cfg.recompute_min_interval_minutes * 60:
             return False
