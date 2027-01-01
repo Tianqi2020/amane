@@ -996,3 +996,25 @@ async def test_solo_credit_row_is_merged_by_rejudge_only_with_three_groups(repo:
     if enough:
         assert await repo.undo_facet_group(row) is not None
         assert await repo.get_actors_by_names([_GONE])
+
+
+async def test_q328_site_id_row_stays_while_both_still_hold_the_same_id(repo: Repository) -> None:
+    """(fork, Q328) 两人同一站点编号的待审 (一方那页挂起): 只靠单独一个名也不撤回, 否则挂起的页没人结案."""
+    await repo.upsert_metadata("Q328-1", actors=["甲野なつき"])
+    await repo.upsert_metadata("Q328-2", actors=["なつき"])
+    first, second = await _female(repo, "甲野なつき"), await _female(repo, "なつき")
+    await repo.update_actor(first, aliases=["なつき"])
+    for actor_id, name, status in ((first, "甲野なつき", "accepted"), (second, "なつき", "held")):
+        page = ActorMetadata(name=name, provider_ids={"javdb": "AbCdE"})
+        await _give_snapshot(repo, actor_id, "javdb", page, status=status)
+    row = await repo.add_pending_facet_dedup(
+        FacetGroupDraft(
+            kind=FacetKind.ACTOR,
+            names=["甲野なつき", "なつき"],
+            reason="两人给着同一个 javdb 编号",
+            source=FacetDedupSource.SITE_ID,
+        )
+    )
+    assert row is not None and row.id is not None
+    p = await preview(repo, RejudgeKind.FACET_DEDUP, _hot())
+    assert outcome_of(p, row.id) is RejudgeOutcome.KEEP, {k: [s.reason for s in v] for k, v in p.samples.items()}

@@ -159,7 +159,11 @@ class FacetDedupRejudger(RowRejudger):
                 if len(set(row.names)) < 2:
                     outcome, reason = RejudgeOutcome.WITHDRAW, "两个名字已是同一位演员 (改过名 / 合并过)"
                 elif (settled := await updater.settled_names(row.names)) is not None:
-                    if link := await self._official_link(row) or await self._namesake_link(row):
+                    if (
+                        link := await self._official_link(row)
+                        or await self._namesake_link(row)
+                        or await self._shared_id_link(row, updater)
+                    ):
                         reason = f"{reason}; {link}"
                     else:
                         outcome, reason = RejudgeOutcome.WITHDRAW, settled
@@ -506,6 +510,13 @@ class FacetDedupRejudger(RowRejudger):
                     groups.setdefault(frozenset((a, b)), group)
         return _DupIndex(by_id, groups, updater)
 
+    async def _shared_id_link(self, row: FacetDedupReview, updater: StageNameUpdater) -> str | None:
+        """(fork, Q328) 站点编号提的待审, 两人仍给着同一个编号 (一方那页因这条待审挂起): 撤了页面就一直挂着, 仍交人工."""
+        if all(source is not FacetDedupSource.SITE_ID for source, _ in pending_evidence(row)):
+            return None
+        sites = await updater.shared_id_sites(row.names)
+        return f"两人仍给着同一个站点编号 ({'、'.join(sites)}): 仍交人工" if sites else None
+
     async def _same_page(self, updater: StageNameUpdater, names: Sequence[str]) -> tuple[str, ...]:
         """(fork) 两位在库的演员被站点列在同一页的站 (``PairCheck.same_page``); 不是正好两位时为空."""
         ids = [a.id for a in await self._repo.get_actors_by_names(list(names)) if a.id is not None]
@@ -547,6 +558,8 @@ class FacetDedupRejudger(RowRejudger):
                     {"decline": True, "names": names, "evidence": evidence},
                 )
             case RefinedAction.WITHDRAW:
+                if link := await self._shared_id_link(row, index.updater):  # (fork, Q328)
+                    return RejudgeOutcome.KEEP, f"{'; '.join(refined.reasons)}; 但{link}", {}
                 return RejudgeOutcome.WITHDRAW, "; ".join(refined.reasons), {"evidence": evidence, "link_lost": True}
             case RefinedAction.MERGE:
                 merged = demote(refined.group, index.by_id, declined)

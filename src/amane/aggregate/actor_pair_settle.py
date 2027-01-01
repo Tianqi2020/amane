@@ -29,7 +29,7 @@ from .name_strength import SHORT_NAME_MIN_KEY, is_given_only
 if TYPE_CHECKING:
     from ..crawlers.actor import ActorMetadata
 
-__all__ = ["PageList", "PairSide", "common_names", "page_ref", "pages_listing_both", "settle_pair"]
+__all__ = ["PageList", "PairSide", "common_names", "page_ref", "pages_listing_both", "pages_sharing_id", "settle_pair"]
 
 
 @dataclass(frozen=True)
@@ -116,6 +116,21 @@ def pages_listing_both(
             continue
         names = {match_key(n) for n in (adopted.name, adopted.current_name, *adopted.aliases) if n}
         if keys <= names:
+            found.append(site)
+    return found
+
+
+def pages_sharing_id(held: tuple[Mapping[str, ActorMetadata], Mapping[str, ActorMetadata]]) -> list[str]:
+    """(fork, Q328) 两人手里的快照给着同一个站点编号的站 (``held`` 同 ``pages_listing_both``; 按名归页的站不算, 只有网址的不算).
+
+    一方那页常因合并待审挂起、没采用, 第二条证据里看不到它; 按「只靠弱名」撤回「两人同一编号」的待审后, 页面一直挂着没人结案."""
+    found: list[str] = []
+    for site in sorted(held[0].keys() & held[1].keys()):
+        if site in EXCLUDED_SITES or site in NAME_KEYED_SITES:
+            continue
+        key = SPLIT_ID_KEYS.get(site, site)
+        one, two = (normalize_id(key, side[site].provider_ids.get(key)) for side in held)
+        if one and one == two:
             found.append(site)
     return found
 
