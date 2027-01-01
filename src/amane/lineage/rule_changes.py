@@ -946,6 +946,15 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         affected_only=True,
     ),
     RuleChange(
+        id="actor-q530-borrowed-image",
+        title="两人别名互写而生日年份差得远时, 文件名是另一位的头像不用",
+        effective_at=datetime(2027, 1, 1, 18, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
+    RuleChange(
         id="actor-q320-record-text",
         title="来源结案后身份记录写结案理由",
         effective_at=datetime(2027, 1, 1, 18, 0, tzinfo=UTC),

@@ -2566,14 +2566,31 @@ async def _q334_substituted_seats(repo: Repository, lineage: LineageStore, sourc
 MOVIE_TARGETS["movie-q334-substituted-seat"] = _q334_substituted_seats
 
 
-async def _q320_closed_record_text(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+async def _q320_closed_record_text(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
     """(fork, Q320) 来源已按「无证据」结案、身份记录还写着「请人核对」的演员."""
     asking = {(r.actor_id, r.site) for r in await repo.list_actor_identity_records() if "请人核对" in r.reason}
-    return {
+    closed = {
         row.actor_id
         for row in await repo.list_actor_field_reviews()
         if row.resolution in AUTO_UNVERIFIED and (row.actor_id, row.field.partition(":")[2]) in asking
     }
+    return closed & set(actor_ids)
 
 
 ACTOR_TARGETS["actor-q320-record-text"] = _q320_closed_record_text
+
+
+async def _q530_borrowed_images(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork, Q530) gfriends 图片文件名是另一位演员 (含别名互写但生日年份差得远) 的演员."""
+    found: set[int] = set()
+    for actor in await repo.get_actors(sorted(actor_ids)):
+        assert actor.id is not None
+        page = _stored_snapshot((actor.raw or {}).get(SiteName.GFRIENDS))
+        if page is not None and await borrowed_image_owner(
+            repo, actor, page, aliases=await repo.get_actor_aliases(actor.id)
+        ):
+            found.add(actor.id)
+    return found
+
+
+ACTOR_TARGETS["actor-q530-borrowed-image"] = _q530_borrowed_images
