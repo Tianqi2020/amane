@@ -840,6 +840,8 @@ async def test_cancel_with_films_left_stops_after_the_current_one(env: _Env, mon
     partial = handler.failure_result(payload)
     assert partial is not None
     assert (partial.films, partial.moved, len(partial.batches)) == (1, 2, 1)  # 每部: NFO 和一张剧照
+    (row,) = await env.repo.list_organize_history(media_file_id=ids[NUMBER])
+    assert row.cleanup_batch == partial.batches[0]
 
 
 @pytest.mark.asyncio(loop_scope="function")

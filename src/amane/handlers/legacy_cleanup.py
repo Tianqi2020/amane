@@ -476,11 +476,6 @@ class _FilmFailed(Exception):
     """(fork, Q610) 最后一部没做成: 让 ``finish_despite_cancel`` 照记取消, 不按完成记."""
 
 
-def _note_late_cancel(number: str | None) -> None:
-    """(fork, Q610) 取消来时已在最后一部: 任务按完成记, 在结果里说明."""
-    task_issues.warn("取消来晚了", number or "", "取消来时已在最后一段, 已经做完", code="cancel_too_late")
-
-
 async def run_plans(
     repo: Repository,
     plans: Sequence[FilmPlan],
@@ -548,7 +543,7 @@ async def run_plans(
 
     for index, plan in enumerate(plans, start=1):
         if finish is not None and index == total:
-            late = partial(_note_late_cancel, plan.inputs.number)
+            late = partial(task_issues.warn_late_cancel, plan.inputs.number or "")
             with suppress(_FilmFailed):  # 没有取消: 失败已记在 summary 里
                 await finish_despite_cancel(last_step(plan, finish), on_dropped=late)
             return summary
@@ -718,6 +713,7 @@ class LegacyCleanupHandler(TaskHandler[LegacyCleanupPayload, LegacyCleanupResult
                 summary=summary,
                 finish=finish,
             )
+            self._reports.pop(payload.preview_id, None)
 
         logger.info(
             "legacy cleanup completed",
