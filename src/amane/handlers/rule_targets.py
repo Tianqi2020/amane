@@ -125,7 +125,7 @@ from ..crawlers.parsing import fold_number
 from ..crawlers.same_number import norm_text
 from ..crawlers.site_roles import RESCUE_SOURCE_IDS, STUDIO_OFFICIAL_SITES
 from ..db.actor_person import locked_fields_of
-from ..db.models import ActorFieldReviewStatus, CostarStatus
+from ..db.models import ActorFieldReviewStatus, CostarStatus, FacetDedupStatus, FacetKind
 from ..db.repos.actor_field_reviews import AUTO_MAJORITY, NAME_OVERLAP_FIELD
 from ..enums import ActorField, ActorGender, Language, MetadataField, SiteName
 from ..lineage.first_layer import held_in_current
@@ -2680,3 +2680,19 @@ async def _q547_unproven_page_with_dmm_id(repo: Repository, actor_ids: Sequence[
 
 
 ACTOR_TARGETS["actor-q547-dmm-id-page"] = _q547_unproven_page_with_dmm_id
+
+
+async def _b07_second_source_rename(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork, B-07) 现名是按单人作品时间自动改来的演员: 新名只有一个独立来源的要改回."""
+    rows, _ = await repo.list_facet_dedup_reviews(
+        statuses=[FacetDedupStatus.AUTO_MERGED], kind=FacetKind.ACTOR, limit=100_000
+    )
+    renamed = {
+        r.decided_canonical
+        for r in rows
+        if len(r.names) == 2 and r.names[1] == r.decided_canonical and "单人作品 (含素人)" in r.reason
+    }
+    return {a.id for a in await repo.get_actors(sorted(actor_ids)) if a.id is not None and a.name in renamed}
+
+
+ACTOR_TARGETS["actor-b07-second-source"] = _b07_second_source_rename

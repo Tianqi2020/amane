@@ -15,6 +15,7 @@ from amane.config import ActorScrapingConfig, FacetDedupConfig, HotSettings
 from amane.crawlers.actor import ActorFetcher, ActorMetadata
 from amane.crawlers.block import FailureReason
 from amane.db.models import Actor, FacetDedupSource, FacetDedupStatus, FacetKind, MetadataActor, TaskType
+from amane.db.repo_types import FacetGroupDraft
 from amane.db.repos.actor_field_reviews import ActorIdentityDraft
 from amane.enums import ActorField, ActorGender, SiteName
 from amane.handlers import FacetDedupHandler, FacetDedupPayload, NfoFieldSyncPayload
@@ -1102,3 +1103,23 @@ async def test_costar_films_stay_excluded_after_merging_into_a_holder_outside_th
     assert outcome.actor_id == holder_id
     assert await _name(repo, other_id) == "白石三咲"
     assert outcome.merged == 1
+
+
+@pytest.mark.asyncio
+async def test_a_single_source_rename_by_usage_is_withdrawn(repo: Repository) -> None:
+    """(fork) 按单人作品时间改的名只有一个独立来源: 改回原名, 只撤一次."""
+    actor_id = await _actor(repo, "架空旧", ["CAWD-089"])
+    draft = FacetGroupDraft(
+        kind=FacetKind.ACTOR,
+        names=["架空旧", "架空新"],
+        suggested_canonical="架空新",
+        reason="单人作品 (含素人) 上各名字的使用时间不重叠, 最新的是「架空新」",
+        source=FacetDedupSource.SOUGOUWIKI,
+    )
+    assert await repo.rename_actor_with_review(actor_id, "架空新", draft) is not None
+    meta = _meta(names=["架空新"], current=None, films=["CAWD-089"])
+    for _ in range(2):
+        await StageNameUpdater(repo, _hot()).apply(actor_id, meta)
+        assert await _name(repo, actor_id) == "架空旧"
+    rows, _ = await repo.list_facet_dedup_reviews()
+    assert sum(r.reason.startswith("撤回自动改名") for r in rows) == 1

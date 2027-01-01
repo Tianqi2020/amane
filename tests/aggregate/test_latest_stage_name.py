@@ -10,9 +10,13 @@ from amane.aggregate.film_name_credits import NameCredit
 from amane.aggregate.latest_stage_name import (
     SOUGOUWIKI_BASIS,
     CurrentName,
+    _is_role_name,
     decide_current_name,
+    name_usage,
+    second_source_missing,
     settle_current_name,
 )
+from amane.aggregate.reissue_works import WorkIndex, WorkRecord
 from amane.crawlers.actor import ActorMetadata
 
 CREDIT = "avbase 最新原创作品 NEW-001 (2025-12-27) 的署名"
@@ -622,3 +626,48 @@ def test_newer_short_name_is_not_dropped_silently(short: str, old: str, later: s
     if held:
         assert decided is not None
         assert (decided.name, decided.other) == ("最上ゆら", short)
+
+
+@pytest.mark.parametrize(
+    ("numbers", "main_new", "main_old", "backed"),
+    [
+        (["AAA-001"], ["minnano"], [], False),  # 只在一个片商用过 (955)
+        (["AAA-001", "BBB-001"], ["minnano"], [], True),
+        (["AAA-001"], ["minnano", "javdb"], [], True),  # 两个独立站的主名
+        (["AAA-001", "BBB-001"], [], ["minnano", "javdb"], False),  # 各站主名仍是现名 (834)
+    ],
+)
+def test_a_new_name_needs_a_second_independent_source(
+    numbers: list[str], main_new: list[str], main_old: list[str], backed: bool
+) -> None:
+    """(fork) 换主名要两个独立来源."""
+    credits = {"架空新": [["2026-01-01", number] for number in numbers]}
+    snapshots = {"avbase": ActorMetadata(name="架空旧", solo_credits=credits)}
+    for site in main_new:
+        snapshots[site] = ActorMetadata(name="架空新")
+    for site in main_old:
+        snapshots[site] = ActorMetadata(name="架空旧", aliases=["架空新"])
+    found = second_source_missing("架空新", "架空旧", snapshots, None)
+    assert (found is None) is backed
+
+
+def test_a_staff_name_behind_a_year_mark_is_still_a_role_name() -> None:
+    """(fork) 2900: 「部」与人名之间夹着「中途1年目」."""
+    assert _is_role_name("架空優利", "SOD性科学ラボ 営業部 中途1年目 架空優利")
+    assert not _is_role_name("架空優利", "部活の後輩 架空優利")
+
+
+def test_compilation_packs_do_not_count_as_the_latest_use() -> None:
+    """(fork) 合辑、旧素材再编辑的署名不参与「谁是最新的名字」."""
+    snapshots = {
+        "avbase": ActorMetadata(name="架空旧", solo_credits={"架空旧": [["2026-01-01", "AAA-001"]]}),
+        "minnano": ActorMetadata(name="架空旧", aliases=["架空新"]),
+    }
+    credits = {"架空新": [["2026-02-01", "BBB-001"]]}
+    snapshots["javdb"] = ActorMetadata(name="架空旧", solo_credits=credits)
+    snapshots["avbase"] = snapshots["avbase"].model_copy(
+        update={"solo_credits": {**snapshots["avbase"].solo_credits, **credits}}
+    )
+    index = WorkIndex([WorkRecord("BBB-001", title="【お得パック】架空新")])
+    names = [p.name for p in name_usage(snapshots, None, "架空旧", works_index=index)]
+    assert names == ["架空旧"]

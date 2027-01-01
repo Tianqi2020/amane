@@ -138,7 +138,10 @@ PERIOD_GAP_DAYS = 365
 """第 0 条: 同一名字相邻两部单人作品相隔这么多天以内算连续在用; 更久之后又署上的另算一段."""
 
 
-_ROLE_WORDS = r"(?:(?:制作|製作|宣伝|営業|総務|人事|経理)部|社員|課|係)[\s・:：]*"
+_ROLE_WORDS = (
+    r"(?:(?:制作|製作|宣伝|営業|総務|人事|経理)部|社員|課|係)[\s・:：]*"
+    r"(?:(?:中途|新卒|新人|入社)?(?:[0-9０-９一二三四五六七八九十]+年目)?の?[\s・:：]*)?"  # 「営業部 中途1年目 ○○」
+)
 """第 0 条: 片名里后面直接接人名的职务 / 部门词."""
 
 
@@ -210,7 +213,12 @@ def name_usage(
     found = [
         item
         for item in found
-        if item[1] <= until and item[2] != without and (works_index is None or works_index.reissue(item[2]) is None)
+        if item[1] <= until
+        and item[2] != without
+        and (
+            works_index is None
+            or (works_index.reissue(item[2]) is None and _PACK_TITLE.search(works_index.title(item[2])) is None)
+        )
     ]
     shown = _usage_key(display)
     known: dict[str, bool] = {}
@@ -362,6 +370,10 @@ def _latest_in_use(
         return CurrentName(display, held, doubt, newest.name)
     if shown and key != shown and (kept := _later_original(newest, display, snapshots, works_index)) is not None:
         return kept
+    if shown and key != shown:  # (fork) 新名只有一个独立来源时保持现名
+        lacking = second_source_missing(newest.name, display, snapshots, sougouwiki, credits, works_index)
+        if lacking is not None:
+            return CurrentName(display, lacking)
     earlier = "; ".join(p.describe() for p in periods if p != newest)
     basis = f"单人作品 (含素人) 上各名字的使用时间不重叠, 最新的是 {newest.describe()}"
     return CurrentName(display if key == shown else newest.name, f"{basis}; 此前: {earlier}" if earlier else basis)
@@ -623,6 +635,45 @@ def _same_name(new: str, shown: str) -> bool:
     """改名那一步当作没改的几种写法 (与 ``StageNameUpdater.apply`` 同一口径): 比对键 / 新旧字体相同, 或只多了年份括号."""
     return (
         match_key(new) == match_key(shown) or to_standard(new) == to_standard(shown) or year_marked_base(new) == shown
+    )
+
+
+def second_source_missing(
+    name: str,
+    display: str,
+    snapshots: Mapping[str, ActorMetadata],
+    sougouwiki: ActorMetadata | None,
+    credits: Sequence[NameCredit] = (),
+    works_index: WorkIndex | None = None,
+) -> str | None:
+    """(fork, 用户 12-19「多源交叉核对, 只有一个独立来源的不采用」) 把展示名 ``display`` 换成 ``name`` 还差第二个独立来源时给出理由.
+
+    够数: 至少两个来源组的资料页主名是它; 或它在至少两个片商 (番号前缀) 的单人作品上署过 (再版、合集不算), 且不是
+    「资料站主名多是现名、没有一个写它」. 只在一个厂牌用过的化名只作别名."""
+    key, shown = _usage_key(name), _usage_key(display)
+    if not shown or key == shown or to_standard(name) == to_standard(display):
+        return None
+    pages = [*snapshots.items()]
+    if sougouwiki is not None:
+        pages.append((str(SiteName.SOUGOUWIKI), sougouwiki))
+    mains: defaultdict[str, set[str]] = defaultdict(set)
+    for site, meta in pages:
+        if main := _main_name(meta):
+            mains[_usage_key(main)].add(source_group(site))
+    if len(mains[key]) >= 2:
+        return None
+    periods = name_usage(snapshots, sougouwiki, display, credits, works_index)
+    makers = {
+        (works_index.maker(n) if works_index is not None else "") or n.split("-")[0].upper()
+        for p in periods
+        if _usage_key(p.name) == key
+        for n in p.numbers
+    }
+    if len(makers) >= 2 and (mains[key] or len(mains[shown]) < 2):
+        return None
+    return (
+        f"「{name}」只有一个独立来源 (单人作品片商 {len(makers)} 个, 资料页主名 {len(mains[key])} 组), "
+        f"不足以换掉现名「{display}」, 只作别名"
     )
 
 

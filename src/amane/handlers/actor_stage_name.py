@@ -31,7 +31,12 @@ from ..aggregate.actor_second_evidence import (
     trusted_snapshots,
 )
 from ..aggregate.actor_split import is_mixed_page
-from ..aggregate.latest_stage_name import SOUGOUWIKI_BASIS, CurrentName, settle_current_name  # (fork)
+from ..aggregate.latest_stage_name import (  # (fork)
+    SOUGOUWIKI_BASIS,
+    CurrentName,
+    second_source_missing,
+    settle_current_name,
+)
 from ..aggregate.name_strength import (
     is_generic_name,  # (fork)
     is_given_only,  # (fork)
@@ -139,6 +144,9 @@ class StageNameOutcome:
     """处理之后这个人对应的演员 id: 被并进别的演员时是那个演员的 id, 演员不存在时为 ``None``."""
 
 
+_WITHDRAWN = "撤回自动改名"
+
+
 class StageNameUpdater:
     def __init__(self, repo: Repository, hot: HotSettings) -> None:
         self._repo = repo
@@ -194,6 +202,9 @@ class StageNameUpdater:
         declined = await self._repo.list_facet_dedup_declined(FacetKind.ACTOR)
         # (fork) 自动合并还要本演员自己对这一页有身份证据, 否则只提待审 (3130 Alice 经通用名页的别名链并掉 鈴木ありす)
         unbacked = [] if await self.page_backs(actor, meta) else [UNBACKED_PAGE]
+        if (back := await self._withdraw_rename(actor, meta, sync_nfo)) is not None:  # (fork, B-07)
+            outcome.renamed += 1
+            actor = back
         final = actor.name
         handled: set[int] = set()
 
@@ -358,6 +369,46 @@ class StageNameUpdater:
             no_films_skipped=outcome.no_films_skipped,  # (fork) 一方没有作品而没进待审的配对, 不记的话日志看着像什么都没做
         )
         return outcome
+
+    async def _withdraw_rename(self, actor: Actor, meta: ActorMetadata, sync_nfo: bool) -> Actor | None:
+        """(fork, B-07) 程序自动改过的现名达不到「两个独立来源」时改回改名前的名字. 原名被别的演员占着、名字被钉住的不动."""
+        assert actor.id is not None
+        rows, _ = await self._repo.list_facet_dedup_reviews(
+            statuses=[FacetDedupStatus.AUTO_MERGED], kind=FacetKind.ACTOR, limit=100_000
+        )
+        renames = [
+            r
+            for r in rows
+            if r.decided_canonical == actor.name
+            and len(r.names) == 2
+            and r.names[1] == actor.name != r.names[0]
+            and (r.reason.startswith(_WITHDRAWN) or "单人作品 (含素人)" in r.reason)  # 只撤按单人作品时间改的
+        ]
+        if (
+            not renames
+            or any(r.reason.startswith(_WITHDRAWN) for r in renames)
+            or await self._repo.facet_name_pinned(FacetKind.ACTOR, actor.name)
+        ):
+            return None
+        old = max(renames, key=lambda r: r.id or 0).names[0]
+        records = await self._repo.list_actor_identity_records(actor.id)
+        lacking = second_source_missing(
+            actor.name,
+            old,
+            trusted_snapshots(actor.raw, {r.site: r.status for r in records}),
+            meta,
+            await self._repo.get_actor_name_credits(actor.id),
+            await work_index(self._repo),
+        )
+        if lacking is None or await self._repo.find_actors_like_name(old, exclude_id=actor.id):
+            return None
+        draft = self._draft([actor.name, old], f"{_WITHDRAWN}: {lacking}", old)
+        renamed = await self._repo.rename_actor_with_review(actor.id, old, draft)
+        if renamed is None:
+            return None
+        logger.info("actor stage name rename withdrawn", actor_id=actor.id, name=actor.name, restored=old)
+        await self._follow_nfo(renamed.change, sync_nfo)
+        return await self._repo.get_actor(actor.id)
 
     async def latest_name(self, actor: Actor, meta: ActorMetadata | None) -> CurrentName | None:
         """(fork) 这位演员的最新艺名与依据: 库里身份可信的站点快照 (与第二条独立证据同一口径, ``trusted_snapshots``) 加这次的 sougouwiki 结果,

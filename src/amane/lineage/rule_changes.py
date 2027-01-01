@@ -1000,6 +1000,15 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         affected_only=True,
     ),
     RuleChange(
+        id="actor-b07-second-source",
+        title="最新艺名: 合辑不计, 换主名要两个独立来源, 员工名排除",
+        effective_at=datetime(2027, 1, 1, 20, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
+    RuleChange(
         id="movie-q334-substituted-seat",
         title="混着两个人的资料页所在的站在片页上拿一位顶了另一位的位置时, 不凭这个站认",
         effective_at=datetime(2027, 1, 1, 18, 0, tzinfo=UTC),
