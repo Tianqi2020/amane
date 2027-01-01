@@ -215,7 +215,7 @@ from ..llm.translator import (
 )
 from ..media import MaterializedImages, RatioGate, materialize_images
 from ..media.cover_hash import CoverFacts
-from ..media.cover_orient import has_real_poster, poster_crop_origin, settled_hd_covers
+from ..media.cover_orient import has_real_poster, poster_crop_origin, sample_jacket, settled_hd_covers
 from ..media.dmm_dvd_cover import (
     PROBED_SOURCE,
     DvdCoverMemory,
@@ -233,6 +233,7 @@ from ..media.duga_cover import (  # (fork) DUGA / 版次官网大封面
     duga_covers,
     is_duga,
 )
+from ..media.pipeline import first_samples
 from ..media.placeholders import size_policy_from_config
 from ..media.rejections import release_scope, retry_scope  # (fork)
 from ..media.resource_store import (
@@ -1842,6 +1843,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     covers_checked = covers_input  # (fork) 首选候选本来就是 DUGA 图, 无从比: 记下, 免得一直算没比过
                 if materialized.hd_compared:
                     hd_checked_input = hd_input  # (fork)
+                if materialized.borrowed_thumbs:  # (fork, Q625)
+                    result.metadata.item_sources.setdefault("thumb_urls", {}).update(materialized.borrowed_thumbs)
                 self._note_materialized_origins(result.metadata, materialized.origins)
                 images_materialized = True
                 cover_missing = materialized.cover_missing
@@ -4588,8 +4591,25 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
     async def restorable_images(
         self, prior: Metadata, raw: Mapping[str, Any], candidate: AggregatedMetadata
     ) -> dict[str, list[str]]:
-        """(fork, Q573) 现用网址是占位图、能换回记过的那张的图片字段 (``scrape_keep.restored_images``); 出错当没有."""
+        """(fork, Q573) 现用网址是占位图、能换回记过的那张的图片字段 (``scrape_keep.restored_images``); 出错当没有.
+
+        (fork, Q625) 封套空着而缓存里 DMM 剧照首张就是本片封套的 (``cover_orient.sample_jacket``) 也算: 重算据此排重做图片."""
+        jacket: dict[str, list[str]] = {}
         try:
+            if (
+                not prior.thumb_urls
+                and str(MetadataField.THUMB_URLS) not in (prior.locked_fields or [])
+                and DownloadableResource.thumb in self._hot().scraping.download_resources
+                and (
+                    picked := await sample_jacket(
+                        self._resource_store,
+                        first_samples(candidate.extrafanart_urls or prior.extrafanart_urls),
+                        [*(prior.poster_urls or []), *candidate.thumb_urls],
+                        front_ratio=self._hot().scraping.poster_ratio,
+                    )
+                )
+            ):
+                jacket[str(MetadataField.THUMB_URLS)] = [picked[0]]
             found = await restored_images(
                 self._resource_store,
                 lineage_runtime.get_store(),
@@ -4600,8 +4620,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             )
         except Exception:
             current().warning("placeholder cover lookup failed", number=prior.number, exc_info=True)
-            return {}
-        return {str(field): urls for field, urls in found.items() if str(field) not in (prior.locked_fields or [])}
+            return jacket
+        return jacket | {
+            str(field): urls for field, urls in found.items() if str(field) not in (prior.locked_fields or [])
+        }
 
     async def settled_covers(self, prior: Metadata, candidate: AggregatedMetadata) -> set[str]:
         """(fork) 缓存里就能断定不会换掉现用封面的候选 (``cover_orient.settled_hd_covers``); 出错当没有."""

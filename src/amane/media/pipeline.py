@@ -33,6 +33,7 @@ from .cover_orient import (  # (fork) 封面横竖
     lift_note,
     orientation_of,
     placeholder_urls,
+    sample_jacket,
 )
 from .cover_ratio import (  # (fork) 来源取舍
     BASIS_USED_REJECTED_FALLBACK,
@@ -102,6 +103,8 @@ class MaterializedImages:
     """物化产生的本地地址 -> 它出自的原始网址 (裁切出的海报指回被裁的封面); 原样保留的网址不在里面."""
     ratio_notes: dict[str, list[str]] = field(default_factory=dict)
     """来源取舍留痕: 字段名 (``thumb_urls`` / ``poster_urls``) -> ``RatioTrace.notes()``; 没做取舍判断、或最终用的不是判过的那张的字段不在里面."""
+    borrowed_thumbs: dict[str, str] = field(default_factory=dict)  # (fork, Q625)
+    """从剧照里认出来当封套用的网址 -> 它出自的站 (``cover_orient.sample_jacket``): 它不在任何来源的封面候选里, 调用方靠这张表认来源."""
     extrafanart_urls: dict[str, list[str]] | None = None  # (fork) 剧照按实际下到的站排序
     """实际下到剧照的站排到最前的分组 (与海报的 ``_winner_first`` 同理: 显示与写 NFO 取首组); 没下载剧照或没有站下到时为 ``None``, 调用方保持原样."""
     extrafanart_report: ExtrafanartReport | None = None  # (fork) 下架片剧照兜底
@@ -481,7 +484,7 @@ async def _acquire_front(
     return None, None
 
 
-def _first_samples(extrafanart_urls: dict[str, list[str]] | None) -> list[str]:
+def first_samples(extrafanart_urls: dict[str, list[str]] | None) -> list[str]:
     """各站剧照的第一张, 按站点优先级, 只取 DMM 的图 (``cover_ratio.is_dmm``: 站键是 dmm 或网址在 DMM 图床).
     封面不规范的条目, DMM 常把正面图放在剧照首位 (jp-1). (fork) 别的站的首张不是正面: MGS 的 ``cap_e_0`` 是演员定妆照,
     它的正面另有来源海报 (``pf_e``), 借来会让海报成了一张和封面无关的人像."""
@@ -924,7 +927,7 @@ async def _materialize_images(
         )
     elif DownloadableResource.poster in kinds and cover_rejected:
         # 剧照首张在前: 来源的海报候选通常是从同一张不规范封面缩出的.
-        samples = _first_samples(extrafanart_urls)
+        samples = first_samples(extrafanart_urls)
         if min_height > 0:  # (fork) 带高度下限
             poster_winner, front_below_min = await acquire_front_min_height(
                 samples + poster_urls,
@@ -1226,6 +1229,25 @@ async def _materialize_images(
                 logger.info("cover lifted to jacket", url=lift.url, over=lift.front, size=lift.size)
             elif arranged.posters is not None:
                 logger.info("no landscape cover, portraits not used as cover", poster=result_poster_urls[:1])
+    # (fork, Q625) 没有横版封套候选: DMM 剧照首张是本片的封套扫描图就用它 (正面要与竖版封面是同一幅画)
+    borrowed: dict[str, str] = {}
+    if want_thumb and pinned_thumbs is None and (no_cover or thumb_winner is None):
+        groups = {urls[0]: site for site, urls in (extrafanart_urls or {}).items() if urls}
+        jacket = await sample_jacket(
+            store,
+            first_samples(extrafanart_urls),
+            [*result_poster_urls, *thumb_urls],
+            front_ratio=config.scraping.poster_ratio,
+            client=client,
+            size_policy=policy,
+        )
+        if jacket is not None:
+            url, (width, height) = jacket
+            ordered_thumbs = [url, *(u for u in ordered_thumbs if u != url)]
+            thumb_winner, no_cover = url, False
+            borrowed[url] = groups[url]
+            orient_notes.append(f"cover_orient:sample_jacket:{groups[url]}:{width}x{height}:{short_hash(url)}")
+            logger.info("sample picture used as jacket", url=url, site=groups[url], size=jacket[1])
     # (fork) 现用海报是同一画面、新挑出的 (含裁出来的) 明显更小: 留用现用这张, 不用小图换掉大图
     if (
         current_poster is not None
@@ -1287,6 +1309,7 @@ async def _materialize_images(
         trailer_urls=_winner_first(trailer_urls, trailer_winner),
         extrafanart_urls=_stills_groups(extrafanart_urls, extrafanart_report),
         origins=origins,
+        borrowed_thumbs=borrowed,  # (fork, Q625)
         ratio_notes=ratio_notes,
         hd_compared=hd_checked and not hd_unsettled,  # (fork)
         extrafanart_report=extrafanart_report,  # (fork) 下架片剧照兜底
