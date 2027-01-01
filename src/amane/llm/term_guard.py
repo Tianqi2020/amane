@@ -201,6 +201,11 @@ class GuardedText:
             or (1 <= int(unicodedata.normalize("NFKC", m.group(1))) <= len(self.terms) and m.group(0) not in source)
         ]
 
+    def restore_whole(self, translated: str) -> str | None:
+        """(fork, Q570) ``restore``, 还原后还夹着占位符残片的也算还原不了: 这种译文不能按原文存."""
+        plain = self.restore(translated)
+        return None if plain is None or self._fragments(plain) else plain
+
     def placeholderize(self, text: str) -> str:
         """``restore`` 的逆操作: 把已还原人名的译文里的名字换回占位符 (长名优先, 同一写法同号), 供按送翻译的写法存译文.
         没有占位符的原文 (``terms`` 为空) 原样返回."""

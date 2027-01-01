@@ -22,6 +22,7 @@ import asyncio
 import contextlib
 import hashlib
 import json
+import re
 import sqlite3
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
@@ -36,6 +37,8 @@ from ..sources.safeopen import too_new
 from ..store_backup import backup_if_outdated
 
 logger = structlog.get_logger()
+
+_ANGLE_WORD = re.compile(r"<[^<>\n]{1,20}>")
 
 SCHEMA_VERSION = 2
 BASIS_OBSERVED = "observed"
@@ -459,6 +462,8 @@ class TranslationCache:
         rows = await self.candidates(original, target, field)
         if not rows or rows[0].translation == translation:
             return False
+        if set(_ANGLE_WORD.findall(rows[0].translation)) - set(_ANGLE_WORD.findall(translation)):
+            return False  # 库里那份缺了尖括号词 (Q528), 该按缓存补回
         await self.put(original, target, field, LIBRARY_PIN, translation, rows[0].model, model_basis=BASIS_REMEMBERED)
         return True
 

@@ -104,6 +104,18 @@ async def test_queued_retry_skips_cached_text_with_a_rewritten_name(tmp_path: Pa
 
 
 @pytest.mark.asyncio
+async def test_broken_placeholders_are_not_stored_by_source(tmp_path: Path) -> None:
+    cache = TranslationCache(tmp_path / "t.db")
+    sent = protect(SOURCE, ["架空りん"])
+    assert sent.restore_whole("⟦T1-⟧出门旅行了。") is None
+    assert sent.restore_whole("⟦T1⟧出门旅行了。") == "架空りん出门旅行了。"
+    await cache.put(SOURCE, T, F, "p", "<Das>出门旅行了。", "m1")
+    assert not await cache.pin(SOURCE, T, F, "出门旅行了。")
+    assert await cache.pin(SOURCE, T, F, "<Das>两人出门旅行了。")
+    await cache.close()
+
+
+@pytest.mark.asyncio
 async def test_missing_cache_file_is_not_created(tmp_path: Path, repo: Repository) -> None:
     cache = TranslationCache(tmp_path / "none.db")
     assert await rekey_translation_cache(repo, cache) is None

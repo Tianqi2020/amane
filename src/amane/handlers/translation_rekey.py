@@ -88,7 +88,9 @@ def _actor_forms(
 
 async def _copy(cache: TranslationCache, forms: dict[str, list[GuardedText]], counts: list[int]) -> None:
     for original, guards in forms.items():
-        added, conflicts, broken = await cache.copy_rows([(str(g.text).strip(), g.restore) for g in guards], original)
+        added, conflicts, broken = await cache.copy_rows(
+            [(str(g.text).strip(), g.restore_whole) for g in guards], original
+        )
         counts[0] += added
         counts[1] += conflicts
         counts[2] += broken

@@ -966,7 +966,7 @@ class LLMTranslator:
     ) -> datetime:
         """(fork, Q570) 写缓存: 换过占位符的按原文做键、存还原后的译文; 占位符还原不了的照旧按送翻译写法存."""
         assert self._cache is not None
-        if isinstance(text, SentText) and (plain := text.guard.restore(translation)) is not None:
+        if isinstance(text, SentText) and (plain := text.guard.restore_whole(translation)) is not None:
             text, translation = text.original, plain
         return await self._cache.put(
             text,
