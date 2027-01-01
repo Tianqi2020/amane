@@ -30,6 +30,7 @@ from ..enums import Language, MetadataField
 from ..llm.failures import TranslationFailureKind, classify_exception, collect_failures
 from ..llm.fallback import collect_fallbacks  # (fork)
 from ..llm.protocol import OverviewTranslator
+from ..llm.retry_backoff import actor_overview_backoff  # (fork)
 from ..llm.stand_in import assign_roles, playing
 from ..llm.term_guard import protect, unromanized_glossary
 from ..llm.translation_check import (
@@ -206,6 +207,10 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
                     flawed=flawed,
                 ):
                     changed.append(actor_id)
+                    if actor_id not in flawed:
+                        actor_overview_backoff.record(True)
+                if actor_id in flawed:  # (fork, Q599) R-25: 连续不合格时重译任务隔 30-300 秒再出队
+                    actor_overview_backoff.record(False)
                 done += 1
                 await self.report_progress(done, len(ids), f"actor {actor_id}")
 

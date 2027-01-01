@@ -28,7 +28,9 @@ from amane.handlers.actor_overview_translate import (
 )
 from amane.handlers.models import ActorScrapePayload
 from amane.llm.failures import TranslationFailureKind, record_failure
+from amane.llm.retry_backoff import actor_overview_backoff
 from amane.llm.translator import Backup, LLMTranslator
+from amane.scheduler.translation_hold import TranslationHold
 from amane.scheduler.worker import DEFAULT_TYPE_CONCURRENCY
 from amane.utils.language import is_romanized
 
@@ -1222,7 +1224,11 @@ async def test_japanese_finishes_before_romanized_starts(repo: Repository, limit
     ids = []
     for i in range(6):
         english = i % 2 == 1
-        text = f"She is a Japanese actress number {i} from Tokyo." if english else f"女優{i}は東京都出身。多くの作品に出演した。"
+        text = (
+            f"She is a Japanese actress number {i} from Tokyo."
+            if english
+            else f"女優{i}は東京都出身。多くの作品に出演した。"
+        )
         ids.append(await _actor(repo, f"Mix{i}", text, url=None))
         actor = await repo.get_actor(ids[-1])
         assert actor is not None
@@ -1237,3 +1243,24 @@ async def test_japanese_finishes_before_romanized_starts(repo: Repository, limit
     assert {lang for _, lang in events[:first_english]} == {"ja"}
     assert {lang for _, lang in events[first_english:]} == {"en"}
     assert len(events) == 24
+
+
+@pytest.mark.asyncio
+async def test_flawed_retries_wait_before_running_again(repo: Repository) -> None:
+    """(Q599, R-25) 连续不合格起, 排队的重译任务暂缓认领; 有一个合格就清零."""
+    ids = [await _actor(repo, f"Bad{i}", f"女優{i}は東京都出身。多くの作品に出演した。", url=None) for i in range(3)]
+    translator = FakeTranslator(
+        {
+            f"女優{i}は東京都出身。多くの作品に出演した。": f"女優{i}は東京都出身。多くの作品に出演した。"
+            for i in range(3)
+        }
+    )  # 原样抄回: 不合格
+    res = await _run(repo, translator, ActorOverviewTranslatePayload(actor_ids=ids))
+    [retry] = [f for f in res.followups or [] if f.key.startswith("actor-overview-retry")]
+    await repo.create_task(retry.task_type, retry.payload, priority=retry.priority)
+    hold = TranslationHold()
+    assert hold.active()
+    assert await repo.claim_next_task(skip_translation_retries=hold.active()) is None
+    actor_overview_backoff.record(True)
+    assert not hold.active()
+    assert await repo.claim_next_task(skip_translation_retries=hold.active()) is not None

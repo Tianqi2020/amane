@@ -24,6 +24,7 @@ from amane.db.models import Resource
 from amane.db.repository import Repository
 from amane.library.journal import ChangeJournal, set_journal
 from amane.library.watch_suspension import get_watch_suspension
+from amane.llm.retry_backoff import actor_overview_backoff
 from amane.media import ResourceStore
 from amane.secret_scrub import register_secrets
 from tests.schema_template import copy_schema
@@ -51,6 +52,13 @@ def _unbound_settings() -> Iterator[None]:  # (fork, Q576)
     """建过应用的用例会把热配置挂给纯函数模块 (``aggregate/tunables``) 且不摘; 摘掉, 后面的用例改模块常数才生效."""
     yield
     tunables.bind(None)
+
+
+@pytest.fixture(autouse=True)
+def _reset_actor_retry_backoff() -> Iterator[None]:  # (fork, Q599)
+    """演员简介连续不合格的计数是进程级状态: 每个测试后清零."""
+    yield
+    actor_overview_backoff.reset()
 
 
 @pytest.fixture(autouse=True)
