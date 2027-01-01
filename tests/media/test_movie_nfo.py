@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -14,6 +15,7 @@ from amane.library.outputs import OutputsStore, set_outputs
 from amane.library.rules import DEFAULT_TRAILER_PATTERN
 from amane.library.trash import TrashBatch
 from amane.library.undo import plan_undo, undo_fs_entry
+from amane.media import movie_nfo
 from amane.media.movie_nfo import (
     MOVIE_NFO_NAME,
     MirrorOutcome,
@@ -404,3 +406,28 @@ async def test_folder_is_read_once_so_traces_are_never_lost(tmp_path: Path, monk
         result = await ensure_movie_nfo(video, trailer_pattern=DEFAULT_TRAILER_PATTERN)
     assert result.outcome is MirrorOutcome.SKIPPED_MULTI
     assert not (folder / "movie.nfo").exists()
+
+
+async def test_copy_written_while_manifest_failed_is_still_ours_after_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Q554: 清单插入失败时写下的副本, 重启 (内存备忘清空) 后仍认得是自己写的, 不再留一份."""
+    folder, video = _folder(tmp_path)
+    (folder / "movie.nfo").unlink(missing_ok=True)
+
+    def broken(self: OutputsStore, rows: object) -> None:
+        raise sqlite3.OperationalError("disk I/O error")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(OutputsStore, "append", broken)
+        await ensure_movie_nfo(video, trailer_pattern=DEFAULT_TRAILER_PATTERN, library_root=folder.parent)
+    first = (folder / "movie.nfo").read_bytes()
+    movie_nfo._unrecorded.clear()  # 重启
+
+    source = folder / "ABC-123.nfo"
+    source.write_text(NFO.replace("7.00", "8.00"), encoding="utf-8")
+    result = sync_after_write(source, library_root=folder.parent)
+
+    assert result is not None and result.outcome is MirrorOutcome.WRITTEN
+    assert (folder / "movie.nfo").read_bytes() != first
+    assert not [p for p in folder.parent.rglob("*") if p.is_file() and p.read_bytes() == first]
