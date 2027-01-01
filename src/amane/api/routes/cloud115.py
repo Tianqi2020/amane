@@ -85,11 +85,13 @@ from ..models.cloud115 import (
     Cloud115VersionChoice,
 )
 from ..models.tasks import TaskBatchAction
+from ..support.queued_held import queued_held
 from ..support.task_batch import execute_task_batch
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
+    from ...app.runtime import AppRuntime
     from ...cloud115.api import Cloud115Api
     from ...config import ConfigManager
     from ...db import Repository
@@ -99,6 +101,8 @@ logger = structlog.get_logger()
 router = APIRouter(prefix="/cloud115", tags=["cloud115"])
 
 _ACTIVE = (TaskStatus.QUEUED, TaskStatus.RUNNING)
+
+
 _STOP_WAIT_S = 20.0
 """停盘点时等正在列的那个文件夹收尾的上限; 一次请求的间隔加应答通常几秒."""
 _STOP_POLL_S = 0.1
@@ -183,10 +187,10 @@ def _trust(item: Cloud115FileItem) -> int:
 
 @router.get("/status")
 async def cloud115_status(repo: RepoDep, config: ConfigDep, runtime: RuntimeDep) -> Cloud115Status:
-    return await runtime.cloud115_status.run(lambda: _status(repo, config))
+    return await runtime.cloud115_status.run(lambda: _status(repo, config, runtime))
 
 
-async def _status(repo: Repository, config: ConfigManager) -> Cloud115Status:
+async def _status(repo: Repository, config: ConfigManager, runtime: AppRuntime) -> Cloud115Status:
     cfg = config.hot.cloud115
     latest = await repo.cloud115_latest_scan()
     finished = await repo.cloud115_latest_scan(finished=True)
@@ -224,6 +228,8 @@ async def _status(repo: Repository, config: ConfigManager) -> Cloud115Status:
         last_finished_scan_at=finished.finished_at if finished is not None else None,
         scanning=any(task.type == TaskType.CLOUD115_SCAN for task in active),
         applying=any(task.type == TaskType.CLOUD115_APPLY for task in active),
+        apply_held=queued_held([t for t in active if t.type == TaskType.CLOUD115_APPLY], runtime, config),
+        scan_held=queued_held([t for t in active if t.type == TaskType.CLOUD115_SCAN], runtime, config),
         last_scan=Cloud115LastScan(
             task_id=scan_task.id,
             status=scan_task.status,

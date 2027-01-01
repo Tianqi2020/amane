@@ -5405,6 +5405,7 @@
     "running": "同步中...",
     "submitted": "已提交 JavLibrary 同步",
     "readEmby": "从 Emby 读播放记录",
+    "held": "排队中, 被挡住",
     "embySubmitted": "已提交读取 Emby 播放记录",
     "embyOff": "没有启用媒体服务器 (设置「媒体服务器」)",
     "counts": "待处理差异 {{diffs}}, 待执行 {{pending}}, 账号想要 {{wanted}} 部",

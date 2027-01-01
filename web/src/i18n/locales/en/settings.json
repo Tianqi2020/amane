@@ -5431,6 +5431,7 @@
     "running": "Syncing...",
     "submitted": "JavLibrary sync submitted",
     "readEmby": "Read playback history from Emby",
+    "held": "Queued, held",
     "embySubmitted": "Emby playback read submitted",
     "embyOff": "No media server is enabled (Settings, Media server)",
     "counts": "Differences to review {{diffs}}, waiting to be written {{pending}}, wanted on the account {{wanted}}",
