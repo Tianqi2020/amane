@@ -17,6 +17,7 @@ from amane.aggregate.actor_dup import (
     birthday_conflict,
     is_group_name,
     judge_actor_duplicates,
+    nfo_only_cast,
     normalize_id,
     normalize_provider_ids,
     one_char_candidates,
@@ -1049,3 +1050,17 @@ def test_ids_apart_but_identical_profile_is_left_to_a_person(body: dict[str, int
         for i, name, ident in ((1, "甲野花子", "a1"), (2, "乙川春香", "b2"))
     ]
     assert _only(judge_actor_duplicates(actors)).weak_kind is kind
+
+
+def test_q548_films_attached_only_by_legacy_nfo_are_not_overlap() -> None:
+    """(fork, Q548) 只靠旧 NFO 挂上的共同作品不算「有作品重合」."""
+    one = ActorDupInput(id=1, name="甲野花子", films=frozenset({7}), nfo_films=frozenset({7}))
+    two = ActorDupInput(id=2, name="甲野華子", films=frozenset({7}))
+    assert one_char_candidates([one, two]) == {}
+    assert nfo_only_cast(
+        {"local_nfo": {"actors": [{"name": "甲野花子"}]}, "dmm": {"actors": [{"name": "乙"}]}}, ["甲野花子"]
+    )
+    assert not nfo_only_cast(
+        {"local_nfo": {"actors": [{"name": "甲野花子"}]}, "dmm": {"actors": [{"name": "甲野花子"}]}}, ["甲野花子"]
+    )
+    assert not nfo_only_cast({"dmm": {"actors": [{"name": "乙"}]}}, ["甲野花子"])

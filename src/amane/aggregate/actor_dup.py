@@ -58,7 +58,7 @@ from enum import StrEnum
 from urllib.parse import unquote, urlsplit
 
 from ..utils.name_key import has_han_or_kana, match_key
-from .actor_identity import source_group
+from .actor_identity import identity_key, source_group
 from .actor_merge import site_group
 from .name_strength import SHORT_KANA_MAX, SHORT_NAME_MIN_KEY, is_short_kana, is_weak_name
 
@@ -87,6 +87,7 @@ __all__ = [
     "is_short_kana",
     "is_weak_name",
     "judge_actor_duplicates",
+    "nfo_only_cast",
     "normalize_id",
     "normalize_provider_ids",
     "profile_evidence",
@@ -179,6 +180,8 @@ class ActorDupInput:
     source_urls: Mapping[str, str] = field(default_factory=dict)
     birthday: str | None = None
     films: frozenset[int] = frozenset()
+    nfo_films: frozenset[int] = frozenset()
+    """(fork, Q548) ``films`` 里只靠旧 NFO 出演名单挂上她的片: 不算作品重合 (只在查差一个字的对时填)."""
     page_names: Mapping[str, str] = field(default_factory=dict)
     """站点 (``Actor.raw`` 的键) -> 该站页面上的主名."""
     page_aliases: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
@@ -529,11 +532,30 @@ def one_char_candidates(actors: Sequence[ActorDupInput]) -> dict[tuple[int, int]
             why.append(f"生日与身材相同 ({x.birthday})")
         if _dmm_ids(x) & _dmm_ids(y):
             why.append("DMM 女优编号相同")
-        if x.films & y.films:
+        if (x.films - x.nfo_films) & (y.films - y.nfo_films):  # (fork, Q548)
             why.append("有作品重合")
         if why:
             out[(min(x.id, y.id), max(x.id, y.id))] = "、".join(why)
     return out
+
+
+def nfo_only_cast(raw: Mapping[str, object], names: Sequence[str]) -> bool:
+    """(fork, Q548) 这部片的快照里, 只有旧 NFO 的出演名单写着她 (``names`` 任一写法), 网上来源的名单都没写."""
+    wanted = {identity_key(n) for n in names}
+    old = web = False
+    for source, snapshot in raw.items():
+        entries = snapshot.get("actors") if isinstance(snapshot, Mapping) else None
+        if not isinstance(entries, list):
+            continue
+        listed = any(
+            isinstance(e, Mapping) and isinstance(e.get("name"), str) and identity_key(e["name"]) in wanted
+            for e in entries
+        )
+        if source.split(":", 1)[0] == "local_nfo":
+            old = old or listed
+        else:
+            web = web or listed
+    return old and not web
 
 
 def _pick_primary(members: Iterable[int], films: Mapping[int, int]) -> int:
