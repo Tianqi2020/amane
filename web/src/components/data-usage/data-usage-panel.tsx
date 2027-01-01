@@ -30,7 +30,7 @@ import { EmptyState } from "@/components/common/empty-state";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { TabToolbar } from "@/components/common/tab-toolbar";
-import { BackupRunStatus } from "@/components/data-usage/backup-details"; // (fork)
+import { BackupRunStatus, DailyBackupStatus } from "@/components/data-usage/backup-details"; // (fork)
 import { ClearConfirmModal } from "@/components/data-usage/clear-confirm-modal";
 import { OnlineBackfillCard } from "@/components/data-usage/online-backfill-card"; // (fork)
 import { OrphanCleanupCard } from "@/components/data-usage/orphan-cleanup-card";
@@ -348,6 +348,7 @@ export function DataUsagePanel() {
       ) : null}
 
       <BackupRunStatus />
+      <DailyBackupStatus />
 
       {data == null ? (
         pending.length === 0 ? null : (

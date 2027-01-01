@@ -508,7 +508,10 @@
       "unknown": "Could not check",
       "none": "Not verified"
     },
+    "dailyFailed": "The daily backup failed: {{detail}}. Earlier backups are untouched; it is retried every half hour. If it keeps failing, check that backups in the data directory is a writable folder and that the disk has free space.",
+    "dailyLast": "Last daily backup: {{time}}",
     "warnings": {
+      "dir_unreadable": "The backup folder cannot be used: {{target}}. It should be a readable, writable folder; an empty list here does not mean there are no backups.",
       "no_verified": "{{target}}: no backup passed verification, nothing is deleted for this database",
       "failed_check": "{{target}}: failed the check and is never deleted automatically. Once you have another verified backup you may move this file (with its -wal and -shm) elsewhere",
       "over_limit": "Still over the size cap {{target}} with only the latest and pinned backups left",

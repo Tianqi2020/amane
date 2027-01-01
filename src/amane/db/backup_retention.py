@@ -222,6 +222,8 @@ class WarningCode(StrEnum):
     FAILED_CHECK = "failed_check"
     OVER_LIMIT = "over_limit"
     DELETE_FAILED = "delete_failed"
+    DIR_UNREADABLE = "dir_unreadable"
+    """(fork, Q619) ``backups`` 不是文件夹或读不了; ``target`` 是它的路径."""
     DROPPED = "dropped"
     """内容变少了; ``target`` 是为此钉住的那份."""
     REDUCED = "reduced"

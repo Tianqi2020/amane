@@ -120,6 +120,25 @@ export function BackupRunStatus() {
 }
 
 /** 清除确认框里的备份明细: 按保留规则实际会删几份、留几份. */
+/** (fork, Q619) 每天备份的最近结果: 和自动清理开不开无关, 一直显示. */
+export function DailyBackupStatus() {
+  const { t } = useTranslation("dataUsage");
+  const { data } = useQuery(databaseBackupCleanupStatusOptions());
+  if (data?.daily_problem) {
+    return (
+      <Alert color={toneColor("danger")} variant="light" data-testid="daily-backup-status">
+        <Text size="sm">{t("backups.dailyFailed", { detail: data.daily_problem })}</Text>
+      </Alert>
+    );
+  }
+  if (!data?.daily_last_at) return null;
+  return (
+    <Text size="xs" c="dimmed" data-testid="daily-backup-status">
+      {t("backups.dailyLast", { time: formatTime(data.daily_last_at) })}
+    </Text>
+  );
+}
+
 export function BackupClearNote() {
   const { t } = useTranslation("dataUsage");
   const { data } = useQuery(listDatabaseBackupsOptions());
