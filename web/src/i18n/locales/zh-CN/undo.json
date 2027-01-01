@@ -524,6 +524,7 @@
     "CLEANUP": "清理",
     "UPSCALE": "超分",
     "R18_IMPORT": "R18 导入",
+    "R18_ROLLBACK": "R18 退回上一版",
     "ACTOR_SCRAPE": "演员资料",
     "RESCRAPE": "重新刮削",
     "SCAN_INVALID": "扫描失效",
