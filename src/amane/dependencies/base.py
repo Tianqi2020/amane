@@ -112,6 +112,10 @@ class Dependency:
     def hot(self) -> HotSettings:
         return self.context.hot()
 
+    async def sweep_leftovers(self) -> list[str]:
+        """(fork, Q616) 清掉上次被打断留下的半截安装包, 返回被打断的版本号."""
+        return []
+
     def wanted(self) -> bool:
         """现在的设置用不用得到. 用不到的收起来显示, 也不自动检查."""
         return True

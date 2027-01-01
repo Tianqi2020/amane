@@ -231,7 +231,7 @@ class Transcoder:
                 raise Stalled(path) from exc
             raise TranscodeTrouble(TranscodeProblem.GONE, f"原档不在了: {path}") from exc
         if (stat.st_size, stat.st_mtime_ns) != (job.source_size, job.source_mtime_ns):
-            raise TranscodeTrouble(TranscodeProblem.GONE, "原档在排队以后变过, 请重新选择这个文件")
+            raise TranscodeTrouble(TranscodeProblem.GONE, "原档在排队以后变过. 点「重试」按现在的原档从头重转")
         if path.suffix.lower() in DISC_IMAGES:
             raise TranscodeTrouble(TranscodeProblem.DISC_IMAGE, "光盘镜像要先转成普通的视频文件")
         try:
@@ -239,7 +239,11 @@ class Transcoder:
             suitable(facts)
             frames = await read_frames(self.tools.ffprobe, path, facts)
         except Unreadable as exc:
-            raise TranscodeTrouble(TranscodeProblem.UNREADABLE, f"读不出视频信息: {exc}") from exc
+            detail = (  # (fork, Q616) 中文原因与能做什么在前, 原文附后
+                "读不出视频信息, 原档可能没下完或已经损坏. 重新取回原档 (覆盖这个文件) 后点「重试」, "
+                f"不要了就点「取消」. 原始信息: {exc}"
+            )
+            raise TranscodeTrouble(TranscodeProblem.UNREADABLE, detail) from exc
         return Source(path, facts, frames)
 
     def _target(self, job: TranscodeJob, facts: MediaFacts) -> Path:

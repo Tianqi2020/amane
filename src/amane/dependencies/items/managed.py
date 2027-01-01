@@ -16,7 +16,7 @@ from ..base import (
     Probe,
     TrialError,
 )
-from ..programs import ProgramError, Release, install, remove
+from ..programs import ProgramError, Release, install, remove, sweep_leftovers
 from ..records import Choice
 from ..releases import github_latest
 
@@ -64,6 +64,9 @@ class ManagedProgram(Dependency):
 
     async def activate(self, report: Report) -> None:
         """已改用另一个版本之后要做的事, 如重启服务; 不成功抛 ``TrialError``, 随后改回原来的版本."""
+
+    async def sweep_leftovers(self) -> list[str]:
+        return await sweep_leftovers(self.program, self.context.data_dir)
 
     async def probe(self) -> Probe:
         return await asyncio.to_thread(self._probe)

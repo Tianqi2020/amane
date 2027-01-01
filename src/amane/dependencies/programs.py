@@ -162,6 +162,8 @@ async def install(
     asset = program.asset()
     path = program.path(data_dir, release.version)
     async with _lock():
+        # (fork, Q616) 上次被强杀留下的半截下载与解包: 别的版本的也一并清掉
+        await asyncio.to_thread(_remove_leftovers, program, data_dir)
         if await asyncio.to_thread(path.is_file):
             return path
         logger.info("downloading program", program=program.name, version=release.version, url=release.url)
@@ -185,6 +187,32 @@ async def install(
                 await asyncio.to_thread(archive.unlink, missing_ok=True)
         logger.info("program ready", program=program.name, version=release.version, path=str(path))
     return path
+
+
+_LEFTOVERS = (".download", ".partial")
+
+
+async def sweep_leftovers(program: GithubProgram, data_dir: Path) -> list[str]:
+    """(fork, Q616) 清掉半截的下载 / 解包, 返回被打断的版本号. 正在下载的由同一把锁保护."""
+    async with _lock():
+        return await asyncio.to_thread(_remove_leftovers, program, data_dir)
+
+
+def _remove_leftovers(program: GithubProgram, data_dir: Path) -> list[str]:
+    """(同步) 须持有 ``_lock``: 持锁时不会有进行中的下载."""
+    versions: set[str] = set()
+    with suppress(OSError):
+        for entry in list((tools_dir(data_dir) / program.name).iterdir()):
+            if entry.suffix not in _LEFTOVERS:
+                continue
+            if entry.is_dir():
+                shutil.rmtree(entry, ignore_errors=True)
+            else:
+                with suppress(OSError):
+                    entry.unlink(missing_ok=True)
+            if not entry.exists():
+                versions.add(entry.name.removesuffix(entry.suffix))
+    return sorted(versions)
 
 
 def remove(program: GithubProgram, data_dir: Path, version: str) -> None:
