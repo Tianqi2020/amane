@@ -1695,7 +1695,7 @@ def _write_into_library(
     """
     try:
         fsops.remove(target, library_root=library_root, missing_ok=True, kind=kind)
-        fsops.create(target, lambda: shutil.copyfile(source, target), library_root=library_root, kind=kind)
+        fsops.create(target, lambda: fsops.copy_content(source, target), library_root=library_root, kind=kind)
     except OSError as exc:
         logger.error("library write failed", source=str(source), target=str(target), error=str(exc))
         raise

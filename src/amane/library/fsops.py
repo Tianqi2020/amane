@@ -138,6 +138,12 @@ class _Beating:
         return self._reader.read(size)
 
 
+def copy_content(source: Path, target: Path) -> None:
+    """(fork, Q425) 同 ``shutil.copyfile`` (只复制内容, 目标已存在就覆盖), 每块报一次进展."""
+    with source.open("rb") as reader, target.open("wb") as writer:
+        shutil.copyfileobj(_Beating(reader), writer)
+
+
 def part_path(dest: Path) -> Path:
     """跨卷挪动时 ``dest`` 的临时文件路径 (同目录, ``.<名字>.amane-part``)."""
     return dest.with_name(f".{dest.name}{PART_SUFFIX}")

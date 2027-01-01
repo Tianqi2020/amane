@@ -1029,7 +1029,9 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/scheduler/test_start_interval_exempt.py::test_type_concurrency_caps_one_type_but_not_others",
         "tests/scheduler/test_start_interval_exempt.py::test_type_concurrency_hot_change_applies_on_next_claim",
     ),
-    "worker.library_io_timeout_seconds": ("tests/concurrency/test_stall.py::test_timeout_comes_from_settings",),
+    "worker.library_io_timeout_seconds": (
+        "tests/api/test_stall_wiring.py::test_startup_takes_the_library_io_timeout_from_settings",
+    ),
     "worker.offline_scrape_concurrency": (
         "tests/scheduler/test_offline_lane.py::test_offline_cap_skips_offline_and_claims_others",
         "tests/scheduler/test_offline_lane.py::test_offline_cap_hot_change_applies",

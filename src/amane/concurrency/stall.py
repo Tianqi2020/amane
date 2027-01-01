@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ..utils.path import path_is_under
-from .detached import progressing, within
+from .detached import _HELD_OFF, Stalled, _abandon, _drive, _gate, progressing, within
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Iterable, Iterator
@@ -137,9 +137,16 @@ async def look[R](fn: Callable[[], R], *, path: Path) -> R:
 
 
 async def look_long[R](fn: Callable[[], R], *, path: Path) -> R:
-    """费时长短不定的查询 (遍历、逐个核对), ``fn`` 里每一步调 ``beat``: 按有没有进展算超时."""
+    """费时长短不定的查询 (遍历、逐个核对), ``fn`` 里每一步调 ``beat``: 按有没有进展算超时.
+
+    放下的线程和 ``within`` 记在同一处: 它返回以前, 同一个盘上的查询不再一次开一条.
+    """
     if _writing.get():
         return await asyncio.to_thread(_watched_call, fn, path)
+
+    key = _drive(path)
+    _gate(key, path)
+    returned = threading.Event()
 
     def run(_stop: threading.Event, step: Callable[[], None]) -> R:
         token = _step.set(step)
@@ -147,5 +154,12 @@ async def look_long[R](fn: Callable[[], R], *, path: Path) -> R:
             return fn()
         finally:
             _step.reset(token)
+            returned.set()
 
-    return await progressing(run, patience=limit(), path=path)
+    try:
+        result = await progressing(run, patience=limit(), path=path)
+    except Stalled:
+        _abandon(key, returned)
+        raise
+    _HELD_OFF.pop(key, None)
+    return result

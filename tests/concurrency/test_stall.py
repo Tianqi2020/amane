@@ -6,6 +6,7 @@ import asyncio
 import os
 import shutil
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -16,7 +17,7 @@ from amane.app.alerts import CODE_LIBRARY_IO_STUCK, AlertBoard
 from amane.app.stall_monitor import watch_library_io
 from amane.concurrency import detached, stall
 from amane.concurrency.detached import Stalled
-from amane.config import ColdSettings, ConfigManager, HotSettings
+from amane.config import HotSettings
 from amane.db.models import FacetKind, MediaFileStatus
 from amane.db.repo_types import FacetRename
 from amane.handlers import (
@@ -27,8 +28,10 @@ from amane.handlers import (
     OrganizePayload,
 )
 from amane.handlers._common import scan_library
+from amane.handlers.file import _write_into_library
 from amane.library import LibraryScan, fsops, scan_inventory
 from amane.library.presence import RootState, confirm_missing
+from amane.library.recycle import tree_size
 from amane.organize.subtitles import discover_subtitles
 from amane.utils.threads import existing_disk_path, path_exists, path_is_dir
 from tests.helpers import wait_until
@@ -148,36 +151,85 @@ async def test_reads_halfway_through_a_write_are_waited_for(
     assert not stall.stuck()
 
 
-async def test_long_copy_with_progress_is_not_stuck(
+async def test_repeated_long_reads_leave_only_one_thread_behind(
     tmp_path: Path, hang: _Hang, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """跨卷复制大文件远超时限, 只要一块块在走就不算卡住."""
+    """遍历、逐个核对这类查询放下后同样记账: 盘一直没回应时不再一次开一条线程, 也不再次次等满时限."""
+    calls: list[None] = []
+
+    def read() -> str:
+        calls.append(None)
+        hang.released.wait(60)
+        return "back"
+
+    before = threading.active_count()
+    with pytest.raises(Stalled):
+        await asyncio.wait_for(stall.look_long(read, path=tmp_path), GIVE_UP)
+    for look in (stall.look_long, stall.look_long, stall.look):
+        started = time.monotonic()
+        with pytest.raises(Stalled):
+            await asyncio.wait_for(look(read, path=tmp_path), GIVE_UP)
+        assert time.monotonic() - started < LIMIT / 2
+    assert len(calls) == 1 and threading.active_count() <= before + 1
+
+    detached._HELD_OFF[detached._drive(tmp_path)] = 0.0  # 等待期过了, 但放下的线程已到上限
+    with monkeypatch.context() as patch:
+        patch.setattr(detached, "_HARD_MAX", 1)
+        with pytest.raises(Stalled):
+            await asyncio.wait_for(stall.look_long(read, path=tmp_path), GIVE_UP)
+    assert len(calls) == 1
+    with pytest.raises(Stalled):  # 没到上限: 放一次新的去试
+        await asyncio.wait_for(stall.look_long(read, path=tmp_path), GIVE_UP)
+    assert len(calls) == 2
+
+    hang.released.set()
+    await wait_until(
+        lambda: all(event.is_set() for events in detached._ABANDONED.values() for event in events), timeout=GIVE_UP
+    )
+    assert await asyncio.wait_for(stall.look_long(read, path=tmp_path), GIVE_UP) == "back"
+
+
+@pytest.mark.parametrize("copy", [fsops.staged_copy, _write_into_library], ids=["staged_copy", "library_artifact"])
+async def test_long_copy_is_stuck_only_while_no_chunk_moves(
+    tmp_path: Path, hang: _Hang, monkeypatch: pytest.MonkeyPatch, copy: Callable[[Path, Path], None]
+) -> None:
+    """复制大文件 (跨卷搬移、预告片落库) 远超时限: 一块块在走不算卡住, 停在某一块上才算."""
     source, dest = tmp_path / "a.mp4", tmp_path / "b.mp4"
     source.write_bytes(b"x" * 16)
     seen: list[bool] = []
 
     def slow(reader: Any, writer: Any, length: int = 0) -> None:
         while chunk := reader.read(1):
-            threading.Event().wait(LIMIT / 3)
+            threading.Event().wait(LIMIT * 1.5 if len(seen) == 8 else LIMIT / 3)
             writer.write(chunk)
-            seen.append(bool(stall.stuck()))
+            seen.append(dest in stall.stuck())
+
+    def whole(src: Path, dst: Path) -> None:  # 不经报进展的读端时, 整个复制是一步
+        with src.open("rb") as reader, dst.open("wb") as writer:
+            slow(reader, writer)
 
     monkeypatch.setattr(shutil, "copyfileobj", slow)
-    fsops.staged_copy(source, dest)
+    monkeypatch.setattr(shutil, "copyfile", whole)
+    copy(source, dest)
 
     assert dest.read_bytes() == source.read_bytes()
-    assert len(seen) == 16 and not any(seen)
+    assert seen == [index == 8 for index in range(16)]
 
 
-async def test_timeout_comes_from_settings(tmp_path: Path) -> None:
-    config = ConfigManager(cold=ColdSettings(data_dir=tmp_path), hot=HotSettings())
-    stall.use_limit(lambda: config.hot.worker.library_io_timeout_seconds)
-    try:
-        assert stall.limit() == 30
-        config.update({"worker": {"library_io_timeout_seconds": 7}})
-        assert stall.limit() == 7
-    finally:
-        stall.use_limit(None)
+async def test_counting_a_big_tree_reports_progress(tmp_path: Path, hang: _Hang) -> None:
+    """清理回收目录前数大小: 文件多时远超时限, 每数一项都算进展."""
+    for index in range(6):
+        (tmp_path / f"{index}.bin").write_bytes(b"x")
+    seen: list[bool] = []
+
+    def each() -> None:
+        threading.Event().wait(LIMIT / 3)
+        seen.append(bool(stall.stuck()))
+
+    with stall.watched(tmp_path):
+        assert tree_size(tmp_path, each) == 6
+
+    assert seen == [False] * 6
 
 
 # ---- 写: 告警、接着等、恢复后撤; 同一个库不起新的写, 别的库照常
