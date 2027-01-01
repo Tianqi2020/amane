@@ -796,6 +796,33 @@ def test_q567_costars_brought_in_only_by_an_entry_of_another_film_are_not_added(
     assert _by_name(fits)[_NEW_NAMES[0]] == ("pending", "single_source")
 
 
+@pytest.mark.parametrize("listed", [False, True], ids=["newcomer", "added_before"])
+def test_q567_costars_of_an_entry_naming_none_of_the_cast_are_not_added(listed: bool):
+    """(fork, Q567 第四轮, CLUB-254 / HUNBL-156 实际形态) 条目写的共演者与现名单一个都对不上 (``_strangers``), 条目是另一部片:
+    条目带出的共演一并不补, 留依据, 不进待审. 条目点到了名单上的人时照旧待审."""
+    owner = _page("山川三奈", ("sougouwiki",), costars=("白石二葉", "黒木四季"), listed=listed, **_CAREER)
+    brought = [PagePerson(name, ("sougouwiki",), mentioned_by="山川三奈") for name in ("白石二葉", "黒木四季")]
+    result = _checked_with(owner, *brought)
+    assert _by_name(result)["山川三奈"] == (
+        ("pending", "page_unmatched_listed") if listed else ("withdrawn", "page_counter")
+    )
+    for person in brought:
+        assert _by_name(result)[person.name] == ("withdrawn", "page_counter")
+        basis = next(e["basis"] for e in result.entries if e["name"] == person.name)
+        assert "山川三奈" in basis and "不是本片" in basis and "与现名单没有一个相同" in basis
+    fits = _checked_with(replace(owner, costars=("青空一花", "白石二葉")), brought[0])  # 条目点到了名单上的人: 照旧待审
+    assert _by_name(fits)["白石二葉"] == ("pending", "single_source")
+    # 另一位的条目 (点到了名单上的人) 也写了她: 不是只有另一部片的条目写她, 照旧待审
+    other = _page("海野二葉", ("sougouwiki",), costars=("青空一花", "白石二葉"), **_CAREER)
+    both = _checked_with(owner, other, *brought, PagePerson("白石二葉", ("sougouwiki",), mentioned_by="海野二葉"))
+    assert _by_name(both)["白石二葉"] == ("pending", "single_source")
+    assert _by_name(both)["黒木四季"] == ("withdrawn", "page_counter")
+
+
+def _checked_with(*people: PagePerson):
+    return _rule(["青空一花"], _OFFICIAL, pages=list(people), facts=_FACTS)
+
+
 def test_a_javbus_only_name_in_a_seat_the_agreed_official_cast_fills_is_not_kept() -> None:
     """(fork, ⑦b) javbus 把各来源一致写的那批人里的一位换成了她: 位置有主, 素人百科没取到这部片也结案."""
     sources = {"dmm": ["青空一花"], "prestige": ["青空一花"], "javbus": ["山川三奈"]}

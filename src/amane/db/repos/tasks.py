@@ -192,6 +192,12 @@ def _is_translation_retry() -> ColumnElement[bool]:
     return and_(col(Task.type) == TaskType.SCRAPE, retry > 0)
 
 
+def _is_held_retry() -> ColumnElement[bool]:
+    """(fork) 译文连续不合格时先留队的重译: 影片简介的, 和演员简介的 (载荷 ``retried``)."""
+    retried = func.coalesce(func.json_extract(col(Task.payload), "$.retried", type_=Integer), 0)
+    return or_(_is_translation_retry(), and_(col(Task.type) == TaskType.ACTOR_OVERVIEW_TRANSLATE, retried > 0))
+
+
 def _is_translation_only() -> ColumnElement[bool]:
     """(fork) 只重做翻译的刮削任务 (``parts == ["translation"]``: 手动重译、自动重译、「仅翻译」重刮)."""
     parts = func.coalesce(func.json_extract(col(Task.payload), "$.parts", type_=String), "")
@@ -1885,7 +1891,7 @@ class TasksRepoMixin(RepositoryMixinBase):
 
         (fork) ``actor_site_limits`` (站 -> 上限): 只点该站、没有别的事要做的演员刮削, 在跑的已到上限时其余不认领.
 
-        (fork) ``skip_translation_retries`` 为真时, 简介译文不合格的重译任务 (载荷带 ``translation_retry``) 不参与认领 (见 ``scheduler/translation_hold.py``).
+        (fork) ``skip_translation_retries`` 为真时, 译文不合格的重译任务 (见 ``_is_held_retry``) 不参与认领 (见 ``scheduler/translation_hold.py``).
 
         (fork) ``skip_translation_only`` 为真 (翻译后端在等条件) 时, 只重做翻译的刮削任务留在队列里, 恢复后接着做.
 
@@ -1921,7 +1927,7 @@ class TasksRepoMixin(RepositoryMixinBase):
                     if await _running_only_actor_site(session, site) >= limit:
                         query = query.where(_not_only_actor_sites([site]))
             if skip_translation_retries:
-                query = query.where(~_is_translation_retry())
+                query = query.where(~_is_held_retry())
             if skip_translation_only:
                 query = query.where(~_is_translation_only())
             if skip_offline_scrapes:  # (fork)

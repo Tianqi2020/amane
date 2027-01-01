@@ -676,7 +676,8 @@ async def test_name_after_kanji_and_particle_keeps_only_translations_that_kept_i
 @pytest.mark.parametrize(
     ("existing", "source_plot", "kept"),
     [
-        (STORED, PLOT, True),
+        (CACHED_RESTORED, PLOT, True),
+        (STORED, PLOT, False),  # (fork, Q570) 缓存按原文命中, 用缓存那份 (与术语表没变时一样); 存量由一次性迁移钉住
         ("与她『さり』一起出门。在车站前碰头, 一直待到 25 点。", PLOT, False),  # 译后检查不过
         (STORED, None, False),  # 说不清原文变没变: 缓存行不分片, 不认
     ],
@@ -697,6 +698,7 @@ async def test_term_table_growth_with_only_a_cache_row(
     meta, _ = await _run(repo, resource_store, translator, existing_plot=existing, source_plot=source_plot)
 
     assert (model.calls == 0 and meta.plot == existing) is kept
+    assert model.calls == 0  # 缓存按原文认得到, 哪种情况都不重新问模型
 
 
 @pytest.mark.asyncio

@@ -12,8 +12,10 @@ javdatabase、javstash、stashdb、xslist (``EARLY_DAY_SITES``) 的生日常比�
 5. **核对通过的都只是转一手时, 多家一致的弱页面也计票** (``outnumbering_sites``): 核对通过的页面若和她库里的片一部都不重合, 只是作品表与别的页面重合,
    它的生日并不比以她的名字为主名的页面可靠.
 6. **计票时错开一天的算同一个日期** (``pooled_days``): 同一个生日拆成相邻两天各得一票, 会输给只有一家写的另一个日期. 并票只用来定是哪一个生日, 取哪一天仍按上面几条.
-7. **xslist 先挪后计票** (``shifted_birthday``, Q538, 用户 12-31 批准「先往后挪一天再算」): ``SHIFTED_SITES`` 的完整日期在进计票之前就往后挪一天, 以挪后的值参与
-   上面各条; 第 3 条不再替它们挪第二次.
+7. **xslist 先挪后计票** (``shifted_birthday``, Q538, 用户 12-31 批准「先往后挪一天再算」): ``SHIFTED_SITES`` 的完整日期只在进生日计票时往后挪一天,
+   以挪后的值计票; 第 3 条不再替它们挪第二次. (Q538 第四轮) 挪一天只用在计票: 判占位 (第 4 条、各站占位表、单一来源的 1 月 1 日) 和拿生日认人
+   (第 1、5 条, ``actor_identity`` 的身份核对) 都按页面原值, 占位表是按页面原值统计的, 挪后的月日在表里认不出; 降过精度的不挪
+   (``birthday_precision.shift_survivors``).
 
 ``given`` 都是 取值 -> 给出它的站点 (``FieldVote.candidates`` 的格式). 一个来源组一票, 写了几种就平分.
 """
@@ -34,6 +36,7 @@ __all__ = [
     "pooled_days",
     "shifted_birthday",
     "slipped_placeholders",
+    "unshifted_birthday",
     "widest_backed",
 ]
 
@@ -178,21 +181,31 @@ def shifted_birthday(site: str, value: str | None) -> str | None:
     return (date.fromisoformat(value[:10]) + timedelta(days=SLIP_DAYS)).isoformat()
 
 
+def unshifted_birthday(site: str, value: str | None) -> str | None:
+    """(fork, Q538 第四轮) ``shifted_birthday`` 的反过来: 计票候选里 ``SHIFTED_SITES`` 的完整日期换回页面原值 (往前一天), 其余原样返回."""
+    if site not in SHIFTED_SITES or not value or days_apart(value, value) is None:
+        return value
+    return (date.fromisoformat(value[:10]) - timedelta(days=SLIP_DAYS)).isoformat()
+
+
 def better_day(
     winner: str,
     given: Mapping[str, Collection[str]],
     group_of: Callable[[str], str],
     confirmed: Collection[str] = (),
+    *,
+    shifted: Collection[str] = SHIFTED_SITES,
 ) -> str:
     """``winner`` 的后一天写的来源组更多时返回后一天, 否则返回 ``winner``. 组数相同依次看站数、作品核对通过的站 (``confirmed``) 数.
-    (fork) 写 ``winner`` 的全是常早一天的站、写后一天的有别的站时, 直接取后一天."""
+    (fork) 写 ``winner`` 的全是常早一天的站、写后一天的有别的站时, 直接取后一天.
+    ``shifted`` (fork, Q538): ``given`` 里已先挪过一天的站 (计票候选里是 ``SHIFTED_SITES``), 不再当常早一天的站; ``given`` 是页面原值时传空."""
     if days_apart(winner, winner) is None:
         return winner
     later = (date.fromisoformat(winner) + timedelta(days=SLIP_DAYS)).isoformat()
     if not given.get(later):
         return winner
     earlier = set(given.get(winner, ()))
-    early = EARLY_DAY_SITES - SHIFTED_SITES  # (fork, Q538) 已先挪过的不再挪
+    early = EARLY_DAY_SITES - frozenset(shifted)  # (fork, Q538) 已先挪过的不再挪
     if earlier and earlier <= early and set(given[later]) - early:
         return later
     ballots = _ballots({day: given.get(day, ()) for day in (winner, later)}, group_of).values()
@@ -211,7 +224,8 @@ def slipped_placeholders(
     group_of: Callable[[str], str],
     confirmed: Collection[str] = (),
 ) -> dict[str, tuple[str, str]]:
-    """写着别的站占位日期前一天的生日: 站点 -> (原值, 降精度后的值). ``demoted`` 是已按占位降过精度的站, 格式相同."""
+    """写着别的站占位日期前一天的生日: 站点 -> (原值, 降精度后的值). ``demoted`` 是已按占位降过精度的站, 格式相同.
+    (fork, Q538 第四轮) ``birthdays`` 是页面原值 (没挪过): 常早一天的站都按早一天看, 含 ``SHIFTED_SITES``."""
     given: dict[str, list[str]] = defaultdict(list)
     for site, value in birthdays.items():
         if value:
@@ -221,7 +235,7 @@ def slipped_placeholders(
     for site, value in birthdays.items():
         if not value or site in demoted:
             continue
-        day = better_day(value, given, group_of, confirmed)
+        day = better_day(value, given, group_of, confirmed, shifted=())
         if day != value and day in lowered:
             out[site] = (value, lowered[day])
     return out

@@ -1085,6 +1085,9 @@ def rule_cast(
             other_entry[person.name] = gap
             pend(person, "page_counter", f"反证: {gap}", disproved=not _same_name_candidates(film, person, on_list))
         else:
+            if strangers := _strangers(film, person, on_list):
+                # (fork, Q567 第四轮, CLUB-254 / HUNBL-156) 条目写的共演者与现名单一个都对不上: 条目是另一部片, 它带出的共演一并不补
+                other_entry[person.name] = f"她页面上本片条目写的共演者是 {'、'.join(strangers)}, 与现名单没有一个相同"
             against = [
                 *_counter_evidence(film, person, on_list, other_film, "" if person.name in vouched else crowded),
                 *(
@@ -1129,7 +1132,8 @@ def rule_cast(
             {**entry, "sources": list(person.sites), "groups": list(dict.fromkeys(map(source_group, person.sites)))}
         )
     # 别人页面写的共演: 没有别的依据时只进待审
-    for person in (p for p in pages if p.mentioned_by):
+    mentions = [p for p in pages if p.mentioned_by]
+    for person in mentions:
         names = (person.name, *person.names)
         known = [*listed, *(str(e["name"]) for e in result.entries), *suppressed]
         if any(film.has(n, known) or film.groups(n) for n in names):
@@ -1141,10 +1145,16 @@ def rule_cast(
             foreign[person.name] = where
             close(person.name, "other_film")
             continue
-        if gap := next((g for owner, g in other_entry.items() if film.same(owner, person.mentioned_by)), ""):
-            # (fork, Q567, 清单 E-09) 带出她的那条条目判成另一部片 (``_entry_mismatch``): 条目里的共演一并不补, 留依据
+        gaps = {  # (fork, Q567) 写了她的每一条条目 -> 判成另一部片的反证 (没判成的是空串)
+            p.mentioned_by: next((g for owner, g in other_entry.items() if film.same(owner, p.mentioned_by)), "")
+            for p in mentions
+            if film.same(p.name, person.name)
+        }
+        if gaps and all(gaps.values()):
+            # (fork, Q567, 清单 E-09) 写了她的条目都判成另一部片 (``_entry_mismatch``、共演者零交集): 条目里的共演一并不补, 留依据
             entry = _entry(film, person.name, "withdrawn", "page_counter")
-            entry["basis"] = f"只有 {person.mentioned_by} 的素人百科页条目写了她; 那条条目不是本片 ({gap}), 一并不补"
+            why = "; ".join(dict.fromkeys(gaps.values()))
+            entry["basis"] = f"只有 {'、'.join(gaps)} 的素人百科页条目写了她; 那条条目不是本片 ({why}), 一并不补"
             result.entries.append({**entry, "sources": ["sougouwiki"], "groups": [source_group("sougouwiki")]})
             continue
         entity = film.entity(person.name)

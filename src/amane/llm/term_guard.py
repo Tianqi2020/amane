@@ -155,6 +155,20 @@ def squash(text: str) -> str:
     return re.sub(r"[ 　]", "", text)
 
 
+class SentText(str):
+    """(fork, Q570) 换过占位符、送翻译的文本. 带着原文: 译文缓存按原文做键, 术语表加减名字不让旧译文失效."""
+
+    __slots__ = ("guard", "original")
+
+    original: str
+    guard: GuardedText
+
+    def strip(self, chars: str | None = None) -> SentText:
+        out = SentText(super().strip(chars))
+        out.original, out.guard = self.original.strip(chars), self.guard
+        return out
+
+
 @dataclass(frozen=True)
 class GuardedText:
     """``protect`` 的结果: ``text`` 是送翻译的文本, ``terms[i]`` 对应占位符 ``T{i+1}`` (原文写法)."""
@@ -186,6 +200,11 @@ class GuardedText:
             if m.group(1) is None
             or (1 <= int(unicodedata.normalize("NFKC", m.group(1))) <= len(self.terms) and m.group(0) not in source)
         ]
+
+    def restore_whole(self, translated: str) -> str | None:
+        """(fork, Q570) ``restore``, 还原后还夹着占位符残片的也算还原不了: 这种译文不能按原文存."""
+        plain = self.restore(translated)
+        return None if plain is None or self._fragments(plain) else plain
 
     def placeholderize(self, text: str) -> str:
         """``restore`` 的逆操作: 把已还原人名的译文里的名字换回占位符 (长名优先, 同一写法同号), 供按送翻译的写法存译文.
@@ -283,7 +302,10 @@ def protect(
             is_optional[surface] = False
         if surface not in in_story:
             is_optional[surface] = True
-    return GuardedText(guarded, surfaces, frozenset(i for i, n in enumerate(surfaces) if is_optional[n]))
+    sent = SentText(guarded)
+    sent.original = text
+    sent.guard = GuardedText(sent, surfaces, frozenset(i for i, n in enumerate(surfaces) if is_optional[n]))
+    return sent.guard
 
 
 _MAX_TERM_SUBSETS = 10

@@ -13,6 +13,7 @@ from amane.aggregate.actor_identity import (
     merge_actor_checked,
     resolve_site_results,
 )
+from amane.aggregate.birthday_precision import PlaceholderTable
 from amane.crawlers.actor import ActorMetadata
 
 _NAME = "山田花子"
@@ -96,3 +97,42 @@ def test_q538_xslist_birthday_is_shifted_one_day_before_the_vote(
     merged = merge_actor_checked(results, resolution, profile_sites=_ORDER, image_sites=[])
     assert (merged.birthday, merged.field_sources.get("birthday")) == expected
     assert merged.raw["xslist"]["birthday"] == results["xslist"].birthday  # 快照照存原值
+
+
+_TABLE = PlaceholderTable(
+    month_days={
+        "minnano": frozenset({"11-30"}),
+        "javdatabase": frozenset({"11-30"}),
+        "xslist": frozenset({"07-06"}),  # 各站的占位表按页面原值统计
+    }
+)
+
+
+@pytest.mark.parametrize(
+    ("xslist", "others", "placeholders", "expected"),
+    [
+        pytest.param(
+            "1985-11-29",
+            {"minnano": "1985-11-30", "javdatabase": "1985-11-30"},
+            _TABLE,
+            "1985-00-00",
+            id="别站占位的前一天",
+        ),
+        pytest.param("1990-07-06", {"javdb": "1990"}, _TABLE, "1990-00-00", id="它自己的占位写法"),
+        pytest.param("1990-12-31", {"javdb": "1991-01-01"}, None, "1991-00-00", id="别站单独写的1月1日的前一天"),
+        pytest.param("1990-12-31", {}, None, "1991-00-00", id="挪后是只有它写的1月1日"),
+        pytest.param("1990-07-05", {"javdb": "1990"}, _TABLE, "1990-07-06", id="挪后撞上它自己的占位写法仍是确切日期"),
+        pytest.param("1985-11-28", {"minnano": "1985-11-30"}, _TABLE, "1985-11-29", id="不在占位前一天的照挪"),
+    ],
+)
+def test_q538_the_shift_never_turns_a_placeholder_into_an_exact_date(
+    xslist: str, others: dict[str, str], placeholders: PlaceholderTable | None, expected: str
+) -> None:
+    """(fork, Q538 第四轮) 占位写法 (各站的占位表、别站占位日期的前一天、单一来源的 1 月 1 日) 按页面原值判过才挪: 挪过的月日不再查占位表."""
+    results = {site: _page(birthday=day) for site, day in others.items()}
+    results["xslist"] = _page(birthday=xslist)
+    order = [*_ORDER, "javdatabase"]
+    resolution = resolve_site_results(results, FilmRefs(), display_name=_NAME, order=order, placeholders=placeholders)  # type: ignore[arg-type]
+    merged = merge_actor_checked(results, resolution, profile_sites=order, image_sites=[])
+    assert merged.birthday == expected
+    assert merged.raw["xslist"]["birthday"] == xslist  # 快照照存原值

@@ -57,6 +57,29 @@ def test_vote_treats_the_day_before_a_placeholder_as_a_placeholder() -> None:
     assert vote is not None and vote.winner == "1990-00-00"
 
 
+@pytest.mark.parametrize(
+    ("candidates", "expected"),
+    [
+        pytest.param({"1990-07-06": ["xslist"]}, "1990-07-06", id="挪后撞上它自己的占位写法"),
+        pytest.param({"1990-07-07": ["xslist"]}, "1990-00-00", id="原值是它自己的占位写法"),
+        pytest.param({"1991-01-01": ["xslist"]}, "1991-00-00", id="挪后是只有它写的1月1日"),
+        pytest.param({"1991-01-01": ["xslist", "javdb"]}, "1991-00-00", id="另一家单独写的1月1日-它原值是前一天"),
+        pytest.param({"1991-01-01": ["xslist", "javdb", "minnano"]}, "1991-01-01", id="另有两家写同一天"),
+    ],
+)
+def test_q538_rejudge_checks_placeholders_on_the_xslist_page_value(
+    candidates: dict[str, list[str]], expected: str
+) -> None:
+    """(fork, Q538 第四轮) 待审候选里 xslist 是挪后一天的值: 重审与刮削一样按页面原值 (挪前) 查占位, 不拿挪后的月日查按原值统计的占位表."""
+    vote = vote_for_candidates(
+        "birthday",
+        candidates,
+        order=[*ORDER, "xslist"],
+        placeholders=PlaceholderTable({"xslist": frozenset({"07-06"})}),
+    )
+    assert vote is not None and vote.winner == expected
+
+
 def test_vote_body_data_tie_uses_source_order() -> None:
     cand = {"88": ["javdb"], "92": ["minnano"]}
     vote = vote_for_candidates("hip", cand, order=ORDER)
