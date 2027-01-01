@@ -1977,7 +1977,7 @@ def test_the_same_stash_box_data_does_not_vouch_for_a_number(witness: str, excus
         pytest.param("1994-06-18", False, id="它的原值早一天-挪后才对上不算"),
     ],
 )
-@pytest.mark.parametrize("page_site", ["stashdb", "javdatabase"])
+@pytest.mark.parametrize("page_site", ["stashdb", "minnano"])
 def test_q538_identity_checks_compare_xslist_page_values_not_the_shifted_day(
     backer_day: str, filled: bool, page_site: str
 ) -> None:
