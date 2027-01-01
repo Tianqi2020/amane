@@ -226,6 +226,7 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
     ("film-q566-editions", "2026-12-31T23:00:00Z", "", "同号条目只差版次附注的, 取片长最接近的"),
     ("cast-q517-strangers", "2026-12-31T23:00:00Z", "", "出演名单: 名单上已有的人, 资料页条目的共演者与现名单零交集或认不出是本片时撤下记待审"),
     ("cast-q567-counter", "2026-12-31T23:00:00Z", "", "出演名单: 程序查到说得死的反证 (条目共演者对不上、位置上另有其人、年代对不上、同番号另一部片、发行早于出道) 的新人直接不补、留依据, 判成另一部片的条目带出的共演一并不补; 可能是名单里某人的、名单上原有的 (撤下记 page_unmatched_listed) 仍进待审"),
+    ("sample-picture-jacket", "2027-01-01T10:00:00Z", "", "没有横版封套候选时, DMM 剧照首张是本片封套扫描图 (DVD 封套比例, 正面与竖版封面是同一幅画) 就当封套; 封套空着、缓存里有这样剧照的片重做图片"),
 )
 # fmt: on
 
@@ -358,6 +359,7 @@ MOVIE_RULES_AFFECTED_ONLY: frozenset[str] = frozenset(
         "cover-hd-first",
         "cover-hd-first-download",
         "portrait-cover-rescue",
+        "sample-picture-jacket",
         "costar-given-full",
         "costar-cast-notes",
         "cast-wiki-listed-verified",

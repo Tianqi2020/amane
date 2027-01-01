@@ -33,7 +33,7 @@ from ..media.trailer_fallback import ARCHIVE_FALLBACK, archive_originals
 from ..parsing import ContentType
 from ..rescue_permanent import is_permanent_row
 from ..sources.answered import SiteAnswer, invalid_before
-from .online_check import ITEM_FIELDS, OPTIONAL_ITEMS, sites_for
+from .online_check import ITEM_FIELDS, OPTIONAL_ITEMS, accepted_sites, sites_for
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterable, Mapping
@@ -350,7 +350,9 @@ def classify(
             u: url_result(u, facts.fetches.get(u, ()), placeholder=u in facts.placeholders)
             for u in wanted_urls(meta, [item])
         }
-        candidates = sorted(sites_for(hot, ContentType(meta.content_type), [item], meta.number))
+        # (fork, Q625) 爬虫不收这个番号的站点名问也不发请求, 不算「能给这一项的站」 (与 ``plan_online_checks`` 同一判断)
+        routed = sites_for(hot, ContentType(meta.content_type), [item], meta.number)
+        candidates = sorted(accepted_sites(hot, meta, routed))
         if not facts.mgs_archive:
             candidates = [site for site in candidates if site != SiteName.WAYBACK_MGSTAGE]
         # 给过地址的站即使现在不算候选也列出 (兜底站给的预告等)

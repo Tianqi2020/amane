@@ -345,6 +345,10 @@ def given_name_tokens(names: Iterable[str], text: str) -> list[str]:
                 continue  # 「はちゃんと」去掉首尾剩「ちゃん」, 恰是别名「〇〇ちゃん」的结尾, 不是名
             if kind == "k" and is_genre_word(token):
                 continue  # (fork) 别名里混着「個撮…黒ギャル」这样的称呼, 结尾是普通词
+            # (fork) 汉字后面认出的名, 换占位符与译后检查的匹配式 (``term_pattern``) 在这一处也要认, 否则是「认作必需却不换、
+            # 不查」(「はかなり」「艶や…」这类两可的位置); 紧挨汉字时名从去掉开头助词处起
+            if glued and compiled_term(token).match(text, start + 1) is None:
+                continue
             score = _tail_score(pool, token, kind)
             if score > level:
                 best, level = token, score
