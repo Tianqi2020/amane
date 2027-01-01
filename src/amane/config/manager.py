@@ -2668,7 +2668,7 @@ class BackupConfig(SettingsModel):
         default=2,
         ge=0,
         le=366,
-        description="超过总量上限要减主库备份时, 最近这么多份每日备份不删",
+        description="超过总量上限要减主库备份时, 最近这么多份每日备份不删 (最多到按天保留的份数)",
         json_schema_extra={"x-hidden": True},
     )
     over_keep_weeks: int = Field(

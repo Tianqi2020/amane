@@ -30,6 +30,7 @@ import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
 import { toneColor } from "@/lib/ui-colors";
 import { formatFileSize } from "@/lib/utils";
+import { needGigabytes } from "@/lib/backup-need";
 
 const NOWRAP = { whiteSpace: "nowrap" } as const;
 
@@ -40,6 +41,9 @@ const REFUSALS = ["busy", "changed", "disk_full", "write_failed"] as const;
 
 /** 变少的常见原因查清过的表. */
 const CAUSES = ["nfo_field_reviews", "actor_field_reviews", "actors~lost"] as const;
+
+// (fork) 这两种提醒的 ``after`` 是至少要占的字节数; 旧记录里是 0, 不显示这半句
+const NEEDS: readonly string[] = ["over_limit", "main_over"];
 
 const formatTime = (value: string) => new Date(value).toLocaleString();
 
@@ -56,9 +60,11 @@ function WarningLines({ warnings }: { warnings: BackupWarning[] }) {
         table: warning.table ? pinTableName(t, warning.table) : "",
         before: warning.before,
         after: warning.after,
-        need: ((warning.after ?? 0) / 1024 ** 3).toFixed(1),
         day: warning.at ? formatTime(warning.at) : "",
       })}
+      {NEEDS.includes(warning.code) && warning.after
+        ? ` ${t("backups.need", { need: needGigabytes(warning.after) })}`
+        : null}
       {warning.recorded ? ` ${t("backups.recorded", { value: warning.recorded })}` : null}
     </Text>
   ));

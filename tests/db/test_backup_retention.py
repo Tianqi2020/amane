@@ -12,7 +12,7 @@ import threading
 from collections.abc import Sequence
 from contextlib import closing
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta, tzinfo
+from datetime import UTC, datetime, timedelta, timezone, tzinfo
 from functools import partial
 from pathlib import Path
 from typing import IO
@@ -1858,3 +1858,32 @@ def test_over_the_cap_the_main_database_keeps_two_daily_and_one_weekly_copy() ->
 
     again = br.select_keep([i for i in [*main, *other] if i.path in done.keep], policy, UTC, trim_main=False)
     assert again.over_limit and not again.main_over and not again.drop
+
+
+def test_need_counts_the_copies_that_are_not_tiered() -> None:
+    """(Q618) 只因坏备份等 (``other_bytes``) 超上限时, 「至少需要」是停下时占着的全部, 不低于上限."""
+    items = [BackupItem("amane.db", Path(f"main{d}"), FIRST_DAY + timedelta(days=d), 10) for d in range(4)]
+    policy = RetentionPolicy(keep_last=1, keep_days=10, keep_weeks=1, min_good=1, max_total_gb=100 / 1024**3)
+
+    selection = br.select_keep(items, policy, UTC, other_bytes=95)
+
+    assert selection.over_limit
+    assert selection.floor_bytes == sum(i.size for i in items if i.path in selection.keep) + 95
+    assert selection.floor_bytes > 100
+
+
+def test_over_the_cap_daily_copies_are_counted_in_local_time_and_capped_by_keep_days() -> None:
+    """(Q618) 每日按本地日期分; 超上限时留的每日份数不超过按天保留的份数."""
+    tz = timezone(timedelta(hours=-4))
+    # UTC 周一 02:00 是本地周日 22:00: 与周日白天那份算同一天
+    times = ["2026-01-03T15:00", "2026-01-04T15:00", "2026-01-05T02:00", "2026-01-05T15:00"]
+    items = [BackupItem("amane.db", Path(f"m{i}"), _at(text), 10) for i, text in enumerate(times)]
+    policy = RetentionPolicy(
+        keep_last=1, keep_days=1, keep_weeks=0, min_good=1, max_total_gb=1 / 1024**3, over_keep_days=2
+    )
+
+    kept = br.select_keep(items, policy, tz).keep
+
+    assert sorted(p.name for p in kept) == ["m3"]
+    wider = replace(policy, keep_days=3)
+    assert sorted(p.name for p in br.select_keep(items, wider, tz).keep) == ["m2", "m3"]
