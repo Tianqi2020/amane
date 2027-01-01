@@ -4,10 +4,19 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 import pytest
 
-from amane.aggregate.unmask import FieldUnmask, UnmaskOptions, UnmaskStatus, unmask_text
-from amane.aggregate.unmask_llm import UnmaskRuling, apply_rulings, build_questions, refused
+from amane.aggregate.unmask import FieldUnmask, UnmaskMethod, UnmaskOptions, UnmaskStatus, unmask_text
+from amane.aggregate.unmask_llm import (
+    UnmaskQuestion,
+    UnmaskRuling,
+    apply_rulings,
+    build_questions,
+    refused,
+    resolve_with_llm,
+)
 from amane.enums import MetadataField
 
 _DECLINED = (
@@ -80,3 +89,72 @@ def test_a_keep_choice_with_a_declined_reason_is_not_kept(reason: str) -> None:
     ruling = UnmaskRuling(id=1, scores={"保留原样": 1.0}, reason=reason)
     [done] = apply_rulings([record], [question], {1: ruling}, 0.8)
     assert done.spans[0].status is UnmaskStatus.REVIEW and done.pending == 1
+
+
+def _record(value: str) -> FieldUnmask:
+    restored, spans = unmask_text(value, {}, UnmaskOptions())
+    return FieldUnmask(field=MetadataField.TITLE, original=value, restored=restored, spans=spans)
+
+
+@pytest.mark.parametrize(
+    ("value", "minor"),
+    [
+        ("女子●生と", True),  # 候选是词表 minor 类的词
+        ("J●なつき", True),
+        ("菅野●穂似の美少女", False),
+        ("ツンデレメイドと弱気な魔法少女・ま●か", False),
+    ],
+)
+def test_questions_know_the_minor_class(value: str, minor: bool) -> None:
+    assert [q.minor for q in build_questions([_record(value)])] == [minor]
+
+
+class _Declines:
+    """``minor`` 类的题记成没作答 (发请求一方给的记号), 其余照答."""
+
+    def __init__(self) -> None:
+        self.asked: list[UnmaskQuestion] = []
+
+    async def adjudicate_unmask(
+        self, number: str, title: str, questions: Sequence[UnmaskQuestion]
+    ) -> dict[int, UnmaskRuling] | None:
+        self.asked += questions
+        return {
+            q.id: UnmaskRuling(id=q.id, unanswered=True)
+            if q.minor
+            else UnmaskRuling(id=q.id, scores=dict.fromkeys(q.options, 1.0), reason="人名")
+            for q in questions
+        }
+
+
+@pytest.mark.asyncio
+async def test_unanswered_minor_span_stays_in_review_and_is_marked() -> None:
+    record = _record("女子●生と")
+    asker = _Declines()
+    [done], stats = await resolve_with_llm(asker, "ABC-123", "", [record], 0.8)
+    [span] = done.spans
+    assert span.status is UnmaskStatus.REVIEW and span.model_unanswered and done.pending == 1
+    assert span.fill is None and span.method is None and done.restored == record.original
+    assert span.model_dump()["model_unanswered"] is True and stats.failed == 1
+    # 下次重刮: 候选没变不再问, 标记还在; 不问模型 (没配 / 离线) 时也照带
+    [again], _ = await resolve_with_llm(asker, "ABC-123", "", [record], 0.8, prior=[done])
+    assert len(asker.asked) == 1 and again.spans[0].model_unanswered
+    [offline], _ = await resolve_with_llm(None, "ABC-123", "", [record], 0.8, prior=[done])
+    assert offline.spans[0].model_unanswered
+    # 强制重新裁决时重问
+    await resolve_with_llm(asker, "ABC-123", "", [record], 0.8, prior=[done], reask=True)
+    assert len(asker.asked) == 2
+
+
+def test_unmarked_spans_are_not_serialised_with_the_mark() -> None:
+    assert "model_unanswered" not in _record("女子●生と").spans[0].model_dump()
+
+
+def test_a_filled_answer_from_before_survives_an_unanswered_retry() -> None:
+    record = _record("女子●生と")
+    [question] = build_questions([record])
+    [filled] = apply_rulings([record], [question], {1: UnmaskRuling(id=1, scores={"中": 0, "校": 0.9, "高": 0})}, 0.8)
+    [after] = apply_rulings([record], [question], {1: UnmaskRuling(id=1, unanswered=True)}, 0.8, held=[filled])
+    assert (
+        after.spans[0].method is UnmaskMethod.LLM and after.spans[0].fill == "校" and after.restored == filled.restored
+    )

@@ -25,6 +25,9 @@
   判为保留的处与模型填的字一样沿用 (``unmask_word.keep_filled``、``cached_rulings``), 没答 / 请求失败 / 没配模型时照旧保留.
 - (Q568, 清单 A-33) 逐题认拒答 (``refused``): 整段答复合规、某一题的理由是拒绝 (「我不还原这一处…」) 时这一题按「没答」处理,
   不套用、不留存、不沿用库里这类旧分数, 由发请求的一方交备用型号; 不当成「判为保留」或「候选都否掉」.
+- (用户 12-31) 主用模型没作答时交备用型号; 例外: 这处的候选 (没有候选的看打码可能还原成的词) 涉及词表 ``minor`` 类
+  (``UnmaskQuestion.minor``) 时不交备用型号、也不判保留, 记 ``UnmaskSpan.model_unanswered`` 留在审核里待用户定; 候选没变的不再重问
+  (强制重新裁决除外). 超时、格式错这类照旧交备用型号.
 - 旧格式 (一题只回一个答案) 时填好的处靠库里的记录保住; 当时的留存不拿来填待审处 (看不出别的候选的分), 照新格式问.
 """
 
@@ -51,6 +54,8 @@ from .unmask import (
     UnmaskMethod,
     UnmaskSpan,
     UnmaskStatus,
+    could_be_minor,
+    load_lexicon,
 )
 
 _SIDE_LIMIT = 250
@@ -109,6 +114,8 @@ class UnmaskQuestion:
     """推荐的依据 (词表唯一、上下文、规则「右侧…」、同片证据), 不含旧 NFO 补的字."""
     evidence: str = ""
     """同片证据: 别处未打码写法所在的原文片段 (标签: 片段); 没有为空."""
+    minor: bool = False
+    """候选 (没有候选时: 打码可能还原成的词) 涉及词表 ``minor`` 类: 主用没作答时不交备用型号 (不进题面)."""
 
 
 Confidence = Annotated[float, Field(ge=0, le=1)]
@@ -123,6 +130,8 @@ class UnmaskRuling(BaseModel):
     reason: str = ""
     model: str = ""
     """作答的型号, 由发请求的一方填 (不从答复正文读); 不知道为空."""
+    unanswered: bool = False
+    """``minor`` 类的题主用没作答, 由发请求的一方标 (不是答案, ``scores`` 只带以前存下的分)."""
 
 
 class _Scored(BaseModel):
@@ -336,6 +345,14 @@ def _reference_of(span: UnmaskSpan) -> tuple[str, str]:
     return span.suggestion, basis
 
 
+def _is_minor(record: FieldUnmask, span: UnmaskSpan) -> bool:
+    """见 ``UnmaskQuestion.minor``."""
+    lexicon = load_lexicon()
+    return any(
+        could_be_minor(record.original, span.start, span.end, fill, lexicon) for fill in span.options or [span.masked]
+    )
+
+
 def build_questions(records: Sequence[FieldUnmask], min_fill: float = DEFAULT_MIN_FILL) -> list[UnmaskQuestion]:
     out: list[UnmaskQuestion] = []
     for record in records:
@@ -353,6 +370,7 @@ def build_questions(records: Sequence[FieldUnmask], min_fill: float = DEFAULT_MI
                         masked=span.masked,
                         window=_window(record, span),
                         options=question_options(span, min_fill),
+                        minor=_is_minor(record, span),
                     )
                 )
     return out
@@ -536,6 +554,20 @@ def _keep_span(
     return span.model_copy(update=asked | filled | {"suggestion": None, "reason": reason})
 
 
+def _leave_to_user(span: UnmaskSpan, before: UnmaskSpan | None, ruling: UnmaskRuling, sent: str) -> UnmaskSpan:
+    """``minor`` 类的题主用没作答: 留在审核里并单独标记. 以前模型定过的 (填上或保留) 照旧; 规则直接填着、待复核的字留着."""
+    if before is not None and (is_model_kept(before) or before.method is UnmaskMethod.LLM):
+        return before
+    update: dict[str, object] = {"model_unanswered": True}
+    if ruling.scores:
+        update |= {"scores": dict(ruling.scores), "model_reason": ruling.reason}
+    if sent:
+        update["asked_context"] = sent
+    if before is not None and before.fill is not None:
+        update |= {"status": UnmaskStatus.REVIEW, "fill": before.fill, "method": before.method}
+    return span.model_copy(update=update)
+
+
 def apply_rulings(
     records: Sequence[FieldUnmask],
     questions: Sequence[UnmaskQuestion],
@@ -565,6 +597,14 @@ def apply_rulings(
                 spans.append(span)
                 continue
             keep_asked = question is not None and KEEP_OPTION in question.options
+            if ruling is not None and ruling.unanswered:
+                before = old.get((record.field, record.original, span.start, span.masked))
+                sent = (contexts or {}).get(ruling.id, "")
+                span = _leave_to_user(span, before, ruling, sent)
+                if span.fill is not None:
+                    restored = restored[: span.start] + span.fill + restored[span.end :]
+                spans.append(span)
+                continue
             if ruling is not None and not keep_asked and refused(ruling.reason):
                 ruling = None
             if question is not None and keep_asked:
@@ -673,6 +713,11 @@ def cached_rulings(
         for span in old.spans:
             if span.start != question.start or span.masked != question.masked:
                 continue
+            if span.model_unanswered and tuple(span.options) == (question.options[:-1] if keep else question.options):
+                out[question.id] = UnmaskRuling(  # 留给用户定的不再问
+                    id=question.id, scores=dict(span.scores), reason=span.model_reason, unanswered=True
+                )
+                break
             if refused(span.model_reason):  # 旧记录里拒答打的分不沿用, 重新问
                 break
             if is_model_kept(span) and (question.field, question.start, question.masked) in sourced:
@@ -757,10 +802,31 @@ async def _ask_round(
             stats.failed += len(batch)
             continue
         answered = {i: ruling for i, ruling in answered.items() if not refused(ruling.reason)}
-        stats.failed += sum(1 for q in batch if q.id not in answered)
+        stats.failed += sum(1 for q in batch if q.id not in answered or answered[q.id].unanswered)
         rulings.update(answered)
         contexts.update({q.id: q.window for q in batch if q.id in answered})
     return rulings, contexts
+
+
+def _carry_unanswered(records: Sequence[FieldUnmask], prior: Sequence[FieldUnmask]) -> list[FieldUnmask]:
+    """这次不问模型 (没配或离线) 时, 库里「主模型没作答」的标记照带 (同一原文、同一处、候选没变)."""
+    marked = {
+        (old.field, old.original, s.start, s.masked): tuple(s.options)
+        for old in prior
+        for s in old.spans
+        if s.model_unanswered and s.status is UnmaskStatus.REVIEW
+    }
+    out: list[FieldUnmask] = []
+    for record in records:
+        spans = [
+            s.model_copy(update={"model_unanswered": True})
+            if s.status is UnmaskStatus.REVIEW
+            and marked.get((record.field, record.original, s.start, s.masked)) == tuple(s.options)
+            else s
+            for s in record.spans
+        ]
+        out.append(record.model_copy(update={"spans": spans}))
+    return out
 
 
 async def resolve_with_llm(
@@ -784,7 +850,7 @@ async def resolve_with_llm(
     base = reopen_held(records, fresh, min_fill)
     questions = build_questions(base, min_fill)
     if asker is None or not questions:
-        return list(records), stats
+        return list(records) if reask else _carry_unanswered(records, prior), stats
     # 题面的片名用换回打码后的标题 (与没填时问的一样, 同一题的留存才对得上)
     for before, after in zip(records, base, strict=True):
         if before.field is MetadataField.TITLE and before.restored == title:

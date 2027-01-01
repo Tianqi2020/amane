@@ -234,6 +234,9 @@ class UnmaskSpan(BaseModel):
     model: str = Field(default="", exclude_if=lambda value: not value)
     """(fork) 给这一处打分的大模型型号 (实际作答的; 读不到具体型号时是请求时的型号名). 空 = 没问过或记录早于此字段;
     空时不写进记录."""
+    model_unanswered: bool = Field(default=False, exclude_if=lambda value: not value)
+    """(fork) 主用模型对这一处没作答, 而它涉及词表 ``minor`` 类: 没交备用型号, 留在审核里待用户定 (用户 12-31, 审核页可单独筛出).
+    假时不写进记录."""
 
 
 def shown_scores(span: UnmaskSpan) -> dict[str, float | None]:
@@ -966,6 +969,18 @@ _EVIDENCE_SIDE = 4
 """同片证据: 打码两侧各取几个字当上下文."""
 _EVIDENCE_MIN_CONTEXT = 3
 """两侧上下文合计至少几个字才算证据 (太短的上下文什么都对得上)."""
+
+def could_be_minor(text: str, s: int, e: int, fill: str, lexicon: Lexicon) -> bool:
+    """(fork) 这处打码 (``text[s:e]``) 换成 ``fill`` 后, 盖着它的地方是不是 (或可能是) 词表 ``minor`` 类里的词: 词里别的打码字当任意字.
+    ``fill`` 给打码字本身 = 看它可能还原成什么."""
+    restored = text[:s] + fill + text[e:]
+    end = s + len(fill)
+    return any(
+        all(a == b or a in MASK_CHARS for a, b in zip(restored[at : at + len(word)], word, strict=True))
+        for word in lexicon.minor
+        for at in range(max(0, s - len(word) + 1), min(end, len(restored) - len(word) + 1))
+    )
+
 
 
 def _context_side(text: str, s: int, e: int) -> tuple[str, str]:
