@@ -518,11 +518,11 @@ async def resume_task_worker(runtime: RuntimeDep, config: ConfigDep) -> TaskWork
 
 
 @router.get("/resume")
-async def get_task_resume(runtime: RuntimeDep, repo: RepoDep) -> TaskResumeStatus:
+async def get_task_resume(runtime: RuntimeDep, repo: RepoDep, config: ConfigDep) -> TaskResumeStatus:
     """启动时上次没做完的任务数 (只数启动快照内的). 无副作用: worker 只在决定 / 恢复时才恢复."""
     if not runtime.resume_pending:
         return TaskResumeStatus(pending=False)
-    summary = await summarize_unfinished(repo, runtime.resume_scope)
+    summary = await summarize_unfinished(repo, runtime.resume_scope, config.hot.worker.held_types)
     return TaskResumeStatus(pending=True, **summary.model_dump())
 
 

@@ -1613,6 +1613,8 @@
     "title": "Unfinished tasks from last time",
     "summary": "Last time left {{scrape}} scrape, {{organize}} organize and {{actor}} actor scrape tasks unfinished",
     "refreshExtra": " (plus {{n}} refresh)",
+    "othersExtra": " (also held: {{list}})",
+    "listSeparator": ", ",
     "sentenceEnd": ". ",
     "paused": "The task queue is paused until you decide.",
     "continue": "Continue",

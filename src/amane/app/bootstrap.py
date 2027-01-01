@@ -836,7 +836,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         try:  # (fork) 读不出上次没做完的任务: 照常启动, 自动任务先暂停, 由用户决定
             with failures.startup("unfinished_tasks", "启动时上次没做完的任务没读出来, 自动任务已暂停"):
                 resume_scope = await snapshot_unfinished(repo)
-                unfinished = await summarize_unfinished(repo, resume_scope)
+                unfinished = await summarize_unfinished(repo, resume_scope, hot.worker.held_types)
         except Exception:
             logger.warning("unfinished task snapshot failed", exc_info=True)
             worker.set_paused(True)

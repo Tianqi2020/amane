@@ -2392,7 +2392,7 @@
       },
       "resume_on_start": {
         "label": "启动时的未完成任务",
-        "description": "启动时队列里还有上次没做完的刮削 / 整理任务怎么办",
+        "description": "启动时队列里还有上次没做完的任务怎么办",
         "options": {
           "ask": "先问我（worker 暂停, 在任务页决定）",
           "continue": "直接继续",

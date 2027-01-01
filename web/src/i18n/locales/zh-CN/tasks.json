@@ -1527,6 +1527,8 @@
     "title": "上次有任务没做完",
     "summary": "上次有 {{scrape}} 个刮削、{{organize}} 个整理、{{actor}} 个演员刮削没做完",
     "refreshExtra": "（另有 {{n}} 个刷新）",
+    "othersExtra": "（另有这些也停着: {{list}}）",
+    "listSeparator": "、",
     "sentenceEnd": "。",
     "paused": "任务队列已暂停, 等你决定。",
     "continue": "继续",

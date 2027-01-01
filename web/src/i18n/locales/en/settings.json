@@ -2392,7 +2392,7 @@
       },
       "resume_on_start": {
         "label": "Unfinished tasks on start",
-        "description": "What to do when the queue still holds scrape / organize tasks left from last run",
+        "description": "What to do when the queue still holds tasks left from last run",
         "options": {
           "ask": "Ask me (worker paused, decide on the Tasks page)",
           "continue": "Continue directly",
