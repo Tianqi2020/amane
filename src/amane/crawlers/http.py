@@ -1195,16 +1195,23 @@ class HttpClient:
         return self._render_proxy(url)
 
     def _render_proxy(self, url: str) -> str | None:
-        """浏览器取这一页走的代理: 站点代理 (``None`` = 全局代理). (fork) 多账号站走主账号现在的出口: 站点代理可能正是别的账号的出口."""
+        """浏览器取这一页走的代理: 站点代理 (``None`` = 不逐请求指定: 本机浏览器直连 (Q588 ①), 过盾服务走过盾复用代理, 没设也直连).
+        (fork) 多账号站走主账号现在的出口: 站点代理可能正是别的账号的出口."""
         router = getattr(self._web, "exit_router", None)
         spec = router.bound_exit(urlparse(url).hostname) if isinstance(router, ExitRouter) else None
         if spec is None:
             return self._browser_proxy
-        if spec.proxy is None and getattr(
-            self._browser, "has_default_proxy", False
-        ):  # 浏览器不给代理就走默认代理, 不能直连
+        if spec.proxy is None and self._solver_uses_reuse_proxy():  # 主账号直连: 过盾服务不给代理就走复用代理, 不能直连
             raise SourceError(FailureReason.CRAWLER_UNAVAILABLE, url=url, detail=NO_BROWSER_DETAIL)
         return spec.proxy
+
+    def _solver_uses_reuse_proxy(self) -> bool:
+        """(fork) 这一视图的渲染可能交给过盾服务, 而过盾服务没有逐请求代理时经过盾复用代理发出.
+        只用本机浏览器 (没给代理就直连) 时不算."""
+        browser = self._browser
+        if browser is None or not getattr(browser, "has_default_proxy", False):
+            return False
+        return self._solver_only or BrowserBackendName.SOLVER in browser.resolve(self._browser_backend)
 
     def _skipped_backends(self, url: str) -> dict[str, Any]:
         """(fork) 多账号站不用 bsk: 它是用户自己的浏览器, 不听代理设置, 主账号的 cookie 会从别的线路发出. 返回给 ``get_page`` 的附加参数."""
