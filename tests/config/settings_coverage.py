@@ -924,10 +924,31 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/llm/test_local_service.py::test_start_timeout_reports_log_and_leaves_process",
     ),
     # --- r18 ---
+    "r18.auto_import": (
+        "tests/handlers/test_r18_import.py::TestR18ImportHandler::test_new_dump_is_only_reported_when_auto_import_is_off",
+        "tests/handlers/test_r18_import.py::TestR18ImportHandler::test_successful_import_persists_state",
+    ),
+    "r18.bucket_list_url": (
+        "tests/crawlers/test_r18dev_weekly.py::test_challenged_entry_falls_back_to_the_newest_dump_in_the_bucket",
+        "tests/crawlers/test_r18dev_weekly.py::test_empty_bucket_setting_disables_the_fallback",
+    ),
+    "r18.keep_previous": (
+        "tests/crawlers/test_r18dev_weekly.py::test_the_previous_version_is_kept_and_older_ones_dropped",
+        "tests/crawlers/test_r18dev_weekly.py::test_without_keep_previous_only_the_live_database_remains",
+    ),
+    "r18.max_row_drop_pct": ("tests/crawlers/test_r18dev_weekly.py::test_row_drop_threshold",),
+    "r18.max_lost_hits": ("tests/crawlers/test_r18dev_weekly.py::test_lost_films_threshold",),
+    "r18.late_retry_hours": (
+        "tests/handlers/test_r18_import.py::TestR18ImportHandler::test_overdue_dump_is_reported_and_rechecks_are_counted",
+    ),
+    "r18.late_retry_max": (
+        "tests/handlers/test_r18_import.py::TestR18ImportHandler::test_overdue_dump_is_reported_and_rechecks_are_counted",
+    ),
+    "r18.stale_days": ("tests/connections/test_rules.py::test_r18_weekly_notices_in_priority_order",),
     "r18.dsn": ("tests/handlers/test_r18_import.py::TestR18ImportHandler::test_disabled_when_no_dsn",),
     "r18.download_url": (
-        "tests/handlers/test_r18_import.py::TestR18ImportHandler::test_empty_download_url_skips_with_success",
-        "tests/handlers/test_r18_import.py::TestR18ImportHandler::test_successful_import_persists_etag",
+        "tests/handlers/test_r18_import.py::TestR18ImportHandler::test_empty_download_url_is_skipped_not_updated",
+        "tests/handlers/test_r18_import.py::TestR18ImportHandler::test_successful_import_persists_state",
     ),
     # --- 监视与任务引擎 ---
     "watcher.use_polling": ("tests/scheduler/test_watcher.py::TestFileWatcher::test_watch_polling_mode",),

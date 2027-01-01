@@ -2349,6 +2349,7 @@
           "cleanup": "清理",
           "upscale": "超分",
           "r18_import": "R18 导入",
+          "r18_rollback": "R18 退回上一版",
           "actor_scrape": "演员资料",
           "rescrape": "重新刮削",
           "scan_invalid": "扫描失效",
@@ -2402,6 +2403,7 @@
             "cleanup": "清理",
             "upscale": "超分",
             "r18_import": "R18 导入",
+            "r18_rollback": "R18 退回上一版",
             "actor_scrape": "演员资料",
             "rescrape": "重新刮削",
             "scan_invalid": "扫描失效",
@@ -2463,6 +2465,7 @@
           "cleanup": "清理",
           "upscale": "超分",
           "r18_import": "R18 导入",
+          "r18_rollback": "R18 退回上一版",
           "actor_scrape": "演员资料",
           "rescrape": "重新刮削",
           "scan_invalid": "扫描失效",
@@ -2519,6 +2522,7 @@
           "cleanup": "清理",
           "upscale": "超分",
           "r18_import": "R18 导入",
+          "r18_rollback": "R18 退回上一版",
           "actor_scrape": "演员资料",
           "rescrape": "重新刮削",
           "scan_invalid": "扫描失效",
@@ -2572,6 +2576,7 @@
             "cleanup": "清理",
             "upscale": "超分",
             "r18_import": "R18 导入",
+            "r18_rollback": "R18 退回上一版",
             "actor_scrape": "演员资料",
             "rescrape": "重新刮削",
             "scan_invalid": "扫描失效",
@@ -3008,11 +3013,59 @@
       },
       "download_url": {
         "label": "数据包地址",
-        "description": "r18.dev 数据包下载地址. 留空表示不自动导入: 导入任务直接成功并跳过"
+        "description": "r18.dev 数据包下载地址. 留空时导入任务记为「已跳过」, 不导入"
       },
       "psql_path": {
         "label": "psql 路径",
         "description": "导入时调用的 psql 程序; 只写名字时在 PATH 里查找"
+      },
+      "auto_import": {
+        "label": "自动导入新数据包",
+        "description": "定时检查发现新数据包时自动导入. 关着只检查, 有新包在连接页提醒, 由你在提交任务时勾「现在导入」"
+      },
+      "bucket_list_url": {
+        "label": "备用存储桶目录",
+        "description": "数据包地址取不到 (入口被质询或连不上) 时改查这个目录, 取日期最新的一份. 留空表示不用备用"
+      },
+      "keep_previous": {
+        "label": "保留上一版",
+        "description": "换库时把旧库留一版, 可用「R18 退回上一版」任务换回; 多占一份库的磁盘"
+      },
+      "max_row_drop_pct": {
+        "label": "行数减少上限 (%)",
+        "description": "新包的主表行数比现在的库少超过这个百分比就拒绝换库"
+      },
+      "max_lost_hits": {
+        "label": "查不到的影片上限",
+        "description": "现在能查到、新包里查不到的本库影片超过这个数就拒绝换库 (清单列在任务结果里)"
+      },
+      "connect_timeout": {
+        "label": "读库连接超时 (秒)",
+        "description": "超时算「没取到」, 不算「没有」"
+      },
+      "swap_retries": {
+        "label": "断开重试次数",
+        "description": "读库连接被断开 (换库那一刻) 时重试的次数"
+      },
+      "breaker_failures": {
+        "label": "连续失败多少次后暂停",
+        "description": "连续这么多次连不上就暂停读库"
+      },
+      "breaker_pause_minutes": {
+        "label": "暂停分钟数",
+        "description": "连不上后暂停读库的分钟数; 期间查询直接记「没取到」"
+      },
+      "late_retry_hours": {
+        "label": "新包没出时隔几小时再查",
+        "description": "该出新包却还没出时, 隔这么多小时再查一次 (由下一次定时检查照办)"
+      },
+      "late_retry_max": {
+        "label": "最多再查次数",
+        "description": "远端还没出新包时最多再查几次"
+      },
+      "stale_days": {
+        "label": "数据过旧天数",
+        "description": "库里这一版的数据包日期比现在早这么多天就在连接页标红"
       }
     },
     "watermark": {

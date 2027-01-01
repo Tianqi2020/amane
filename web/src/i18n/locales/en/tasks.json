@@ -129,6 +129,7 @@
     "upscale": "Upscale",
     "refresh": "Refresh",
     "r18_import": "R18 Import",
+    "r18_rollback": "R18 roll back",
     "actor_scrape": "Actor Scrape",
     "rescrape": "Rescrape",
     "scan_invalid": "Scan unwanted",
@@ -1012,6 +1013,7 @@
       "upscale": "Upscale",
       "refresh": "Refresh",
       "r18_import": "R18 Import",
+      "r18_rollback": "R18 roll back",
       "actor_scrape": "Actor Scrape",
       "rescrape": "Rescrape",
       "scan_invalid": "Scan unwanted",
@@ -1237,7 +1239,15 @@
     "r18_import": {
       "force": {
         "label": "Force Reimport",
-        "description": "Ignore the stored data package version and force re-download and import"
+        "description": "Ignore the recorded dump version and download and import again (also re-imports a rolled-back dump)"
+      },
+      "import_now": {
+        "label": "Import now",
+        "description": "Import a new dump even when automatic import is off"
+      },
+      "allow_lost_hits": {
+        "label": "Allow lost films",
+        "description": "Swap even when more library films than the limit are missing from the new dump"
       }
     },
     "actor_scrape": {
@@ -1795,5 +1805,17 @@
     "selectedMessage_other": "Cancel the unfinished work of {{count}} selected items? Each one is cancelled together with its queued or running follow-ups (organize, actor info, ...); running tasks are interrupted right away. Finished tasks are kept.",
     "selectedConfirm": "Cancel these tasks"
   },
-  "retryWaiting": "Automatic retry {{attempt}}, starts at {{time}}"
+  "retryWaiting": "Automatic retry {{attempt}}, starts at {{time}}",
+  "r18Result": {
+    "no_url": "Skipped: no dump URL configured",
+    "unchanged": "Remote dump unchanged",
+    "remote_late": "Remote not updated yet (latest is {{date}})",
+    "update_available": "New dump {{date}} waiting to be imported",
+    "skipped_version": "Remote dump is the rolled-back version; not imported",
+    "imported": "Imported {{date}}",
+    "restored": "Rolled back to {{date}}",
+    "compare": "Checked {{checked}} films: still found {{found}} ({{changed}} changed), newly found {{newly}}, missing {{lost}}",
+    "lostList": "Missing: {{value}}",
+    "file": "Affected list: {{value}}"
+  }
 }

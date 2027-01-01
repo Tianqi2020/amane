@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from typing import Any
 
 import pytest
 
@@ -17,6 +18,7 @@ from amane.connections.rules import (
     judge_media_server,
     judge_r18,
     judge_upstream,
+    r18_other_instance,
 )
 
 NOW = 1_800_000_000.0
@@ -139,6 +141,41 @@ def test_r18_and_media_server() -> None:
     unrecorded = judge_r18(enabled=True, reachable=True, imported=False)
     assert (unrecorded.level, unrecorded.code) == ("ok", "no_import_record")
     assert judge_r18(enabled=True, reachable=True, imported=True).level == "ok"
+
+
+def test_r18_weekly_notices_in_priority_order() -> None:  # (fork)
+    base: dict[str, Any] = {"enabled": True, "reachable": True, "imported": True}
+    affected = {"file": "f", "changed": "1", "newly": "2", "lost": "0"}
+    assert judge_r18(**base, data_age_days=14, stale_days=14).code == "connected"
+    stale = judge_r18(**base, data_age_days=15, stale_days=14, no_url=True)
+    assert (stale.level, stale.code, stale.params) == ("error", "data_stale", {"days": "15"})
+    assert judge_r18(**base, other_instance=True, no_url=True).code == "other_instance"
+    assert judge_r18(**base, no_url=True, available="2026-01-06").code == "no_url"
+    waiting = judge_r18(**base, available="2026-01-06", remote_late="2025-12-30")
+    assert (waiting.level, waiting.code, waiting.params) == ("warn", "update_available", {"date": "2026-01-06"})
+    assert judge_r18(**base, remote_late="2025-12-30", affected=affected).code == "remote_late"
+    done = judge_r18(**base, affected=affected)
+    assert (done.level, done.code, done.params) == ("ok", "affected_pending", affected)
+
+
+@pytest.mark.parametrize(  # (fork) C10: 本实例开着定时导入, 这版是别的实例 30 天内导入的
+    ("scheduled", "importer_id", "own_id", "days", "expected"),
+    [
+        (True, "other", "mine", 1, True),
+        (True, "other", None, 29, True),
+        (False, "other", "mine", 1, False),
+        (True, "mine", "mine", 1, False),
+        (True, None, "mine", 1, False),
+        (True, "other", "mine", 31, False),
+    ],
+)
+def test_r18_other_instance(
+    scheduled: bool, importer_id: str | None, own_id: str | None, days: int, expected: bool
+) -> None:
+    found = r18_other_instance(
+        scheduled=scheduled, importer_id=importer_id, own_id=own_id, imported_ago_s=days * 86400.0
+    )
+    assert found is expected
     assert judge_media_server(enabled=False, outcome=None).level == "off"
     assert judge_media_server(enabled=True, outcome="auth").code == "auth_failed"
     assert judge_media_server(enabled=True, outcome="unreachable").code == "unreachable"

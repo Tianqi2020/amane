@@ -2349,6 +2349,7 @@
           "cleanup": "Cleanup",
           "upscale": "Upscale",
           "r18_import": "R18 import",
+          "r18_rollback": "R18 roll back",
           "actor_scrape": "Actor profile",
           "rescrape": "Rescrape",
           "scan_invalid": "Scan invalid",
@@ -2402,6 +2403,7 @@
             "cleanup": "Cleanup",
             "upscale": "Upscale",
             "r18_import": "R18 import",
+            "r18_rollback": "R18 roll back",
             "actor_scrape": "Actor profile",
             "rescrape": "Rescrape",
             "scan_invalid": "Scan invalid",
@@ -2463,6 +2465,7 @@
           "cleanup": "Cleanup",
           "upscale": "Upscale",
           "r18_import": "R18 import",
+          "r18_rollback": "R18 roll back",
           "actor_scrape": "Actor profile",
           "rescrape": "Rescrape",
           "scan_invalid": "Scan invalid",
@@ -2519,6 +2522,7 @@
           "cleanup": "Cleanup",
           "upscale": "Upscale",
           "r18_import": "R18 import",
+          "r18_rollback": "R18 roll back",
           "actor_scrape": "Actor profile",
           "rescrape": "Rescrape",
           "scan_invalid": "Scan invalid",
@@ -2572,6 +2576,7 @@
             "cleanup": "Cleanup",
             "upscale": "Upscale",
             "r18_import": "R18 import",
+            "r18_rollback": "R18 roll back",
             "actor_scrape": "Actor profile",
             "rescrape": "Rescrape",
             "scan_invalid": "Scan invalid",
@@ -3008,11 +3013,59 @@
       },
       "download_url": {
         "label": "Data package URL",
-        "description": "r18.dev data package download URL. Empty means no automatic import: the import task succeeds and skips"
+        "description": "r18.dev dump download URL. When empty the import task is marked as skipped"
       },
       "psql_path": {
         "label": "psql Path",
         "description": "psql program used for imports; a bare name is looked up on PATH"
+      },
+      "auto_import": {
+        "label": "Import new dumps automatically",
+        "description": "Import when a scheduled check finds a new dump. When off, only check: the connections page shows it and you tick \"Import now\" when submitting the task"
+      },
+      "bucket_list_url": {
+        "label": "Fallback bucket listing",
+        "description": "Used when the dump URL cannot be read (challenged or unreachable): the newest dump in this bucket listing is taken. Empty = no fallback"
+      },
+      "keep_previous": {
+        "label": "Keep the previous version",
+        "description": "Keep the old database when swapping so \"R18 roll back\" can bring it back; uses disk for one extra copy"
+      },
+      "max_row_drop_pct": {
+        "label": "Max row drop (%)",
+        "description": "Refuse the swap when a main table has fewer rows than the current one by more than this percentage"
+      },
+      "max_lost_hits": {
+        "label": "Max films lost",
+        "description": "Refuse the swap when more library films than this are found now but not in the new dump (listed in the task result)"
+      },
+      "connect_timeout": {
+        "label": "Connection timeout (s)",
+        "description": "A timeout counts as \"not fetched\", not \"does not exist\""
+      },
+      "swap_retries": {
+        "label": "Retries when disconnected",
+        "description": "Retries when a query connection is cut (while the database is being swapped)"
+      },
+      "breaker_failures": {
+        "label": "Failures before pausing",
+        "description": "Pause reading the database after this many consecutive connection failures"
+      },
+      "breaker_pause_minutes": {
+        "label": "Pause (minutes)",
+        "description": "How long reads stay paused; queries count as \"not fetched\" meanwhile"
+      },
+      "late_retry_hours": {
+        "label": "Hours before rechecking a late dump",
+        "description": "When the weekly dump is overdue, check again after this many hours (done by the next scheduled check)"
+      },
+      "late_retry_max": {
+        "label": "Max rechecks",
+        "description": "How many times to check again while the weekly dump is overdue"
+      },
+      "stale_days": {
+        "label": "Stale after (days)",
+        "description": "Show the connections page row in red when the imported dump is older than this"
       }
     },
     "watermark": {

@@ -8,12 +8,14 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import time
-from typing import TYPE_CHECKING, cast
+from datetime import UTC, date, datetime
+from typing import TYPE_CHECKING, Any, cast
 
 import structlog
 
 from .. import failures  # (fork)
-from ..crawlers.r18dev_version import mirror_version
+from ..crawlers.r18dev_version import R18Version, load_state, mirror_version, read_instance_id
+from ..db.models import RoutineType
 from ..forum.hub import TARGET_KEY
 from ..media_server import MediaServerAuthError, MediaServerClient, MediaServerError
 from ..net.anon_wall import anon_walls
@@ -34,6 +36,7 @@ from .rules import (
     judge_media_server,
     judge_r18,
     judge_upstream,
+    r18_other_instance,
 )
 from .sites import LoginSite, key_sites, login_targets, missing_key, used_sites
 
@@ -280,24 +283,66 @@ async def _llm_item(runtime: AppRuntime) -> ConnectionItem | None:
     )
 
 
-async def _r18_item(runtime: AppRuntime, config: ConfigManager, force: bool) -> ConnectionItem:
+def _r18_notices(config: ConfigManager, version: R18Version | None, *, scheduled: bool, now: float) -> dict[str, Any]:
+    """(fork) 连接页 r18 行的更新提示所需事实: 状态文件与库里的导入记录."""
+    cfg = config.hot.r18
+    data_dir = config.cold.data_dir
+    state = load_state(data_dir)
+    facts: dict[str, Any] = {"no_url": not cfg.download_url, "stale_days": cfg.stale_days}
+    dump_date = version.dump_date if version else None
+    if dump_date is None and isinstance(state.get("dump_date"), str):
+        dump_date = state["dump_date"]
+    if dump_date:
+        with contextlib.suppress(ValueError):
+            facts["data_age_days"] = (datetime.fromtimestamp(now, UTC).date() - date.fromisoformat(dump_date)).days
+    current_etag = version.etag if version else None
+    available = state.get("available")
+    if isinstance(available, dict) and (current_etag is None or available.get("etag") != current_etag):
+        facts["available"] = str(available.get("dump_date") or available.get("filename") or "?")
+    if state.get("last_status") == "remote_late":
+        facts["remote_late"] = str(state.get("remote_latest") or "?")
+    affected = state.get("affected")
+    if isinstance(affected, dict) and (affected.get("changed") or affected.get("newly") or affected.get("lost")):
+        facts["affected"] = {key: str(affected.get(key)) for key in ("file", "changed", "newly", "lost")}
+    if version is not None and version.imported_at is not None:
+        facts["other_instance"] = r18_other_instance(
+            scheduled=scheduled,
+            importer_id=version.instance_id,
+            own_id=read_instance_id(data_dir),
+            imported_ago_s=now - version.imported_at.timestamp(),
+        )
+    return facts
+
+
+async def _r18_item(
+    runtime: AppRuntime, config: ConfigManager, repo: Repository, force: bool, now: float
+) -> ConnectionItem:
     db = runtime.r18_db
 
-    async def probe() -> tuple[bool, str | None]:
+    async def probe() -> R18Version | None:
         if db is None:
-            return False, None
+            return None
         try:
             version = await mirror_version(db, config.cold.data_dir)
         except Exception as exc:  # (fork) Q413: 状态页照常显示不可用, 但要往外说
             failures.note("r18_probe", "r18.dev 本地库状态读不出", exc)
             logger.warning("r18 mirror probe failed", exc_info=True)
-            return False, None
+            return None
         failures.ok("r18_probe")
-        stamp = version.imported_at.isoformat(timespec="seconds") if version.imported_at else None
-        return version.fingerprint is not None, stamp
+        return version
 
-    reachable, imported_at = await _cached("r18", force, probe)
-    verdict = judge_r18(enabled=db is not None, reachable=reachable, imported=imported_at is not None)
+    version = await _cached("r18", force, probe)
+    reachable = version is not None and version.fingerprint is not None
+    imported_at = (
+        version.imported_at.isoformat(timespec="seconds") if version is not None and version.imported_at else None
+    )
+    notices: dict[str, Any] = {}
+    if db is not None and reachable:
+        scheduled = any(
+            item.enabled and item.task_type == RoutineType.R18_IMPORT for item in await repo.list_schedules()
+        )
+        notices = await asyncio.to_thread(_r18_notices, config, version, scheduled=scheduled, now=now)
+    verdict = judge_r18(enabled=db is not None, reachable=reachable, imported=imported_at is not None, **notices)
     params = dict(verdict.params)
     if imported_at:
         params["imported_at"] = imported_at
@@ -391,7 +436,7 @@ async def collect(
     llm = await _llm_item(runtime)
     if llm is not None:
         items.append(llm)
-    items.append(await _r18_item(runtime, config, force))
+    items.append(await _r18_item(runtime, config, repo, force, stamp))
     items.append(await _media_server_item(config, force))
     items.append(await _upstream_item(runtime, config, force))
     counts = count_levels([item.level for item in items])

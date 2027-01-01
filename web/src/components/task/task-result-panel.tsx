@@ -44,6 +44,7 @@ import {
   DiscardMovieNfoResultView,
 } from "@/components/task/discard-movie-nfo-result";
 import { DiscardDataPackResultView } from "@/components/task/discard-data-pack-result";
+import { R18ImportCounts, R18RollbackNote } from "@/components/task/r18-result"; // (fork)
 import { PagesCheckRescrape } from "@/components/task/pages-check-rescrape"; // (fork)
 import { FailedRejudgeUndo } from "@/components/reviews/failed-rejudge-undo"; // (fork)
 import { useUndoRejudgeTask } from "@/components/reviews/use-rejudge";
@@ -193,8 +194,11 @@ function resultBranch(
           <EmptyHint visible={!failed && (result.files_kept ?? 0) === 0} />
         </>
       );
-    case "upscale":
     case "r18_import":
+      return <R18ImportCounts result={result} failed={failed} />;
+    case "r18_rollback":
+      return <R18RollbackNote result={result} />;
+    case "upscale":
     case "rescrape":
     case "scan_invalid":
     case "delete":
