@@ -10,11 +10,19 @@ from typing import TYPE_CHECKING
 import pytest
 
 from amane.aggregate.models import SiteObservation
+from amane.db import raw_archive
 from amane.db.raw_archive import set_archive_dir
 from amane.lineage import append_only as ao
 from amane.lineage.store import LineageStore
 from amane.sources import SOURCES_DB_NAME, SourcesStore
-from amane.sources.owner_fill import REPAIR_NAME, ArchiveFailed, fill_snapshot_owners, fill_unowned_owners
+from amane.sources.owner_fill import (
+    FILL_KIND,
+    REPAIR_NAME,
+    ArchiveFailed,
+    fill_snapshot_owners,
+    fill_unowned_owners,
+    revert_owner_fill,
+)
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -124,3 +132,24 @@ async def test_nothing_is_filled_until_the_row_list_is_archived(repo: Repository
     assert [line["pairs"] for line in lines if line["kind"] == "snapshot_owner:v1"] == [[[out.filled[0], film.id]]]
     await store.close()
     await lineage.close()
+
+
+@pytest.mark.asyncio
+async def test_revert_clears_only_what_the_last_listing_still_owns(tmp_path: Path) -> None:
+    """Q546: 退回只清最后一条清单里、现值仍是清单片号的行; 先前没生效的清单不算."""
+    store = SourcesStore(tmp_path / SOURCES_DB_NAME)
+    await store.record_observations(
+        subject_kind="movie",
+        subject_key="AAA-001",
+        observations=[SiteObservation(key="dmm", payload={"number": "AAA-001", "title": "甲"}, fetched_at=NOW)],
+    )
+    archive = tmp_path / "archive"
+    assert raw_archive.archive_rows([{"kind": FILL_KIND, "pairs": [[1, 99]]}])  # 提交失败留下的清单
+    out = await fill_unowned_owners(store, [(5, "AAA-001")])
+
+    assert await revert_owner_fill(store, archive, apply=False) == out.filled
+    assert await _owners(store) == [("AAA-001", "dmm", 5, True)]
+    assert await revert_owner_fill(store, archive) == out.filled
+    assert await _owners(store) == [("AAA-001", "dmm", None, True)]
+    assert await revert_owner_fill(store, archive) == []
+    await store.close()
