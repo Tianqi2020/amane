@@ -46,6 +46,8 @@ if TYPE_CHECKING:
     from contextlib import AbstractAsyncContextManager
     from pathlib import Path
 
+    from ..config import ForumConfig
+
 logger = structlog.get_logger()
 
 FAST_INTERVAL_S = 0.08
@@ -709,6 +711,15 @@ def desktop_state() -> DesktopState | None:
         if state.value in (2, 3, 4):  # QUNS_BUSY / QUNS_RUNNING_D3D_FULL_SCREEN / QUNS_PRESENTATION_MODE
             return "busy"
     return "ok"
+
+
+def keepalive_config(cfg: ForumConfig) -> ForumConfig:
+    """(fork, Q588) 续登录用的设置: 只在离开电脑够久时开浏览器 (不受 ``idle_minutes`` = 0 影响); 锁屏 / 全屏照常推迟.
+    可见窗口模式下续登录改用屏外 (只有屏外模式才查离开多久, 也不该自己弹一个窗口出来)."""
+    update: dict[str, object] = {"idle_minutes": max(cfg.idle_minutes, cfg.keepalive_idle_minutes)}
+    if cfg.window_mode is ForumWindowMode.VISIBLE:
+        update["window_mode"] = ForumWindowMode.OFFSCREEN
+    return cfg.model_copy(update=update)
 
 
 def launch_blocker(

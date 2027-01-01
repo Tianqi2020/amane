@@ -13,9 +13,11 @@ from amane.config import ForumConfig, HotSettings
 from amane.db.models import TaskType
 from amane.db.repos import TrackingRow
 from amane.downloads.service import DownloadService
+from amane.enums import ForumWindowMode
 from amane.forum.auto import ForumAuto, next_run_at
 from amane.forum.errors import StopReason
 from amane.forum.hub import ForumHub
+from amane.forum.offscreen import launch_blocker
 from amane.forum.plan import BEIJING, ORIGIN_MANUAL
 from amane.forum.state import LoginStatus
 from amane.handlers.forum_search import ForumSearchHandler
@@ -532,3 +534,59 @@ async def test_keepalive_run_only_opens_the_member_page(repo: Repository, tmp_pa
 
     assert result.success and calls == ["wallet", "close"]
     assert hub.state.get().visited_at is not None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("mode", [ForumWindowMode.OFFSCREEN, ForumWindowMode.VISIBLE])
+async def test_keepalive_waits_until_the_user_has_left(repo: Repository, tmp_path: Path, mode: ForumWindowMode) -> None:
+    """Q588: 搜索默认不等离开电脑, 续登录要等够 ``keepalive_idle_minutes``; 重试间隔按设置."""
+    hub = ForumHub(tmp_path)
+    hot = _hot()
+    hot.forum.cron = "0 0 1 1 *"
+    hot.forum.window_mode = mode
+    assert hot.forum.idle_minutes == 0
+    idle = 0.0
+
+    def blocker(cfg: ForumConfig) -> StopReason | None:
+        return launch_blocker(
+            cfg.window_mode, cfg.idle_minutes, platform="win32", idle_seconds=lambda: idle, state=lambda: "ok"
+        )
+
+    auto = ForumAuto(repo, _Config(hot), hub, blocker)  # type: ignore[arg-type]
+    now = datetime(2026, 3, 2, 12, tzinfo=UTC)
+    assert await auto.tick(now) is None
+    hub.state.mark_logged_in(now.timestamp())
+    later = now + timedelta(hours=13)
+    idle = 9 * 60
+    assert await auto.tick(later) is None and not await _tasks(repo)
+    idle = 10 * 60
+    assert await auto.tick(later) is not None
+    for task in await _tasks(repo):
+        await repo.delete_task(task.id)
+    hot.forum.keepalive_retry_minutes = 30
+    assert await auto.tick(later + timedelta(minutes=29)) is None
+    assert await auto.tick(later + timedelta(minutes=30)) is not None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_keepalive_browser_checks_idle_time_again(repo: Repository, tmp_path: Path) -> None:
+    """Q588: 任务开跑时按续登录的离开时长开浏览器 (排队期间用户可能回来了)."""
+    seen: list[ForumConfig] = []
+    hot = _hot()
+    hot.forum.window_mode = ForumWindowMode.VISIBLE
+
+    def factory(cfg: ForumConfig) -> FakeGateway:
+        seen.append(cfg)
+        return FakeGateway()
+
+    handler = ForumSearchHandler(
+        repo,
+        hot,
+        ForumHub(tmp_path),
+        data_dir=tmp_path,
+        gateway_factory=factory,
+        reconcile=DownloadService(repo, lambda: hot.forum).reconcile,
+    )
+    await handler.handle(ForumSearchPayload(keepalive=True))
+
+    assert [(c.idle_minutes, c.window_mode) for c in seen] == [(10, ForumWindowMode.OFFSCREEN)]

@@ -31,7 +31,8 @@ from amane.app.alerts import CODE_TRASH_CLEAR_STUCK
 from amane.app.data_usage import clear as clear_module
 from amane.app.data_usage import clear_data_usage, scan_data_usage
 from amane.app.data_usage.fs import child_usage, remove_entry, walk_usage
-from amane.app.data_usage.models import DataSnapshot, TrashSeenEntry
+from amane.app.data_usage.models import DataSnapshot, DataUsageType, TrashSeenEntry
+from amane.app.data_usage.scope import data_dir_groups
 from amane.app.runtime import AppRuntime
 from amane.app.trash_janitor import TrashJanitor
 from amane.db import backup_retention, backup_trash
@@ -624,9 +625,9 @@ async def test_clear_agent_sessions_removes_rows_and_directories(
     assert not store.root.exists()
 
 
-def _seen_now(keys: list[str]) -> dict[str, dict[str, str]]:
+def _seen_now(keys: list[str]) -> dict[str, dict[str, object]]:
     """(Q510) 统计时看到的内容: 清资源与会话只清这个时刻之前就有的."""
-    return {key: {"through": datetime.now(UTC).isoformat()} for key in keys}
+    return {key: {"through": datetime.now(UTC).isoformat(), "resources_through_id": 10**9} for key in keys}
 
 
 async def _clear_trash(client: AsyncClient, key: str) -> Response:
@@ -1591,3 +1592,83 @@ async def test_clear_agent_sessions_keeps_those_created_after_the_scan(app: Fast
     assert resp.json()["results"][0]["removed"] == 1
     assert await runtime.repo.get_agent_session(old.id) is None
     assert await runtime.repo.get_agent_session(new.id) is not None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_resources_put_back_after_the_scan_are_not_cleared(
+    app: FastAPI, client: AsyncClient, world: World
+) -> None:
+    """Q510: 统计之后恢复弃置片放回的资源行带着原来的下载时间, 不清."""
+    store = app.state.runtime.resource_store
+    image = await store.get_by_url(IMAGE_URL)
+    assert image is not None
+    values = image.model_dump(exclude={"id"})
+    seen = _by_key((await client.get("data-usage")).json())["data_dir/image_cache"]["snapshot"]
+    url = "https://example.invalid/put-back.jpg"
+    assert await store.adopt_row(values | {"url": url, "downloaded_at": datetime(2020, 1, 1, tzinfo=UTC)})
+    # 行号复用 (统计后删过最大的行) 时只靠放回记录认
+    for snapshot in (seen, seen | {"resources_through_id": 10**9}):
+        resp = await client.post(
+            "data-usage/clear",
+            json={
+                "keys": ["data_dir/image_cache"],
+                "confirm_lossy": True,
+                "snapshots": {"data_dir/image_cache": snapshot},
+            },
+        )
+        assert resp.status_code == 200
+        assert await store.get_by_url(url) is not None
+
+
+def _old(path: Path) -> Path:
+    _write(path, 7)
+    os.utime(path, (time.time() - 3600, time.time() - 3600))
+    return path
+
+
+async def _clear_catalog(app: FastAPI, client: AsyncClient) -> None:
+    resp = await client.post(
+        "data-usage/clear",
+        json={
+            "keys": ["data_dir/series_catalog_cache"],
+            "confirm_lossy": True,
+            "snapshots": _seen_now(["data_dir/series_catalog_cache"]),
+        },
+    )
+    assert resp.status_code == 200
+
+
+def _catalog_dir(app: FastAPI) -> Path:
+    data_dir = app.state.runtime.config.cold.data_dir
+    (path,) = [p for p in data_dir_groups(data_dir)[DataUsageType.SERIES_CATALOG_CACHE] if p.is_dir()]
+    return path
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="junction 是 Windows 专有")
+@pytest.mark.asyncio(loop_scope="function")
+async def test_clearing_by_time_does_not_enter_junctions(
+    app: FastAPI, client: AsyncClient, world: World, tmp_path: Path
+) -> None:
+    keep = _old(tmp_path / "outside" / "keep.txt")
+    cache = _catalog_dir(app)
+    old = _old(cache / "old.json")
+    make_junction(cache / "jn", keep.parent)
+
+    await _clear_catalog(app, client)
+
+    assert keep.is_file() and not old.exists()
+
+
+@requires_symlink
+@pytest.mark.asyncio(loop_scope="function")
+async def test_clearing_by_time_does_not_follow_directory_links(
+    app: FastAPI, client: AsyncClient, world: World, tmp_path: Path
+) -> None:
+    keep = _old(tmp_path / "outside" / "keep.txt")
+    cache = _catalog_dir(app)
+    old = _old(cache / "old.json")
+    (cache / "link").symlink_to(keep.parent, target_is_directory=True)
+
+    await _clear_catalog(app, client)
+
+    assert keep.is_file() and not old.exists()

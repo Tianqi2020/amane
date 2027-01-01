@@ -14,6 +14,7 @@ from amane import task_issues
 from amane.config import HotSettings
 from amane.db.models import TaskType
 from amane.db.repository import Repository
+from amane.handlers.models import ScrapePayload
 from amane.handlers.performer_flag_sync import (
     PerformerFlagRecomputeHandler,
     PerformerFlagRecomputePayload,
@@ -208,6 +209,19 @@ async def test_recompute_min_interval_merges_pending_marks(repo: Repository, tmp
     repo.mark_performer_flags_pending()
     assert not await auto.tick_recompute(now=99999.0)
     assert repo.performer_flags_pending()
+
+
+async def test_recompute_stops_waiting_for_scrapes_after_the_limit(repo: Repository, tmp_path: Path) -> None:
+    """Q589: 刮削一直排着 (队列暂停等) 时, 重算最多等 ``recompute_max_wait_hours``."""
+    hot = HotSettings()
+    hot.performer_flag.recompute_max_wait_hours = 2
+    repo.set_performer_flag_pending(tmp_path / "pending")
+    auto = PerformerFlagAutoSync(repo, _Cfg(hot), tmp_path)  # type: ignore[arg-type]
+    await repo.create_task(TaskType.SCRAPE, ScrapePayload(number="ABC-001"))
+    repo.mark_performer_flags_pending()
+    assert not await auto.tick_recompute(now=1000.0)
+    assert not await auto.tick_recompute(now=1000.0 + 2 * 3600 - 1)
+    assert await auto.tick_recompute(now=1000.0 + 2 * 3600)
 
 
 async def test_alias_change_marks_pending_when_enabled(repo: Repository, tmp_path: Path) -> None:

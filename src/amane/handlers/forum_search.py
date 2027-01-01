@@ -13,6 +13,7 @@ import structlog
 from ..forum.browser import ForumBrowser
 from ..forum.errors import ForumStopped, ItemFailed, StopReason
 from ..forum.executor import ForumExecutor, ForumReport
+from ..forum.offscreen import keepalive_config
 from .models import ForumBoardQuota, ForumSearchPayload, ForumSearchResult
 from .protocol import TaskHandler, TaskResult
 
@@ -133,9 +134,9 @@ class ForumSearchHandler(TaskHandler[ForumSearchPayload, ForumSearchResult]):
         hub = self._hub
         if hub is None:
             return TaskResult(False, error="论坛下载未初始化")
+        if payload.keepalive:  # (fork, Q588) 排队之后用户可能回来了: 开浏览器前还要按续登录的离开时长查一次
+            return await self._keep_session(self._gateway(keepalive_config(cfg), hub), hub)
         gateway = self._gateway(cfg, hub)
-        if payload.keepalive:  # (fork, Q588)
-            return await self._keep_session(gateway, hub)
         executor = ForumExecutor(
             self._repo,
             gateway,

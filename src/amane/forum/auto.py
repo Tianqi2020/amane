@@ -21,7 +21,7 @@ from ..db.task_group_context import as_system_origin
 from ..handlers.models import ForumSearchPayload
 from ..scheduler.cron import next_run_after
 from .hub import IDLE_RETRY_DELAY
-from .offscreen import launch_blocker
+from .offscreen import keepalive_config, launch_blocker
 from .state import LoginStatus
 
 if TYPE_CHECKING:
@@ -36,8 +36,6 @@ logger = structlog.get_logger()
 
 CHECK_INTERVAL = 60.0
 FIRST_DELAY = 180.0
-KEEPALIVE_RETRY = timedelta(hours=1)
-"""(fork, Q588) 续登录没成时隔这么久再试."""
 
 
 def next_run_at(cron: str, now: datetime) -> datetime:
@@ -76,9 +74,10 @@ class ForumAuto:
         seen = max(state.visited_at or 0.0, state.last_login_at or 0.0)
         if state.status is not LoginStatus.LOGGED_IN or not seen or now.timestamp() - seen < cfg.keepalive_hours * 3600:
             return None
-        if self._kept_tried is not None and now - self._kept_tried < KEEPALIVE_RETRY:
+        retry = timedelta(minutes=cfg.keepalive_retry_minutes)
+        if self._kept_tried is not None and now - self._kept_tried < retry:
             return None
-        if self._blocker(cfg) is not None:  # 锁屏 / 全屏等: 不开浏览器, 也不算试过
+        if self._blocker(keepalive_config(cfg)) is not None:  # 用户在用电脑 / 锁屏 / 全屏: 不开浏览器, 也不算试过
             return None
         with as_system_origin():
             task = await self._repo.create_task_if_none_active(

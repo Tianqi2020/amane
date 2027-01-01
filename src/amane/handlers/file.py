@@ -932,9 +932,7 @@ async def _place_nfo(
     nfo_backup = NfoBackup(NfoBackupOutcome.NONE)
     if nfo_error is None and nfo_options.backup_existing:
         try:
-            nfo_backup = await backup_nfo(
-                paths.nfo, library_root=library_root, is_amane_output=outputs.is_recorded_file
-            )
+            nfo_backup = await backup_nfo(paths.nfo, library_root=library_root, is_amane_output=outputs.is_own_file)
         except OSError as exc:  # (fork) 旧 NFO 备份不了就不覆盖
             nfo_error = nfo_backup_failed(paths.nfo, exc)
         nfo_extra_backup = nfo_backup.outcome is NfoBackupOutcome.EXTRA_BACKUP

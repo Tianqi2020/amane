@@ -382,6 +382,7 @@ async def scan_data_usage(
     last = runtime.data_usage_last
     generation = last.generation
     started = datetime.now(UTC)  # (fork, Q510) 扫描开始时记: 扫的途中新增的不在能清的范围里
+    resources_through = await runtime.resource_store.max_row_id()  # (fork, Q510)
     cold = runtime.config.cold
     data_dir = cold.data_dir
     log_dir = cold.log_dir
@@ -460,7 +461,7 @@ async def scan_data_usage(
             locations.append(where)
     for item in items:  # (fork, Q510)
         if item.type in SEEN_THROUGH_TYPES:
-            item.snapshot = DataSnapshot(through=started)
+            item.snapshot = DataSnapshot(through=started, resources_through_id=resources_through)
     response = DataUsageResponse(
         items=items,
         locations=locations,

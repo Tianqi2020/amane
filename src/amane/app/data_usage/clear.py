@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import stat
 import threading
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field
@@ -18,13 +19,14 @@ from ...db.backup_retention import get_cleanup_runner  # (fork)
 from ...handlers.file import collect_live_resource_refs
 from ...library.delete import DeleteTally, delete_target
 from ...library.journal import get_journal
-from ...library.recycle import IGNORE_FILE_NAME
+from ...library.recycle import IGNORE_FILE_NAME, is_reparse
 from ...library.rules import TRASH_DIRNAME
 from ...media.resource_store import META_PLACED
 from ...media.trailer_retention import sweep_test_mode_state
 from ...observability import shared_config  # (fork)
 from ...observability.log_retention import TASKS_DIRNAME  # (fork)
 from ...undo import UndoWriteError  # (fork)
+from ...utils.path import is_name_surrogate  # (fork)
 from ...utils.threads import in_thread
 from ..alerts import CODE_TRASH_CLEAR_STUCK
 from .fs import child_usage, files_usage, remove_entry
@@ -218,15 +220,30 @@ def _seen(when: datetime, through: datetime) -> bool:
     return (when if when.tzinfo else when.replace(tzinfo=UTC)) <= through
 
 
+def _collect_nofollow(directory: Path, found: list[Path]) -> None:
+    """(fork, Q510) 列出 ``directory`` 里的文件与链接, 不进任何链接 (写法同 ``fsops._remove_tree_nofollow``:
+    ``os.walk`` 只认符号链接, 会钻进 junction)."""
+    with os.scandir(directory) as entries:
+        children = [Path(entry.path) for entry in entries]
+    for child in children:
+        with suppress(FileNotFoundError):
+            st = child.lstat()
+            if stat.S_ISDIR(st.st_mode) and not is_name_surrogate(st):
+                _collect_nofollow(child, found)
+            else:
+                found.append(child)
+
+
 @in_thread
 def _clear_files_through(paths: list[Path], root: Path, through: datetime) -> _Outcome:
-    """(fork, Q510) 只删统计开始前就有的文件 (按修改时间); 链接不进去. 删空的目录留着, 下次扫描不计大小."""
+    """(fork, Q510) 只删统计开始前就有的文件 (按修改时间). 链接 (符号链接、junction 等) 当作一项, 删只删链接本身,
+    不进去. 删空的目录留着, 下次扫描不计大小."""
     files: list[Path] = []
     for path in paths:
-        if path.is_dir():
-            files.extend(Path(folder) / name for folder, _, names in os.walk(path) for name in names)
-        elif path.exists():
-            files.append(path)
+        if is_reparse(path) or not path.is_dir():
+            files.append(path)  # 不存在的下面 lstat 时跳过
+        else:
+            _collect_nofollow(path, files)
     limit = through.timestamp()
     chosen: list[Path] = []
     for file in files:
@@ -267,11 +284,12 @@ async def _clear_agent_sessions(runtime: AppRuntime, through: datetime) -> _Outc
     return outcome
 
 
-async def _clear_resources(runtime: AppRuntime, kind: DataUsageType, through: datetime | None) -> _Outcome:
+async def _clear_resources(runtime: AppRuntime, kind: DataUsageType, snapshot: DataSnapshot) -> _Outcome:
     """资源记录与文件一起经 ``ResourceStore`` 删; 范围按此刻的引用情况重新判定, 不信任之前的扫描."""
     checked = runtime.repo.write_generation  # (fork) 读引用之前记, 读的当中有写入下面会重读
     live_urls, live_hashes = await collect_live_resource_refs(runtime.repo)
     rows = await runtime.resource_store.list_all()
+    through, through_id = snapshot.through, snapshot.resources_through_id  # (fork, Q510)
     # 测试模式开着或账本里还有可撤回记录时, 带落盘记录的行不动 (撤回后库里那份会消失, 本机文件是唯一的一份)
     skip, ledger_open = await sweep_test_mode_state(runtime.config.hot)
     protect = skip or ledger_open
@@ -279,7 +297,10 @@ async def _clear_resources(runtime: AppRuntime, kind: DataUsageType, through: da
         row
         for row in rows
         if classify_resource(row, live_urls, live_hashes) is kind
-        and (through is None or _seen(row.downloaded_at, through))  # (fork, Q510)
+        # (fork, Q510) 只清统计时就有的行: 之后放回库里的 (恢复弃置片) 带着原来的下载时间, 只看时间分不出.
+        and (through is None or _seen(row.downloaded_at, through))
+        and (through_id is None or (row.id is not None and row.id <= through_id))
+        and not (through is not None and runtime.resource_store.adopted_after(row.url, through))
         and not (protect and (row.meta or {}).get(META_PLACED))
     ]
     outcome = _Outcome()
@@ -505,7 +526,7 @@ async def _clear_one(runtime: AppRuntime, parsed: ParsedKey, snapshot: DataSnaps
             )
             return _Outcome(freed=done.bytes, removed=done.records)
         case DataUsageType.IMAGE_CACHE | DataUsageType.TRAILER_CACHE | DataUsageType.UNREFERENCED_RESOURCES:
-            return await _clear_resources(runtime, kind, snapshot.through)  # (fork)
+            return await _clear_resources(runtime, kind, snapshot)  # (fork)
         case DataUsageType.APP_LOGS:
             log_dir = runtime.config.cold.log_dir
             return await _clear_logs_sync(log_files(log_dir), log_dir)
@@ -556,6 +577,8 @@ def _has_snapshot(parsed: ParsedKey, snapshot: DataSnapshot | None) -> bool:
     if parsed.kind is DataUsageType.UNDO_RECORDS:
         return snapshot.undo is not None
     if parsed.kind in SEEN_THROUGH_TYPES:  # (fork, Q510)
+        if parsed.kind in _RESOURCE_TYPES and snapshot.resources_through_id is None:
+            return False
         return snapshot.through is not None
     return snapshot.trash_entries is not None
 

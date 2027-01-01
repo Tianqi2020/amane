@@ -183,6 +183,8 @@ class DataSnapshot(BaseModel):
     undo: UndoWatermark | None = None
     through: datetime | None = None
     """(fork, Q510) 统计开始的时刻: 助理会话、图片 / 预告片 / 系列补全缓存只清此前就有的, 统计之后新增的不清."""
+    resources_through_id: int | None = None
+    """(fork, Q510) 统计开始时资源表最大的行号: 图片 / 预告片缓存只清不大于它的行."""
 
 
 class DataUsageItem(BaseModel):

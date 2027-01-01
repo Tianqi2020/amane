@@ -1175,3 +1175,17 @@ async def test_two_same_number_first_scrapes_do_not_take_each_others_rows(stores
     await store.claim_movie_snapshots(1, one)
     assert await _rows(store) == [(one[0], 1, None)]
     await store.close()
+
+
+@pytest.mark.asyncio
+async def test_second_first_scrape_with_changed_content_keeps_the_others_row_current(stores) -> None:
+    """Q545: 后来的任务看到的内容变了时, 新写一行, 不取代交给先来任务、还没认领的那行."""
+    store, _ = stores
+    one: list[int] = []
+    two: list[int] = []
+    await _record(store, [_obs(title="甲")], unowned=one, siblings=False, task_id=1)
+    await _record(store, [_obs(title="乙")], unowned=two, siblings=False, task_id=2)
+    await store.claim_movie_snapshots(1, one)
+    await store.claim_movie_snapshots(2, two)
+    assert await _rows(store) == [(one[0], 1, None), (two[0], 2, None)]
+    await store.close()

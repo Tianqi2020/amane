@@ -9,9 +9,13 @@ from __future__ import annotations
 import os
 import sys
 import threading
+import time
 from pathlib import Path
 
 LOCK_NAME = ".amane.lock"
+_RETRY_SECONDS = 2.0
+_RETRY_STEP = 0.2
+"""上一个进程刚退出时系统放锁可能稍晚 (托盘重启会马上起新的), 拿不到先隔一下再试."""
 
 _held: dict[str, list[int]] = {}  # 规范化的锁文件路径 -> [文件描述符, 持有次数]
 _guard = threading.Lock()
@@ -60,10 +64,15 @@ def acquire(data_dir: Path) -> InstanceLock:
             entry[1] += 1
             return InstanceLock(key)
         fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
-        try:
-            _lock(fd)
-        except OSError as exc:
-            os.close(fd)
-            raise DataDirInUse(f"数据目录 {data_dir.resolve()} 已有另一个 Amane 实例在用, 本实例退出") from exc
+        deadline = time.monotonic() + _RETRY_SECONDS
+        while True:
+            try:
+                _lock(fd)
+                break
+            except OSError as exc:
+                if time.monotonic() >= deadline:
+                    os.close(fd)
+                    raise DataDirInUse(f"数据目录 {data_dir.resolve()} 已有另一个 Amane 实例在用, 本实例退出") from exc
+                time.sleep(_RETRY_STEP)
         _held[key] = [fd, 1]
     return InstanceLock(key)

@@ -1422,6 +1422,8 @@ class SourcesStore:
                             note=note,
                             commit=False,
                         )
+                        if metadata_id is None:  # (fork, Q545) 交给了别的任务、还没认领的行是那部片的, 不取代
+                            replaced = [i for i in replaced if self._first_rows.get(i, task_id) == task_id]
                         await conn.executemany(  # (fork) 只取代同一归属的行 (见 ``_current_of_owner``)
                             f"UPDATE {SNAPSHOTS} SET superseded_at = ?, superseded_by = ? WHERE id = ?",
                             [(ao.now_iso(), snapshot_id, old_id) for old_id in replaced],

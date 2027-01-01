@@ -87,7 +87,7 @@ async def _recompute_films(repo: Repository, metadata_ids: set[int]) -> None:
     for metadata_id in sorted(metadata_ids):
         meta = await repo.get_metadata(metadata_id)
         if meta is not None:
-            await repo.submit_adopt_scrapes([adopt_payload(meta)])  # (fork, Q337)
+            await repo.submit_adopt_scrapes([adopt_payload(meta)], source="costar_adopt")  # (fork, Q337)
 
 
 @router.post("/groups/decide")

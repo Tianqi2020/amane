@@ -459,6 +459,15 @@ class _Walker:
         self.mode = mode  # redact / restore / collect
         self.placeholder = placeholder
         self.sink: list[str] = []
+        self.at: list[str] = []  # (fork) 当前走到哪 (字段名; 字典 / 列表的键记作 ``*``), 报错里的栏名按它取
+
+    @contextmanager
+    def _within(self, part: str) -> abc.Generator[None]:
+        self.at.append(part)
+        try:
+            yield
+        finally:
+            self.at.pop()
 
     # -- 叶子 --
 
@@ -647,7 +656,7 @@ class _Walker:
             for k, v in value.items():
                 old_v = old.get(k) if isinstance(old, dict) else None
                 # 字典里已有的模型条目按字段合并 (``manager.py::_deep_merge``), 条目内省略的密钥会沿用旧值
-                with _at(str(k)):
+                with _at(str(k)), self._within("*"):
                     new = self.value(inner, inherited, v, old_v, merged=merged)
                 if new is not _DROP:
                     out[k] = new
@@ -660,7 +669,7 @@ class _Walker:
             items = []
             for i, v in enumerate(value):
                 old_v = old[i] if isinstance(old, list) and i < len(old) else None
-                with _at(str(i)):
+                with _at(str(i)), self._within("*"):
                     new = self.value(inner, inherited, v, old_v, merged=False)
                 if new is not _DROP:
                     items.append(new)
@@ -680,7 +689,7 @@ class _Walker:
             if self.mode == "restore" and extra.get(MANAGED_KEY):
                 del out[name]  # 服务端维护的字段, 提交的值一律忽略
                 continue
-            with _at(name):
+            with _at(name), self._within(name):
                 new = self.value(info.annotation, extra, out[name], old.get(name), merged=merged)
             if new is _DROP:
                 del out[name]
@@ -690,9 +699,13 @@ class _Walker:
             self._check_bound(model, data, out, old, merged)
         return out
 
-    @staticmethod
     def _check_bound(
-        model: type[BaseModel], patch: dict[str, Any], out: dict[str, Any], old: dict[str, Any], merged: bool
+        self,
+        model: type[BaseModel],
+        patch: dict[str, Any],
+        out: dict[str, Any],
+        old: dict[str, Any],
+        merged: bool,
     ) -> None:
         fields = model.model_fields
         for name, info in fields.items():
@@ -707,17 +720,41 @@ class _Walker:
                     continue
                 if name in patch:
                     if _contains_placeholder(patch[name]):
-                        raise SecretConfigError(f"「{_label(bound)}」改了, 请重新填写「{_label(name)}」", name)
+                        raise SecretConfigError(self._refill_message(bound, name), name)
                 elif merged and old.get(name) and old.get(name) != info.default:  # 默认值是公开的, 不算凭据
-                    raise SecretConfigError(f"「{_label(bound)}」改了, 请重新填写「{_label(name)}」", name)
+                    raise SecretConfigError(self._refill_message(bound, name), name)
+
+    def _refill_message(self, bound: str, name: str) -> str:
+        """(fork)"""
+        changed, refill = (_label(".".join((*self.at, part))) for part in (bound, name))
+        return f"「{changed}」改了, 请重新填写「{refill}」"
 
 
-#: (fork) 带绑定关系的凭据字段与地址字段在界面上的栏名, 报错里用它, 不用内部字段名.
+#: (fork) 带绑定关系的凭据字段与地址字段在界面上的栏名, 报错里用它, 不用内部字段名. 先按完整路径查 ``PATH_LABELS``
+#: (``*`` = 字典的键), 查不到按字段名查 ``FIELD_LABELS``. 和界面文案是否一致由测试对照 zh-CN 的 settings.json.
+PATH_LABELS = {
+    "scraping.site_config.*.base_url": "自定义域名",
+    "scraping.site_config.*.proxy": "站点代理",
+    "scraping.site_config.*.api_user": "站点用户名",
+    "scraping.site_config.*.login_username": "登录用户名",
+    "scraping.site_config.*.login_password": "登录密码",
+    "scraping.site_config.*.accounts.*.login_username": "登录用户名",
+    "scraping.site_config.*.accounts.*.login_password": "登录密码",
+    "llm.base_url": "API 端点",
+    "agent.base_url": "API 端点",
+    "nfo_import.base_url": "API 端点",
+    "media_server.url": "地址",
+    "media_server.api_key": "API Key",
+    "forum.base_url": "论坛地址",
+    "forum.proxy": "论坛专用代理",
+    "network.browser.solver_url": "Solver 地址",
+    "network.proxy_exits.*.url": "代理地址",
+}
 FIELD_LABELS = {
     "dsn": "PostgreSQL 连接串",
     "read_password": "只读角色密码",
-    "base_url": "服务地址",
-    "url": "服务器地址",
+    "base_url": "API 端点",
+    "url": "地址",
     "proxy": "代理",
     "api_key": "API 密钥",
     "api_token": "API Token",
@@ -728,8 +765,38 @@ FIELD_LABELS = {
 }
 
 
-def _label(name: str) -> str:
-    return FIELD_LABELS.get(name, name)
+def _label(path: str) -> str:
+    """``path`` 是点分路径; 具体的字典键也能对上 ``PATH_LABELS`` 里的 ``*``."""
+    parts = path.split(".")
+    for pattern, label in PATH_LABELS.items():
+        tokens = pattern.split(".")
+        if len(tokens) == len(parts) and all(t in ("*", part) for t, part in zip(tokens, parts, strict=True)):
+            return label
+    return FIELD_LABELS.get(parts[-1], parts[-1])
+
+
+def _keyed_label(model: type[BaseModel], path: str) -> str:
+    """(fork) 具体路径的栏名, 字典里的条目带上它的键 (如站点名): ``javdb 的「Cookie」``."""
+    parts = path.lstrip("/").split(".")
+    keys: list[str] = []
+    current: Any = model
+    in_dict = False
+    for part in parts:
+        if in_dict:
+            if part != "*":
+                keys.append(part)
+            in_dict = False
+            continue
+        info = current.model_fields.get(part) if current is not None else None
+        if info is None:
+            break
+        shape, inner = shape_of(info.annotation)
+        in_dict = shape == "dict"
+        if in_dict:
+            shape, inner = shape_of(inner)
+        current = inner if shape == "model" else None
+    label = f"「{_label('.'.join(parts))}」"
+    return f"{' '.join(keys)} 的{label}" if keys else label
 
 
 def bound_targets(extra: dict[str, Any]) -> list[str]:
@@ -866,8 +933,10 @@ def check_cross_bindings(
                 if new_vals & old_vals:
                     carried.append(path)
             if carried:
+                names = "、".join(_keyed_label(model, path) for path in carried)  # (fork) 界面栏名
                 raise SecretConfigError(
-                    f"{concrete.lstrip('/')} 改了: 已保存的凭据 ({', '.join(carried)}) 会发往新地址, 请确认后再保存"
+                    f"{_keyed_label(model, concrete)}改了: 已保存的凭据 ({names}) 会发往新地址, 请确认后再保存",
+                    *concrete.lstrip("/").split("."),  # 哪个地址: 接口按它挂到字段下, 直接调接口的按它填确认
                 )
 
 

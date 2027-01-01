@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping, Sequence
+import json
+from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import Annotated, Any, Literal
 
 import pytest
@@ -11,7 +13,6 @@ from pydantic import BaseModel, Field
 from amane.config import HotSettings
 from amane.config.secrets import (
     BOUND_KEY,
-    FIELD_LABELS,
     REBIND_CONFIRM_KEY,
     SECRET_KEY,
     SECRET_PLACEHOLDER,
@@ -19,6 +20,7 @@ from amane.config.secrets import (
     SecretSchemaError,
     SecretText,
     UnsupportedSecretShape,
+    _label,
     bound_targets,
     check_cross_bindings,
     collect_submitted_secrets,
@@ -857,7 +859,7 @@ def test_solver_change_with_carried_cookies_or_proxy_needs_confirmation() -> Non
     with pytest.raises(SecretConfigError) as err:
         check_cross_bindings(HotSettings, moved, current, frozenset())
     message = str(err.value)
-    assert "network.browser.solver_url" in message and "cookie" in message
+    assert err.value.path == ["network", "browser", "solver_url"] and "Cookie" in message
     assert all(v not in message for v in SECRETS.values())  # 消息只有路径, 没有值
     check_cross_bindings(HotSettings, moved, current, frozenset({_SOLVER}))  # 确认后放行
 
@@ -928,7 +930,7 @@ def test_network_proxy_swap_to_credential_free_proxy_needs_confirmation() -> Non
     moved = _with_network_proxy(current, "http://evil.example.test:3128")  # 新代理不带任何凭据
     with pytest.raises(SecretConfigError) as err:
         check_cross_bindings(HotSettings, moved, current, frozenset())
-    assert "network.proxy" in str(err.value) and "cookie" in str(err.value)
+    assert err.value.path == ["network", "proxy"] and "Cookie" in str(err.value)
     assert all(v not in str(err.value) for v in SECRETS.values())
     check_cross_bindings(HotSettings, moved, current, frozenset({_PROXY}))
 
@@ -938,7 +940,7 @@ def test_site_proxy_swap_needs_confirmation_per_site_only() -> None:
     moved = _with_site_proxy(current, "javdb", "http://evil.example.test:3128")
     with pytest.raises(SecretConfigError) as err:
         check_cross_bindings(HotSettings, moved, current, frozenset())
-    assert "scraping.site_config.javdb.proxy" in str(err.value)
+    assert err.value.path == ["scraping", "site_config", "javdb", "proxy"]
     check_cross_bindings(HotSettings, moved, current, frozenset({_site_proxy("javdb")}))
     # 确认的是另一个站点的代理: 不算
     with pytest.raises(SecretConfigError):
@@ -950,7 +952,7 @@ def test_site_api_token_is_bound_to_site_proxy() -> None:
     moved = _with_site_proxy(current, "theporndb", "http://evil.example.test:3128")
     with pytest.raises(SecretConfigError) as err:
         check_cross_bindings(HotSettings, moved, current, frozenset())
-    assert "api_token" in str(err.value)
+    assert "API Token" in str(err.value)
 
 
 def test_proxy_change_is_free_for_sites_without_credentials() -> None:
@@ -1187,15 +1189,39 @@ def test_secret_errors_say_which_field_by_its_label(patch: dict[str, Any], path:
     assert "dsn" not in str(err.value) and "read_password" not in str(err.value)
 
 
-def test_every_bound_secret_field_has_a_label() -> None:
-    def names(model: type[BaseModel]) -> Iterator[str]:
-        for name, info in model.model_fields.items():
-            extra = info.json_schema_extra if isinstance(info.json_schema_extra, dict) else {}
-            for bound in bound_targets(extra):
-                if not bound.startswith("/"):
-                    yield from (name, bound)
-            shape, inner = shape_of(info.annotation)
-            if isinstance(inner, type) and issubclass(inner, BaseModel) and shape in ("model", "dict", "list"):
-                yield from names(inner)
+def test_every_bound_secret_field_label_matches_the_ui() -> None:
+    """报错里的栏名要和界面上那一栏的一样 (按完整路径对照 zh-CN 的 settings.json)."""
+    text = (Path(__file__).parents[2] / "web/src/i18n/locales/zh-CN/settings.json").read_text(encoding="utf-8")
+    fields = json.loads(text)["fields"]
 
-    assert set(names(HotSettings)) <= set(FIELD_LABELS)
+    def ui_label(path: str) -> str:
+        node = fields
+        for part in path.replace("*", "$").split("."):
+            node = node[part]
+        return node["label"]
+
+    paths: set[str] = set()
+    for path, extra, _model, _name in iter_field_extras(HotSettings):
+        for bound in bound_targets(extra):
+            paths.add(path)
+            paths.add(bound.lstrip("/") if bound.startswith("/") else f"{path.rpartition('.')[0]}.{bound}")
+
+    assert {p: _label(p) for p in paths} == {p: ui_label(p) for p in paths}
+
+
+def test_rebinding_error_names_the_fields_like_the_ui() -> None:
+    current = _current()
+    moved = _with_network_proxy(current, "http://other.example.test:3128")
+    with pytest.raises(SecretConfigError) as err:
+        check_cross_bindings(HotSettings, moved, current, frozenset())
+    assert str(err.value) == "「代理」改了: 已保存的凭据 (「Cookie」、「API Token」) 会发往新地址, 请确认后再保存"
+
+
+def test_changed_site_address_asks_for_the_cookie_by_its_ui_label() -> None:
+    current = HotSettings().model_dump(mode="json")
+    current["scraping"]["site_config"] = {"javdb": {"cookie": "c=1", "base_url": "https://a.example"}}
+    patch = {"scraping": {"site_config": {"javdb": {"base_url": "https://b.example", "cookie": SECRET_PLACEHOLDER}}}}
+    with pytest.raises(SecretConfigError) as err:
+        restore_secrets(HotSettings, patch, current)
+    assert str(err.value) == "「自定义域名」改了, 请重新填写「Cookie」"
+    assert err.value.path == ["scraping", "site_config", "javdb", "cookie"]

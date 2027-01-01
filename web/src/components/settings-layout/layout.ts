@@ -638,6 +638,8 @@ export const SETTINGS_LAYOUT = [
               "idle_minutes",
               "cron",
               "keepalive_hours",
+              "keepalive_idle_minutes",
+              "keepalive_retry_minutes",
               "request_gap_min_s",
               "request_gap_max_s",
               "search_min_interval_s",

@@ -255,7 +255,7 @@ REASON_TEXT: Final[Mapping[Reason, str]] = {
     Reason.ACTOR_SPLIT: "演员拆分（{detail}）",
     Reason.ALIAS_REASSIGN: "别名改挂到另一位演员（{detail}）",
     Reason.RELINK: "名单上的「{person}」改连到另一位演员（{detail}）",
-    Reason.COSTAR_DECIDED: "共演待审里定的：{status_before} → {status_after}（{decided_by}）{detail}",
+    Reason.COSTAR_DECIDED: "共演待审里定的：{status_before} → {status_after}（{decided_by}）",
     Reason.COSTAR_RECOMPUTED: "按规则重算，共演记录 {status_before} → {status_after}（{detail}）",
     Reason.CHOOSE_SOURCE: "演员字段换了来源站（{detail}）",
     Reason.NFO_REVIEW: "旧 NFO 审核里定的（{decided_by}）",

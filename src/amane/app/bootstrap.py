@@ -28,6 +28,7 @@ from ..compilation.sound.service import SoundService  # (fork)
 from ..concurrency import stall  # (fork, Q425)
 from ..config import SAFE_DIRS_ALLOW_ALL, ColdSettings, ConfigManager, HotSettings
 from ..config.access import log_access_policy  # (fork) 允许访问的网段
+from ..config.source_guard import ensure_outside_source_checkout  # (fork)
 from ..config.token import API_TOKEN_FILE, IMAGE_TOKEN_FILE, resolve_api_token, resolve_image_token
 from ..connections.log import connection_log
 from ..db.embeddings import EmbeddingStore
@@ -441,13 +442,14 @@ async def start_app(
 
     (fork, Q605) ``on_serving`` 在运行时对象建好、启动补做开始之前调用一次.
     """
-    config = config if config is not None else ConfigManager.with_cold()
-    # (fork) 单实例锁要在动数据目录、起 worker、跑启动补算之前
+    # (fork) 单实例锁要在动数据目录 (含设置文件)、起 worker、跑启动补算之前
+    cold = config.cold if config is not None else ColdSettings()
+    ensure_outside_source_checkout(cold.data_dir)  # 取锁会建数据目录, 先挡掉源码目录里的
     try:
-        lock = acquire_instance_lock(config.cold.data_dir)
+        lock = acquire_instance_lock(cold.data_dir)
     except DataDirInUse as exc:
         # 日志文件是另一个实例在写, 这里只往控制台说
-        logger.error("data directory already in use, exiting", data_dir=str(config.cold.data_dir.resolve()))
+        logger.error("data directory already in use, exiting", data_dir=str(cold.data_dir.resolve()))
         startup_error.report(str(exc))
         raise
     serving = False
@@ -459,6 +461,7 @@ async def start_app(
             on_serving(runtime)
 
     try:
+        config = config if config is not None else ConfigManager.with_cold(cold)
         session = await _start_app(config, on_serving=None if on_serving is None else now_serving)
     except BaseException:
         if not serving:  # 已经在接请求的, 运行时还活着, 锁留到进程退出

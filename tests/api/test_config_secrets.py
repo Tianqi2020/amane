@@ -220,7 +220,7 @@ async def test_solver_url_change_needs_confirmation_when_credentials_would_follo
     network["browser"]["solver_url"] = "http://solver2.example.test:8191"
     resp = await client.patch("config", json={"network": network})
     assert resp.status_code == 422, resp.text
-    assert "solver_url" in resp.json()["detail"]
+    assert resp.json()["detail"][0]["field_path"] == "network.browser.solver_url"
     _assert_no_secret(resp.text)
     assert _hot(app).network.browser.solver_url != "http://solver2.example.test:8191"
 

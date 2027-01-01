@@ -351,3 +351,19 @@ def test_small_stores_are_backed_up_daily_by_default_with_the_main_tiers(
         days = sorted(int(p.name.split("-daily-")[1][6:8]) for p in _backups(tmp_path, name))
         assert days == kept, name  # 2026 年 3 月的日子
     assert _backups(tmp_path, "lineage.db") == []
+
+
+def test_small_stores_keep_only_the_latest_when_other_backups_push_the_total_over(tmp_path: Path) -> None:
+    """Q482: 三个小库自己没超上限、别的备份顶超时, 每个库只留最近 3 份."""
+    root = tmp_path / "backups"
+    root.mkdir()
+    first = datetime(2026, 3, 2, 12, tzinfo=UTC)
+    for day in range(6):
+        stamp = (first + timedelta(days=day)).strftime("%Y%m%dT%H%M%S")
+        (root / f"translations.db.pre-migrate-daily-{stamp}000000Z.bak").write_bytes(b"x" * 100)
+    (root / "amane.db.before-x-20260101T000000Z.bak").write_bytes(b"x" * 5000)
+    policy = backup_janitor.backup_policy(BackupConfig(max_total_gb=2000 / 1024**3))
+
+    kept = backup_daily._tiered_keepers(root, policy)
+
+    assert sorted(p.name.split("-daily-")[1][6:8] for p in kept) == ["05", "06", "07"]

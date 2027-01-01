@@ -18,6 +18,7 @@ from ..utils.path import is_name_surrogate_dir
 from .backup_files import write_json
 from .backup_retention import (
     BackupItem,
+    KeepReason,
     RetentionPolicy,
     backup_stamp,
     manifest_path,
@@ -124,7 +125,7 @@ def _size(path: Path) -> int:
 
 
 def _tiered_keepers(root: Path, policy: RetentionPolicy) -> set[Path]:
-    """``ALWAYS_DAILY`` 的每日备份按主库同一套分层保留该留哪些; 超总量时这几个库先减, 各库最近 ``keep_last`` 份不动."""
+    """``ALWAYS_DAILY`` 的每日备份按主库同一套分层保留该留哪些; 超总量时这几个库先减, 各库只留最近 ``keep_last`` 份."""
     items = [
         BackupItem(db=name, path=path, when=at, size=_size(path))
         for name in ALWAYS_DAILY
@@ -133,7 +134,11 @@ def _tiered_keepers(root: Path, policy: RetentionPolicy) -> set[Path]:
     ]
     mine = {item.path for item in items}
     other = sum(_size(path) for path in root.glob("*.bak") if path not in mine)
-    return set(select_keep(items, policy, other_bytes=other).keep)
+    selection = select_keep(items, policy, other_bytes=other)
+    if not selection.over_limit:
+        return set(selection.keep)
+    # 超限在 ``select_keep`` 里只拿 ``items`` 自己的量去减, 别的备份顶超时要在这里减
+    return {p for p, why in selection.keep.items() if KeepReason.LATEST in why or KeepReason.BEFORE_DROP in why}
 
 
 def _prune(root: Path, name: str, keep: int, keepers: set[Path] | None = None) -> None:

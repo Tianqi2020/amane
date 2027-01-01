@@ -3827,6 +3827,10 @@
         "label": "Minimum recompute interval (minutes)",
         "description": "Shortest gap between flag recomputes after scrapes or alias edits: changes in between are only marked pending and merged into one full recompute (raise it for very large libraries)"
       },
+      "recompute_max_wait_hours": {
+        "label": "Longest wait for scrapes (hours)",
+        "description": "Recompute waits while scrapes are queued or running; after this many hours it runs anyway"
+      },
       "min_common_works": {
         "label": "Minimum shared works to confirm",
         "description": "When confirming an actor by works, the list entry and the actor must share at least this many works (a single shared work is usually just a co-star)"
@@ -4313,6 +4317,14 @@
       "keepalive_hours": {
         "label": "Keep-alive interval (hours)",
         "description": "While logged in, if the forum has not been used for this many hours, open a member page once to renew the session (no search, no download). 0 = off"
+      },
+      "keepalive_idle_minutes": {
+        "label": "Minutes away before keep-alive",
+        "description": "A keep-alive run (it opens a browser window) only happens after you have been away from the computer this many minutes; the longer of this and \"Minutes away before running\" applies, and a locked or full-screen desktop still postpones. With the visible window mode, keep-alive uses an off-screen window"
+      },
+      "keepalive_retry_minutes": {
+        "label": "Keep-alive retry (minutes)",
+        "description": "If a keep-alive run does not succeed, try again after this many minutes"
       },
       "idle_minutes": {
         "label": "Minutes away before running",

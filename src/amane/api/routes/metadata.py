@@ -134,12 +134,8 @@ logger = structlog.get_logger()
 router = APIRouter(prefix="/metadata", tags=["metadata"])
 
 
-async def build_metadata_responses(
-    repo: RepoDep,
-    items: Sequence[Metadata],
-    *,
-    config: ConfigDep,
-    include_silent_flags: bool = False,  # (fork)
+async def build_metadata_responses(  # (fork)
+    repo: RepoDep, items: Sequence[Metadata], *, config: ConfigDep, include_silent_flags: bool = False
 ) -> list[MetadataListItem]:
     """列表与语义检索共用: 补 file_count / file_phase 聚合与收藏态; 列表项不含 raw / field_sources."""
     summaries = await repo.summarize_media_by_metadata(items)

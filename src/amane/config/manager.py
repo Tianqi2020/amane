@@ -4574,6 +4574,12 @@ class PerformerFlagConfig(SettingsModel):
         le=1440,
         description="刮削 / 改别名之后重算标记的最短间隔 (分钟): 期间的变动只记「待重算」, 到点合成一次全量重算",
     )
+    recompute_max_wait_hours: int = Field(
+        default=72,
+        ge=1,
+        le=720,
+        description="有刮削在排队或运行时重算先等着; 等超过这么多小时就照样重算",
+    )
     min_common_works: int = Field(
         default=2,
         ge=1,
@@ -4874,7 +4880,16 @@ class ForumConfig(SettingsModel):
         default=12,
         ge=0,
         le=720,
-        description="保持登录: 登录着、超过这么多小时没用过论坛时, 开一次会员页续期 (不搜不下, 和搜索一样遇锁屏、全屏会推迟). 0 = 不续期",
+        description="保持登录: 登录着、超过这么多小时没用过论坛时, 开一次会员页续期 (不搜不下). 0 = 不续期",
+    )
+    keepalive_idle_minutes: int = Field(
+        default=10,
+        ge=1,
+        le=240,
+        description="保持登录续期只在你离开电脑这么多分钟之后才做 (续期会开浏览器窗口); 与上面「离开电脑多久后才跑」取较长者, 锁屏或全屏时照常推迟; 屏幕上可见的窗口模式下续期也改用屏外窗口",
+    )
+    keepalive_retry_minutes: int = Field(
+        default=60, ge=5, le=1440, description="保持登录续期没做成时, 隔这么多分钟再试"
     )
     proxy: str | None = Field(
         default=None,

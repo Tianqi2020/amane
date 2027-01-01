@@ -1374,6 +1374,12 @@ def noted_unrecorded(path: Path | str, sha256: str) -> bool:
     return _current.noted_content(path, sha256)
 
 
+def is_own_file(path: Path | str, sha256: str) -> bool:
+    """(fork, Q554) 磁盘上这份是不是本程序写的: 清单里认得, 或写过但清单没记下 (备忘行). 清单打不开且备忘行里也没有时
+    抛 ``DatabaseUnavailable``."""
+    return noted_unrecorded(path, sha256) or is_recorded_file(path, sha256)
+
+
 def record_write(
     path: Path | str,
     *,

@@ -39,7 +39,7 @@ router = APIRouter(prefix="/recompute", tags=["recompute"])
 def _store(runtime: RuntimeDep) -> LineageStore:
     store = runtime.lineage_store
     if store is None:
-        raise HTTPException(status_code=503, detail="lineage store unavailable")
+        raise HTTPException(status_code=503, detail="来源记录库没有启动")
     return store
 
 

@@ -913,6 +913,8 @@ class TestScrapeTranslation:
         warned = [e for e in logs if e["event"] == "plot translation failed, kept original"]
         assert warned and warned[0]["field"] == "title"
         assert warned[0]["log_level"] == "warning"
+        (summary,) = [e for e in logs if e["event"] == "scrape completed with failures"]  # Q492
+        assert summary["log_level"] == "warning" and summary["translation"]
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_offline_gate_block_logs_info_not_warning(self, repo: Repository, factory, resource_store):

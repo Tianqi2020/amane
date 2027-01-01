@@ -619,10 +619,21 @@ async def _queued_overview_translate(session: AsyncSession, payload: Mapping[str
 
 
 def _adopt_identity(payload: Mapping[str, object]) -> str | None:
-    """(fork, Q337) 离线采用刮削的同一性: 除 ``adopt_run_id`` (来自哪次重算) 以外的载荷; 不是离线采用返回 ``None``."""
+    """(fork, Q337) 离线采用刮削的同一性: 除来源 (``adopt_run_id`` / ``adopt_also``) 以外的载荷; 不是离线采用返回 ``None``."""
     if payload.get("offline") is not True or not payload.get("number"):
         return None
-    return json.dumps({k: v for k, v in payload.items() if k != "adopt_run_id"}, sort_keys=True, ensure_ascii=False)
+    rest = {k: v for k, v in payload.items() if k not in ("adopt_run_id", "adopt_also")}
+    return json.dumps(rest, sort_keys=True, ensure_ascii=False)
+
+
+def _add_adopt_source(task: Task, payload: Mapping[str, object], source: str | None = None) -> None:
+    """(fork, Q337) 并进排着的采用时记下这次的来源 (重算运行编号, 没有的用 ``source``), 演员表改动的触发归因据此读."""
+    new = payload.get("adopt_run_id") or source
+    merged = dict(task.payload or {})
+    also = list(merged.get("adopt_also") or [])
+    if new and new != merged.get("adopt_run_id") and new not in also:
+        merged["adopt_also"] = [*also, new]
+        task.payload = merged
 
 
 async def _queued_adopt_scrapes(session: AsyncSession) -> dict[str, Task]:
@@ -1562,9 +1573,12 @@ class TasksRepoMixin(RepositoryMixinBase):
         self._notify_groups([group])
         return tasks
 
-    async def submit_adopt_scrapes(self, payloads: Sequence[BaseModel], *, group_id: int | None = None) -> list[Task]:
-        """(fork, Q337) 离线采用刮削入队: 同一部片的采用还排着就并进去 (改归这次的组), 不另排. 返回与 ``payloads``
-        同序的任务; 查找与新建在同一个 ``BEGIN IMMEDIATE`` 事务里."""
+    async def submit_adopt_scrapes(
+        self, payloads: Sequence[BaseModel], *, group_id: int | None = None, source: str | None = None
+    ) -> list[Task]:
+        """(fork, Q337) 离线采用刮削入队: 同一部片的采用还排着就并进去, 不另排; 给了 ``group_id`` 时并进的任务改归这个组,
+        没给时留在原组. ``source`` 是没有重算运行编号的来源名. 返回与 ``payloads`` 同序的任务; 查找与新建在同一个
+        ``BEGIN IMMEDIATE`` 事务里."""
         if not payloads:
             return []
         async with self._write_session() as session:
@@ -1578,7 +1592,9 @@ class TasksRepoMixin(RepositoryMixinBase):
                 data = _payload_dict(payload)
                 identity = _adopt_identity(data)
                 if identity is not None and (task := queued.get(identity)) is not None:
-                    task.group_id = group
+                    if group_id is not None:
+                        task.group_id = group
+                    _add_adopt_source(task, data, source)
                     session.add(task)
                     reused[index] = task
                     continue
@@ -2067,6 +2083,7 @@ class TasksRepoMixin(RepositoryMixinBase):
                         queued_adopts = await _queued_adopt_scrapes(session)
                     if (queued := queued_adopts.get(identity)) is not None:
                         queued.priority = max(queued.priority, priority)
+                        _add_adopt_source(queued, payload)
                         session.add(queued)
                         reused[len(keys)] = queued
                         keys.append(key)

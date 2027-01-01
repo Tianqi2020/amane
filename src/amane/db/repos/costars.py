@@ -621,10 +621,10 @@ class CostarsRepoMixin(RepositoryMixinBase):
                     status_before=costar.status_before or "无记录",
                     status_after=costar.status_after,
                     decided_by=decided_by,
-                    detail=f"；{site_groups}"
-                    if reason is Reason.COSTAR_DECIDED
-                    else f"{detail or costar.reason_after or '状态变化'}；{site_groups}",
+                    detail=f"{detail or costar.reason_after or '状态变化'}；{site_groups}",
                 )
+                if reason is Reason.COSTAR_DECIDED:  # 模板里没有 {detail}: 它和补记共用, 站点组接在后面
+                    text = f"{text}；{site_groups}"
                 changes.append(
                     CastChange(
                         metadata_id=metadata_id,

@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from amane.app import instance_lock
 from amane.app.bootstrap import start_app
 
 # 不经 amane 直接锁文件: 守的是「锁的是哪个文件、用的什么系统锁」
@@ -55,6 +56,7 @@ async def test_second_instance_quits_before_anything_runs_and_can_start_later(da
         with pytest.raises(RuntimeError, match="另一个 Amane 实例"):
             await start_app()
         assert not (data_dir / "amane.db").exists()  # 库都没建: worker 与启动补算都没起
+        assert [p.name for p in data_dir.iterdir()] == [".amane.lock"]  # 设置文件也没写
 
     session = await start_app()
     again = await start_app()  # 同一进程内重复启动不算冲突
@@ -62,6 +64,20 @@ async def test_second_instance_quits_before_anything_runs_and_can_start_later(da
     await session.aclose()
     with _other_instance(data_dir):  # 关掉之后锁放掉了
         pass
+
+
+def test_lock_released_a_moment_later_is_still_taken(data_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    real, calls = instance_lock._lock, []
+
+    def busy_twice(fd: int) -> None:
+        calls.append(fd)
+        if len(calls) < 3:
+            raise OSError("locked")
+        real(fd)
+
+    monkeypatch.setattr(instance_lock, "_lock", busy_twice)
+    instance_lock.acquire(data_dir).release()
+    assert len(calls) == 3
 
 
 def test_server_entry_exits_nonzero_and_names_the_reason(data_dir: Path) -> None:

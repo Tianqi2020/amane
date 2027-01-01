@@ -234,6 +234,8 @@ async def test_costar_history_and_old_record_summary(lineage: LineageStore, repo
     assert changed.costar is not None
     assert (changed.costar.status_before, changed.costar.status_after) == ("pending", "adopted")
     assert changed.reason is cc.Reason.COSTAR_DECIDED and changed.occurred_after == "2026-12-15T00:00:00+00:00"
+    assert changed.reason_text.startswith("共演待审里定的：pending → adopted（在 ")  # 状态后面直接接时间段
+    assert "approved" not in changed.reason_text
     summary = rows["丙子"]
     assert summary.costar is not None and "javbus" in (summary.costar.basis or "")
     assert (await runner.run(tmp_path / "lineage.db")).rows_written == 0
