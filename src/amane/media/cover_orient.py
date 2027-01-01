@@ -39,6 +39,7 @@ from .cover_ratio import short_hash
 from .cover_watermark import is_watermarked_url
 from .duga_cover import NEAR_FRONT, clearly_larger, front_correlation, same_front, same_shape
 from .images import probe_oriented_size
+from .placeholders import extrafanart_kind
 from .resource_store import META_PLACEHOLDER, RESOURCE_URL_PREFIX, internal_url_hash
 
 if TYPE_CHECKING:
@@ -454,7 +455,9 @@ async def sample_jacket(
         local = (
             await store.resolve(url)
             if client is None
-            else await store.acquire(url, client, recheck_hours=None, kind="cover", size_policy=size_policy)
+            else await store.acquire(
+                url, client, recheck_hours=None, kind=extrafanart_kind(url), size_policy=size_policy
+            )
         )
         size = await asyncio.to_thread(probe_oriented_size, local) if local is not None else None
         if local is None or size is None or not is_dvd_jacket(size):
