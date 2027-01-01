@@ -468,7 +468,9 @@ async def _resolve_locked(
             media = None
         case DuplicateAction.KEEP_BOTH:
             approved = [d.id for d in duplicates if d.id is not None]
-            resolved = await repo.resolve_duplicate(review_id, DuplicateResolution.KEEP_BOTH, approved)
+            resolved = await repo.resolve_duplicate(  # (fork) 进修改记录, 可退回待处理; 已排上的整理不撤
+                review_id, DuplicateResolution.KEEP_BOTH, approved, record=f"重复审核 (两个都留): {metadata.number}"
+            )
         case DuplicateAction.DIFFERENT_FILMS:
             year = await _split_year(repo, media, other, req_year)
             if year is None:

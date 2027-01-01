@@ -255,6 +255,22 @@ async def test_undoing_a_duplicate_decision_reopens_the_review(
     assert await _snapshot(repo, "duplicate_reviews", "media_files") == before
 
 
+async def test_undoing_keep_both_reopens_the_review(
+    client: AsyncClient, repo: Repository, tmp_path: Path, stop_worker: None
+) -> None:
+    seed = await _seed(repo, tmp_path)
+    before = await _snapshot(repo, "duplicate_reviews", "media_files")
+    assert (await client.post(seed.url, json={"action": "keep_both"})).status_code == 200
+    [record], _ = await repo.list_undo_records(kind="review_duplicate")
+
+    got = (await client.post(f"undo/{record.id}/restore")).json()
+
+    assert got["missing"] == [] and got["skipped"] == [], got
+    assert await _snapshot(repo, "duplicate_reviews", "media_files") == before
+    [review] = await _rows(repo, "SELECT status, approved_other_ids FROM duplicate_reviews")
+    assert review["status"] == "PENDING" and review["approved_other_ids"] in (None, "null")
+
+
 async def test_duplicate_review_stays_resolved_when_the_file_cannot_come_back(
     client: AsyncClient, repo: Repository, tmp_path: Path, stop_worker: None
 ) -> None:
@@ -268,3 +284,20 @@ async def test_duplicate_review_stays_resolved_when_the_file_cannot_come_back(
 
     [review] = await _rows(repo, "SELECT status, resolution FROM duplicate_reviews")
     assert review == {"status": "RESOLVED", "resolution": "KEEP_OLD"}
+
+
+async def test_undone_adoption_recomputes_even_when_the_list_spells_the_name_differently(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    """(fork) 名单里写的是实体展示名, 和共演记录上的来源写法不同: 照样排重算; 同一部片两条先后撤销只排一条."""
+    meta_id = await _costars(repo, "BU-007", ["甲", "乙"])
+    for row in await repo.list_costar_records(meta_id):
+        assert (await client.post(f"costars/{row.id}/adopt")).status_code == 200
+    await repo.upsert_metadata(number="BU-007", actors=["主演", "甲展示名", "乙展示名"])
+    queued = len(await repo.list_tasks(task_types=[TaskType.SCRAPE]))
+    records, _ = await repo.list_undo_records(kind="review_costar")
+
+    for record in records:
+        assert (await client.post(f"undo/{record.id}/restore")).status_code == 200
+
+    assert len(await repo.list_tasks(task_types=[TaskType.SCRAPE])) == queued + 1

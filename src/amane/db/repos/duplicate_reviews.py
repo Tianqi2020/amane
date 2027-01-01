@@ -17,6 +17,7 @@ from ..models import (
 from ..repo_types import _utcnow
 from ..task_group_context import stamp_group
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
+from .review_record import reviewing
 
 logger = structlog.get_logger()
 
@@ -155,12 +156,13 @@ class DuplicateReviewsRepoMixin(RepositoryMixinBase):
         path: str | None = None,
         other_path: str | None = None,
         only_pending: bool = False,
+        record: str | None = None,  # (fork) 给了就记进修改记录 (标题), 可退回待处理
     ) -> DuplicateReview | None:
         """记为已处理, 路径快照按给定值更新. 不存在返回 None.
 
         ``only_pending`` 给程序路径用: 写锁内复核仍是待确认, 别处 (用户在审核页) 已处理的不改, 返回现状.
         """
-        async with self._write_session() as session:
+        async with self._write_session() as session, reviewing(session, "review_duplicate") as keep:
             await acquire_write_lock(session)
             review = await session.get(DuplicateReview, review_id)
             if review is None:
@@ -173,6 +175,8 @@ class DuplicateReviewsRepoMixin(RepositoryMixinBase):
                     skipped_resolution=str(resolution),
                 )
                 return review
+            if record is not None:
+                await keep.watch("duplicate_reviews", review_id)
             review.status = DuplicateReviewStatus.RESOLVED
             review.resolution = resolution
             review.approved_other_ids = approved_other_ids
@@ -182,7 +186,10 @@ class DuplicateReviewsRepoMixin(RepositoryMixinBase):
                 review.other_path = other_path
             review.updated_at = _utcnow()
             session.add(review)
-            await session.commit()
+            if record is not None:
+                await keep.commit(record, "metadata", review.metadata_id)
+            else:
+                await session.commit()
             await session.refresh(review)
             return review
 

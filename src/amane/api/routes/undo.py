@@ -102,17 +102,18 @@ async def _follow_reviews(repo: Repository, result: RestoreResult) -> None:
     """(fork) 审核决定退回之后, 当初决定带来的影片 / 演员资料变化也跟着重算回去 (按缓存, 不整理)."""
     costars = [(before, after) for table, before, after in result.reverted if table == "costar_records"]
     await repo.note_costar_restored(costars)
-    films: dict[int, set[str]] = {}
-    for before, after in costars:
-        if before["status"] == CostarStatus.ADOPTED.name and after["status"] != before["status"]:
-            films.setdefault(after["metadata_id"], set()).add(after["name"])
-    for metadata_id, names in films.items():
+    films = {  # 不比名字: 名单里写的可能是实体展示名, 和共演记录上的来源写法不同
+        after["metadata_id"]
+        for before, after in costars
+        if before["status"] == CostarStatus.ADOPTED.name and after["status"] != before["status"]
+    }
+    for metadata_id in sorted(films):
         meta = await repo.get_metadata(metadata_id)
-        if meta is not None and names & set(meta.actors):  # 名单里已经补进去了才要重算
+        if meta is not None and not await repo.has_queued_offline_scrape(meta.number, meta.variant or ""):
             await repo.create_task(task_type=TaskType.SCRAPE, payload=adopt_payload(meta))
     actors = {after["actor_id"] for table, _, after in result.reverted if table == "actor_identity_records"}
     for actor_id in sorted(actors):  # 撤掉「是同一人」: 按缓存重算演员资料
-        # recheck=1: 在跑的那条可能已读过撤销前的判定, 在它之后再跑一次
+        # recheck=1: 重算完连带重核同片的演员一层 (同一演员不同时刮由调度保证)
         payload = ActorScrapePayload(actor_id=actor_id, offline=True, sync_nfo=True, recheck=1)
         await repo.create_task(task_type=TaskType.ACTOR_SCRAPE, payload=payload)
 
