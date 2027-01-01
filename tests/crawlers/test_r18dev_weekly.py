@@ -760,7 +760,7 @@ async def test_rollback_retries_moving_the_live_database(monkeypatch, server: _S
 
 @pytest.mark.asyncio
 async def test_a_previous_version_that_cannot_be_renamed_back_is_kept(monkeypatch, server: _Server) -> None:
-    """换库失败后 ``_old_`` 改不回 ``_prev``: 只告警, 那一版还在, 下一次清理也不删."""
+    """换库失败后 ``_old_`` 改不回 ``_prev``: 只告警, 那一版还在."""
     server.databases.add("r18dev_prev")
     server.fail_rename |= {"r18dev_import_42", "r18dev_old_42"}
     versions = {"r18dev": "live", "r18dev_prev": "older"}

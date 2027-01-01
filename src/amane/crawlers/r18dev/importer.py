@@ -765,6 +765,7 @@ class R18Importer:
                 await engine.dispose()
         return built
 
+    # (fork) set_password: 检查时只读账号连得上就不改密码
     async def _ensure_readonly_role(self, admin_template, *, set_password: bool = True) -> None:
         async with admin_template.connect() as conn:
             role = await _quote_ident(conn, self.config.read_user)

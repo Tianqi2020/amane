@@ -71,9 +71,9 @@ class R18Unavailable(SourceError):
 class R18PoolBusy(R18Unavailable):
     """(fork) 连接池等不到连接: 本进程并发太多, 库本身没问题. 仍算没取到, 但不上「镜像库连不上」的告警."""
 
-    def __init__(self) -> None:
-        self.cause = POOL_BUSY
-        SourceError.__init__(self, FailureReason.NETWORK, detail=POOL_BUSY)
+    def __init__(self, cause: str = POOL_BUSY) -> None:
+        self.cause = cause
+        SourceError.__init__(self, FailureReason.NETWORK, detail=cause)
 
 
 def read_failure(exc: BaseException) -> SourceError:

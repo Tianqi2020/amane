@@ -171,7 +171,7 @@ class R18ImportHandler(TaskHandler[R18ImportPayload, R18ImportResult]):
         # 重导的就是正式库这一份 (只有 ``force`` 走得到): 上一版保持不动. 只认库里的导入记录, 状态文件可能和库对不上
         reimport = meta.same_as(_meta_from(live_meta))
         # (fork) ↑
-        return await self._import(importer, meta, payload, replaced, reimport=reimport)
+        return await self._import(importer, meta, payload, replaced, reimport=reimport)  # (fork)
 
     def _still_rejected(self, rejected: dict[str, Any], payload: R18ImportPayload) -> str | None:
         """(fork) 上次没过门槛的那一份现在还要不要跳过: 要则返回警告文字, 能重下返回 ``None``.
