@@ -807,7 +807,7 @@ async def test_solver_forwards_http_failure():
     html, returned = await solver.get_page("https://a.example/", scope="site-a")
 
     assert html is None
-    assert returned is failure
+    assert returned == dataclasses.replace(failure, solver_unreachable=True)  # (fork) R-57: 连不上过盾服务另记一笔
 
 
 _SOLVER_MALFORMED: list[tuple[object, str]] = [

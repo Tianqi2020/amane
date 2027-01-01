@@ -2112,7 +2112,7 @@ class SolverBackend:
             except RequestError as exc:  # (fork) R-57: 连接失败 / 超时 = 够不着过盾服务
                 if exc.failure is None or exc.failure.kind not in (FailureKind.CURL, FailureKind.TIMEOUT):
                     raise
-                raise RequestError(exc.url, replace(exc.failure, solver_unreachable=True)) from exc
+                raise RequestError(exc.url or self._url, replace(exc.failure, solver_unreachable=True)) from exc
         status = int(resp.status_code)
         try:
             data = response_json(resp)  # (fork)
