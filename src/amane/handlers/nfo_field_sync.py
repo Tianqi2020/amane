@@ -25,7 +25,10 @@ from ..organize import normalize_link_template, resolve_companion_paths
 from ..organize.template import PathEngine
 from ..parsing import is_protected_vr_spelling, media_file_info
 from ..utils.settle import settle_before_cancel
-from ._common import LibraryTaskLocks
+from ._common import (
+    LibraryTaskLocks,
+    stalled_postpone,  # (fork, Q425)
+)
 from .models import NfoFieldSyncPayload, NfoFieldSyncResult, OrganizePayload
 from .protocol import FollowupTask, RetryPlan, TaskHandler, TaskResult
 
@@ -169,6 +172,8 @@ class NfoFieldSyncHandler(TaskHandler[NfoFieldSyncPayload, NfoFieldSyncResult]):
         libraries = {lib.id: lib for lib in await self._repo.list_libraries() if lib.id is not None}
 
         done = 0
+        if waiting := await stalled_postpone(self._repo, libraries):  # (fork, Q425) 下面要拿全部库锁
+            return waiting
         async with AsyncExitStack() as stack:
             # (fork) 先上锁再读影片与文件清单: 等锁期间名字和路径都可能变. 全部库按 id 升序取 (与整理同序).
             for library_id in sorted(libraries):

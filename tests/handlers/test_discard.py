@@ -15,6 +15,9 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from amane.app.alerts import AlertBoard
+from amane.app.stall_monitor import watch_library_io
+from amane.concurrency import stall
 from amane.config import ColdSettings, ConfigManager, DiscardConfig, HotSettings
 from amane.db.discard import DiscardRecord
 from amane.db.models import Library, MediaFileStatus, Metadata
@@ -1125,3 +1128,45 @@ async def test_discard_waits_for_organize_on_the_same_library(repo: Repository, 
 
     assert (await running).success
     assert not case.videos[0].exists()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_discard_stuck_move_alerts_waits_and_finishes(
+    repo: Repository, tmp_path: Path, fake_rar: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(fork, Q425) 弃置挪原文件时网络盘没有响应: 告警、接着等、这个库不起新的写; 恢复后做完, 只挪一次."""
+    case = await _make(repo, tmp_path, fake_rar)
+    released = threading.Event()
+    calls: list[Path] = []
+    real = Path.rename
+
+    def rename(self: Path, target: Any) -> Path:
+        if self == case.videos[0]:
+            calls.append(self)
+            released.wait(60)
+        return real(self, target)
+
+    monkeypatch.setattr(Path, "rename", rename)
+    stall.use_limit(lambda: 0.3)
+    alerts = AlertBoard()
+    monitor = asyncio.create_task(watch_library_io(alerts, repo.list_libraries, every=0.05))
+    locks = LibraryTaskLocks()
+    try:
+        first = asyncio.create_task(DiscardHandler(repo, case.hot, library_locks=locks).handle(case.payload()))
+        await wait_until(lambda: bool(alerts.items()), timeout=LOAD_TOLERANT_TIMEOUT)
+        again = await asyncio.wait_for(
+            DiscardHandler(repo, case.hot, library_locks=locks).handle(case.payload()), LOAD_TOLERANT_TIMEOUT
+        )
+        assert again.postpone is not None and not first.done()
+        released.set()
+        result = await asyncio.wait_for(first, LOAD_TOLERANT_TIMEOUT)
+        await wait_until(lambda: not alerts.items(), timeout=LOAD_TOLERANT_TIMEOUT)
+    finally:
+        released.set()
+        monitor.cancel()
+        stall.use_limit(None)
+
+    assert result.success is True, result.error
+    assert len(calls) == 1 and not case.videos[0].exists()
+    assert (await case.refreshed()).discarded_at is not None
+    assert await repo.get_media_file_by_path(str(case.videos[0])) is None

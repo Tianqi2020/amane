@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from ..concurrency import stall  # (fork, Q425)
 from ..config import HotSettings
 from ..db.models import MediaFile, Metadata
 from ..enums import WatermarkTarget
@@ -635,6 +636,11 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
                 continue
             if normalize_link_template(library.link_template) is not None:
                 self._note(result, f"{media.path}: 库设置了链接模板, 海报位置不确定, 只更新资源")
+                continue
+            if stall.held_up(library.roots):  # (fork, Q425)
+                self._note(result, f"{media.path}: 片库读写卡住, 这次没换海报")
+                result.place_failed += 1
+                ok = False
                 continue
             try:
                 async with await self._locks.get(media.library_id):

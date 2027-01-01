@@ -14,6 +14,7 @@ import structlog
 from pydantic import BaseModel, Field
 
 from .. import failures
+from ..concurrency import stall  # (fork, Q425)
 from ..config import HotSettings
 from ..db.models import Library, MediaFile, Metadata
 from ..db.repository import Repository
@@ -177,6 +178,7 @@ def _place_marked_covers(
     return reports
 
 
+@stall.writes  # (fork, Q425) NFO 已经写过: 目标查询超时不能抛出去, 停在只改了一半
 async def _update_images(
     metadata: Metadata,
     library: Library,

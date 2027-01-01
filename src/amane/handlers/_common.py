@@ -4,12 +4,13 @@ import asyncio
 import contextlib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import structlog
 
 from .. import failures
 from ..build_info import code_version
+from ..concurrency import stall  # (fork, Q425)
 from ..db import Library, MediaFileStatus
 from ..db.repos import StageEntry
 from ..library import (
@@ -28,8 +29,9 @@ from ..parsing import StereoFormat, effective_definition, effective_stereo_forma
 from ..parsing.subtitle_language import SubtitleVerdict
 from ..utils.oshash import compute_oshash
 from ..utils.path import nfc_path
-from ..utils.threads import existing_disk_path, in_thread
+from ..utils.threads import existing_disk_path, walk_in_thread
 from .duration_review import check_durations
+from .protocol import TaskResult  # (fork, Q425)
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterable, Mapping, Sequence
@@ -111,18 +113,43 @@ class LibraryTaskLocks:
             return lock
 
 
+async def stalled_library(repo: Repository, library_ids: Iterable[int], *, extra: Iterable[str] = ()) -> str | None:
+    """(fork, Q425) 这些库 (或 ``extra`` 目录) 有读写卡住时返回库名 (或目录)."""
+    if not stall.stuck():
+        return None
+    for folder in extra:
+        if folder and stall.held_up([folder]):
+            return folder
+    for library_id in sorted(set(library_ids)):
+        library = await repo.get_library(library_id)
+        if library is not None and stall.held_up(library.roots):
+            return library.name
+    return None
+
+
+async def stalled_postpone(
+    repo: Repository, library_ids: Iterable[int], *, extra: Iterable[str] = ()
+) -> TaskResult[Any] | None:
+    """(fork, Q425) 写任务起跑前调: 卡住的库不再起新的写, 任务原样放回队列, 过一阵再来."""
+    name = await stalled_library(repo, library_ids, extra=extra)
+    if name is None:
+        return None
+    return TaskResult(success=False, postpone=f"片库「{name}」读写卡住, 恢复后再做")
+
+
 def _maybe_file(f: Path) -> bool:
     """常规文件或符号链接 (含断链) 视为文件入口; 目录不产出."""
     return f.is_file() or f.is_symlink()
 
 
-@in_thread
+@walk_in_thread
 def scan_library(scan_dir: Path, *, recursive: bool, scan: LibraryScan) -> list[LibraryHit]:
     """目录本身与回收目录不产出."""
     glob_pattern = "**/*" if recursive else "*"
     hits: list[LibraryHit] = []
     # 跳过目录与回收目录; 其余按规则分类.
     for file_path in scan_dir.glob(glob_pattern):
+        stall.beat()  # (fork, Q425)
         if not _maybe_file(file_path):
             continue
         kind = scan.classify(file_path)
