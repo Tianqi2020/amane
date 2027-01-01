@@ -322,7 +322,7 @@ from .models import (
     TranslationFailure,
     WitnessOutcome,
 )
-from .online_check import askable_sites, note_online_scrape, remembered_misses  # (fork)
+from .online_check import askable_sites, note_online_scrape, reference_query, remembered_misses  # (fork)
 from .performer_flag_sync import queue_performer_flag_recompute  # (fork)
 from .pinned_urls import pinned_for_scrape  # (fork)
 from .preferred_content_id import library_preferred_ids  # (fork)
@@ -4137,7 +4137,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 self._hot(), sources_runtime.get_store(), meta.number, content_type, meta.release, sites
             )
             crawlers = await self._factory.get_crawlers(sites)
-            query = SearchQuery(number=meta.number, content_type=content_type)
+            query = reference_query(meta)  # (fork) 带库里的演员名: 不带时按演员检索的站一律不收
             sites = [
                 site
                 for site in sites
