@@ -153,7 +153,9 @@ async def _source_review(repo: Repository, name: str) -> int:
     await repo.upsert_metadata(f"BU-{name}", actors=[name])
     [actor] = await repo.get_actors_by_names([name])
     assert actor.id is not None
-    await repo.replace_actor_identity_records(actor.id, [ActorIdentityDraft("minnano", "none", "unverified", 0, 0, "没有作品证据", {}, None)])
+    await repo.replace_actor_identity_records(
+        actor.id, [ActorIdentityDraft("minnano", "none", "unverified", 0, 0, "没有作品证据", {}, None)]
+    )
     await repo.replace_actor_field_reviews(
         actor.id,
         [
