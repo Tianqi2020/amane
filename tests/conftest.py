@@ -22,6 +22,7 @@ from amane.aggregate import tunables
 from amane.db.embeddings import EmbeddingStore
 from amane.db.models import Resource
 from amane.db.repository import Repository
+from amane.handlers import duration_review
 from amane.library.journal import ChangeJournal, set_journal
 from amane.library.watch_suspension import get_watch_suspension
 from amane.llm.retry_backoff import actor_overview_backoff
@@ -59,6 +60,13 @@ def _reset_actor_retry_backoff() -> Iterator[None]:  # (fork, Q599)
     """演员简介连续不合格的计数是进程级状态: 每个测试后清零."""
     yield
     actor_overview_backoff.reset()
+
+
+@pytest.fixture(autouse=True)
+def _reset_left_to_user() -> Iterator[None]:  # (fork)
+    """「过了待审、没整理」记的文件编号是进程级状态, 各用例的库从头编号: 不清会串到别的用例, 多出一条告警."""
+    yield
+    duration_review._left_to_user.clear()
 
 
 @pytest.fixture(autouse=True)
