@@ -168,11 +168,10 @@ def _own_release_is_early(data: MediaMetadata, earliest: date) -> bool:
 
 
 def _typical_runtime(runtimes: Sequence[int]) -> float:
-    """(fork, Q513) 片长中位数, 明显偏离的不算: 不到其他来源 (中位数) 一半的一份异常短的片长会把中位数拉偏, 版本就判错."""
-    kept = [
-        r for i, r in enumerate(runtimes) if len(runtimes) < 2 or r >= median([*runtimes[:i], *runtimes[i + 1 :]]) / 2
-    ]
-    return median(kept or runtimes)
+    """(fork, Q513) 片长中位数, 明显偏离的不算: 不到全部来源中位数一半的异常短片长去掉后再取中位数.
+    按全部值的中位数比, 几家一致的值不会因为一个很长的值被当成异常."""
+    floor = median(runtimes) / 2
+    return median([r for r in runtimes if r >= floor])
 
 
 def snapshot_kinds(snapshots: Mapping[str, MediaMetadata], *, deluxe_titles: bool = True) -> dict[str, EditionKind]:

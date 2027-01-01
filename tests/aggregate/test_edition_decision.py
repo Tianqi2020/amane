@@ -5,6 +5,7 @@ import pytest
 from amane.aggregate.edition_decision import (
     EditionFacts,
     EditionTolerance,
+    _typical_runtime,
     conflicting_minutes,
     decide,
     snapshot_kinds,
@@ -23,6 +24,20 @@ from amane.crawlers.models import MediaMetadata
 from amane.crawlers.sites.dmm import DmmCrawler
 
 K = EditionKind
+
+
+@pytest.mark.parametrize(
+    ("runtimes", "expected"),
+    [
+        ([240, 59], 240),
+        ([120, 120, 480], 120),  # 两个一致的短值不会因为一个长值被丢掉
+        ([60, 60, 240], 60),
+        ([240, 241, 59], 240.5),
+        ([120], 120),
+    ],
+)
+def test_typical_runtime_drops_only_values_under_half_the_median(runtimes: list[int], expected: float) -> None:
+    assert _typical_runtime(runtimes) == expected
 
 
 def _snap(title: str, runtime: int = 120, release: str = "2010-05-01", **kw: object) -> MediaMetadata:
