@@ -26,6 +26,7 @@ from ..aggregate.actor_pair_settle import (  # (fork)
     common_names,
     pages_listing_both,
     pages_sharing_id,
+    profiles_apart,
     settle_pair,
 )
 from ..aggregate.actor_second_evidence import (
@@ -539,6 +540,8 @@ class StageNameUpdater:
         same_page: Collection[str] = (),
     ) -> tuple[str | None, str | None]:
         """(fork) 按库里已有的材料看这一对是不是不构成同一人的证据 (``settle_pair``); 返回看 ``same_page`` 与不看它的两个结论."""
+        if why := profiles_apart((await self._held_pages(first), await self._held_pages(second))):  # (fork, Q569)
+            return why, why
         a, b = await self._pair_side(first, side_a), await self._pair_side(second, side_b)
         pair = (a.name, b.name)
         shared = [n for n in common_names(a, b) if await alias_is_shared(self._repo, n, ignore=pair)]

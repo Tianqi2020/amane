@@ -15,13 +15,15 @@
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping
+from contextlib import suppress
 from dataclasses import dataclass
+from datetime import date
 from typing import TYPE_CHECKING
 
 from ..enums import SiteName
 from ..utils.name_key import match_key
 from .actor_dup import NOT_SAME_MIN_GROUPS, normalize_id
-from .actor_identity import source_group
+from .actor_identity import source_group, witness_group
 from .actor_second_evidence import EXCLUDED_SITES, SPLIT_ID_KEYS, SecondEvidence, Side
 from .name_keyed_pages import NAME_KEYED_SITES
 from .name_strength import SHORT_NAME_MIN_KEY, is_given_only
@@ -29,7 +31,22 @@ from .name_strength import SHORT_NAME_MIN_KEY, is_given_only
 if TYPE_CHECKING:
     from ..crawlers.actor import ActorMetadata
 
-__all__ = ["PageList", "PairSide", "common_names", "page_ref", "pages_listing_both", "pages_sharing_id", "settle_pair"]
+__all__ = [
+    "PageList",
+    "PairSide",
+    "common_names",
+    "page_ref",
+    "pages_listing_both",
+    "pages_sharing_id",
+    "profiles_apart",
+    "settle_pair",
+]
+
+
+APART_PROFILE_GROUPS = 3
+APART_PROFILE_YEARS = 2
+APART_PROFILE_CM = 5
+"""(fork, Q569, 我们定的) 判两个人要: 每边几个独立站点组写同一个生日, 两边生日差几年、身高差几厘米起."""
 
 
 @dataclass(frozen=True)
@@ -133,6 +150,31 @@ def pages_sharing_id(held: tuple[Mapping[str, ActorMetadata], Mapping[str, Actor
         if one and one == two:
             found.append(site)
     return found
+
+
+def _agreed_profile(held: Mapping[str, ActorMetadata]) -> tuple[date, int] | None:
+    """(fork, Q569) 这一边各站一致写的完整生日与身高: 只有一个完整生日、至少 ``APART_PROFILE_GROUPS`` 个独立站点组写它、有身高."""
+    days: dict[date, set[str]] = {}
+    heights: list[int] = []
+    for site, meta in held.items():
+        if meta.height:
+            heights.append(meta.height)
+        with suppress(ValueError):  # 没写全 (只有年份、00 月日) 的生日不算
+            days.setdefault(date.fromisoformat(meta.birthday or ""), set()).add(witness_group(site))
+    if len(days) != 1 or not heights:
+        return None
+    ((day, groups),) = days.items()
+    return (day, sorted(heights)[len(heights) // 2]) if len(groups) >= APART_PROFILE_GROUPS else None
+
+
+def profiles_apart(held: tuple[Mapping[str, ActorMetadata], Mapping[str, ActorMetadata]]) -> str | None:
+    """(fork, Q569) 两边的资料各自被多站一致写定、生日年份与身高都对不上: 是两个人, 不管有没有站把两个名字列在一页; 否则 ``None``."""
+    a, b = _agreed_profile(held[0]), _agreed_profile(held[1])
+    if a is None or b is None or abs(a[0].year - b[0].year) < APART_PROFILE_YEARS:
+        return None
+    if abs(a[1] - b[1]) < APART_PROFILE_CM:
+        return None
+    return f"多个站一致写的资料对不上: 生日 {a[0]} / {b[0]}, 身高 {a[1]} / {b[1]}, 是两个人"
 
 
 def settle_pair(
