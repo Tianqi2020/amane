@@ -76,9 +76,8 @@ from .actor_identity_rules import (
 )
 from .actor_overview_pick import prefer_wiki_overview, skip_thin_minnano  # (fork)
 from .actor_profile_fix import PROFILE_KEYS, sane_profile
-from .birthday_precision import PlaceholderTable, lone_new_year, new_year_reduced
+from .birthday_precision import PlaceholderTable, lone_new_year, new_year_reduced, shift_survivors
 from .birthday_slip import (  # (fork)
-    SHIFTED_SITES,
     SLIP_DAYS,
     agreeing_sites,
     better_day,
@@ -747,10 +746,29 @@ def apply_year_only_rule(votes: dict[str, FieldVote]) -> None:
         votes["birthday"] = dataclasses.replace(vote, alt_years=tuple(alts))
 
 
-def _shift_birthday(site: str, meta: ActorMetadata) -> ActorMetadata:
-    """(fork, Q538) 生日常早一天、先挪后计票的站 (``birthday_slip.SHIFTED_SITES``): 进计票的页面换成挪后的生日."""
-    day = shifted_birthday(site, meta.birthday)
-    return meta if day == meta.birthday else meta.model_copy(update={"birthday": day})
+def _shift_for_vote(
+    voting: Mapping[str, ActorMetadata],
+    library: Mapping[str, LibraryValue] | None,
+    res: Resolution,
+    written: Mapping[str, str | None],
+) -> tuple[dict[str, ActorMetadata], Mapping[str, LibraryValue] | None]:
+    """(fork, Q538) 进生日计票的页面里, ``birthday_slip.SHIFTED_SITES`` 的完整生日换成往后挪一天的值.
+
+    (Q538 第四轮) 挪一天只用在计票: 拿生日认人、判占位都已按页面原值 (``written``) 做完, 降过精度的 (``res.birthday_demoted``) 不挪;
+    挪后成了只有它一家写的 1 月 1 日的只算到年份, 同样记进 ``res.birthday_demoted``, 库内值与它相同的一起降 (``demote_birthdays`` 同一做法).
+    计票用的生日已清空的页 (弱页面) 不动."""
+    out = dict(voting)
+    demoted_values: dict[str, str] = {}
+    for site, day in shift_survivors(written, res.birthday_demoted, source_group).items():
+        meta = out.get(site)
+        if meta is None or not meta.birthday or meta.birthday != written.get(site):
+            continue
+        out[site] = meta.model_copy(update={"birthday": day})
+        if date_precision(day) != "day":
+            res.birthday_demoted[site] = (meta.birthday, day)
+            demoted_values[meta.birthday] = day
+            demoted_values[shifted_birthday(site, meta.birthday) or meta.birthday] = day
+    return out, _demoted_library(library, demoted_values) if demoted_values else library
 
 
 def _settle_birthday_day(
@@ -1786,7 +1804,7 @@ def resolve_site_results(
             trusted[key] = trusted.get(key, frozenset()) | {site}
     known = trusted
     counter_sites = {site for site, a in res.assessments.items() if a.counter}
-    usable = {site: _shift_birthday(site, meta) for site, meta in present.items() if site not in res.status}
+    usable = {site: meta for site, meta in present.items() if site not in res.status}
     prefer = {site for site, meta in usable.items() if meta.name and identity_key(meta.name) in display_keys}
     if borrowed:  # (fork) 别的照用页面也列着的名字不算独家
         kept_keys = {k for m in usable.values() for k in _identity_keys(m)} | display_keys
@@ -1819,9 +1837,9 @@ def resolve_site_results(
     if "birthday" in {**(library or {}), **(stored or {})} or any(birthdays.values()):
         weak |= BIRTHDAY_PASSIVE_SITES  # (fork)
     voting_input = {s: m.model_copy(update={"birthday": None}) if s in weak else m for s, m in usable.items()}
-    voting, library = demote_birthdays(
-        voting_input, library, res, placeholders, {s: m.birthday for s, m in usable.items()}
-    )
+    written = {s: m.birthday for s, m in usable.items()}
+    voting, library = demote_birthdays(voting_input, library, res, placeholders, written)
+    voting, library = _shift_for_vote(voting, library, res, written)  # (fork, Q538) 占位按页面原值判过之后才挪
     votes = vote_fields(voting, evidence, order=order, preferred=prefer, tiebreak_fields=TIEBREAK_FIELDS)
 
     # 无证据、冲突、名字孤立: 视同错人. 冲突各方都孤立时谁也不判.
@@ -3345,9 +3363,6 @@ def merge_actor_checked(
         if site in out.raw and kept[site] != meta:
             changed = {"birthplace", "provider_ids", *PROFILE_KEYS}
             out.raw[site] = {**out.raw[site], **meta.model_dump(include=changed)}
-    for site in SHIFTED_SITES:  # (fork, Q538) 计票用的是挪后一天的生日; 快照照存页面原值
-        if site in out.raw and (page := results.get(site)) is not None:
-            out.raw[site]["birthday"] = page.birthday
 
     for name in VOTE_FIELDS:
         setattr(out, name, None)

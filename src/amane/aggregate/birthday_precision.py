@@ -23,12 +23,12 @@ from __future__ import annotations
 
 import calendar
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 
 from ..utils.dates import date_precision
-from .birthday_slip import EARLY_DAY_SITES  # (fork)
+from .birthday_slip import EARLY_DAY_SITES, SHIFTED_SITES, shifted_birthday  # (fork)
 
 __all__ = [
     "KIND_DAY",
@@ -41,6 +41,7 @@ __all__ = [
     "detect_placeholders",
     "lone_new_year",
     "new_year_reduced",
+    "shift_survivors",
     "table_from_entries",
 ]
 
@@ -149,6 +150,26 @@ def new_year_reduced(value: str) -> str:
     if (day.month, day.day) != (1, 1):
         day += timedelta(days=1)
     return f"{day.year:04d}-00-00"
+
+
+def shift_survivors(
+    written: Mapping[str, str | None], demoted: Collection[str], group_of: Callable[[str], str]
+) -> dict[str, str]:
+    """(fork, Q538 第四轮) 计票用的生日: ``SHIFTED_SITES`` 的完整日期往后挪一天, 站点 -> 计票用的值.
+
+    ``written`` 是各页面的原值 (没挪过), 调用方已按原值判过占位 (各站占位表、别站占位日期的前一天、单一来源的 1 月 1 日), 降过精度的站
+    (``demoted``) 不挪: 占位表是按页面原值统计的, 挪后的月日 (11-29 挪成 11-30) 在表里认不出, 不能让占位写法变成确切日期.
+    挪后成了只有它一个来源写的 1 月 1 日的 (原值 12-31), 与别的站一样只算到年份 (``lone_new_year``)."""
+    moved: dict[str, str] = {}
+    for site in sorted(SHIFTED_SITES):
+        value = written.get(site)
+        day = shifted_birthday(site, value)
+        if site not in demoted and day and day != value:
+            moved[site] = day
+    if not moved:
+        return {}
+    lone = lone_new_year({**written, **moved}, group_of)
+    return {site: new_year_reduced(day) if lone.get(site) == day else day for site, day in moved.items()}
 
 
 def _expected_md_share(month_day: str) -> float:

@@ -50,8 +50,8 @@ from ...aggregate.actor_unverified import (
     rules_out,
 )
 from ...aggregate.actor_vote import STORED_SITE
-from ...aggregate.birthday_precision import PlaceholderTable, lone_new_year, new_year_reduced
-from ...aggregate.birthday_slip import slipped_placeholders
+from ...aggregate.birthday_precision import PlaceholderTable, lone_new_year, new_year_reduced, shift_survivors
+from ...aggregate.birthday_slip import slipped_placeholders, unshifted_birthday
 from ...crawlers.actor import ActorMetadata
 from ...db.actor_person import locked_fields_of
 from ...db.alias_films import ALIAS_REVIEW_PREFIX
@@ -68,6 +68,7 @@ from ...db.repos.actor_field_reviews import (
     draft_fingerprint,
 )
 from ...handlers.birthday_placeholders import load_placeholder_table
+from ...utils.dates import date_precision
 from .base import RowRejudger
 from .protocol import ApplyResult, RejudgeContext, RejudgeKind, RejudgeOutcome, RejudgeVerdict
 
@@ -107,18 +108,24 @@ def vote_for_candidates(
     ``library`` 是当前库内值与来源 (``library_values`` 判过算一票的); 候选里记着的 ``LIBRARY_SITE`` 一项是当时的库内值, 不用,
     以现在库里的值为准.
     ``placeholders`` 是各站的生日占位写法: 候选里命中占位的生日按站降精度 (只有年份 / 年月), 与刮削时同一规则. 候选里代表库内现值的旧假站点 (``STORED_SITE``) 同样不计票.
-    ``stored`` 是库里的现值 (不论核对过没有), 新值只有一个来源又与它差一年以上时仍按冲突转人工审 (Q207), 不被自动改判盖掉."""
+    ``stored`` 是库里的现值 (不论核对过没有), 新值只有一个来源又与它差一年以上时仍按冲突转人工审 (Q207), 不被自动改判盖掉.
+    (fork, Q538 第四轮) 候选里 xslist (``birthday_slip.SHIFTED_SITES``) 的完整生日是挪后一天的值: 与刮削一样先换回页面原值判占位,
+    没降精度的再照挪后的值计票 (``birthday_precision.shift_survivors``)."""
     if field not in VOTE_FIELDS:
         return None
     results: dict[str, ActorMetadata] = {}
     demoted: dict[str, str] = {}
     lowered: dict[str, tuple[str, str]] = {}
     lone: Mapping[str, str] = {}
-    if field == "birthday":  # (fork) 单一来源的 1 月 1 日只算到年份
-        lone = lone_new_year(
-            {s: value for value, sites in candidates.items() for s in sites if s not in (LIBRARY_SITE, STORED_SITE)},
-            source_group,
-        )
+    pages: dict[str, str] = {}  # (fork, Q538 第四轮) 生日: 站点 -> 页面原值 (候选里 xslist 是挪后一天的值)
+    if field == "birthday":
+        pages = {
+            s: unshifted_birthday(s, value) or value
+            for value, sites in candidates.items()
+            for s in sites
+            if s not in (LIBRARY_SITE, STORED_SITE)
+        }
+        lone = lone_new_year(dict(pages), source_group)  # (fork) 单一来源的 1 月 1 日只算到年份
     for value, sites in candidates.items():
         try:
             parsed: str | int = int(value) if field in _NUMERIC_FIELDS else value
@@ -127,24 +134,35 @@ def vote_for_candidates(
         for site in sites:
             if site in (LIBRARY_SITE, STORED_SITE):
                 continue
-            site_value = parsed
-            if site in lone and isinstance(parsed, str) and lone[site] == parsed:
-                site_value = new_year_reduced(parsed)
-                demoted[parsed] = site_value
-                lowered[site] = (parsed, site_value)
-            elif field == "birthday" and placeholders and isinstance(parsed, str):
-                site_value = placeholders.demote(site, parsed) or parsed
-                if site_value != parsed:
-                    demoted[parsed] = site_value
-                    lowered[site] = (parsed, site_value)
+            page = pages.get(site, parsed)
+            site_value = page
+            if site in lone and isinstance(page, str) and lone[site] == page:
+                site_value = new_year_reduced(page)
+                lowered[site] = (page, site_value)
+            elif field == "birthday" and placeholders and isinstance(page, str):
+                site_value = placeholders.demote(site, page) or page
+                if site_value != page:
+                    lowered[site] = (page, site_value)
+            if site in lowered:  # 库内值与页面原值或候选里的值 (xslist 挪后的) 相同的一起降
+                demoted[str(page)] = demoted[str(parsed)] = str(site_value)
             results[site] = ActorMetadata.model_validate({"name": "", field: site_value})
     if not results:
         return None
-    given = {site: str(value) for value, sites in candidates.items() for site in sites if site in results}
+    given = {
+        site: pages.get(site, str(value)) for value, sites in candidates.items() for site in sites if site in results
+    }
     slipped = slipped_placeholders(given, lowered, source_group, confirmed_sites) if lowered else {}
+    shown = {site: str(value) for value, sites in candidates.items() for site in sites if site in results}
     for site, (raw, reduced) in slipped.items():
         results[site] = ActorMetadata(name="", birthday=reduced)
         demoted.setdefault(raw, reduced)
+        demoted.setdefault(shown[site], reduced)
+    if field == "birthday":  # (fork, Q538) 占位按页面原值判过之后, 没降精度的照挪后的值计票
+        for site, day in shift_survivors(given, {*lowered, *slipped}, source_group).items():
+            results[site] = ActorMetadata(name="", birthday=day)
+            if date_precision(day) != "day":
+                demoted.setdefault(given[site], day)
+                demoted.setdefault(shown[site], day)
     full_order = [*order, *(site for site in results if site not in order)]
     evidence = {site: (Evidence.CONFIRMED if site in confirmed_sites else Evidence.NONE) for site in results}
     if library is not None and str(library.value) in demoted:
