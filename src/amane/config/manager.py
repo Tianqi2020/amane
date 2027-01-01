@@ -790,7 +790,7 @@ class SiteConfig(SettingsModel):
     base_url: str | None = Field(default=None, json_schema_extra={"x-secret": "url"})
     use_proxy: bool = Field(
         default=True,
-        description="关闭则该站点的域名直连, 站点代理与全局代理都不使用; 对浏览器渲染后端无效 (浏览器沿用全局代理或后端自身出口)",
+        description="关闭则该站点的域名直连, 站点代理与全局代理都不使用; 对浏览器渲染后端无效 (本机浏览器直连, solver 用它自身的出口)",
     )
     """``False`` 表示该站点的域名直连: 站点代理与全局代理都不使用. 浏览器后端不受影响."""
     proxy: str | None = Field(

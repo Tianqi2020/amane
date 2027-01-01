@@ -20,7 +20,7 @@ import os
 import shutil
 import time
 from abc import ABC, abstractmethod
-from contextlib import AsyncExitStack, nullcontext
+from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -32,7 +32,6 @@ from curl_cffi import CurlError
 from curl_cffi.requests import AsyncSession
 
 from ..enums import BrowserBackendName
-from ..secret_scrub import redact_proxy
 from .backends import MODULE_BACKENDS, module_available
 from .bsk import BskBackend
 from .challenge import ChallengeMemory, pause_bypass
@@ -467,7 +466,7 @@ class BrowserPool:
         self._solver_reuse_proxy = solver_reuse_proxy
         self._default = tuple(b for b in dict.fromkeys(default_backends) if b is not BrowserBackendName.OFF)
         self._solver_url = solver_url
-        self._proxy = proxy
+        self._proxy = proxy  # (fork, Q588 ①) 过盾一律直连: 不传给任何后端
         self._web = web_client
         self._timeout_ms = timeout_ms
         self._bsk_path = bsk_path
@@ -482,17 +481,17 @@ class BrowserPool:
     @property
     def has_default_proxy(self) -> bool:
         """(fork) 没有逐请求指定代理时会不会经别的代理发出 (全局代理 / solver 复用的代理)."""
-        return bool(self._proxy or self._solver_reuse_proxy)
+        return bool(self._solver_reuse_proxy)
 
     @property
     def default_proxy(self) -> str | None:
-        """(fork, Q485) 没有逐请求指定代理时本机浏览器后端的出口 (限速按它归桶); 过盾服务那一路见 ``solver_exit``."""
-        return self._proxy
+        """(fork, Q485) 没有逐请求指定代理时本机浏览器后端的出口 (限速按它归桶): 直连 (Q588 ①, 过盾一律直连, 不用全局代理)."""
+        return None
 
     @property
     def solver_exit(self) -> str | None:
-        """(fork, Q485) 没有逐请求指定代理时过盾服务与直连复用的出口: 过盾复用代理, 没设按全局代理推 (过盾服务实际从哪出去没核实)."""
-        return self._solver_reuse_proxy or self._proxy
+        """(fork, Q485) 没有逐请求指定代理时过盾服务与直连复用的出口: 过盾复用代理, 没设即直连."""
+        return self._solver_reuse_proxy or None
 
     def resolve(self, site_backends: Sequence[BrowserBackendName] | None = None) -> tuple[BrowserBackendName, ...]:
         """按尝试顺序给出后端: 全局非空用全局, 否则用网站自己的, 都没有用默认顺序."""
@@ -943,13 +942,10 @@ class BrowserPool:
     def _create(self, name: BrowserBackendName) -> BrowserBackend:
         match name:
             case BrowserBackendName.PATCHRIGHT:
-                return PatchrightBackend(proxy=self._proxy, default_timeout=self._timeout_ms)
+                return PatchrightBackend(proxy=None, default_timeout=self._timeout_ms)  # (fork, Q588 ①) 过盾直连
             case BrowserBackendName.CAMOUFOX:
-                return CamoufoxBackend(proxy=self._proxy, default_timeout=self._timeout_ms)
+                return CamoufoxBackend(proxy=None, default_timeout=self._timeout_ms)  # (fork, Q588 ①)
             case BrowserBackendName.BSK:
-                if self._proxy:
-                    # (fork)
-                    logger.warning("bsk backend ignores global proxy", proxy=redact_proxy(self._proxy))
                 return BskBackend(bsk_path=self._bsk_path, default_timeout=self._timeout_ms)
             case BrowserBackendName.SOLVER:
                 return SolverBackend(
@@ -1738,9 +1734,8 @@ class SolverBackend:
         return await self._post_form_via_solver(url, data, effective, proxy, confirm)
 
     def _exit_of(self, proxy: str | None) -> AbstractContextManager[None]:
-        """(fork, Q485) 过盾服务取页的限速出口: 逐请求代理, 否则过盾复用代理; 两个都没有时沿用调用方记的."""
-        exit_ = proxy or self._reuse_proxy
-        return _render_exit(exit_) if exit_ else nullcontext()
+        """(fork, Q485) 过盾服务取页的限速出口: 逐请求代理, 否则过盾复用代理; 两个都没有即直连 (和复用直连同一个桶)."""
+        return _render_exit(proxy or self._reuse_proxy)
 
     async def _post_form_direct(
         self,

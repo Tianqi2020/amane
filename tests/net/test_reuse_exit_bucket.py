@@ -112,7 +112,18 @@ def test_pool_tells_the_local_browser_exit_from_the_solver_exit() -> None:
         )
 
     both = pool(GLOBAL, REUSE)
-    assert (both.default_proxy, both.solver_exit) == (GLOBAL, REUSE)
-    only_reuse = pool(None, REUSE)
-    assert (only_reuse.default_proxy, only_reuse.solver_exit, only_reuse.has_default_proxy) == (None, REUSE, True)
-    assert pool(GLOBAL, "").solver_exit == GLOBAL
+    assert (both.default_proxy, both.solver_exit, both.has_default_proxy) == (None, REUSE, True)
+    direct = pool(GLOBAL, "")
+    assert (direct.default_proxy, direct.solver_exit, direct.has_default_proxy) == (None, None, False)
+    for backend in (BrowserBackendName.PATCHRIGHT, BrowserBackendName.CAMOUFOX):  # (Q588 ①) 本机过盾直连
+        assert direct._instance(backend)._proxy is None  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+async def test_solver_request_and_direct_reuse_share_the_direct_bucket() -> None:
+    charged: list[object] = []
+    solver = _solver(charged, "")
+    with render_exit(GLOBAL):
+        await solver.get_page("https://example.org/1", scope="example")
+        await solver.get_page("https://example.org/2", scope="example")
+    assert charged == [(None,), (None,)]
