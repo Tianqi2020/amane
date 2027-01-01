@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import collections.abc as abc
 import re
+from contextlib import contextmanager
 from types import UnionType
 from typing import Annotated, Any, Literal, TypeAliasType, Union, get_args, get_origin
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
@@ -90,6 +91,11 @@ _SECRET_FLAG_PARTS = ("token", "key", "auth", "pass", "secret", "cred")
 
 class SecretConfigError(ValueError):
     """提交的占位无法安全还原 (地址变了而密钥没重填等); 消息不含任何密钥值."""
+
+    def __init__(self, message: str, *path: str) -> None:
+        super().__init__(message)
+        self.path = list(path)
+        """(fork) 出错字段的设置路径 (各段); 接口按它把说明挂到字段下. 空表示说不出是哪一项."""
 
 
 class UnsupportedSecretShape(TypeError):
@@ -264,27 +270,31 @@ def _restore_dsn(value: str, old: object) -> str:
     except Exception:
         old_url = None
     if old_url is None:
-        raise SecretConfigError("连接串里的密码是占位, 但原来没有可沿用的值, 请重新填写密码")
+        raise SecretConfigError("连接串里的密码还是 ***, 原来又没有可沿用的值, 请把它换成真实密码")
     if (url.drivername, (url.host or "").lower(), url.port, url.username) != (
         old_url.drivername,
         (old_url.host or "").lower(),
         old_url.port,
         old_url.username,
     ):
-        raise SecretConfigError("地址改了 (协议 / 主机 / 端口 / 用户名), 请重新填写密码")
+        raise SecretConfigError(
+            "连接串的地址改了 (协议 / 主机 / 端口 / 用户名), 连接串里的密码还是 ***, 请把它换成真实密码"
+        )
     if url.password == _MASK:
         if old_url.password is None:
-            raise SecretConfigError("原连接串没有密码, 请重新填写")
+            raise SecretConfigError("原来的连接串没有密码, 连接串里的密码还是 ***, 请把它换成真实密码")
         url = url.set(password=old_url.password)
     if masked_query:
         query = dict(url.query)
         for key in masked_query:
             if key not in old_url.query:
-                raise SecretConfigError("连接串参数里的密码是占位, 但原来没有可沿用的值, 请重新填写")
+                raise SecretConfigError("连接串参数里的密码还是 ***, 原来又没有可沿用的值, 请把它换成真实密码")
             query[key] = old_url.query[key]
         url = url.set(query=query)
     if _dsn_target(url) != _dsn_target(old_url):
-        raise SecretConfigError("连接参数改了 (含 host / hostaddr / service 等), 请重新填写密码")
+        raise SecretConfigError(
+            "连接串的参数改了 (含 host / hostaddr / service 等), 连接串里的密码还是 ***, 请把它换成真实密码"
+        )
     return url.render_as_string(hide_password=False)
 
 
@@ -432,6 +442,16 @@ def _check_list_aligned(value: list[Any], old: Any, *, text: bool = False) -> No
 
 
 # ---- 遍历 ----
+
+
+@contextmanager
+def _at(key: str) -> abc.Iterator[None]:
+    """(fork) 里层的 ``SecretConfigError`` 往外抛时补上这一段路径."""
+    try:
+        yield
+    except SecretConfigError as e:
+        e.path.insert(0, key)
+        raise
 
 
 class _Walker:
@@ -627,7 +647,8 @@ class _Walker:
             for k, v in value.items():
                 old_v = old.get(k) if isinstance(old, dict) else None
                 # 字典里已有的模型条目按字段合并 (``manager.py::_deep_merge``), 条目内省略的密钥会沿用旧值
-                new = self.value(inner, inherited, v, old_v, merged=merged)
+                with _at(str(k)):
+                    new = self.value(inner, inherited, v, old_v, merged=merged)
                 if new is not _DROP:
                     out[k] = new
             return out
@@ -639,7 +660,8 @@ class _Walker:
             items = []
             for i, v in enumerate(value):
                 old_v = old[i] if isinstance(old, list) and i < len(old) else None
-                new = self.value(inner, inherited, v, old_v, merged=False)
+                with _at(str(i)):
+                    new = self.value(inner, inherited, v, old_v, merged=False)
                 if new is not _DROP:
                     items.append(new)
             return items
@@ -658,7 +680,8 @@ class _Walker:
             if self.mode == "restore" and extra.get(MANAGED_KEY):
                 del out[name]  # 服务端维护的字段, 提交的值一律忽略
                 continue
-            new = self.value(info.annotation, extra, out[name], old.get(name), merged=merged)
+            with _at(name):
+                new = self.value(info.annotation, extra, out[name], old.get(name), merged=merged)
             if new is _DROP:
                 del out[name]
             else:
@@ -684,9 +707,29 @@ class _Walker:
                     continue
                 if name in patch:
                     if _contains_placeholder(patch[name]):
-                        raise SecretConfigError(f"{bound} 改了, 请重新填写 {name}")
+                        raise SecretConfigError(f"「{_label(bound)}」改了, 请重新填写「{_label(name)}」", name)
                 elif merged and old.get(name) and old.get(name) != info.default:  # 默认值是公开的, 不算凭据
-                    raise SecretConfigError(f"{bound} 改了, 请重新填写 {name}")
+                    raise SecretConfigError(f"「{_label(bound)}」改了, 请重新填写「{_label(name)}」", name)
+
+
+#: (fork) 带绑定关系的凭据字段与地址字段在界面上的栏名, 报错里用它, 不用内部字段名.
+FIELD_LABELS = {
+    "dsn": "PostgreSQL 连接串",
+    "read_password": "只读角色密码",
+    "base_url": "服务地址",
+    "url": "服务器地址",
+    "proxy": "代理",
+    "api_key": "API 密钥",
+    "api_token": "API Token",
+    "api_user": "API 用户名",
+    "cookie": "Cookie",
+    "login_username": "账号",
+    "login_password": "密码",
+}
+
+
+def _label(name: str) -> str:
+    return FIELD_LABELS.get(name, name)
 
 
 def bound_targets(extra: dict[str, Any]) -> list[str]:

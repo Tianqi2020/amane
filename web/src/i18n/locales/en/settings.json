@@ -5240,6 +5240,7 @@
     "cancel": "Cancel"
   },
   "secretField": {
+    "dsnMasked": "*** in the connection string stands for the saved password: it is kept if you only change the database name. If you change the scheme, host, port, user name or parameters, replace *** with the real password.",
     "set": "Set (leave empty to keep)",
     "unset": "Not set",
     "rebind": "Address changed: enter the key again, otherwise saving is rejected",

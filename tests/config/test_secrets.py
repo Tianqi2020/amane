@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from typing import Annotated, Any, Literal
 
 import pytest
@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 from amane.config import HotSettings
 from amane.config.secrets import (
     BOUND_KEY,
+    FIELD_LABELS,
     REBIND_CONFIRM_KEY,
     SECRET_KEY,
     SECRET_PLACEHOLDER,
@@ -665,7 +666,7 @@ def test_site_base_url_is_bound_to_cookie_and_api_token() -> None:
     assert out["scraping"]["site_config"]["javdb"]["cookie"] == {"sid": "FAKE-NEW-COOKIE"}
     # 已有的条目按字段合并 (manager.py::_deep_merge): 补丁只带新地址时旧 cookie 会被沿用, 所以同样要求重填
     only_address = {"scraping": {"site_config": {"javdb": {"base_url": "https://new.example.test"}}}}
-    with pytest.raises(SecretConfigError, match="cookie"):
+    with pytest.raises(SecretConfigError, match="Cookie"):
         restore_secrets(HotSettings, only_address, current)
     # 只改别的字段、或站点原来没有凭据时照常保存
     same_address = current["scraping"]["site_config"]["javdb"]["base_url"]
@@ -1164,3 +1165,37 @@ def test_gfriends_repo_credentials_are_masked_and_restored() -> None:
         restore_secrets(HotSettings, {"actor_scraping": shown["actor_scraping"]}, current), current
     )
     assert back["actor_scraping"]["gfriends_repo"] == current["actor_scraping"]["gfriends_repo"]
+
+
+@pytest.mark.parametrize(
+    ("patch", "path"),
+    [
+        pytest.param({"r18": {"dsn": "postgresql://u:***@other:5432"}}, ["r18", "dsn"], id="连接串改了地址却留着占位"),
+        pytest.param(
+            {"r18": {"dsn": "postgresql://u:n@other:5432", "read_password": SECRET_PLACEHOLDER}},
+            ["r18", "read_password"],
+            id="连接串改了没重填只读密码",
+        ),
+    ],
+)
+def test_secret_errors_say_which_field_by_its_label(patch: dict[str, Any], path: list[str]) -> None:
+    current = HotSettings().model_dump(mode="json")
+    current["r18"] |= {"dsn": "postgresql://u:p@db:5432", "read_password": "secret-read"}
+    with pytest.raises(SecretConfigError) as err:
+        restore_secrets(HotSettings, patch, current)
+    assert err.value.path == path
+    assert "dsn" not in str(err.value) and "read_password" not in str(err.value)
+
+
+def test_every_bound_secret_field_has_a_label() -> None:
+    def names(model: type[BaseModel]) -> Iterator[str]:
+        for name, info in model.model_fields.items():
+            extra = info.json_schema_extra if isinstance(info.json_schema_extra, dict) else {}
+            for bound in bound_targets(extra):
+                if not bound.startswith("/"):
+                    yield from (name, bound)
+            shape, inner = shape_of(info.annotation)
+            if isinstance(inner, type) and issubclass(inner, BaseModel) and shape in ("model", "dict", "list"):
+                yield from names(inner)
+
+    assert set(names(HotSettings)) <= set(FIELD_LABELS)
