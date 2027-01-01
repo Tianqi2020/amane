@@ -174,6 +174,7 @@ async def _substituted_seats(session: AsyncSession, metadata_id: int | None) -> 
     if metadata is None:
         return {}
     written: dict[str, set[str]] = {}
+    spelled: set[str] = set()
     for key, snap in current_sources(metadata.raw).items():
         site = key.split(":", 1)[0]
         if site in NON_INDEPENDENT_SITES or not isinstance(snap, dict):
@@ -182,6 +183,8 @@ async def _substituted_seats(session: AsyncSession, metadata_id: int | None) -> 
             name = actor.get("name") if isinstance(actor, dict) else actor
             if isinstance(name, str) and name and (found := identity_key(credit_parts(name)[0])):
                 written.setdefault(site, set()).add(found)
+                spelled.update(part for part in credit_parts(name) if part)
+                spelled.add(found)
     if not written:
         return {}
 
@@ -189,10 +192,23 @@ async def _substituted_seats(session: AsyncSession, metadata_id: int | None) -> 
         aliases = await session.exec(select(ActorAlias.name).where(col(ActorAlias.actor_id) == actor_id))
         return {k for n in (name, *aliases.all()) if (k := identity_key(n))}
 
+    # 被顶掉的那一位要么挂在本片上, 要么别的站署着她: 只查这几位的身份记录, 不扫整张表
+    names = sorted(spelled)
+    people: set[int] = set()
+    for query in (
+        select(col(MetadataActor.actor_id)).where(col(MetadataActor.metadata_id) == metadata_id),
+        select(col(Actor.id)).where(col(Actor.name).in_(names)),
+        select(col(ActorAlias.actor_id)).where(col(ActorAlias.name).in_(names)),
+    ):
+        people.update(int(i) for i in (await session.exec(query)).all() if i is not None)
     stmt = (
         select(ActorIdentityRecord, Actor)
         .join(Actor, col(Actor.id) == col(ActorIdentityRecord.actor_id))
-        .where(col(ActorIdentityRecord.site).in_(sorted(written)), col(ActorIdentityRecord.detail).like("%two_people%"))
+        .where(
+            col(ActorIdentityRecord.actor_id).in_(people),
+            col(ActorIdentityRecord.site).in_(sorted(written)),
+            col(ActorIdentityRecord.detail).like("%two_people%"),
+        )
     )
     out: dict[str, frozenset[str]] = {}
     for record, actor in (await session.exec(stmt)).all():
