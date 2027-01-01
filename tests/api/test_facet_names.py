@@ -121,6 +121,11 @@ async def test_revert_markers_can_be_listed_and_cleared(client: AsyncClient, rep
     assert (await client.get("facets/names-reverts")).json()["items"] == []
     assert (await client.delete(f"facets/names-reverts/{marker.id}")).status_code == 404
 
+    (record,) = (await repo.list_undo_records(limit=1))[0]  # 清标记留了一条修改记录, 能放回
+    assert record.kind == "facet_name_revert_clear" and record.id is not None
+    await repo.restore_undo(record.id)
+    assert [row.id for row in await repo.list_reverts()] == [marker.id]
+
 
 async def test_film_rules_api_lists_with_kind_filter_and_paging(client: AsyncClient, repo: Repository) -> None:
     metas = [await repo.upsert_metadata(f"API-00{i}", publisher="x", release="2020-06-01") for i in range(1, 4)]
