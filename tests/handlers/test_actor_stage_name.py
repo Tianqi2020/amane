@@ -1187,14 +1187,24 @@ async def test_an_undone_withdrawal_is_not_repeated(repo: Repository) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_rename_is_not_withdrawn_unless_something_is_wrong_with_it(repo: Repository) -> None:
-    """(fork, B-07) 新名有两个资料站作主名: 只是从原名推不出它, 不撤."""
-    actor_id = await _renamed_by_usage(repo, ["2026-01-01"], "月島新子")
+@pytest.mark.parametrize(
+    ("credits", "backed", "kept"),
+    [
+        (["2026-01-01"], True, True),  # 有资料页主名、不比原名早: 说不出错处
+        (["2026-01-01"], False, False),  # 缺第二个独立来源 (用户 12-19)
+        (["2018-01-01", "2026-01-01"], True, False),  # 有第二来源但发行日期上比原名更早用过 (B-07、D1277)
+        # 边界: 两个名字最早的发行日期同一天 (原名 2020-01-01). 不撤: 同一天说明不了现名更旧, 最近一部仍署现名 (B-07)
+        (["2020-01-01", "2026-01-01"], True, True),
+    ],
+)
+async def test_a_rename_is_withdrawn_only_when_something_is_wrong_with_it(
+    repo: Repository, credits: list[str], backed: bool, kept: bool
+) -> None:
+    """(fork, B-07) 从原名推不出现名本身不是撤回理由; 缺第二来源或比原名更早才撤."""
+    actor_id = await _renamed_by_usage(repo, credits, "月島新子" if backed else "花野旧子")  # 资料页主名 = 第二来源
     actor = await repo.get_actor(actor_id)
-    assert actor is not None and actor.raw is not None
-    actor.raw = {**actor.raw, "minnano": ActorMetadata(name="月島新子").model_dump(mode="json")}
-    await repo.save_actor(actor)
+    assert actor is not None
     updater = StageNameUpdater(repo, _hot())
     updater._settle_from = AsyncMock(return_value=None)
     await updater._withdraw_rename(actor, _meta(names=["月島新子"], current=None, films=["CAWD-089"]), False)
-    assert await _name(repo, actor_id) == "月島新子"
+    assert await _name(repo, actor_id) == ("月島新子" if kept else "花野旧子")
