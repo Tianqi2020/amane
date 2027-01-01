@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+import time
 from collections.abc import Sequence
 from contextlib import closing
 from dataclasses import replace
@@ -281,3 +282,17 @@ async def test_with_the_real_reader_the_task_result_comes_from_a_backup(
     assert row.person == "乙子" and row.certainty is cc.Certainty.RECORDED
     assert f"task_result:{task.id}@{backup.name}" in row.evidence_from
     assert summary.backups_read == [backup.name]
+
+
+@pytest.mark.asyncio
+async def test_reader_is_closed_before_run_returns(lineage: LineageStore, tmp_path: Path, repo: Repository) -> None:
+    """关读取端慢时, ``run`` 返回那一刻也已经关完."""
+
+    class SlowToClose(FakeReader):
+        def close(self) -> None:
+            time.sleep(0.2)
+            super().close()
+
+    reader = SlowToClose()
+    await backfill.CastBackfill(tmp_path, reader_factory=lambda _: reader, hooks=_hooks()).run(tmp_path / "lineage.db")
+    assert reader.closed

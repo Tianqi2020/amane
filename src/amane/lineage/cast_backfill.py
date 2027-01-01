@@ -140,6 +140,10 @@ class CastBackfill:
                 )
                 await conn.commit()
                 logger.info("cast backfill completed", rows=summary.rows_written, reviews=reviews["imported"])
+                # 返回前关掉读取端: 交给 finally 只排队不等, 调用方拿到结果时备份可能还开着.
+                # 出错、取消时仍走 finally, 不为等它拖住事件循环
+                worker = None
+                await loop.run_in_executor(pool, built.close)
                 return summary
         finally:
             if worker is not None:
