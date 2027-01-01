@@ -857,8 +857,8 @@ class TestConfigManagerLoad:
         with open(config_path, "rb") as f:
             data = tomllib.load(f)
 
-        # 默认值不写入 TOML, 因此文件内容应为空
-        assert data == {}
+        # 默认值不写入 TOML; 只有新装专用的两项明写 (D-01, Q583 ④)
+        assert data == {"worker": {"held_types": ["organize"]}, "forum": {"cron": "0 4 * * *", "cron_local": True}}
 
     def test_reads_existing_toml(self, tmp_path: Path):
         """从已有 TOML 文件读取配置值"""
@@ -971,7 +971,7 @@ class TestLLMConfig:
         with open(mgr.cold.config_path, "rb") as f:
             data = tomllib.load(f)
 
-        assert data == {}
+        assert "llm" not in data
         assert mgr.hot.llm.system_prompt is None
         assert mgr.hot.llm.field_prompts == {}
 

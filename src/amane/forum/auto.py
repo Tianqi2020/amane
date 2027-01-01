@@ -1,4 +1,4 @@
-"""定时任务: 后台循环按设置 ``forum.cron`` (UTC, 默认 UTC 16:10 = 北京时间 0:10: 站方每日次数在北京时间 0 点重置, 晚 10 分钟) 入队 ``FORUM_SEARCH`` (与手动「立即搜索」同一路径, 已有搜索在排队 / 运行时不重复入队;
+"""定时任务: 后台循环按设置 ``forum.cron`` (``forum.cron_local`` 开时按本机时间, 否则 UTC; 新装默认本机 04:00) 入队 ``FORUM_SEARCH`` (与手动「立即搜索」同一路径, 已有搜索在排队 / 运行时不重复入队;
 续登录任务不挡搜索: 排着的并成这次搜索, 在跑的让搜索排在它后面).
 
 总开关 ``forum.enabled`` 关着不入队.
@@ -39,9 +39,9 @@ CHECK_INTERVAL = 60.0
 FIRST_DELAY = 180.0
 
 
-def next_run_at(cron: str, now: datetime) -> datetime:
-    """``now`` 之后的下一次触发时间 (UTC; cron 各字段按 UTC 写, 默认 16:10 UTC = 北京时间 0:10)."""
-    return next_run_after(cron, False, now)
+def next_run_at(cron: str, now: datetime, local: bool = False) -> datetime:
+    """``now`` 之后的下一次触发时间 (UTC). ``local`` 为真时 cron 各字段是本机时间 (``forum.cron_local``), 否则是 UTC."""
+    return next_run_after(cron, local, now)
 
 
 class ForumAuto:
@@ -57,7 +57,7 @@ class ForumAuto:
         self._hub = hub
         self._blocker = blocker or (lambda c: launch_blocker(c.window_mode, c.idle_minutes))
         self._next: datetime | None = None
-        self._cron: str | None = None
+        self._cron: tuple[str, bool] | None = None
         self._kept_tried: datetime | None = None  # (fork, Q588)
 
     async def tick(self, now: datetime | None = None) -> int | None:
@@ -97,17 +97,17 @@ class ForumAuto:
             self._next = None
             self._clear_retry("disabled")
             return None
-        if self._next is None or self._cron != cfg.cron:
+        if self._next is None or self._cron != (cfg.cron, cfg.cron_local):
             if self._next is None:
-                self._expire_stale_deferral(cfg.cron, now)  # 启动后第一次检查: 停机期间过期的重试与计时不补
-            self._cron = cfg.cron
-            self._next = next_run_at(cfg.cron, now)
+                self._expire_stale_deferral(cfg, now)  # 启动后第一次检查: 停机期间过期的重试与计时不补
+            self._cron = (cfg.cron, cfg.cron_local)
+            self._next = next_run_at(cfg.cron, now, cfg.cron_local)
             return None
         if now < self._next:
             retry_at = self._hub.retry_at if self._hub is not None else None
             if retry_at is None or now < retry_at:
                 return None
-            if next_run_at(cfg.cron, retry_at - IDLE_RETRY_DELAY) <= now:
+            if next_run_at(cfg.cron, retry_at - IDLE_RETRY_DELAY, cfg.cron_local) <= now:
                 self._drop_retry("superseded_by_schedule")  # 推迟之后已经到过一次定时: 取代这次重试, 不补跑
                 return None
             # 推迟的搜索到点再试 (下一个 cron 触发时刻之前才会走到这里). 现在仍不适合启动浏览器 (用户在用电脑 / 锁屏 / 全屏)
@@ -122,13 +122,13 @@ class ForumAuto:
             else:
                 logger.debug("forum retry kept: a forum search is already queued or running")
             return task_id
-        self._next = next_run_at(cfg.cron, now)
+        self._next = next_run_at(cfg.cron, now, cfg.cron_local)
         self._drop_retry(
             "superseded_by_schedule"
         )  # 下一次定时到了: 它取代还没做的重试 (连续推迟的计时不清, 由处理器在真正没被推迟时清)
         return await self._enqueue()
 
-    def _expire_stale_deferral(self, cron: str, now: datetime) -> None:
+    def _expire_stale_deferral(self, cfg: ForumConfig, now: datetime) -> None:
         """进程刚起来读回的推迟记录: 推迟之后已经到过一次定时的重试作废 (``superseded_by_schedule``, 不补跑).
 
         连续推迟的计时按「停机多久」判断: 重试时刻早于现在超过两个重试间隔, 说明停过机, 计时重新开始 (只清 ``deferred_since``, 不动重试时刻),
@@ -137,7 +137,7 @@ class ForumAuto:
         if hub is None:
             return
         retry_at = hub.retry_at
-        if retry_at is not None and next_run_at(cron, retry_at - IDLE_RETRY_DELAY) <= now:
+        if retry_at is not None and next_run_at(cfg.cron, retry_at - IDLE_RETRY_DELAY, cfg.cron_local) <= now:
             self._drop_retry("superseded_by_schedule")
         if retry_at is not None and hub.deferred_since is not None and now - retry_at > 2 * IDLE_RETRY_DELAY:
             hub.deferred_since = None

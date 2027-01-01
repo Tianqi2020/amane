@@ -178,7 +178,7 @@ async def _status(repo: RepoDep, config: ConfigDep, runtime: RuntimeDep) -> Foru
         boards=boards_result.boards if boards_result is not None else [],
         boards_read_at=boards_at,
         reset_at=boards_result.reset_at if boards_result is not None else None,
-        next_auto_run=next_run_at(cfg.cron, datetime.now(UTC)) if cfg.enabled else None,
+        next_auto_run=next_run_at(cfg.cron, datetime.now(UTC), cfg.cron_local) if cfg.enabled else None,
         retry_at=hub.retry_at if cfg.enabled else None,
         tracking=ForumTrackingCounts(**counts),
         last_run=last_run,

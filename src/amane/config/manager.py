@@ -4802,7 +4802,11 @@ class ForumConfig(SettingsModel):
     )
     cron: str = Field(
         default="10 16 * * *",
-        description="定时搜索的 cron (UTC, 5 段); 默认 UTC 16:10 = 北京时间每天 0:10 (站方每日次数 0 点重置, 晚 10 分钟). 总开关关闭时不触发",
+        description="定时搜索的 cron (5 段); 按本机时间还是 UTC 看 cron_local. 总开关关闭时不触发",
+    )
+    cron_local: bool = Field(
+        default=False,
+        description="定时搜索的 cron 按本机时间写 (跟随夏令时); 关 = 按 UTC. 新装默认开, 每天 04:00",
     )
     request_gap_min_s: int = Field(default=15, ge=5, le=3600, description="两次页面请求之间间隔的下限 (秒, 随机取值)")
     request_gap_max_s: int = Field(default=30, ge=5, le=3600, description="两次页面请求之间间隔的上限 (秒, 随机取值)")
@@ -6046,6 +6050,13 @@ class ConfigSnapshot:
     file_bytes: bytes | None
 
 
+_NEW_INSTALL_SETTINGS: dict[str, Any] = {
+    "worker": {"held_types": [TaskType.ORGANIZE.value]},  # 整理只由用户本人在软件里发起 (放行)
+    "forum": {"cron": "0 4 * * *", "cron_local": True},  # 论坛每天当地 04:00 搜
+}
+"""(fork) 只在新装 (还没有配置文件) 时明写进去的设置. 不改字段默认值: 已有的配置文件里与默认相同的项是省略的, 改默认值会改变它们的含义."""
+
+
 class ConfigManager:
     """热重载配置. 加载优先级: TOML 文件值 > 代码默认值."""
 
@@ -6092,7 +6103,9 @@ class ConfigManager:
             toml_data = {}
             config_path.parent.mkdir(parents=True, exist_ok=True)
             default_content = HotSettings().model_dump(mode="json", exclude_none=True, exclude_defaults=True)
+            default_content |= _NEW_INSTALL_SETTINGS
             cls._write_toml(config_path, default_content)
+            toml_data = default_content
 
         hot = HotSettings.load_lenient(toml_data)
 

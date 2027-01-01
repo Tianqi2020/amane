@@ -590,6 +590,7 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/javlibrary_sync/test_auto_handler.py::test_tick_disabled_never_queues_and_cron_change_recomputes",
     ),
     # --- 论坛下载 (fork) ---
+    "forum.cron_local": ("tests/forum/test_handler_auto.py::test_local_cron_fires_at_local_time",),
     "forum.enabled": (
         "tests/forum/test_handler_auto.py::test_disabled_never_touches_the_site",
         "tests/forum/test_handler_auto.py::test_auto_disabled_never_queues_and_skips_active",

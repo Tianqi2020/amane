@@ -631,3 +631,18 @@ async def test_no_keepalive_while_forum_tasks_are_held(repo: Repository, tmp_pat
     auto = ForumAuto(repo, _Config(hot), hub, lambda _cfg: None)  # type: ignore[arg-type]
     hub.state.mark_logged_in(datetime(2026, 3, 1, 1, tzinfo=UTC).timestamp())
     assert await auto.tick(datetime(2026, 3, 2, 3, tzinfo=UTC)) is None and not await _tasks(repo)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_local_cron_fires_at_local_time(repo: Repository, tmp_path: Path) -> None:
+    """Q583 ④: ``cron_local`` 开时 04:00 是本机的 04:00."""
+    hot = _hot()
+    hot.forum.cron = "0 4 * * *"
+    hot.forum.cron_local = True
+    auto = ForumAuto(repo, _Config(hot), ForumHub(tmp_path), lambda _cfg: None)  # type: ignore[arg-type]
+    now = datetime(2026, 3, 2, 12, tzinfo=UTC)
+    due = next_run_at(hot.forum.cron, now, True)
+    assert (due.astimezone().hour, due.astimezone().minute) == (4, 0)
+    assert await auto.tick(now) is None
+    assert await auto.tick(due - timedelta(seconds=1)) is None
+    assert await auto.tick(due) is not None

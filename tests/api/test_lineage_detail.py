@@ -7,6 +7,7 @@ import pytest
 from amane.enums import MetadataField
 
 if TYPE_CHECKING:
+    from fastapi import FastAPI
     from httpx2 import AsyncClient
 
     from amane.db.repository import Repository
@@ -113,3 +114,18 @@ async def test_lineage_rescrape_never_chains_organize(client: AsyncClient, repo:
     assert resp.status_code == 202
     [task] = await repo.list_tasks(task_types=[TaskType.SCRAPE])
     assert task.payload["no_organize"] is True and task.payload["fresh_sites"] == ["bad"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_missing_lineage_store_is_reported_in_chinese(
+    app: FastAPI, client: AsyncClient, repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    meta = await _locked_entry(repo)
+    monkeypatch.setattr(app.state.runtime, "lineage_store", None)
+    for resp in (
+        await client.post("lineage/trace", json={}),
+        await client.get(f"lineage/movie/{meta.id}"),
+        await client.get("lineage/cast-changes"),
+        await client.get("recompute/runs"),
+    ):
+        assert (resp.status_code, resp.json()["detail"]) == (503, "来源记录库没有启动")

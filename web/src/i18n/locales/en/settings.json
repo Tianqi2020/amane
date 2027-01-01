@@ -4335,8 +4335,12 @@
         "description": "Empty = direct connection (this site is normally browsed directly)"
       },
       "cron": {
-        "label": "Scheduled search time (cron, UTC)",
-        "description": "5-field cron in UTC; the default 10 16 * * * is 00:10 Beijing time every day (the site's quota resets at 00:00 Beijing time). Not triggered while the master switch is off; changes apply immediately"
+        "label": "Scheduled search time (cron)",
+        "description": "5-field cron; whether it is local time or UTC is set by the switch below. Not triggered while the master switch is off; changes apply immediately"
+      },
+      "cron_local": {
+        "label": "Schedule in local time",
+        "description": "On: the cron is in this computer's time (follows daylight saving). Off: UTC. New installs have it on, daily at 04:00"
       },
       "stop_min_quality": {
         "label": "Minimum quality to stop tracking",
