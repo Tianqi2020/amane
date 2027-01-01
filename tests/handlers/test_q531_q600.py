@@ -2,11 +2,15 @@
 
 import asyncio
 from types import SimpleNamespace
+from typing import cast
 
 import pytest
 
-from amane.aggregate.actor_identity import SiteStatus
+from amane.aggregate.actor_identity import Resolution, SiteStatus
+from amane.config.manager import ActorScrapingConfig
+from amane.db.models import Actor
 from amane.db.repos.actor_field_reviews import AUTO_MAJORITY
+from amane.db.repository import Repository
 from amane.handlers.actor_scrape import _stated_dissent
 from amane.handlers.rule_targets import _q600_labels
 from amane.parsing.bio_text import corrected_birthday
@@ -39,7 +43,10 @@ def test_stated_dissent_drafts():
             "stashdb": {"height": 173},
         },
     )
-    drafts = _stated_dissent(actor, resolution, set(), SimpleNamespace(height_review_gap_cm=10))
+    settings = SimpleNamespace(height_review_gap_cm=10)
+    drafts = _stated_dissent(
+        cast(Actor, actor), cast(Resolution, resolution), set(), cast(ActorScrapingConfig, settings)
+    )
     by_field = {d.field: d for d in drafts}
     assert by_field["birthday"].resolution is None  # 待审
     assert by_field["birthday"].candidates == {"1999-08-07": ["wikipedia"]}
@@ -56,4 +63,4 @@ def test_q600_labels_picks_only_orphaned_label():
         async def get_actors(self, ids):
             return [actor(1, "gfriends", ["x"], ["y"]), actor(2, "avbase", ["x"], ["x"]), actor(3, "manual", ["x"], [])]
 
-    assert asyncio.run(_q600_labels(Repo(), [1, 2, 3])) == {1}
+    assert asyncio.run(_q600_labels(cast(Repository, Repo()), [1, 2, 3])) == {1}
