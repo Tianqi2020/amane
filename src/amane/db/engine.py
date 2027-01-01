@@ -7,6 +7,7 @@ import structlog
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 
+from .. import startup_error  # (fork, Q615)
 from .pool import WatchedQueuePool, pool_limits, watch_holders
 from .profiling import DbLogPolicy, install_profiling
 from .shielded import new_session
@@ -66,6 +67,7 @@ async def create_async_engine_from_path(
     try:
         upgrade_sqlite_database(path)
     except Exception as e:
+        startup_error.report(f"数据库升级失败: {e}")  # (fork, Q615)
         raise RuntimeError(f"Database migration failed: {e}") from e
 
     url = f"sqlite+aiosqlite:///{path}"

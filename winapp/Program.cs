@@ -54,6 +54,12 @@ internal sealed class App
 
     /// 启动失败: 地址无法绑定、端口被占用、配置非法 (与 amane.server 一致).
     private const int ExitStartupFailed = 4;
+
+    /// (fork, Q615) 连续启动失败到这个次数就停止自动重启 (环境变量 AMANE_START_RETRIES 可改).
+    private const int DefaultStartRetries = 5;
+
+    /// (fork, Q615) 连续启动失败的等待按次数翻倍, 最长这么久.
+    private static readonly TimeSpan MaxRestartDelay = TimeSpan.FromSeconds(60);
     private const nuint PollTimerId = 1;
 
     private static readonly bool Zh = Native.IsChineseUi();
@@ -68,6 +74,11 @@ internal sealed class App
     };
     private readonly bool _uiOnly;
     private readonly TimeSpan _restartDelay;
+    private readonly int _startRetries;
+
+    /// (fork, Q615) 停止自动重启后, 由菜单「重启服务器」置位.
+    private readonly ManualResetEventSlim _retryRequested = new(false);
+    private volatile bool _gaveUp;
 
     /// 用户真实环境变量快照. 设置文件与内置默认值都不覆盖它.
     private static readonly Dictionary<string, string> LaunchEnv = CaptureLaunchEnv();
@@ -102,6 +113,12 @@ internal sealed class App
         if (double.TryParse(Env("AMANE_RESTART_DELAY"), out var delay) && delay >= 0)
         {
             _restartDelay = TimeSpan.FromSeconds(delay);
+        }
+
+        _startRetries = DefaultStartRetries;
+        if (int.TryParse(Env("AMANE_START_RETRIES"), out var retries) && retries > 0)
+        {
+            _startRetries = retries;
         }
     }
 
@@ -280,6 +297,7 @@ internal sealed class App
             return;
         }
 
+        var startFailures = 0;
         while (true)
         {
             if (IsStopping)
@@ -334,19 +352,63 @@ internal sealed class App
                 continue;
             }
 
-            // 启动失败与其它异常退出都退避后重试; 前者把原因展示在托盘菜单.
+            // 启动失败与其它异常退出都退避后重试; 前者把原因展示在托盘菜单, 连续失败越多等得越久, 到次数就停.
+            var wait = _restartDelay;
             if (code == ExitStartupFailed)
             {
                 var reason = log.FailureReason() ?? Tr("无输出", "no output");
                 OnUi(() => SetFailure(reason));
+                if (++startFailures >= _startRetries)
+                {
+                    if (!WaitForRetryRequest(startFailures, reason))
+                    {
+                        return;
+                    }
+
+                    startFailures = 0;
+                    continue;
+                }
+
+                wait = TimeSpan.FromSeconds(
+                    Math.Min(
+                        _restartDelay.TotalSeconds * Math.Pow(2, startFailures - 1),
+                        MaxRestartDelay.TotalSeconds
+                    )
+                );
+            }
+            else
+            {
+                startFailures = 0;
             }
 
-            var deadline = DateTime.UtcNow + _restartDelay;
+            var deadline = DateTime.UtcNow + wait;
             while (!IsStopping && DateTime.UtcNow < deadline)
             {
                 Thread.Sleep(50);
             }
         }
+    }
+
+    /// (fork, Q615) 停止自动重启并告诉用户, 等菜单里点「重启服务器」. 程序要退出时返回 false.
+    private bool WaitForRetryRequest(int failures, string reason)
+    {
+        _retryRequested.Reset();
+        _gaveUp = true;
+        OnUi(() =>
+        {
+            ApplyMenuState();
+            Alert(
+                Tr("服务启动失败", "Server failed to start"),
+                Tr(
+                    $"连续 {failures} 次启动失败, 已停止自动重启。处理好下面的问题后, 在托盘菜单点「重启服务器」。\n\n{reason}",
+                    $"Startup failed {failures} times in a row; automatic restarts stopped. Fix the problem below, then choose Restart Server in the tray menu.\n\n{reason}"
+                )
+            );
+        });
+        while (!IsStopping && !_retryRequested.Wait(200)) { }
+
+        _gaveUp = false;
+        return !IsStopping;
     }
 
     private Process StartPython(string bin, ProcessLog log)
@@ -630,7 +692,7 @@ internal sealed class App
         Enable(IdDataDir, _connected && _dataDir.Length > 0);
         Enable(IdCopy, _connection.Token.Length > 0);
         Enable(IdUpdate, _connected);
-        Enable(IdRestart, _connected && _supervised && !_uiOnly);
+        Enable(IdRestart, _gaveUp || (_connected && _supervised && !_uiOnly));
         _nid.szTip = TrayTip();
         if (_trayAdded)
         {
@@ -973,6 +1035,12 @@ internal sealed class App
 
     private void RestartServer()
     {
+        if (_gaveUp)
+        {
+            _retryRequested.Set();
+            return;
+        }
+
         _ = Task.Run(async () =>
         {
             try
@@ -1176,12 +1244,21 @@ internal sealed class ProcessLog
         proc.ErrorDataReceived += (_, e) => Consume(e.Data);
     }
 
-    /// 失败原因: 末尾最后一条 ERROR 行; 没有 ERROR 行时取最后一条非空行.
+    /// (fork, Q615) 服务自己写明的启动失败原因 (amane/startup_error.py).
+    private const string ReasonMarker = "amane-startup-error:";
+
+    /// 失败原因: 服务写明的那一行; 没有时取末尾最后一条 ERROR 行; 没有 ERROR 行时取最后一条非空行.
     internal string? FailureReason()
     {
         lock (_gate)
         {
             var lines = _lines.Select(line => line.Trim()).Where(line => line.Length > 0).ToList();
+            var stated = lines.LastOrDefault(line => line.Contains(ReasonMarker));
+            if (stated is not null)
+            {
+                return stated[(stated.IndexOf(ReasonMarker, StringComparison.Ordinal) + ReasonMarker.Length)..].Trim();
+            }
+
             return lines.LastOrDefault(line => line.Contains("ERROR")) ?? lines.LastOrDefault();
         }
     }
