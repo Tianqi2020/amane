@@ -5,7 +5,7 @@ from fastapi import APIRouter, HTTPException, Query, Response
 from sqlalchemy.exc import IntegrityError
 
 from ...db import Feed, FeedItem, FeedItemReadState, FeedItemState, TaskType
-from ...db.models import TaskGroupKind
+from ...db.models import TaskGroupKind  # (fork)
 from ...handlers.models import ScrapePayload, build_feed_scrape_payload
 from ...utils.model import to_resp
 from ..deps import RepoDep, RuntimeDep
@@ -249,7 +249,7 @@ async def batch_feed_items(feed_id: int, req: FeedItemBatchRequest, repo: RepoDe
                 seen_numbers.add(key)
                 payloads.append(build_feed_scrape_payload(feed, item.number))
 
-            group = (
+            group = (  # (fork)
                 await repo.create_task_group(
                     TaskGroupKind.BATCH_SUBMIT, feed.name, {"source": "feed_batch_scrape", "feed_id": feed_id}
                 )

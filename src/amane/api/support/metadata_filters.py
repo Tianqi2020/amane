@@ -32,7 +32,7 @@ class MetadataFilters:
     match_any: frozenset[MetadataMatchGroup] = frozenset()
     has_files: bool | None = None
     has_subtitle: bool | None = None
-    discarded: bool | None = None
+    discarded: bool | None = None  # (fork)
     vr: bool | None = None
     mosaic: Mosaic | None = None
     uncensored: bool | None = None
@@ -76,7 +76,7 @@ class MetadataFilters:
                 self.library_id,
                 self.has_files is not None,
                 self.has_subtitle is not None,
-                self.discarded is not None,
+                self.discarded is not None,  # (fork)
                 self.vr is not None,
                 self.mosaic is not None,
                 self.uncensored is not None,
@@ -136,7 +136,7 @@ async def parse_metadata_filters(
     ] = None,
     has_files: Annotated[bool | None, Query(description="Filter by presence of linked MediaFile(s)")] = None,
     has_subtitle: Annotated[bool | None, Query(description="Filter by linked file subtitle marker")] = None,
-    discarded: Annotated[
+    discarded: Annotated[  # (fork)
         bool | None,
         Query(
             description="Filter by discard state (true: only discarded; false: exclude discarded; omitted: exclude discarded "

@@ -13,6 +13,7 @@ from ...db.review_sort import RecomputeResultSortField
 from ...handlers import RecomputePayload, ScrapePayload
 from ...handlers.rule_rerun import adopt_payload  # (fork) 与自动重跑的采用同一份载荷
 from ...lineage import recompute as store_api
+from ...lineage.store import LineageStore
 from ...reviews.rejudge.service import rescrape_payload_for
 from ...scheduler.interactive import interactive_priority
 from ..deps import ConfigDep, RepoDep, RuntimeDep
@@ -35,7 +36,7 @@ logger = structlog.get_logger()
 router = APIRouter(prefix="/recompute", tags=["recompute"])
 
 
-def _store(runtime: RuntimeDep):
+def _store(runtime: RuntimeDep) -> LineageStore:
     store = runtime.lineage_store
     if store is None:
         raise HTTPException(status_code=503, detail="lineage store unavailable")

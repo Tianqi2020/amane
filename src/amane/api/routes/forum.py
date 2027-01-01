@@ -21,7 +21,7 @@ from ...enums import ForumQuality, ForumSource
 from ...forum.auto import next_run_at
 from ...forum.codes import content_disposition, number_key, subtitle_download_name
 from ...forum.extract import SUBTITLE_SUFFIXES
-from ...forum.hub import DOWNLOADS_SUBDIR, TARGET_KEY
+from ...forum.hub import DOWNLOADS_SUBDIR, TARGET_KEY, ForumHub
 from ...forum.link_merge import MergedLink, adjoin_volumes, count_distinct, merge_links
 from ...forum.login import FORUM_LOGIN_FORM, FORUM_LOGIN_PROBE, LOGIN_PATH, forum_logged_in
 from ...forum.plan import ORIGIN_DOWNLOAD, ORIGIN_MANUAL, ORIGIN_WANTED, initial_schedule
@@ -73,7 +73,7 @@ def _window_response(status: LoginWindowStatus) -> LoginWindowResponse:
     )
 
 
-def _require_hub(runtime: RuntimeDep):
+def _require_hub(runtime: RuntimeDep) -> ForumHub:
     if runtime.forum is None:
         raise HTTPException(status_code=503, detail="论坛下载未初始化")
     return runtime.forum
