@@ -480,6 +480,16 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
             await session.refresh(catalog)
             return catalog
 
+    async def series_catalog_mgstage_name(self, dmm_series_id: str) -> str:
+        """(fork) 这个 DMM 系列的清单记的 mgstage 系列名 (检索键去掉 ``_0`` 这类后缀); 没有清单或没记为空."""
+        async with self._session() as session:
+            key = (
+                await session.exec(
+                    select(SeriesCatalog.mgstage_series).where(col(SeriesCatalog.dmm_series_id) == dmm_series_id)
+                )
+            ).first()
+        return re.sub(r"_\d+$", "", key or "")
+
     async def series_link_conflict(self, series_name: str, dmm_series_id: str, dmm_name: str | None) -> str | None:
         """要把本地系列关联到这个 DMM 系列时, 是联动作品错挂就返回原因 (不写库)."""
         async with self._session() as session:

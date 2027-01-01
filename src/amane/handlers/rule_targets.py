@@ -86,17 +86,30 @@ from ..aggregate.series_gate import not_a_series_reason
 from ..aggregate.special_edition import SPECIAL_EDITION_TAG
 from ..aggregate.stale import IDENTITY_MARK, STALE_MARK, retry_decision
 from ..aggregate.title_completion import is_truncated
-from ..aggregate.tunables import actor_settings, llm_settings, scraping_settings  # (fork)
+from ..aggregate.tunables import actor_settings, llm_settings, scraping_settings, unmask_settings  # (fork)
 from ..aggregate.unmask import (
+    SERIES_NAME_REASONS,
+    UNEQUAL_SOURCE_REASON,
+    UNRECOGNIZED_COUNT,
+    UNRECOGNIZED_GENERIC,
+    UNRECOGNIZED_LATIN,
+    UNRECOGNIZED_MARKS,
+    UNRECOGNIZED_NAME,
+    UNRECOGNIZED_PENDING,
+    UNRECOGNIZED_PLACE,
     UNRECOGNIZED_SCHOOL,
     UNRECOGNIZED_UNKNOWN,
     UNSEEN_REASON,
     Lexicon,
+    UnmaskOptions,
     UnmaskSpan,
+    UnmaskStatus,
+    dmm_series_id_of,
     load_lexicon,
     new_rules_touch,
+    unmask_value,
 )
-from ..aggregate.unmask_llm import askable
+from ..aggregate.unmask_llm import askable, keeps_open
 from ..config import HotSettings
 from ..crawlers.actor import ActorMetadata
 from ..crawlers.actor.avbase_credits import label_alias
@@ -542,18 +555,18 @@ async def _unmask_review_films(repo: Repository, lineage: LineageStore, sources:
     return await asyncio.to_thread(_unmask_changed, rows, load_lexicon())
 
 
-def _askable_films(rows: Sequence[tuple[int, str, Sequence[Mapping[str, object]]]]) -> set[int]:
+def _askable_films(rows: Sequence[tuple[int, str, Sequence[Mapping[str, object]]]], min_fill: float) -> set[int]:
     return {
         metadata_id
         for metadata_id, _original, spans in rows
-        if any(askable(UnmaskSpan.model_validate(span)) for span in spans)
+        if any(askable(UnmaskSpan.model_validate(span), min_fill) for span in spans)
     }
 
 
 async def _unmask_scored_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
     """现行打码还原记录里有要问模型的待审处的片 (按各候选把握度重新定; 已填的处只有更高的把握度才换, 不用挑)."""
     rows = await repo.list_unmask_originals()
-    return await asyncio.to_thread(_askable_films, rows)
+    return await asyncio.to_thread(_askable_films, rows, unmask_settings().min_fill_confidence)
 
 
 def _school_kept(rows: Sequence[tuple[int, str, Sequence[Mapping[str, object]]]]) -> set[int]:
@@ -588,6 +601,120 @@ async def _unmask_reference_films(repo: Repository, lineage: LineageStore, sourc
     """(Q406) 现行打码还原记录里有按词表唯一 / 上下文 / 规则 / 同片证据直接填的处的片 (现在只作参考交大模型判)."""
     rows = await repo.list_unmask_originals()
     return await asyncio.to_thread(_reference_filled, rows)
+
+
+def _keep_open_films(rows: Sequence[tuple[int, str, Sequence[Mapping[str, object]]]], min_fill: float) -> set[int]:
+    found: set[int] = set()
+    for metadata_id, _original, spans in rows:
+        parsed = (UnmaskSpan.model_validate(span) for span in spans)
+        if any(keeps_open(span, min_fill) and askable(span, min_fill) for span in parsed):
+            found.add(metadata_id)
+    return found
+
+
+async def _unmask_keep_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(Q568) 现行打码还原记录里有没有可用候选的待审处的片: 没有任何候选、词表只给出盖不住紧挨汉字的一个候选、模型已把候选都否掉
+    (现在交大模型问是不是审查打码)."""
+    rows = await repo.list_unmask_originals()
+    return await asyncio.to_thread(_keep_open_films, rows, unmask_settings().min_fill_confidence)
+
+
+def _never_asked_films(rows: Sequence[tuple[int, str, Sequence[Mapping[str, object]]]]) -> set[int]:
+    return {
+        metadata_id
+        for metadata_id, _original, spans in rows
+        if any(
+            span.get("status") == UnmaskStatus.REVIEW.value
+            and span.get("reason") == UNRECOGNIZED_PENDING
+            and not span.get("options")
+            and not span.get("sources")
+            and not span.get("scores")
+            for span in spans
+        )
+    }
+
+
+async def _unmask_pending_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(Q406 追加) 现行打码还原记录里停着「判不出」待审处的片: 没有候选、没有来源写法、模型从没打过分 (清单 A-32, 装后交大模型重算)."""
+    rows = await repo.list_unmask_originals()
+    return await asyncio.to_thread(_never_asked_films, rows)
+
+
+_NO_WORD_REASONS = frozenset(
+    {
+        UNRECOGNIZED_GENERIC,
+        UNRECOGNIZED_LATIN,
+        UNRECOGNIZED_MARKS,
+        UNRECOGNIZED_NAME,
+        UNRECOGNIZED_PENDING,
+        UNRECOGNIZED_PLACE,
+        UNRECOGNIZED_UNKNOWN,
+        UNRECOGNIZED_COUNT,
+    }
+)
+"""词表里没有能填的词、也没有等长来源明文的 ● (``unmask._unrecognized`` 记的理由)."""
+
+
+async def _unmask_unequal_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(Q524) 现行打码还原记录里有词表没词可填、也没有等长来源明文的 ● (当泛指占位保留或判不出待审), 按库里快照重判后
+    同片别的来源在这处写了字数不同的明文的片 (现在进审核)."""
+    rows = await repo.list_unmask_originals()
+    candidates = {
+        metadata_id
+        for metadata_id, _original, spans in rows
+        if any(span.get("reason") in _NO_WORD_REASONS and set(str(span.get("masked") or "")) == {"●"} for span in spans)
+    }
+    lexicon = load_lexicon()
+    options = UnmaskOptions()
+    found: set[int] = set()
+    records = await repo.list_unmask_records_map(sorted(candidates))
+    for metadata_id in sorted(candidates):
+        meta = await repo.get_metadata(metadata_id)
+        if meta is None:
+            continue
+        for record in records.get(metadata_id, []):
+            if record.field is MetadataField.TAGS:
+                continue
+            own = (meta.field_sources or {}).get(str(record.field))
+            _, spans = unmask_value(record.original, meta.raw or {}, record.field, own, options, lexicon=lexicon)
+            if any(span.reason == UNEQUAL_SOURCE_REASON for span in spans):
+                found.add(metadata_id)
+                break
+    return found
+
+
+async def _unmask_official_series_films(
+    repo: Repository, lineage: LineageStore, sources: SourcesStore | None
+) -> set[int]:
+    """(Q524) 系列名的打码还原记录里还没填上、按库里快照与系列目录重判能取官方系列名的片."""
+    rows = await repo.list_unmask_originals()
+    candidates = {
+        metadata_id
+        for metadata_id, _original, spans in rows
+        if any(
+            span.get("status") != UnmaskStatus.APPLIED.value and set(str(span.get("masked") or "")) == {"●"}
+            for span in spans
+        )
+    }
+    options = UnmaskOptions()
+    lexicon = load_lexicon()
+    found: set[int] = set()
+    records = await repo.list_unmask_records_map(sorted(candidates))
+    for metadata_id in sorted(candidates):
+        series = [r for r in records.get(metadata_id, []) if r.field is MetadataField.SERIES]
+        meta = await repo.get_metadata(metadata_id) if series else None
+        if meta is None:
+            continue
+        dmm_series_id = dmm_series_id_of(meta.raw or {})
+        catalog = await repo.series_catalog_mgstage_name(dmm_series_id) if dmm_series_id else ""
+        for record in series:
+            own = (meta.field_sources or {}).get(str(record.field))
+            _, spans = unmask_value(
+                record.original, meta.raw or {}, record.field, own, options, lexicon=lexicon, catalog_name=catalog
+            )
+            if any(span.reason in SERIES_NAME_REASONS for span in spans):
+                found.add(metadata_id)
+    return found
 
 
 def _single_archive_tags(rows: Sequence[Mapping[str, object]]) -> bool:
@@ -1864,6 +1991,10 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "cast-romaji-credit": _romaji_credit_films,
     "rescue-reissue-page": _rescue_reissue_films,
     "translate-echo": _echoed_translation_films,
+    "unmask-keep-exit": _unmask_keep_films,
+    "unmask-unequal-source": _unmask_unequal_films,
+    "unmask-official-series": _unmask_official_series_films,
+    "unmask-pending-reask": _unmask_pending_films,
 }
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
     "actor-films-cap-rest": _truncated_sougouwiki,

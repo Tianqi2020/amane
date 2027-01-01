@@ -42,6 +42,7 @@ from ..aggregate.unmask_llm import (
 )
 from ..aggregate.unmask_llm import build_user_prompt as build_unmask_prompt
 from ..aggregate.unmask_llm import parse_rulings as parse_unmask_rulings
+from ..aggregate.unmask_llm import refused as unmask_refused
 from ..aggregate.unmask_llm import (
     system_prompt as unmask_system_prompt,
 )
@@ -50,7 +51,7 @@ from ..config import NfoImportConfig, NfoLlmProvider
 from ..config.manager import LlmTask
 from ..db.models import ReviewSuggestionKind
 from ..enums import FAILURE_REASON_PREFIX, MetadataField
-from ..utils.refusal import ENGLISH_REFUSAL
+from ..utils.refusal import is_ruling_refusal
 from . import offline
 from .claude_cli import ClaudeCliClient
 from .fallback import AnswerCheck, Attempt, Failure, FailureCause, classify_error
@@ -126,17 +127,10 @@ AUTO_RULE_PREFIX = "兜底规则:"
 PLOT_REFUSAL_REASON = f"{AUTO_RULE_PREFIX} 模型拒答, 按规则保留 NFO 简介"
 """简介组被拒答或答复无法解析时的固定规则: 旧 NFO 的简介是用户整理过的, 优先保留. 记入判定记录的理由."""
 
-_REFUSAL = re.compile(
-    r"^\s*(?:抱歉\s*[，,]\s*)?(?:" + ENGLISH_REFUSAL + "|"
-    r"我(?:不能|不会)(?:协助|评估|处理|帮助|帮你|回答这)|我无法(?:协助|处理|帮助|帮你|回答这)|无法协助|拒绝(?:评估|回答|处理))"
-)
-"""只匹配明确拒答的开头短语 (区分大小写, 开头可带「抱歉，」); 「我无法判断 / 评估 / 确定…」
-「I cannot determine…」「Sorry, it is unclear」是正常的无法判断, 不算."""
-
 
 def is_refusal(text: str | None) -> bool:
-    """正文 (或一条理由) 开头是明确拒绝: 「无法判断」「证据不足」这类正常的 undecided 理由不算."""
-    return bool(text) and _REFUSAL.match(_THINK.sub("", text or "")) is not None
+    """正文 (或一条理由) 开头是明确拒绝: 「无法判断」「证据不足」这类正常的 undecided 理由不算 (见 ``utils/refusal``)."""
+    return is_ruling_refusal(text)
 
 
 def plot_rule_ruling() -> Ruling:
@@ -387,13 +381,15 @@ class _BaseAdjudicator:
             return True
         return False
 
-    async def _kept(self, route: TaskRoute, system: str, user: str, number: str, kind: str) -> KeptRuling | None:
-        """留存里现成的答复: 主用的优先, 没有再找备用型号的."""
+    async def _kept(
+        self, route: TaskRoute, system: str, user: str, number: str, kind: str, *, backup: bool = True
+    ) -> KeptRuling | None:
+        """留存里现成的答复: 主用的优先, 没有再找备用型号的 (``backup=False`` 时不找)."""
         store, signature = self._store, route.primary.signature or self._signature
         if store is None or signature is None:
             return None
         try:
-            for wanted in (signature, await route.lookup_signatures()):
+            for wanted in (signature, await route.lookup_signatures() if backup else None):
                 if wanted is None:
                     continue
                 kept = await store.get_current(wanted.key(system, user))
@@ -416,18 +412,26 @@ class _BaseAdjudicator:
         kind: str,
         check: AnswerCheck,
         switch: Callable[[FailureCause], bool] | None = None,
+        backup_on_refusal: bool = True,
     ) -> _Asked:
-        """带留存的请求: 同键已有答复且不强制重问时直接返回它; 否则调用模型, ``check`` 认可的答复追加留存."""
+        """带留存的请求: 同键已有答复且不强制重问时直接返回它; 否则调用模型, ``check`` 认可的答复追加留存.
+
+        ``backup_on_refusal=False`` (fork): 主用没作答 (拒答、内容审核拦截) 时不问备用, 也不用备用留下的答复; 别的失败照旧交备用."""
         route = self._routes[task]
         scope = current_scope()
         _last_failure.set("")
         if scope is None or not scope.force:
-            kept = await self._kept(route, system, user, number, kind)
+            kept = await self._kept(route, system, user, number, kind, backup=backup_on_refusal)
             if kept is not None:
                 return _Asked(kept.response, model=kept.model)
         if self._offline_blocked(fields):
             return _Asked(None, Failure.of(FailureCause.OFFLINE))  # 留存里没有: 离线重算不问模型 (已记「需要模型」)
-        routed = await route.ask(number, system, user, check, switch=switch)
+        if backup_on_refusal:
+            routed = await route.ask(number, system, user, check, switch=switch)
+        else:
+            routed = await route.ask(
+                number, system, user, check, switch=lambda cause: cause not in _DECLINED_CAUSES, cli_fallback=False
+            )
         answer = routed.answer
         if answer.text is None and answer.failure is not None:
             _last_failure.set(answer.failure.label)
@@ -560,14 +564,36 @@ class _BaseAdjudicator:
     ) -> dict[int, UnmaskRuling] | None:
         """打码还原的裁决 (``aggregate/unmask_llm.py``): 每题给各候选打分; 请求失败或答复不是约定的 JSON 返回 None.
 
-        有题没打分时同一批原样问备用型号; 备用答全就用备用的, 没答全时主用答过的题用主用的, 其余用备用答出的.
+        (fork, 用户 12-31) 涉及词表 ``minor`` 类的题 (``UnmaskQuestion.minor``) 一题一问: 主用没作答时不问备用型号,
+        返回一条 ``unanswered`` 的记号 (答复是合规 JSON 却没有这一题、没给分数也算没作答); 超时、格式错等照旧交备用. 其余题一批问 (见下).
+
+        有题没打分时同一批原样问备用型号; 主用答过的题一律用主用的, 只有主用没答的题用备用答出的.
         每条 ruling 的 ``model`` 是实际答这一题的型号.
         """
         if not questions:
             return {}
+        got: dict[int, UnmaskRuling] = {}
+        failed = True
+        others = [q for q in questions if not q.minor]
+        if others and (answered := await self._unmask_batch(number, title, others)) is not None:
+            got, failed = answered, False
+        for question in questions:
+            if question.minor and (answered := await self._unmask_batch(number, title, [question])) is not None:
+                got, failed = got | answered, False
+        return None if failed else got
+
+    async def _unmask_batch(
+        self, number: str, title: str, questions: Sequence[UnmaskQuestion]
+    ) -> dict[int, UnmaskRuling] | None:
+        """一次请求 (``minor`` 类的题单独成批, 只有一题)."""
+        minor = questions[0].minor
 
         def check(text: str) -> FailureCause | None:
             parsed = parse_unmask_rulings(text, questions)
+            if minor and not parsed and unmask_refused(text):
+                return FailureCause.REFUSAL
+            if minor and parsed is not None and not parsed:
+                return FailureCause.REFUSAL  # 合规 JSON 却没有这一题 (或没给分数): 悄悄没作答, 留给用户, 不交备用型号
             if parsed is None:
                 return _unusable(text)
             return None if len(parsed) == len(questions) else FailureCause.INCOMPLETE
@@ -580,6 +606,7 @@ class _BaseAdjudicator:
             fields=["unmask"],
             kind="unmask",
             check=check,  # (fork) 有题没答全的答复不留存, 下次重问
+            backup_on_refusal=not minor,
         )
         for role, model, cause, text in asked.failed:  # (fork, Q540) 只记短类别与题号, 不记提示词与答复原文
             parsed = parse_unmask_rulings(text, questions) or {}
@@ -592,8 +619,10 @@ class _BaseAdjudicator:
                 cause=f"少答 {len(missing)} 题" if cause is FailureCause.INCOMPLETE else str(cause),
                 questions=missing,
             )
+        if minor and any(role == "主用" and cause in _DECLINED_CAUSES for role, _, cause, _ in asked.failed):
+            return {questions[0].id: UnmaskRuling(id=questions[0].id, unanswered=True)}
         answered = _unmask_by(asked.text, questions, asked.model)
-        if asked.failure is None or asked.primary is None:
+        if asked.primary is None:
             return answered
         first = _unmask_by(asked.primary[0], questions, asked.primary[1])
         if first is None:
@@ -625,6 +654,10 @@ class _BaseAdjudicator:
 def _answered_by(attempt: Attempt, signature: CallSignature | None) -> str:
     """(fork) 实际作答的型号; 读不到时记请求时的型号名."""
     return attempt.model or (signature.model.partition("/")[2] if signature is not None else "")
+
+
+_DECLINED_CAUSES = (FailureCause.REFUSAL, FailureCause.BLOCKED)
+"""(fork) 主用「没作答」的失败原因."""
 
 
 def _unmask_by(text: str | None, questions: Sequence[UnmaskQuestion], model: str) -> dict[int, UnmaskRuling] | None:

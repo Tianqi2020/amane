@@ -6,7 +6,8 @@
 - 待审处减少了, 标题 / 系列又仍是记录里的还原值、没被锁 -> ``AUTO``: 字段写成新的还原值, 旧记录标取代、新记录另起一行,
   日志可在审核页撤销 (用户也可以对每一处改判);
 - 待审处减少了, 但字段是简介 (入库的是译文) 或值已不是记录里的样子 -> ``NEEDS_RESCRAPE`` (重刮才写进库);
-- 没有变化、还有候选不止一个的处 -> ``NEEDS_MODEL`` (只计数; 大模型在刮削 / 重刮时才调, 见 ``aggregate/unmask_llm.py``);
+- 没有变化、还有要问模型的处 (候选不止一个, 规则 / 词表 / 证据选出的字只作参考, 或没有可用候选、只问是不是审查打码的
+  「保留原样」题, 见 ``unmask_llm.askable``) -> ``NEEDS_MODEL`` (只计数; 大模型在刮削 / 重刮时才调, 见 ``aggregate/unmask_llm.py``);
 - 其余沿用旧做法: 词表变了 -> ``NEEDS_RESCRAPE``, 没变 -> ``KEEP``.
 
 重审从不改人工判定 (``unmask_decisions``、全库的 ``unmask_word_decisions``, 后者与刮削一样套进还原). 不联网、不调大模型.
@@ -23,6 +24,7 @@ from ...aggregate.unmask import (
     FieldUnmask,
     UnmaskOptions,
     UnmaskSpan,
+    dmm_series_id_of,
     load_lexicon,
     original_sha256,
     unmask_value,
@@ -120,6 +122,7 @@ class UnmaskRejudger:
             decisions, _ = decisions_by_field(await self._repo.list_unmask_decisions(row.metadata_id))
             mine = decisions.get((row.field, original_sha256(row.original)))
             lexicon = load_lexicon()
+            dmm_series_id = dmm_series_id_of(meta.raw or {}) if row.field is MetadataField.SERIES else ""
             restored, spans = unmask_value(
                 row.original,
                 meta.raw or {},
@@ -128,6 +131,7 @@ class UnmaskRejudger:
                 _options(self._hot),
                 mine,
                 lexicon,
+                await self._repo.series_catalog_mgstage_name(dmm_series_id) if dmm_series_id else "",
             )
             record = FieldUnmask(
                 field=row.field, original=row.original, restored=restored, spans=spans, lexicon_version=lexicon.version
@@ -144,7 +148,7 @@ class UnmaskRejudger:
             [record] = keep_filled([record], [stored], self._words)
             left = record.pending
             resolved = row.pending - left
-            asking = count_askable([record])
+            asking = count_askable([record], self._hot.unmask.min_fill_confidence)
             if resolved > 0:
                 tail = f", 还剩 {left} 处" + (f" (其中需大模型 {asking} 处)" if asking else "")
                 reason = f"按新规则离线判出 {resolved} 处{tail}"
@@ -162,7 +166,7 @@ class UnmaskRejudger:
             if asking:
                 return verdict(
                     RejudgeOutcome.NEEDS_MODEL,
-                    f"需大模型 {asking} 处 (候选不止一个, 或规则 / 词表 / 证据选出的字只作参考; 大模型在刮削 / 重刮时才调)",
+                    f"需大模型 {asking} 处 (候选不止一个, 或规则 / 词表 / 证据选出的字只作参考, 或没有可用候选、要问是不是审查打码; 大模型在刮削 / 重刮时才调)",
                     needs_model=asking,
                 )
             return verdict(RejudgeOutcome.KEEP, "仍需人工: 规则、证据与大模型都定不了的打码处")

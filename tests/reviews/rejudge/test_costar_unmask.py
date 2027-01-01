@@ -66,7 +66,7 @@ async def test_costar_withdraw_retag_and_rescrape(repo: Repository) -> None:
 
 
 async def test_unmask_only_counts(repo: Repository) -> None:
-    """标签补回不在离线重算范围: 词表版本变了要重刮, 没变保持; 文本字段仍有人工才能定的处也保持."""
+    """标签补回不在离线重算范围: 词表版本变了要重刮, 没变保持; 文本字段离线定不了的处只计数 (要大模型), 不动."""
     from amane.aggregate.unmask import load_lexicon
 
     meta = await repo.upsert_metadata("UM-1", title="妖●な人妻")
@@ -86,7 +86,7 @@ async def test_unmask_only_counts(repo: Repository) -> None:
             UnmaskRecord(
                 metadata_id=meta.id,
                 field=MetadataField.TITLE,
-                original="妖●な人妻",  # 单一候选但紧挨的汉字不在词里: 新规则下仍要人看
+                original="妖●な人妻",  # 单一候选但紧挨的汉字不在词里: 交大模型问是不是审查打码 (Q568)
                 restored="妖●な人妻",
                 pending=1,
                 lexicon_version=load_lexicon().version,
@@ -94,7 +94,7 @@ async def test_unmask_only_counts(repo: Repository) -> None:
         )
         await session.commit()
     p = await preview(repo, RejudgeKind.UNMASK)
-    assert p.counts["needs_rescrape"] == 1 and p.counts["keep"] == 1
+    assert p.counts["needs_rescrape"] == 1 and p.counts["needs_model"] == 1 and p.counts.get("keep", 0) == 0
     result = await run(repo, RejudgeKind.UNMASK, token=p.token)
     assert result.applied == {} and result.follow_up_task_ids == []
     result = await run(repo, RejudgeKind.UNMASK, rescrape_needed=True)

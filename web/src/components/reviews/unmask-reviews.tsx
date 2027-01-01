@@ -42,7 +42,7 @@ import { OriginLink } from "@/components/common/origin-link";
 
 const PAGE_SIZE = 30;
 const GROUP_PAGE_SIZE = 20;
-const FILTERS = ["pending", "all"] as const;
+const FILTERS = ["pending", "unanswered", "all"] as const;
 
 /** 待审的还原记录条数 (标签页徽标用). */
 export function useUnmaskPendingCount(): number {
@@ -60,12 +60,20 @@ type Decide = (
   fill?: string,
 ) => void;
 
+/** 模型打分里「保留原样」的键 (后端 ``unmask_llm.KEEP_OPTION``). */
+const KEEP_SCORE = "保留原样";
+
 const STATUS_COLOR: Record<string, string> = {
   applied: toneColor("success"),
   review: toneColor("warning"),
   kept: toneColor("neutral"),
   legacy: toneColor("neutral"),
 };
+
+/** 这一处在还原值里的结束下标: 系列名取官方写法的处 (值里唯一一处打码), 填的字数与打码不同. */
+function restoredEnd(span: UnmaskSpan): number {
+  return span.status === "applied" && span.fill != null ? span.start + span.fill.length : span.end;
+}
 
 /** 原文里把打码处标出来: 已还原的显示填的字, 其余显示打码字. */
 function MarkedText({ record }: { record: UnmaskRecordItem }) {
@@ -83,10 +91,10 @@ function MarkedText({ record }: { record: UnmaskRecordItem }) {
         c={STATUS_COLOR[span.status] ?? "dimmed"}
         style={{ textDecoration: span.status === "review" ? "underline wavy" : undefined }}
       >
-        {record.restored.slice(span.start, span.end)}
+        {record.restored.slice(span.start, restoredEnd(span))}
       </Text>,
     );
-    at = span.end;
+    at = restoredEnd(span);
   }
   parts.push(record.restored.slice(at));
   return (
@@ -135,6 +143,11 @@ export function SpanRow({
         <Badge size="sm" variant="light" color={STATUS_COLOR[span.status] ?? "gray"}>
           {t(`unmask.status.${span.status}`)}
         </Badge>
+        {span.status === "review" && span.model_unanswered && (
+          <Badge size="sm" variant="light" color={toneColor("warning")}>
+            {t("unmask.unanswered")}
+          </Badge>
+        )}
         {span.method != null && (
           <Badge variant="light" size="sm">
             {t(`unmask.method.${span.method}`)}
@@ -180,7 +193,11 @@ export function SpanRow({
       )}
       {known != null && (
         <UnmaskScores
-          scores={Object.fromEntries(options.map((option) => [option, known[option] ?? null]))}
+          scores={Object.fromEntries([
+            ...options.map((option) => [option, known[option] ?? null]),
+            // 问过「保留原样」(模型判是不是审查打码) 的处, 分数一并列出
+            ...(known[KEEP_SCORE] == null ? [] : [[t("unmask.keepOption"), known[KEEP_SCORE]]]),
+          ])}
         />
       )}
       <Group gap={4} wrap="wrap">
@@ -620,6 +637,7 @@ export function UnmaskReviews({ metadataId }: { metadataId?: number }) {
         ? { metadata_id: metadataId, offset: 0, limit: 50 }
         : {
             pending_only: filter === "pending",
+            unanswered: filter === "unanswered",
             offset: (page - 1) * PAGE_SIZE,
             limit: PAGE_SIZE,
             sort: sortBy,
