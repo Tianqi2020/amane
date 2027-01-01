@@ -87,6 +87,11 @@ def render_exit(proxy: str | None) -> Generator[None]:
         _RENDER_EXIT.reset(token)
 
 
+def current_render_exit() -> tuple[str | None] | None:
+    """(fork, Q485) 当前 ``render_exit`` 块记的出口 (一元组, 内层 ``None`` = 直连); 不在块内为 ``None``."""
+    return _RENDER_EXIT.get()
+
+
 _RETRYABLE_STATUS_CODES = frozenset({408, 429, 503, 504})
 
 
@@ -1104,7 +1109,13 @@ class WebClient:
                     self._buckets.enter_wait(*bucket)
                 async with lease.slot() if lease is not None else self._limiters.slot(host):  # (fork)
                     if need_permit:
-                        await (lease.permit() if lease is not None else self._limiters.get(host).acquire())  # (fork)
+                        if lease is not None:  # (fork)
+                            await lease.permit()
+                        else:  # (fork, Q485) 过盾记录直连不经出口路由: 限速按它实际走的出口归桶
+                            routed = None
+                            if access is not None and self.exit_router is not None and host:
+                                routed = self.exit_router.rendered_limiter(host, access.proxy)
+                            await (routed or self._limiters.get(host)).acquire()
                         need_permit = False
                     if self._rate_headers is not None and host:  # (fork) 站点响应头说额度快用完 / 被叫停: 发出前按它等
                         await self._rate_headers.pause(host, exit_name or "direct")

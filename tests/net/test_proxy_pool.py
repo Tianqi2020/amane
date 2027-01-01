@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import itertools
+from types import SimpleNamespace
 from typing import Any, ClassVar
 from unittest.mock import AsyncMock, MagicMock, Mock
 
@@ -19,6 +20,7 @@ from amane.crawlers.http import HttpClient
 from amane.crawlers.registry import registry as crawler_registry
 from amane.enums import CLEARANCE_SITES, BrowserBackendName, SiteName
 from amane.net import proxy_pool
+from amane.net.clearance_gate import DirectAccess
 from amane.net.egress import EgressPolicy
 from amane.net.errors import RequestError
 from amane.net.http import RateLimiters, SpacedLimiter, WebClient, render_exit
@@ -1607,3 +1609,27 @@ async def test_javten_clearance_pages_keep_five_seconds_apart(monkeypatch: pytes
     await asyncio.gather(*(view.get_html(f"https://{host}/ja/jav/search?kw={n}") for n in ("a", "b")))
     assert len(started) == 2
     assert started[1] - started[0] >= 5
+
+
+@pytest.mark.asyncio
+async def test_clearance_download_is_paced_on_the_exit_it_leaves_from(monkeypatch: pytest.MonkeyPatch) -> None:
+    """(fork, Q485) 带过盾记录的直连走过盾记录的出口: 与从那个出口直连的请求同一个桶, 不占整站主机桶."""
+    clock = _clock_limiters(monkeypatch)
+    hot = _hot(_JP, {"proxy_exits": ["jp1"], "rate_limit": 0.5}, {"proxy": JP1})
+    limiters = RateLimiters.from_config({}, hot.scraping.site_config, SITE_URLS)
+    router = ExitRouter.from_config(hot, SITE_URLS, {}, ExitHealth(FakeClock()), limiters)
+    assert router is not None
+    web = WebClient(proxy=JP1, limiters=limiters, exit_router=router)
+    sent: list[float] = []
+
+    async def send(*_args: object, **_kwargs: object) -> object:
+        sent.append(clock.now)
+        return SimpleNamespace(status_code=200, headers={}, content=b"ok", url=f"https://{HOST}/i", cookies={})
+
+    monkeypatch.setattr(web._session, "request", send)
+    access = DirectAccess({"cf_clearance": "FAKE"}, "Mozilla/5.0 Chrome/142.0.0.0", "chrome", JP1)
+    with render_exit(JP1):
+        await web.acquire(f"https://{HOST}/page")
+    rendered_at = clock.now
+    await web._send("GET", f"https://{HOST}/i", access=access, use_proxy=False)
+    assert sent[0] - rendered_at == 2

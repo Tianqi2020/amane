@@ -1187,7 +1187,8 @@ class HttpClient:
 
     def _render_exit(self, url: str) -> AbstractContextManager[None]:
         """(fork, Q485) 限速许可按这一页实际走的出口归桶."""
-        return render_exit(self._render_proxy(url) or getattr(self._browser, "default_proxy", None))
+        default = "solver_exit" if self._solver_only else "default_proxy"  # 只走过盾服务的来源按它的出口
+        return render_exit(self._render_proxy(url) or getattr(self._browser, default, None))
 
     def render_proxy(self, url: str) -> str | None:
         """(fork) 本视图取这个网址的页面走哪个代理 (带过盾记录的直连要和它一致, 见 ``crawlers/solver_gate.py``)."""

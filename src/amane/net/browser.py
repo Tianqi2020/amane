@@ -20,7 +20,7 @@ import os
 import shutil
 import time
 from abc import ABC, abstractmethod
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -61,6 +61,19 @@ if TYPE_CHECKING:
     from .http import WebClient
 
 logger = structlog.get_logger()
+
+
+def _render_exit(proxy: str | None) -> AbstractContextManager[None]:
+    """(fork, Q485) ``http.render_exit``; 函数内导入, 理由同 ``_queue_wait``."""
+    from .http import render_exit
+
+    return render_exit(proxy)
+
+
+def _current_render_exit() -> tuple[str | None] | None:
+    from .http import current_render_exit
+
+    return current_render_exit()
 
 
 def _queue_wait() -> AbstractContextManager[None]:
@@ -469,12 +482,17 @@ class BrowserPool:
     @property
     def has_default_proxy(self) -> bool:
         """(fork) 没有逐请求指定代理时会不会经别的代理发出 (全局代理 / solver 复用的代理)."""
-        return bool(self.default_proxy)
+        return bool(self._proxy or self._solver_reuse_proxy)
 
     @property
     def default_proxy(self) -> str | None:
-        """(fork, Q485) 没有逐请求指定代理时的出口 (限速按它归桶)."""
-        return self._proxy or self._solver_reuse_proxy
+        """(fork, Q485) 没有逐请求指定代理时本机浏览器后端的出口 (限速按它归桶); 过盾服务那一路见 ``solver_exit``."""
+        return self._proxy
+
+    @property
+    def solver_exit(self) -> str | None:
+        """(fork, Q485) 没有逐请求指定代理时过盾服务与直连复用的出口: 过盾复用代理, 没设按全局代理推 (过盾服务实际从哪出去没核实)."""
+        return self._solver_reuse_proxy or self._proxy
 
     def resolve(self, site_backends: Sequence[BrowserBackendName] | None = None) -> tuple[BrowserBackendName, ...]:
         """按尝试顺序给出后端: 全局非空用全局, 否则用网站自己的, 都没有用默认顺序."""
@@ -1481,11 +1499,14 @@ class SolverBackend:
         ):
             proxy = None
         first = [True]  # (fork) Q412: 本页第一个站点请求算在调用方已取的许可上, 之后每个请求各取一个
+        paid = _current_render_exit()  # (fork, Q485) 调用方那一个许可是按哪个出口取的
 
         async def take() -> None:
             if first[0]:
                 first[0] = False
-                if self._covered is None or self._covered():
+                covered = self._covered is None or self._covered()
+                # (fork, Q485) 实际出口和调用方取许可时记的不一样: 那一个许可记在别的桶上, 这里照实际出口另取
+                if covered and (paid is None or _current_render_exit() == paid):
                     return
             if self._acquire is not None:
                 await self._acquire(url)
@@ -1530,7 +1551,10 @@ class SolverBackend:
                     held = False
                 failed = True  # (fork) 被取消或抛错也按失败隔开
                 try:
-                    html, failure = await self._fetch_via_solver(url, scope, session, effective, cookies, proxy, take)
+                    with self._exit_of(proxy):  # (fork, Q485)
+                        html, failure = await self._fetch_via_solver(
+                            url, scope, session, effective, cookies, proxy, take
+                        )
                     failed = _unusable_page(html, failure) is not None
                 finally:
                     if fresh:  # (fork)
@@ -1713,6 +1737,11 @@ class SolverBackend:
             )
         return await self._post_form_via_solver(url, data, effective, proxy, confirm)
 
+    def _exit_of(self, proxy: str | None) -> AbstractContextManager[None]:
+        """(fork, Q485) 过盾服务取页的限速出口: 逐请求代理, 否则过盾复用代理; 两个都没有时沿用调用方记的."""
+        exit_ = proxy or self._reuse_proxy
+        return _render_exit(exit_) if exit_ else nullcontext()
+
     async def _post_form_direct(
         self,
         url: str,
@@ -1752,8 +1781,14 @@ class SolverBackend:
             # solver 过盾得到的 cf_clearance / __cf_bm 绑定它的 UA 与出口, 调用方导入的同名 cookie 不得覆盖.
             for name, value in cookies.items():
                 merged.setdefault(name, value)
-            if self._acquire is not None and (attempt > 0 or opened):
-                await self._acquire(url)
+            actual = proxy or self._reuse_proxy
+            paid = _current_render_exit()
+            first = attempt == 0 and not opened  # 第一个请求算在调用方已取的许可上
+            if first and self._covered is not None:
+                self._covered()  # (fork, Q485) 用掉它: 之后的请求另取
+            if self._acquire is not None and (not first or (paid is not None and paid != (actual,))):
+                with _render_exit(actual):  # (fork, Q485) 直连复用实际走的出口
+                    await self._acquire(url)
             if confirm is not None and not await confirm():  # (fork) 过盾与限速都等完了, 发出前核一次
                 raise SendWithdrawn
             try:
@@ -1898,7 +1933,8 @@ class SolverBackend:
         for attempt in range(2):
             # 直连不经 WebClient.request, 须自己按 host 取限速许可 (与 WebClient 同一个 RateLimiters).
             # (fork) 放在 try 外: 逐请求闸门不放行 (停用 / 预算) 不是 clearance 失效.
-            await take()
+            with _render_exit(reuse_proxy):  # (fork, Q485) 直连复用实际走的出口
+                await take()
             try:
                 status, text, retry_after = _normalize_fetch(
                     await self._clearance_fetcher(
