@@ -820,7 +820,8 @@ def _carry_unanswered(records: Sequence[FieldUnmask], prior: Sequence[FieldUnmas
     for record in records:
         spans = [
             s.model_copy(update={"model_unanswered": True})
-            if s.status is UnmaskStatus.REVIEW and not s.model_unanswered
+            if s.status is UnmaskStatus.REVIEW
+            and not s.model_unanswered
             and marked.get((record.field, record.original, s.start, s.masked)) == tuple(s.options)
             else s
             for s in record.spans
