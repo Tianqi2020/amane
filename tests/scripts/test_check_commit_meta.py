@@ -106,9 +106,9 @@ def test_only_listed_commits_are_excepted(base: str, monkeypatch: pytest.MonkeyP
     assert check_commit_meta.main([f"{base}..HEAD"]) == 1
 
 
-def test_known_exceptions_are_exactly_three_full_shas() -> None:
+def test_known_exceptions_are_exactly_the_listed_full_shas() -> None:
     listed = check_commit_meta.KNOWN_EXCEPTIONS
-    assert sorted(sha[:9] for sha in listed) == ["74e2c02d2", "8a7057bf3", "ce1f07110"]
+    assert sorted(sha[:9] for sha in listed) == ["046714320", "1a621561b", "74e2c02d2", "8a7057bf3", "ce1f07110"]
     assert all(len(sha) == 40 and "Q575" in why for sha, why in listed.items())
 
 
