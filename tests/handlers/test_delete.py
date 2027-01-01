@@ -1069,20 +1069,28 @@ async def _two_ads(repo: Repository, tmp_path: Path) -> tuple[DeleteHandler, Del
 
 
 @pytest.mark.parametrize(
-    ("step", "nth", "fail", "done"),
+    ("step", "nth", "fail", "done", "refuse"),
     [
-        ("delete_target", 2, False, True),  # 最后一个在挪: 做完, 按完成记
-        ("delete_index_rows", 1, False, True),  # 最后删库记录时: 同上
-        ("delete_target", 2, True, False),  # 最后一个没删成: 照记取消
-        ("delete_target", 1, False, False),  # 后面还有: 手上这个做完, 记取消
-        ("_reverify", 2, False, False),  # 第二个动手前: 已删的那个照样删库记录
+        ("delete_target", 2, False, True, False),  # 最后一个在挪: 做完, 按完成记
+        ("delete_index_rows", 1, False, True, False),  # 最后删库记录时: 同上
+        ("delete_target", 2, True, False, False),  # 最后一个没删成: 照记取消
+        ("delete_target", 1, False, False, False),  # 后面还有: 手上这个做完, 记取消
+        ("_reverify", 2, False, False, False),  # 第二个动手前: 已删的那个照样删库记录
+        ("delete_index_rows", 1, False, True, True),  # 最后一个复验没过, 收尾时取消: 按完成记
     ],
 )
 @pytest.mark.asyncio(loop_scope="function")
 async def test_delete_cancel_keeps_rows_in_step_with_disk(
-    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, step: str, nth: int, fail: bool, done: bool
+    repo: Repository,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    step: str,
+    nth: int,
+    fail: bool,
+    done: bool,
+    refuse: bool,
 ) -> None:
-    """(Q610) 挪走了的一定删掉库记录; 全部做完才按完成记."""
+    """(Q610) 挪走了的一定删掉库记录; 全部做完才按完成记; 取消的任务结果里有已删几项."""
     handler, payload, rows = await _two_ads(repo, tmp_path)
     entered, release = asyncio.Event(), asyncio.Event()
     real = getattr(delete_module, step)
@@ -1100,6 +1108,14 @@ async def test_delete_cancel_keeps_rows_in_step_with_disk(
         return await real(*args, **kwargs)
 
     monkeypatch.setattr(delete_module, step, blocked)
+    if refuse:
+        checked: list[InventoryEntry] = []
+
+        async def reject_second(entry: InventoryEntry, **_kwargs: object) -> str | None:
+            checked.append(entry)
+            return "changed" if len(checked) == 2 else None
+
+        monkeypatch.setattr(delete_module, "_reverify", reject_second)
     task = asyncio.create_task(task_issues.run_collecting(handler, payload))
     await asyncio.wait_for(entered.wait(), LOAD_TOLERANT_TIMEOUT)
     task.cancel()
@@ -1114,3 +1130,10 @@ async def test_delete_cancel_keeps_rows_in_step_with_disk(
     assert gone
     for path, row_id in rows.items():
         assert (await repo.get_media_file(row_id) is None) is (path in gone)
+    partial = handler.failure_result(payload)
+    if done:
+        assert partial is None
+    else:
+        assert partial is not None
+        assert (partial.deleted, partial.indexed, partial.failed) == (len(gone), len(gone), int(fail))
+        assert partial.trash_batches and partial.trashed_bytes == len(gone)
