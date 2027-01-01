@@ -11,9 +11,9 @@ from collections.abc import Callable
 from functools import cache
 
 from .. import live_setting
-from ..config.manager import ActorScrapingConfig, HotSettings, LLMConfig, ScrapingConfig
+from ..config.manager import ActorScrapingConfig, HotSettings, LLMConfig, ScrapingConfig, UnmaskConfig
 
-__all__ = ["actor_settings", "bind", "llm_settings", "scraping_settings"]
+__all__ = ["actor_settings", "bind", "llm_settings", "scraping_settings", "unmask_settings"]
 
 _source: Callable[[], HotSettings] | None = None
 
@@ -49,3 +49,12 @@ def _default_llm() -> LLMConfig:
 
 def llm_settings() -> LLMConfig:
     return _default_llm() if _source is None else _source().llm
+
+
+@cache
+def _default_unmask() -> UnmaskConfig:
+    return UnmaskConfig()
+
+
+def unmask_settings() -> UnmaskConfig:
+    return _default_unmask() if _source is None else _source().unmask

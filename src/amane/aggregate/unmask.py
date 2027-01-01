@@ -42,7 +42,7 @@ import hashlib
 import re
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from enum import StrEnum
 from functools import lru_cache
@@ -234,6 +234,9 @@ class UnmaskSpan(BaseModel):
     model: str = Field(default="", exclude_if=lambda value: not value)
     """(fork) 给这一处打分的大模型型号 (实际作答的; 读不到具体型号时是请求时的型号名). 空 = 没问过或记录早于此字段;
     空时不写进记录."""
+    model_unanswered: bool = Field(default=False, exclude_if=lambda value: not value)
+    """(fork) 主用模型对这一处没作答, 而它涉及词表 ``minor`` 类: 没交备用型号, 留在审核里待用户定 (用户 12-31, 审核页可单独筛出).
+    假时不写进记录."""
 
 
 def shown_scores(span: UnmaskSpan) -> dict[str, float | None]:
@@ -276,6 +279,10 @@ class Lexicon:
     """来源站整词删掉的敏感类别 (JavLibrary 类别代码), 每组是同一回事的几个代码: 见 ``aggregate/unmask_tags.py``."""
     version: str = ""
     """词表文件内容的摘要."""
+    fallback: Mapping[str, str] = dataclass_field(default_factory=dict)
+    """(Q596) 备选词 → 词里被打码的那个字 (只有盖住的正是这个字才给候选, 「調教●」不因「教師」给出「師」): 只给原本没有任何候选、停在待审的处当候选交大模型判 (``_fallback_span``), 不参与别处的判定.
+    依据 (来源站都有这些词的明文): 「教師」同片片名「女教師in…」对简介「美人●師」;
+    「淫汁」「剛毛」「陰毛」是别的片的官方标题、简介里的明文 (「●汁」「●毛少女」)."""
 
 
 class _LexiconFile(BaseModel):
@@ -288,6 +295,7 @@ class _LexiconFile(BaseModel):
     minor: list[str] = Field(default_factory=list)
     censored_genres: list[list[str]] = Field(default_factory=list)
     attested: dict[str, int] = Field(default_factory=dict)
+    fallback: dict[str, str] = Field(default_factory=dict)
 
 
 LEXICON_FILE = "unmask_lexicon.json"
@@ -307,6 +315,7 @@ def load_lexicon() -> Lexicon:
         minor=frozenset(raw.minor),
         attested=dict(raw.attested),
         censored_genres=tuple(tuple(group) for group in raw.censored_genres),
+        fallback=dict(raw.fallback),
         version=hashlib.sha256(data).hexdigest()[:12],
     )
 
@@ -588,7 +597,9 @@ def _seen(lexicon: Lexicon, cand: _Candidate, s: int, e: int) -> int:
     return lexicon.attested.get(masked_form(cand.word, s - cand.start, e - cand.start), 0)
 
 
-_ORPHAN_REASON = "打码紧挨的汉字不在词里, 可能是别的词"
+ORPHAN_REASON = "打码紧挨的汉字不在词里, 可能是别的词"
+"""(Q568) 只有一个这样的候选时, 问大模型也给「保留原样」(见 ``unmask_llm.keeps_open``)."""
+_ORPHAN_REASON = ORPHAN_REASON
 UNSEEN_REASON = "词表里的词在 r18dev 全库标题里没见过这样打码"
 """(fork) 只有一个候选时也问大模型 (见 ``unmask_llm.askable``)."""
 
@@ -742,6 +753,54 @@ def _aligned_fills(
     return found
 
 
+def _unequal_fills(
+    base: str, runs: Sequence[tuple[int, int]], others: Mapping[str, str]
+) -> dict[tuple[int, int], dict[str, str]]:
+    """(Q524) 打码段在其他来源里字数不同的明文: 打码段两侧紧挨着就是与对方相同的片段 (或文本首尾), 对方夹在两段之间的是字
+    (没有打码、不全是符号, 不超过 ``_MAX_ANCHOR_GAP`` 字), 字数与打码不同. 等长的走 ``_source_fills``."""
+    found: dict[tuple[int, int], dict[str, str]] = {}
+    if not runs:
+        return found
+    for source, other in others.items():
+        matcher = difflib.SequenceMatcher(None, base, other, autojunk=False)
+        if not _aligned(matcher, base, other):
+            continue
+        equal = [
+            (0, 0, 0, 0),
+            *((a1, a2, b1, b2) for tag, a1, a2, b1, b2 in matcher.get_opcodes() if tag == "equal"),
+            (len(base), len(base), len(other), len(other)),
+        ]
+        for s, e in runs:
+            la, lb = next((a2, b2) for a1, a2, b1, b2 in reversed(equal) if a2 <= s)
+            ra, rb = next((a1, b1) for a1, a2, b1, b2 in equal if a1 >= e)
+            if la != s or ra != e or rb <= lb:
+                continue
+            seg = other[lb:rb]
+            if len(seg) == e - s or len(seg) > _MAX_ANCHOR_GAP or any(ch in MASK_CHARS for ch in seg):
+                continue
+            if _WORD_CHAR.search(seg):
+                found.setdefault((s, e), {})[source] = seg
+    return found
+
+
+def _official_writing(unequal: Mapping[str, str]) -> dict[str, str]:
+    """``unequal`` 里官方站给的写法; 官方站之间写法不一时为空 (照旧进审核)."""
+    official = {source: text for source, text in unequal.items() if base_site(source) in _OFFICIAL_SERIES_SITES}
+    return official if len(set(official.values())) == 1 else {}
+
+
+def _catalog_writing(text: str, s: int, e: int, name: str, unequal: Mapping[str, str]) -> str:
+    """系列目录记的系列名 ``name`` 在这处打码的写法: 打码前后的字要逐字相同; 对不上, 或同片别的来源在这处写的是别的字, 为空."""
+    compact = _compact(name).text
+    head, tail = text[:s], text[e:]
+    if not (len(compact) > len(head) + len(tail) and compact.startswith(head) and compact.endswith(tail)):
+        return ""
+    fill = compact[len(head) : len(compact) - len(tail)]
+    if not is_plain_fill(fill) or any(written != fill for written in unequal.values()):
+        return ""
+    return fill
+
+
 def _aligned(matcher: difflib.SequenceMatcher[str], base: str, other: str) -> bool:
     if matcher.ratio() >= _MIN_ALIGN_RATIO:
         return True
@@ -805,12 +864,17 @@ def unmask_text(
     lexicon: Lexicon | None = None,
     decisions: FieldDecisions | None = None,
     pool: Mapping[str, str] | None = None,
+    *,
+    official_series: bool = False,
+    catalog_name: str = "",
 ) -> tuple[str, list[UnmaskSpan]]:
     """还原 ``value`` 里的打码, 返回 (还原后的值, 每处判定). ``others`` = 来源 → 同一字段的值 (不含旧 NFO 与本值的来源).
     ``pool`` = 标签 (``站.字段``) → 同一部片别的字段 / 来源的原始文本, 候选不止一个时找同一处上下文的未打码写法 (见模块说明第 5 条).
 
     词表里没有、也没有来源的打码 (人名品牌伏字、× 分隔符) 也记一条判定 (``_unrecognized``: 保留或判不出待审). 原值里的空白与全角半角原样保留, 只替换打码字.
     ``decisions`` 是这份原文上的人工判定 (见 ``SpanDecision``), 对上的那处按人工的来.
+    ``official_series`` (这个值是系列名) 时, 唯一的一处 ● 可以取官方站字数不同的明文 (``OFFICIAL_SERIES_REASON``);
+    同片没有官方明文时取 ``catalog_name`` (同一 DMM 系列号的系列目录记的 mgstage 系列名, ``SERIES_CATALOG_REASON``).
     """
     lex = lexicon or load_lexicon()
     base = _compact(value)
@@ -819,12 +883,30 @@ def unmask_text(
         return value, []
     compact_others = {src: _compact(text).text for src, text in _comparable(value, others).items()}
     fills = _source_fills(base.text, runs, compact_others)
+    unequal = _unequal_fills(base.text, [run for run in runs if run not in fills], compact_others)
     compact_pool = {label: _compact(text).text for label, text in (pool or {}).items() if text}
     judged: list[tuple[int, int, UnmaskSpan]] = []
     for s, e in runs:
         start, end = base.index[s], base.index[e - 1] + 1
         where = _Where(start, end, base.text[s:e], value[max(0, start - _CONTEXT_CHARS) : end + _CONTEXT_CHARS])
-        span = _judge(base, s, e, where, fills.get((s, e), {}), options, lex, compact_pool)
+        official: Mapping[str, str] = {}
+        catalog = ""
+        if official_series and len(runs) == 1 and end - start == e - s and set(where.masked) == {"●"}:
+            official = _official_writing(unequal.get((s, e), {}))
+            catalog = _catalog_writing(base.text, s, e, catalog_name, unequal.get((s, e), {}))
+        span = _judge(
+            base,
+            s,
+            e,
+            where,
+            fills.get((s, e), {}),
+            options,
+            lex,
+            compact_pool,
+            unequal.get((s, e), {}),
+            official,
+            catalog,
+        )
         if span is not None:
             judged.append((s, e, span))
     chars = list(value)
@@ -832,13 +914,35 @@ def unmask_text(
     # (fork) 先按自动判定收掉分隔符号, 再套人工判定: 人定掉其中几处不影响其余几处的结论.
     dropped = _drop_marks([span for _, _, span in judged])
     for (s, e, _), span in zip(judged, dropped, strict=True):
+        if span.status is UnmaskStatus.REVIEW and span.reason == UNRECOGNIZED_PENDING:
+            span = _fallback_span(base, s, e, span, lex)
         if decisions:
             span = _manual(span, decisions.get((span.start, span.masked)), e - s)
         if span.status is UnmaskStatus.APPLIED and span.fill is not None:
-            for k, ch in zip(range(s, e), span.fill, strict=True):
-                chars[base.index[k]] = ch
+            if len(span.fill) != e - s and span.reason in SERIES_NAME_REASONS:  # 整段换成官方写法
+                chars[base.index[s]] = span.fill
+                for k in range(s + 1, e):
+                    chars[base.index[k]] = ""
+            else:
+                for k, ch in zip(range(s, e), span.fill, strict=True):
+                    chars[base.index[k]] = ch
         spans.append(span)
     return "".join(chars), spans
+
+
+def _fallback_span(base: _Compact, s: int, e: int, span: UnmaskSpan, lexicon: Lexicon) -> UnmaskSpan:
+    """(Q596) 判不出、没有任何候选的待审处: 备选词里有能盖住它的就给作候选 (只作候选, 不直接填); 没有原样返回."""
+    words = tuple((word, LexiconClass.SITE) for word in lexicon.fallback)
+    decision = _decide(base.text, s, e, replace(lexicon, words=words, attested={}), base.breaks)
+    picked = [
+        (fill, word)
+        for fill, word in zip(decision.options, decision.words, strict=True)
+        if fill == lexicon.fallback[word]
+    ]
+    if not picked:
+        return span
+    options, chosen = zip(*picked, strict=True)
+    return span.model_copy(update={"options": list(options), "words": list(chosen), "reason": FALLBACK_WORD_REASON})
 
 
 def _drop_marks(spans: list[UnmaskSpan]) -> list[UnmaskSpan]:
@@ -864,6 +968,18 @@ class _Where:
             {"start": self.start, "end": self.end, "masked": self.masked, "context": self.context, "status": status}
             | detail
         )
+
+
+def could_be_minor(text: str, s: int, e: int, fill: str, lexicon: Lexicon) -> bool:
+    """(fork) 这处打码 (``text[s:e]``) 换成 ``fill`` 后, 盖着它的地方是不是 (或可能是) 词表 ``minor`` 类里的词: 词里别的打码字当任意字.
+    ``fill`` 给打码字本身 = 看它可能还原成什么."""
+    restored = text[:s] + fill + text[e:]
+    end = s + len(fill)
+    return any(
+        all(a == b or a in MASK_CHARS for a, b in zip(restored[at : at + len(word)], word, strict=True))
+        for word in lexicon.minor
+        for at in range(max(0, s - len(word) + 1), min(end, len(restored) - len(word) + 1))
+    )
 
 
 def _minor_word(text: str, s: int, e: int, fill: str, lexicon: Lexicon) -> str | None:
@@ -1002,6 +1118,18 @@ UNRECOGNIZED_COUNT = "后面是量词, 是数字占位, 保留打码"
 UNRECOGNIZED_MARKS = "同一份文字里有几处都判不出, 多半是分隔符号, 保留打码"
 UNRECOGNIZED_PENDING = "站点打码 (●), 词表里没有能填的词、也没有来源给明文, 判不出"
 """进审核 (没有候选, 人手填或定为保留)."""
+FALLBACK_WORD_REASON = "站点打码 (●), 词表主清单里没有能填的词, 按备选词给候选, 请大模型判 (也可能不是审查打码)"
+"""(Q596) 只有备选词 (``Lexicon.fallback``) 能填的待审处; 问模型时另给「保留原样」(``unmask_llm.keeps_open``)."""
+UNEQUAL_SOURCE_REASON = (
+    "同片别的来源在这一处写的是字数不同的明文 (见来源写法), 是站点打码、不是片商的泛指占位; 字数不同不能按位填, 进审核"
+)
+"""(Q524) 进审核, 没有候选: 来源写法记在 ``sources``."""
+OFFICIAL_SERIES_REASON = "系列名被打码, 同片官方站 (prestige、mgstage) 给了字数不同的明文, 直接取官方写法"
+SERIES_CATALOG_REASON = "系列名被打码, 同片没有官方明文, 取同一 DMM 系列号的系列目录记的 mgstage 系列名"
+SERIES_NAME_REASONS = frozenset({OFFICIAL_SERIES_REASON, SERIES_CATALOG_REASON})
+"""整段换成官方系列名的两种理由 (填的字数可以与打码不同)."""
+"""(Q524, 用户 12-31) 只限系列名、只限这两个官方站、值里只有这一处打码: 填的字数与打码不同 (``end - start != len(fill)``)."""
+_OFFICIAL_SERIES_SITES = frozenset({SiteName.PRESTIGE, SiteName.MGSTAGE})
 
 _COUNTERS = tuple("万円人回発分")
 _MARKS_AT_LEAST = 3
@@ -1021,6 +1149,7 @@ _UNRECOGNIZED_REASONS = (
             UNRECOGNIZED_COUNT,
             UNRECOGNIZED_MARKS,
             UNRECOGNIZED_PENDING,
+            FALLBACK_WORD_REASON,
         }
     )
     | guards.REASONS
@@ -1073,10 +1202,13 @@ def _judge(
     options: UnmaskOptions,
     lexicon: Lexicon,
     pool: Mapping[str, str] | None = None,
+    unequal: Mapping[str, str] | None = None,
+    official: Mapping[str, str] | None = None,
+    catalog: str = "",
 ) -> UnmaskSpan | None:
     # (fork) 项目符号: 先看来源明文 (段首打码两处以上也像项目符号). 来源在这处写的是别的符号而不是字的, 仍按项目符号.
     bullet = guards.is_bullet(base.text, base.breaks, s, e)
-    if bullet and not (fills and all(fill.isalpha() for fill in fills.values())):
+    if bullet and not official and not (fills and all(fill.isalpha() for fill in fills.values())):
         symbol = where.masked[0] in "■□◎"
         return where.span(UnmaskStatus.KEPT, reason=UNRECOGNIZED_MARK if symbol else guards.BULLET_REASON)
     if fills:
@@ -1104,10 +1236,36 @@ def _judge(
                 sources=dict(fills),
             )
         return where.span(UnmaskStatus.REVIEW, sources=dict(fills), options=distinct, reason="来源之间写法不一")
+    if official:  # (Q524, 用户 12-31) 系列名: 官方站字数不同的明文直接取
+        return where.span(
+            UnmaskStatus.APPLIED,
+            fill=next(iter(official.values())),
+            method=UnmaskMethod.SOURCE,
+            grade=_source_grade(sorted(official)),
+            sources=dict(official),
+            reason=OFFICIAL_SERIES_REASON,
+        )
+    if catalog:
+        return where.span(
+            UnmaskStatus.APPLIED,
+            fill=catalog,
+            method=UnmaskMethod.SOURCE,
+            grade=_source_grade(["mgstage"]),
+            sources={"mgstage": catalog},
+            reason=SERIES_CATALOG_REASON,
+        )
     if guards.in_symbol_name(base.text, s):
         return where.span(UnmaskStatus.KEPT, reason=guards.NAME_REASON)
     decision = _decide(base.text, s, e, lexicon, base.breaks)
     if decision.verdict is _Verdict.NONE:
+        if unequal and set(where.masked) == {"●"}:
+            # (Q524, 清单 A-32) 同片别的来源在这处写了字数不同的明文: 是站点打码, 不是片商的泛指占位; 不能按位填, 进审核并列出来源写法
+            return where.span(
+                UnmaskStatus.REVIEW,
+                grade=_source_grade(sorted(unequal)),
+                sources=dict(unequal),
+                reason=UNEQUAL_SOURCE_REASON,
+            )
         return _unrecognized(where, base.text, s, e, base.breaks)
     if decision.verdict is _Verdict.AMBIGUOUS:
         if pool and decision.options and not any(ch in _SEPARATOR_MASKS for ch in base.text[s:e]):
@@ -1404,16 +1562,38 @@ def unmask_value(
     options: UnmaskOptions,
     decisions: FieldDecisions | None = None,
     lexicon: Lexicon | None = None,
+    catalog_name: str = "",
 ) -> tuple[str, list[UnmaskSpan]]:
     """按 ``raw`` 里各来源的文本还原一个字段的值 (``own`` 是这个值的来源键): 取值来自旧 NFO 的走旧 NFO 的规矩.
-    刮削与离线重审共用这一条路径. ``decisions`` 是这份原文上的人工判定."""
+    刮削与离线重审共用这一条路径. ``decisions`` 是这份原文上的人工判定. ``catalog_name`` 是这部的系列目录记的 mgstage 系列名
+    (``dmm_series_id_of`` 找目录), 只用于系列字段."""
     lex = lexicon or load_lexicon()
     others = field_sources_text(raw, field, own)
     pool = field_pool(raw, field, own)
     if own is not None and base_site(own) in _NOT_A_SOURCE:
         return _unmask_legacy(value, others, options, lex, decisions, pool)
     others |= _whole_witnesses(value, raw, field, own)
-    return unmask_text(value, others, options, lex, decisions, pool)
+    series = field is MetadataField.SERIES
+    return unmask_text(
+        value,
+        others,
+        options,
+        lex,
+        decisions,
+        pool,
+        official_series=series,
+        catalog_name=catalog_name if series else "",
+    )
+
+
+def dmm_series_id_of(raw: Mapping[str, Mapping[str, object]]) -> str:
+    """这部片的 DMM 系列号 (dmm / r18dev 快照的 ``series_id``); 没有、或几份快照不一致时为空."""
+    found = {
+        str(snapshot["series_id"])
+        for key, snapshot in raw.items()
+        if base_site(key) in ("dmm", "r18dev") and snapshot.get("series_id") and not is_identity_marked(snapshot)
+    }
+    return found.pop() if len(found) == 1 else ""
 
 
 def reference_picks(restored: str, spans: Sequence[UnmaskSpan]) -> tuple[str, bool]:
@@ -1435,6 +1615,7 @@ def unmask_metadata(
     options: UnmaskOptions,
     fields: Sequence[MetadataField] = UNMASK_FIELDS,
     decisions: Decisions | None = None,
+    catalog_name: str = "",
 ) -> list[FieldUnmask]:
     """就地还原 ``meta`` 的标题、系列、简介 (或 ``fields`` 限定的几个), 返回有判定的字段.
     只处理日文原文: 已是中文的值 (旧 NFO 的译文) 不动. ``decisions`` 是这部的人工判定 (按原文哈希对上才套)."""
@@ -1446,7 +1627,7 @@ def unmask_metadata(
             continue
         own = meta.field_sources.get(field)
         mine = decisions.get((field, original_sha256(value))) if decisions else None
-        restored, spans = unmask_value(value, raw, field, own, options, mine, lexicon)
+        restored, spans = unmask_value(value, raw, field, own, options, mine, lexicon, catalog_name)
         if not spans:
             continue
         set_field_value(meta, field, restored)

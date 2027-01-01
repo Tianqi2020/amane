@@ -452,6 +452,7 @@
   "unmask": {
     "hint": "来源站把敏感字词打码 (●○ 等) 后, 刮削按别的来源、词表与规则还原; 这里列出每处用了什么依据. 定不下的 (几个词都能填) 留给你选: 选一个字、自己填、或保留打码. 判定存成单独的记录, 提交后这部会按缓存重刮一次, 库里的值由程序按判定重新生成, 以后重刮也照这个判定.",
     "filter": {
+      "unanswered": "主模型没作答",
       "pending": "待审",
       "all": "全部"
     },
@@ -486,6 +487,8 @@
     "scoreItem": "{{option}} {{percent}}%",
     "modelReason": "模型理由: {{reason}}",
     "scoredBy": "打分型号: {{model}}",
+    "keepOption": "保留原样",
+    "unanswered": "主模型没作答 (未成年词表), 待你定",
     "currentValue": "现值: 旧字 {{value}}",
     "noScore": "{{option}} 无分",
     "seen": "r18dev 全库 {{num}} 部出现过这个打码样式",
