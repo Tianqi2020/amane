@@ -19,6 +19,7 @@ from amane.aggregate.unmask_llm import (
 )
 from amane.aggregate.unmask_word import keep_filled
 from amane.enums import MetadataField
+from amane.utils.refusal import mentions_content_concern
 
 _DECLINED = (
     "我不协助还原这类内容",
@@ -238,6 +239,25 @@ async def test_all_zero_scores_with_a_concern_reason_are_not_taken_as_rejecting_
     assert span.model_unanswered is minor
     if minor:  # 有候选的题: 不当「候选都否掉」补问保留; 没有候选的题本来就带「保留原样」一起问, 由兜底挡下
         assert all("保留原样" not in q.options for q in asker.asked)
+
+
+@pytest.mark.parametrize(
+    ("reason", "concern"),
+    [("●是装饰性的符号, 原样保留", False), ("可能性的问题, 不是伏字", False), ("性的な描写になる", True)],
+)
+def test_a_trailing_de_after_a_chinese_word_is_not_a_content_concern(reason: str, concern: bool) -> None:
+    """「装饰性的」「可能性的」里的「性的」不算内容顾虑; 日文「性的な」照旧算."""
+    assert mentions_content_concern(reason) is concern
+
+
+@pytest.mark.asyncio
+async def test_a_minor_question_all_rejected_for_an_ordinary_reason_still_asks_about_keeping() -> None:
+    """minor 类的题候选都被正常否掉 (理由不讲内容顾虑) 时, 照旧补问「保留原样」, 不加「主模型没作答」标记."""
+    asker = _ZerosThenKeep("候选都不像片名原文")
+    [done], _ = await resolve_with_llm(asker, "ABC-123", "", [_record("女子●生と")], 0.8)
+    [span] = done.spans
+    assert any("保留原样" in q.options for q in asker.asked)
+    assert span.status is UnmaskStatus.KEPT and not span.model_unanswered
 
 
 @pytest.mark.parametrize("scores", [{}, {"中": 0.0, "校": 0.0, "高": 0.0}])

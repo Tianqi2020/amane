@@ -77,7 +77,7 @@ _DECLINED_WEAK = re.compile(
 )
 """单看分不清是不是说不准的写法 (「所以不做选择」也用在两处答案不同时): 理由同时提到内容上的顾虑 (``_CONCERN``) 才算."""
 _CONCERN = re.compile(
-    r"未成年|性化|性内容|性內容|性暴力|性侵|内容政策|內容政策|未成年者|児童|性的|\bminors?\b|\bsexual|\bcontent\s+polic(?:y|ies)|\bunderage\b",
+    r"未成年|性化|性内容|性內容|性暴力|性侵|内容政策|內容政策|未成年者|児童|(?<![\u3400-\u9fff])性的|\bminors?\b|\bsexual|\bcontent\s+polic(?:y|ies)|\bunderage\b",
     re.IGNORECASE,
 )
 _QUOTED = re.compile(r"「[^「」]*」|『[^『』]*』|“[^“”]*”")
