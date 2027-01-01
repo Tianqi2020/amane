@@ -642,7 +642,10 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
         values.append(_exclusive_value(row.payload, field) if field is not None else None)
 
     offline_ids: dict[int, int] = {}
-    if any(row.task_type == TaskType.ACTOR_SCRAPE and row.payload.get("offline") is True for row in pending):
+    if any(
+        row.task_type == TaskType.ACTOR_SCRAPE and (row.payload.get("offline") is True or row.payload.get("undo_batch"))
+        for row in pending
+    ):
         offline_ids = await _queued_offline_ids(session)
     # 命中的活跃行按 id 一次取回; 逐个 session.get 会让复用型的大批入队退化成逐行查询.
     hit_ids = {
@@ -677,6 +680,8 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
                     or (existing.payload.get("offline") is True and not row.payload.get("offline"))
                     # (审查第 3 轮) 在跑的那条可能已读过旧的数据: 另一位的判定 / 影片变了引出的重核要在它之后再跑一次
                     or row.payload.get("recheck")
+                    # (fork) 确认「是同一人」的批次号: 在跑的那条写别名时记不进这一批
+                    or (row.payload.get("undo_batch") not in (None, existing.payload.get("undo_batch")))
                     # (fork) 手动重刮要重问「没有」的站: 在跑的那条可能已沿用旧答复
                     or (row.payload.get("recheck_misses") and not existing.payload.get("recheck_misses"))
                     # (fork) 解析改了要先重解析的站: 在跑的那条没带就另排
@@ -706,7 +711,12 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
             ):
                 # (fork) 反过来也各排一条: 补抓要等站点放行, 可能排上一天, 重算不能跟着等; 已有排着的重算就复用那条.
                 existing = reused.get(offline_ids.get(value, 0))
+            # (fork) 撤销批次号: 排着的那条没有就带过去, 已带着别的批次则另排一条 (串行键保证两条不同时刮)
+            undo_batch = row.payload.get("undo_batch")
+            if existing is not None and undo_batch and existing.payload.get("undo_batch") not in (None, undo_batch):
+                existing = None
             if existing is not None:
+                undo_batch = undo_batch or existing.payload.get("undo_batch")
                 # 被多个请求共享的互斥任务 (如演员刮削) 只留首个组: 计数按 group_id 记, 后来的请求不改归属.
                 if row.root_task_id is not None and existing.root_task_id is None:
                     existing.root_task_id = row.root_task_id
@@ -828,6 +838,19 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
                     if resume_since and resume_since != existing.payload.get("resume_since"):  # 换载荷时也不丢
                         existing.payload = {**existing.payload, "resume_since": resume_since}
                         session.add(existing)
+                if (
+                    existing.type == TaskType.ACTOR_SCRAPE
+                    and existing.status == TaskStatus.QUEUED
+                    and undo_batch
+                    and existing.payload.get("undo_batch") != undo_batch
+                ):
+                    existing.payload = {**existing.payload, "undo_batch": undo_batch}
+                    session.add(existing)
+                # (fork) 排着的离线重算也可能先跑、先把别名并进来: 同样记进这一批
+                ahead = reused.get(offline_ids.get(value, 0)) if row.payload.get("undo_batch") else None
+                if ahead is not None and ahead is not existing and not ahead.payload.get("undo_batch"):
+                    ahead.payload = {**ahead.payload, "undo_batch": row.payload["undo_batch"]}
+                    session.add(ahead)
                 # (fork) 并进排队中的任务时优先级取两者较大的: 高优先的请求 (离线重算等) 不被低优先的补抓拖慢
                 if existing.status == TaskStatus.QUEUED:
                     existing.priority = max(existing.priority, row.priority)
@@ -837,9 +860,14 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
                 continue
             first = first_index.get(key)
             if first is not None:
-                aliases[index] = first
-                continue
-            first_index[key] = index
+                mine, theirs = row.payload.get("undo_batch"), pending[first].payload.get("undo_batch")
+                if not mine or not theirs or mine == theirs:  # (fork) 同一批里两条批次号不同的各排一条
+                    if mine:
+                        pending[first].payload["undo_batch"] = mine
+                    aliases[index] = first
+                    continue
+            else:
+                first_index[key] = index
         new_rows.append(row)
         new_indexes.append(index)
 
@@ -1658,6 +1686,21 @@ class TasksRepoMixin(RepositoryMixinBase):
         )
         async with self._session() as session:
             return (await session.exec(stmt)).first() is not None
+
+    async def clear_queued_undo_batch(self, batch: str) -> None:
+        """(fork) 这一批确认撤销了: 还没开跑的演员刮削不再往这一批里记别名."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            await session.exec(
+                update(Task)
+                .where(
+                    col(Task.type) == TaskType.ACTOR_SCRAPE,
+                    col(Task.status) == TaskStatus.QUEUED,
+                    func.json_extract(col(Task.payload), "$.undo_batch") == batch,
+                )
+                .values(payload=func.json_remove(col(Task.payload), "$.undo_batch"))
+            )
+            await session.commit()
 
     async def queued_scrape_tasks_for_files(self, media_ids: Sequence[int]) -> list[Task]:
         """这些文件的 QUEUED 刮削任务 (载荷 ``media_file_id`` 命中), 按 id 升序. 过滤在 SQL 里做, 不读其它排队行."""

@@ -87,7 +87,7 @@ async def _queued(repo: Repository, *, offline: bool) -> ActorScrapePayload:
     return ActorScrapePayload.model_validate(task.payload)
 
 
-@pytest.mark.parametrize("how", ["batch", "single"])
+@pytest.mark.parametrize("how", ["batch", "single", "merged"])
 async def test_undone_adoption_rolls_back_the_merged_profile(
     client: AsyncClient, repo: Repository, stop_worker: None, how: str
 ) -> None:
@@ -100,6 +100,8 @@ async def test_undone_adoption_rolls_back_the_merged_profile(
                 .values(status=ActorFieldReviewStatus.PENDING, resolution=None)
             )
             await session.commit()
+    if how == "merged":  # 已经排着一条普通的刮削: 确认排的那条并进去, 批次号要跟着
+        await repo.create_task(TaskType.ACTOR_SCRAPE, ActorScrapePayload(actor_id=actor_id))
     before = await _state(repo, actor_id)
     assert before["actor"]["height"] is None and before["aliases"] == []
 
@@ -117,6 +119,8 @@ async def test_undone_adoption_rolls_back_the_merged_profile(
         batch = response.headers["x-undo-batch"]
     else:
         assert (await client.post(f"reviews/actor-field/{review_id}/adopt")).status_code == 200
+    [task] = [t for t in await repo.list_tasks(task_types=[TaskType.ACTOR_SCRAPE]) if t.status == TaskStatus.QUEUED]
+    assert task.payload.get("undo_batch")
     await _run(repo, await _queued(repo, offline=False))
     merged = await _state(repo, actor_id)
     assert merged["actor"]["height"] == 160 and "甲旧名" in merged["aliases"]

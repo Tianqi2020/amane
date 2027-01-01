@@ -463,7 +463,12 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             merged = set(await self._repo.get_actor_film_numbers(payload.actor_id)) != films
             if after.name != before.name or withdrawn or merged:
                 reason = "renamed" if after.name != before.name else "fields withdrawn" if withdrawn else "films merged"
-                _add_followups(result, await self._recheck_offline(payload.actor_id, reason, sync_nfo=payload.sync_nfo))
+                _add_followups(
+                    result,
+                    await self._recheck_offline(
+                        payload.actor_id, reason, sync_nfo=payload.sync_nfo, undo_batch=payload.undo_batch
+                    ),
+                )
             return result
 
     async def _undo_misfiled_merges(self, payload: ActorScrapePayload) -> list[int]:
@@ -566,7 +571,9 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         except Exception:
             current().warning("alias reassign failed", actor_id=payload.actor_id, exc_info=True)
 
-    async def _recheck_offline(self, actor_id: int, reason: str, *, sync_nfo: bool = False) -> list[FollowupTask]:
+    async def _recheck_offline(
+        self, actor_id: int, reason: str, *, sync_nfo: bool = False, undo_batch: str = ""
+    ) -> list[FollowupTask]:
         """用库里快照重核一位 (``sync_nfo`` 照原任务传: 重核里改名 / 合并也要同步 NFO); 重核时又并入了别人 (影片变了) 的再核, 最多 ``MAX_SELF_RECHECKS`` 次.
         返回各次重核排出的后续任务 (翻译 / 推送), 由调用方并进本次任务的返回值."""
         films = set(await self._repo.get_actor_film_numbers(actor_id))
@@ -574,7 +581,9 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         for _ in range(MAX_SELF_RECHECKS):
             current().info("actor rechecked offline", recheck_actor_id=actor_id, reason=reason)
             again = await self._scrape(
-                ActorScrapePayload(actor_id=actor_id, offline=True, no_organize=True, sync_nfo=sync_nfo)
+                ActorScrapePayload(
+                    actor_id=actor_id, offline=True, no_organize=True, sync_nfo=sync_nfo, undo_batch=undo_batch
+                )
             )
             if not again.success:
                 current().warning(
@@ -1503,6 +1512,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                     pushed_actor_id,
                     sorted(deferred_by_queue),
                     found_urls if pushed_actor_id == payload.actor_id else None,
+                    undo_batch=payload.undo_batch,
                 ),
             ],
         )
@@ -2326,6 +2336,7 @@ def _paused_followup(payload: ActorScrapePayload, sites: Sequence[str]) -> Follo
             only_sites=list(sites),
             refresh_sites=[s for s in payload.refresh_sites if s in sites],
             no_organize=True,
+            undo_batch=payload.undo_batch,
         ).model_dump(mode="json"),
         priority=SITE_BACKFILL_PRIORITY,
     )

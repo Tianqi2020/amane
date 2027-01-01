@@ -213,6 +213,7 @@ class UndoRepoMixin(RepositoryMixinBase):
             ids = [i for i in (await session.exec(stmt)).all() if i is not None]
         if not ids:
             return None
+        await cast("Repository", self).clear_queued_undo_batch(batch)  # (fork) 先清, 免得放回途中又记新的
         total = RestoreResult(already=True)
         for record_id in ids:
             try:
