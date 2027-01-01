@@ -185,6 +185,7 @@ NO_REQUEUE_REASONS: dict[
     TaskType, str
 ] = {  # (fork) 被中断后记失败并进告警栏 (``scheduler/interrupted.py``), 由用户决定重试
     TaskType.ORGANIZE: "落盘只由用户本人发起, 绝不自动重排",
+    TaskType.R18_ROLLBACK: "(fork) 两版库对调, 重跑会又换回去",
     TaskType.DELETE: "删除类",
     TaskType.DISCARD: "删除类: 挪走视频并清文件",
     TaskType.DISCARD_RESTORE: "动库里的视频文件, 中途状态要人看",

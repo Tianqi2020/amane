@@ -139,17 +139,17 @@ async def test_version_is_cached_for_a_minute(
     crawler = R18DevCrawler(http_client, db=db, data_dir=tmp_path)  # type: ignore[arg-type]
     await _fetch(crawler, Language.JP)
     await _fetch(crawler, Language.ZH_CN)
-    assert len(db.queries) == 1
+    assert len(db.queries) == 2  # (fork) 指纹 + 库内导入记录表
     clock = {"now": 0.0}
     monkeypatch.setattr("amane.crawlers.r18dev_version.time.monotonic", lambda: clock["now"])
     other = _FakeDb()
     await mirror_version(other, tmp_path)  # type: ignore[arg-type]
     clock["now"] = CACHE_SECONDS - 1
     await mirror_version(other, tmp_path)  # type: ignore[arg-type]
-    assert len(other.queries) == 1
+    assert len(other.queries) == 2
     clock["now"] = CACHE_SECONDS + 1
     await mirror_version(other, tmp_path)  # type: ignore[arg-type]
-    assert len(other.queries) == 2  # 过期后重新查: 导入换库后能看到新版本
+    assert len(other.queries) == 4  # 过期后重新查: 导入换库后能看到新版本
 
 
 @pytest.mark.asyncio
