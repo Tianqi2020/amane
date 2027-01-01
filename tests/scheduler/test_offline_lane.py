@@ -57,8 +57,7 @@ class _Gate(TaskHandler):
 
 def _config(tmp_path: Path, **worker: object) -> ConfigManager:
     config = ConfigManager.with_cold(ColdSettings(data_dir=tmp_path / "data", log_dir=tmp_path / "logs"))
-    if worker:
-        config.update({"worker": worker})
+    config.update({"worker": {"held_types": [], **(worker or {})}})  # 新装默认扣住整理 (D-01), 这里的用例要它能认领
     return config
 
 
