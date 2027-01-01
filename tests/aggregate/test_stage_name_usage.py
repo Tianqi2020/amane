@@ -22,6 +22,12 @@ from amane.crawlers.actor.avbase_credits import WorkRecord, is_solo_work
 OLD, NEW = "架空旧名", "架空新名"
 
 
+@pytest.fixture(autouse=True)
+def _second_source_given(monkeypatch: pytest.MonkeyPatch) -> None:
+    """本文件只看各名字的使用时间怎么比; 换主名要两个独立来源另有用例 (``test_latest_stage_name.py``)."""
+    monkeypatch.setattr(latest_stage_name, "second_source_missing", lambda *args: None)
+
+
 def _pages(solo: dict[str, list[list[str]]]) -> dict[str, ActorMetadata]:
     """avbase 页 (没给 ``current_name``) 加一个记着两个名字的别站页面."""
     return {

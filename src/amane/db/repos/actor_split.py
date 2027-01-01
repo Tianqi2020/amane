@@ -387,7 +387,7 @@ class ActorSplitRepoMixin(ActorFieldReviewsRepoMixin):
         """(fork, Q334) 挂着「被顶替进来的那一位」、且片页确实顶了位置的片. 只看认定混页的记录名下那些片, 不扫全库."""
         async with self._session() as session:
             stmt = select(ActorIdentityRecord).where(col(ActorIdentityRecord.detail).like("%two_people%"))
-            names = {(r.detail or {}).get("two_people") for r in (await session.exec(stmt)).all()} - {None}
+            names = {str(x) for r in (await session.exec(stmt)).all() if (x := (r.detail or {}).get("two_people"))}
             linked = (
                 select(MetadataActor.metadata_id)
                 .join(Actor, col(Actor.id) == col(MetadataActor.actor_id))

@@ -648,8 +648,8 @@ def second_source_missing(
 ) -> str | None:
     """(fork, 用户 12-19「多源交叉核对, 只有一个独立来源的不采用」) 把展示名 ``display`` 换成 ``name`` 还差第二个独立来源时给出理由.
 
-    够数: 至少两个来源组的资料页主名是它; 或它在至少两个片商 (番号前缀) 的单人作品上署过 (再版、合集不算), 且不是
-    「资料站主名多是现名、没有一个写它」. 只在一个厂牌用过的化名只作别名."""
+    够数: 至少两个来源组的资料页主名是它; 或它在至少两个片商 (查不到片商的按番号前缀) 的单人作品上署过 (再版、合集不算).
+    只在一个厂牌用过的化名只作别名."""
     key, shown = _usage_key(name), _usage_key(display)
     if not shown or key == shown or to_standard(name) == to_standard(display):
         return None
@@ -669,7 +669,7 @@ def second_source_missing(
         if _usage_key(p.name) == key
         for n in p.numbers
     }
-    if len(makers) >= 2 and (mains[key] or len(mains[shown]) < 2):
+    if len(makers) >= 2:
         return None
     return (
         f"「{name}」只有一个独立来源 (单人作品片商 {len(makers)} 个, 资料页主名 {len(mains[key])} 组), "

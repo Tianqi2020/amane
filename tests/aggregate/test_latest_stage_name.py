@@ -634,7 +634,7 @@ def test_newer_short_name_is_not_dropped_silently(short: str, old: str, later: s
         (["AAA-001"], ["minnano"], [], False),  # 只在一个片商用过 (955)
         (["AAA-001", "BBB-001"], ["minnano"], [], True),
         (["AAA-001"], ["minnano", "javdb"], [], True),  # 两个独立站的主名
-        (["AAA-001", "BBB-001"], [], ["minnano", "javdb"], False),  # 各站主名仍是现名 (834)
+        (["AAA-001", "BBB-001"], [], ["minnano", "javdb"], True),  # 两个片商用过就够
     ],
 )
 def test_a_new_name_needs_a_second_independent_source(
