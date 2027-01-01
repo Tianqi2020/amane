@@ -2392,7 +2392,7 @@
       },
       "resume_on_start": {
         "label": "启动时的未完成任务",
-        "description": "启动时队列里还有上次没做完的刮削 / 整理任务怎么办",
+        "description": "启动时队列里还有上次没做完的任务怎么办",
         "options": {
           "ask": "先问我（worker 暂停, 在任务页决定）",
           "continue": "直接继续",
@@ -4171,6 +4171,14 @@
         "label": "按周保留",
         "description": "每个库最近这么多个有备份的星期 (周一起算), 每周保留最后一份"
       },
+      "over_keep_days": {
+        "label": "超限时主库保留的每日备份份数",
+        "description": "超过总量上限要减主库备份时, 最近这么多份每日备份不删"
+      },
+      "over_keep_weeks": {
+        "label": "超限时主库保留的每周备份份数",
+        "description": "超过总量上限要减主库备份时, 每日备份之外最近这么多份每周备份不删"
+      },
       "max_total_gb": {
         "label": "总量上限 (GB)",
         "description": "全部库的备份合计上限 (不含回收文件夹). 超过时先清其它库的旧备份, 还超才清主库的, 各库最近几份不动. 0 表示不限"
@@ -5397,6 +5405,7 @@
     "failed": "任务失败"
   },
   "javlibrarySync": {
+    "held": "排队中, 被挡住",
     "enabled": {
       "label": "启用 JavLibrary 同步",
       "description": "关闭时不读也不写 JavLibrary, 定时同步也不跑"

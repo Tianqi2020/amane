@@ -118,6 +118,16 @@ export function ResumeBanner() {
             actor: data.actor_scrape ?? 0,
           })}
           {(data.refresh ?? 0) > 0 ? t("resume.refreshExtra", { n: data.refresh }) : ""}
+          {Object.keys(data.others ?? {}).length > 0
+            ? t("resume.othersExtra", {
+                list: Object.entries(data.others ?? {})
+                  .map(
+                    ([type, n]) =>
+                      `${t(`filters.${type as "scrape"}`, { defaultValue: type })} ${n}`,
+                  )
+                  .join(t("resume.listSeparator")),
+              })
+            : ""}
           {t("resume.sentenceEnd")}
           {t("resume.paused")}
         </Text>

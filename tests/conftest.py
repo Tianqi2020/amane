@@ -35,6 +35,12 @@ if TYPE_CHECKING:
 
 
 @pytest.fixture(autouse=True)
+def _startup_in_foreground(monkeypatch: pytest.MonkeyPatch) -> None:  # (fork, Q605)
+    """进入 lifespan 即已启动完毕 (生产上启动补做在后台跑, 见 ``test_startup_gate.py``)."""
+    monkeypatch.setattr("amane.api.app.BACKGROUND_STARTUP", False)
+
+
+@pytest.fixture(autouse=True)
 def _allow_test_host_names(monkeypatch: pytest.MonkeyPatch) -> None:  # (fork, Q501)
     """httpx / TestClient 用的主机名 (``test`` / ``testserver``) 不在应用的主机名白名单里."""
     monkeypatch.setenv("AMANE_ALLOWED_HOSTS", "test,testserver")

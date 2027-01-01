@@ -111,7 +111,11 @@ export function JavlibrarySyncCard() {
           disabled={data === undefined || !data.enabled || data.running}
           onClick={() => run.mutate({})}
         >
-          {data?.running ? t("javlibrarySync.running") : t("javlibrarySync.runNow")}
+          {data?.held
+            ? t("javlibrarySync.held")
+            : data?.running
+              ? t("javlibrarySync.running")
+              : t("javlibrarySync.runNow")}
         </Button>
         <Button
           size="xs"

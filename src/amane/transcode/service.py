@@ -546,7 +546,7 @@ class TranscodeService:
                 await self._encoder_works(tools)
             await self._clear(work)
             ended = await move(status=TranscodeStatus.PROBLEM, problem=exc.problem, detail=exc.detail)
-            logger.info("transcode has a problem", job=job_id, problem=exc.problem.value)
+            logger.warning("transcode has a problem", job=job_id, problem=exc.problem.value)
         else:
             await self._clear(work)
             plan = plan_of(job).model_copy(update={"compare": outcome.compared})

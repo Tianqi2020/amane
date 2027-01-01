@@ -292,7 +292,20 @@ class DependencyService:
             with suppress(asyncio.CancelledError):
                 await task
 
+    async def _sweep_leftovers(self) -> None:
+        """(fork, Q616) 启动时收拾上次被强杀的下载, 并在该项的操作记录里说一句."""
+        for item in self.items:
+            try:
+                versions = await item.sweep_leftovers()
+            except Exception:
+                logger.exception("dependency leftovers sweep failed", dependency=item.name)
+                continue
+            for version in versions:
+                text = f"上次下载 {version} 时被中断, 没有装上; 半截文件已清掉"
+                await asyncio.to_thread(self.journal.write, item.name, text, "warning")
+
     async def _watch(self) -> None:
+        await self._sweep_leftovers()
         await asyncio.sleep(_FIRST_TICK_S)
         while True:
             try:

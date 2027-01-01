@@ -57,8 +57,12 @@ def _backup(path: Path, label: str) -> Path | None:
         task_issues.fail(reason)  # 这期间写进这个库的内容会丢: 正在跑的任务不能算做成了
         raise StoreUpgradeError(reason)
     # 放函数里: 各独立库模块引本模块, 模块级引 ``amane.db`` 会成环
+    from .db import upgrade_marker
     from .db.sqlite_migrate import BACKUP_DIRNAME, backup_sqlite_database
 
+    # (fork, Q615) 上次备份完升级没做成、库没变过: 不再抄一份
+    if (previous := upgrade_marker.reusable_backup(path, label)) is not None:
+        return previous
     try:
         made = backup_sqlite_database(path, dest_dir=path.parent / BACKUP_DIRNAME, label=label)
     except Exception as exc:
@@ -76,6 +80,8 @@ def _backup(path: Path, label: str) -> Path | None:
         raise StoreUpgradeError(reason) from exc
     _failed.pop(key, None)
     failures.ok(f"store_upgrade:{path.name}")
+    if made is not None:
+        upgrade_marker.write(path, label, made)
     logger.info("store backed up before upgrade", database=path.name, version=label, backup=str(made))
     return made
 

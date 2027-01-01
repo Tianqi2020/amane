@@ -53,6 +53,7 @@ EventBus → 日志 → 来源插件发现 → 主 DB engine + Repository → r1
 - **Handlers 在 Worker 之前**: Worker 启动后立即 claim 任务, handler map 必须已就位.
 - **PlaybackFactory 在插件目录之后**: 播放源只来自插件, 反代经由独立流式客户端, rebuild 时替换并关闭旧客户端.
 - **CronScheduler / FeedService / WatcherService 在 Worker 之后**: 三者都会派生任务.
+- (fork) **启动补做在后台**: 库与运行时对象建好即开始监听, 清扫、恢复与各项补做随后按原顺序做. 这期间写请求和 `GET /api/tasks/resume`、`/api/tasks/worker` 等着 (`api/startup_gate.py`), 其余读请求照常; 补做失败回 503、记告警, 并以启动失败码退出. 测试里 `api.app.BACKGROUND_STARTUP = False` 改回前台.
 
 停机时 lifespan `aclose` **先** `EventBus.close_all()` 再停 worker, 否则常驻 WS 会拖死 uvicorn graceful. 重启不是进程内 exec: 服务以退出码 3 退出 (避开 argparse 的 2), 由进程外监督者再次启动 (桌面壳的监督循环, Docker `unless-stopped`). uvicorn 的启动失败码同为 3, `amane.server.main` 将其改写为 4 供监督者区分启动失败与请求重启. Docker 不区分退出码, 容器内两种退出仍会再次启动, `docker stop` 发送 SIGTERM 则 `exit 0`. 仅 `AMANE_SUPERVISED=1` 时重启端点可用, 见 [desktop.md](desktop.md) / [config.md](config.md).
 

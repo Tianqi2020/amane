@@ -451,7 +451,10 @@ async def test_media_record_does_not_come_back_into_the_library_that_took_its_id
     record = (await _records(repo))[0]
     await repo.delete_library(old.id or 0)
     new = await repo.create_library("新库", "/new")
-    assert new.id == old.id  # 编号被复用
+    assert new.id != old.id  # (Q623) 编号不再复用
+    async with repo._session() as session:  # 加编号不复用之前复用过编号的库里, 仍不能放回别的库
+        await session.execute(text("UPDATE libraries SET id = :old WHERE id = :new"), {"old": old.id, "new": new.id})
+        await session.commit()
 
     result = await _restore(repo, record)
 

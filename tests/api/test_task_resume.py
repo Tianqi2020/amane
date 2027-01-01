@@ -14,7 +14,7 @@ from sqlmodel import col
 
 from amane.api.app import create_app
 from amane.api.routes import API_PREFIX
-from amane.app.resume import RESUME_TYPES, restart_unfinished, snapshot_unfinished
+from amane.app.resume import restart_unfinished, snapshot_unfinished, summarize_unfinished
 from amane.config import HotSettings
 from amane.db.models import MediaFileStatus, Task, TaskStatus, TaskType, is_cancel_error
 from amane.db.repository import Repository
@@ -140,6 +140,18 @@ async def _restarted(
 
 class TestStartup:
     @pytest.mark.asyncio(loop_scope="function")
+    async def test_ask_counts_every_queued_type(self, tmp_path: Path):
+        """(fork, Q617) 停着的不只这四类: 其它类型单独数, 挡住的类型不算."""
+        async with _restarted(tmp_path, "ask", seed=False) as (app, _client, _):
+            repo: Repository = app.state.runtime.repo
+            await repo.create_task(TaskType.UPSCALE, {})
+            await repo.create_task(TaskType.CLEANUP, {})
+            scope = await snapshot_unfinished(repo)
+            summary = await summarize_unfinished(repo, scope, [TaskType.CLEANUP])
+            assert summary.others == {TaskType.UPSCALE: 1}
+            assert summary.total == 1
+
+    @pytest.mark.asyncio(loop_scope="function")
     async def test_ask_pauses_and_reports(self, tmp_path: Path):
         async with _restarted(tmp_path, "ask") as (app, client, _):
             runtime = app.state.runtime
@@ -172,6 +184,7 @@ class TestStartup:
                 "organize": 0,
                 "actor_scrape": 0,
                 "refresh": 0,
+                "others": {},
                 "root_task_ids": [],
             }
 
@@ -403,7 +416,7 @@ class TestDecision:
             with pytest.raises(RuntimeError):
                 await restart_unfinished(repo, scope)
             monkeypatch.undo()
-            queued = {t.id for t in await repo.find_tasks(statuses=[TaskStatus.QUEUED], task_types=RESUME_TYPES)}
+            queued = {t.id for t in await repo.find_tasks(statuses=[TaskStatus.QUEUED])}  # (Q617) 快照含各类型
             assert scope <= queued
             assert queued - scope == set()
 

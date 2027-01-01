@@ -193,7 +193,7 @@ class Repacker:
                 problem=trouble.problem,
                 detail=trouble.detail or None,
             )
-            logger.info("cloud115 original has a problem", original=original_id, problem=trouble.problem.value)
+            logger.warning("cloud115 original has a problem", original=original_id, problem=trouble.problem.value)
         await self._clear(original_id)
         return row
 

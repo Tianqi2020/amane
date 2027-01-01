@@ -52,6 +52,7 @@ from ..models.javlibrary_sync import (
     WantedItem,
     WantedListResponse,
 )
+from ..support.queued_held import queued_held
 
 logger = structlog.get_logger()
 
@@ -109,7 +110,7 @@ async def _last_runs(repo: RepoDep) -> tuple[JavlibrarySyncLastRun | None, Javli
 
 
 @router.get("/status")
-async def javlibrary_sync_status(repo: RepoDep, config: ConfigDep) -> JavlibrarySyncStatus:
+async def javlibrary_sync_status(repo: RepoDep, config: ConfigDep, runtime: RuntimeDep) -> JavlibrarySyncStatus:
     cfg = config.hot.javlibrary_sync
     active = await repo.find_tasks(statuses=_ACTIVE, task_types=[TaskType.JAVLIBRARY_SYNC])
     # 运行时界面每几秒拉一次: 不做差异比对, 账号清单时间直接读快照
@@ -119,6 +120,7 @@ async def javlibrary_sync_status(repo: RepoDep, config: ConfigDep) -> Javlibrary
         enabled=cfg.enabled,
         cron=cfg.cron,
         running=bool(active),
+        held=queued_held(active, runtime, config),
         write_locked=not sync_gateway.FAVORITE_TYPE_VERIFIED,
         test_mode=config.hot.test_mode.enabled,
         ledger_total=await repo.javlibrary_ledger_count(),

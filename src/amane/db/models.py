@@ -570,6 +570,7 @@ class Library(SQLModel, table=True):
     """每个 MediaFile 必须持久关联到唯一 Library (library_id 非空 FK)."""
 
     __tablename__ = "libraries"  # type: ignore[assignment]
+    __table_args__ = {"sqlite_autoincrement": True}  # (fork, Q623) 删掉的库号不复用: 整理记录按库号关联
 
     id: int | None = Field(default=None, primary_key=True)
     name: str = Field(nullable=False)

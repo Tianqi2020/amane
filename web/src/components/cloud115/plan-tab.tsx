@@ -98,7 +98,8 @@ export function Cloud115PlanTab() {
         digests={data.digests ?? {}}
         loggedIn={status.data?.login != null}
         busy={status.data?.scanning === true || status.data?.applying === true}
-        applying={status.data?.applying === true}
+        applying={status.data?.applying === true && status.data?.apply_held !== true}
+        held={status.data?.apply_held === true}
       />
       <TabToolbar
         start={
@@ -246,6 +247,7 @@ function ExecutePanel({
   loggedIn,
   busy,
   applying,
+  held,
 }: {
   counts: Record<string, number>;
   sizes: Record<string, number>;
@@ -254,6 +256,8 @@ function ExecutePanel({
   loggedIn: boolean;
   busy: boolean;
   applying: boolean;
+  /** (fork, Q620) 整理排着队但被挡住, 没有在跑. */
+  held: boolean;
 }) {
   const { t } = useTranslation("cloud115");
   const stoppedLabel = useStoppedLabel();
@@ -335,6 +339,11 @@ function ExecutePanel({
           >
             {t("plan.execute")}
           </Button>
+          {held && (
+            <Text size="xs" c={toneColor("warning")}>
+              {t("plan.applyHeld")}
+            </Text>
+          )}
           {!loggedIn && (
             <Text size="xs" c="dimmed">
               {t("plan.needLogin")}
