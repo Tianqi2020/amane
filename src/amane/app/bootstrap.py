@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
-from .. import failures  # (fork)
+from .. import failures, startup_error  # (fork)
 from ..agent import AgentService, ResultCache
 from ..api.access_generation import AccessGeneration, load_access, retract_after_reuse  # (fork)
 from ..api.support.inline_task import cancel_inline_tasks  # (fork)
@@ -161,6 +161,8 @@ from .backup_janitor import (  # (fork)
     stop_backup_cleanup,
     watch_backup_cleanup,
 )
+from .instance_lock import DataDirInUse, InstanceLock
+from .instance_lock import acquire as acquire_instance_lock
 from .proxy_failure_cache import ProxyFailureCache
 from .recompute_worker import worker_main  # (fork)
 from .resume import restart_unfinished, snapshot_unfinished, summarize_unfinished
@@ -310,6 +312,7 @@ class AppSession:
     _loop_watch_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _image_upkeep_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _backup_cleanup_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
+    _instance_lock: InstanceLock | None = field(default=None, repr=False)  # (fork) 数据目录单实例锁
 
     async def aclose(self) -> None:
         logger.info("shutting down amane service")
@@ -402,6 +405,8 @@ class AppSession:
         if outputs_store.enabled:
             set_outputs(OutputsStore(None))
             outputs_store.close()
+        if self._instance_lock is not None:  # (fork) 最后才放
+            self._instance_lock.release()
         logger.info("amane service stopped")
 
 
@@ -430,8 +435,35 @@ async def start_app(
 
     (fork, Q605) ``on_serving`` 在运行时对象建好、启动补做开始之前调用一次.
     """
-    reset_sweep_throttle()  # 同一进程内重启: 清掉上一轮的「正在关闭」标志与节流记录
     config = config if config is not None else ConfigManager.with_cold()
+    # (fork) 单实例锁要在动数据目录、起 worker、跑启动补算之前
+    try:
+        lock = acquire_instance_lock(config.cold.data_dir)
+    except DataDirInUse as exc:
+        # 日志文件是另一个实例在写, 这里只往控制台说
+        logger.error("data directory already in use, exiting", data_dir=str(config.cold.data_dir.resolve()))
+        startup_error.report(str(exc))
+        raise
+    serving = False
+
+    def now_serving(runtime: AppRuntime) -> None:
+        nonlocal serving
+        serving = True
+        if on_serving is not None:
+            on_serving(runtime)
+
+    try:
+        session = await _start_app(config, on_serving=None if on_serving is None else now_serving)
+    except BaseException:
+        if not serving:  # 已经在接请求的, 运行时还活着, 锁留到进程退出
+            lock.release()
+        raise
+    session._instance_lock = lock
+    return session
+
+
+async def _start_app(config: ConfigManager, *, on_serving: Callable[[AppRuntime], None] | None) -> AppSession:
+    reset_sweep_throttle()  # 同一进程内重启: 清掉上一轮的「正在关闭」标志与节流记录
     # (fork) 弃置压缩包的钥匙表: 当前与历史密码各补一把钥匙 (可重复跑)
     config.ensure_discard_keys()
     cold = config.cold
