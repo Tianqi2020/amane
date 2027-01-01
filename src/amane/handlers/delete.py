@@ -88,11 +88,11 @@ class DeleteHandler(TaskHandler[DeletePayload, DeleteResult]):
         self._config = config
         self._library_locks = library_locks if library_locks is not None else LibraryTaskLocks()
         # (fork, Q610) 按清单标识记做到哪了, 取消或崩溃时 ``failure_result`` 取走
-        self._reports: dict[str, Callable[[], DeleteResult]] = {}
+        self._reports: dict[int, Callable[[], DeleteResult]] = {}  # (fork) 按载荷对象记: 同一清单可能提交两次
 
     def failure_result(self, payload: DeletePayload) -> DeleteResult | None:
         """取消或崩溃时留下已删的部分."""
-        report = self._reports.pop(payload.inventory_id, None)
+        report = self._reports.pop(id(payload), None)
         return None if report is None else report()
 
     def _video_info(self) -> VideoInfoConfig | None:
@@ -195,7 +195,7 @@ class DeleteHandler(TaskHandler[DeletePayload, DeleteResult]):
                 reverify_rejected=reverify_rejected,
             )
 
-        self._reports[payload.inventory_id] = current_result
+        self._reports[id(payload)] = current_result
 
         async def remove(entry: InventoryEntry) -> DeleteOutcome:
             in_flight[:] = [entry.path]
@@ -292,7 +292,7 @@ class DeleteHandler(TaskHandler[DeletePayload, DeleteResult]):
             indexed=indexed,
             reverify_rejected=reverify_rejected,
         )
-        self._reports.pop(payload.inventory_id, None)
+        self._reports.pop(id(payload), None)
         return TaskResult(True, result=current_result())
 
     def _orphan_scan(

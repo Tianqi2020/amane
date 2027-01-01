@@ -126,7 +126,7 @@ class TestModeUndoHandler(TaskHandler[TestModeUndoPayload, TestModeUndoResult]):
             resolved: set[int] = {e.seq for e in entries if e.undone}
             entries_todo = [e for e in entries if not e.undone]
             processed: list[JournalEntry] = []
-            total = len(entries_todo)
+            total = 0  # (fork, Q610) 单元分好后按单元算
             max_seq = max((e.seq for e in entries), default=0)
             blocked = await asyncio.to_thread(plan_undo, entries)
             # 数据库路径 (MEDIA_PATH) 与它对应的那一次挪动 (path、dest 相同的 MOVE) 是一个单元: 文件一挪回就改回数据库路径,
@@ -140,6 +140,7 @@ class TestModeUndoHandler(TaskHandler[TestModeUndoPayload, TestModeUndoResult]):
                 if all(libs[e.seq] is None or libs[e.seq] in locked for e in unit)
             ]
             self._reports[id(payload)] = result
+            total = sum(len(unit) for unit in units)
             await self.report_progress(0, total, "undo")
             # 文件先挪回、数据库路径最后才改回: 这段时间监控会把挪回来的文件当新文件重新登记 / 刮削 / 整理,
             # 原行成幽灵. 还原期间让监控忽略涉及的库; 数据库路径改回后, 涉及的库另排 REFRESH 补上真正的新增.
@@ -178,7 +179,8 @@ class TestModeUndoHandler(TaskHandler[TestModeUndoPayload, TestModeUndoResult]):
                 await asyncio.to_thread(sweep_undo_roots, processed)  # (fork)
                 # (fork) 监控暂停期间做: 先把放回的弃置片登记回去, 免得被当成新文件
                 if self._discards is not None:
-                    undone = [e for e in processed if e.seq in resolved]
+                    # 上次中断时已撤、收尾没做完的条目一起算上: 放回了原文件的弃置片这次补做收尾
+                    undone = [e for e in entries if e.seq in resolved]
                     await self._discards.after_test_undo({path_key(p) for e in undone for p in (e.path, e.dest) if p})
                 await self._note_worklogs(restored, libraries)
 
