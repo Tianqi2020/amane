@@ -186,3 +186,17 @@ def test_purging_an_expired_batch_keeps_what_a_nested_junction_points_at(tmp_pat
     assert _left(root) == []
     assert not os.path.lexists(link)
     assert (target / "keep.bin").read_bytes() == b"x"
+
+
+def test_batch_with_a_nested_mount_deletes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Q553: 批次里嵌着卷挂载点时整批拒绝: 先列到的兄弟项不删, 批次不改名, 之后可重试."""
+    batch = tmp_path / TRASH_DIRNAME / "20260101-000000"
+    (batch / "z" / "mnt").mkdir(parents=True)
+    (batch / "a.txt").write_text("a", encoding="utf-8")
+    monkeypatch.setattr(fsops, "is_name_surrogate_dir", lambda p: Path(p).name == "mnt")
+    monkeypatch.setattr(fsops, "is_volume_mount", lambda _p: True)
+
+    with pytest.raises(OSError, match="卷挂载点"):
+        recycle_module.remove_batch(batch, fsops.rmtree_nofollow, check_child=fsops.refuse_mounts)
+
+    assert (batch / "a.txt").exists() and (batch / "z" / "mnt").exists()

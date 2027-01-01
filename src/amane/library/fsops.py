@@ -739,6 +739,14 @@ def _refuse_nested_mounts(directory: Path) -> None:
             _refuse_nested_mounts(child)
 
 
+def refuse_mounts(path: Path) -> None:
+    """(fork, Q553) ``path`` 本身或树里有卷挂载点时抛 ``OSError``; 只读不删."""
+    if is_name_surrogate_dir(path):
+        refuse_volume_mount(path)
+    elif path.is_dir() and not path.is_symlink():
+        _refuse_nested_mounts(path)
+
+
 def preserve_existing(path: Path, *, library_root: Path | None = None) -> bool:
     """原地覆盖写之前: 开启记账且 ``path`` 已存在时把旧文件挪进存放处, 返回是否挪了. 关闭时什么也不做."""
     journal = get_journal()
