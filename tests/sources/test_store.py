@@ -60,7 +60,12 @@ def stores(tmp_path: Path) -> tuple[SourcesStore, RawPageStore]:
 
 async def _record(store: SourcesStore, observations=(), attempts=(), **kw) -> dict[str, str]:
     return await store.record_observations(
-        subject_kind="movie", subject_key="AAA-001", observations=observations, attempts=attempts, task_id=7, **kw
+        subject_kind="movie",
+        subject_key="AAA-001",
+        observations=observations,
+        attempts=attempts,
+        task_id=kw.pop("task_id", 7),
+        **kw,
     )
 
 
@@ -1154,4 +1159,19 @@ async def test_claim_logs_each_row_once(stores) -> None:
     assert [(e["number"], e["site"], e["snapshot"], e["metadata_id"]) for e in claimed] == [
         ("AAA-001", "dmm", first[0], 1)
     ]
+    await store.close()
+
+
+@pytest.mark.asyncio
+async def test_two_same_number_first_scrapes_do_not_take_each_others_rows(stores) -> None:
+    """Q545: 同号两部片并发首刮看到同一份内容: 先写下的任务认领, 后来的任务不抢."""
+    store, _ = stores
+    one: list[int] = []
+    two: list[int] = []
+    await _record(store, [_obs(title="甲")], unowned=one, siblings=False, task_id=1)
+    await _record(store, [_obs(title="甲")], unowned=two, siblings=False, task_id=2)
+    assert one and not two
+    await store.claim_movie_snapshots(2, two)
+    await store.claim_movie_snapshots(1, one)
+    assert await _rows(store) == [(one[0], 1, None)]
     await store.close()
