@@ -1931,7 +1931,9 @@ function NfoFieldSyncCounts({
   const failed = result.failed ?? 0;
   const reorganize = result.reorganize_tasks ?? 0;
   const skipped = result.skipped_unorganized ?? 0;
+  const problems = result.problems ?? []; // (fork) 没改成的逐项: 番号 路径: 原因
   return (
+    <Stack gap={4}>
     <Group gap="xs">
       <Badge variant="light" color="teal">
         {t("result.nfoSync.patched", { value: result.patched ?? 0 })}
@@ -1960,6 +1962,12 @@ function NfoFieldSyncCounts({
         </Badge>
       )}
     </Group>
+      {problems.slice(0, 20).map((p) => (
+        <Text key={p} size="xs" c="orange" style={{ wordBreak: "break-all" }}>
+          {p}
+        </Text>
+      ))}
+    </Stack>
   );
 }
 
