@@ -18,6 +18,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ... import failures  # (fork)
 from ...aggregate.content_retype import retyped  # (fork)
+from ...aggregate.edition_decision import evidence_snapshots
 from ...aggregate.maker_composite import MakerLexicon  # (fork)
 from ...aggregate.rating import compute_rating, score_counts_from_raw, valid_score_count
 from ...aggregate.series_gate import SeriesCensus  # (fork)
@@ -34,7 +35,7 @@ from ...aggregate.stale import (
 )
 from ...compilation.filters import CompilationFilter  # (fork)
 from ...config.manager import RatingConfig, RatingMode
-from ...enums import ActorGender, CompletenessItem, Language, MetadataField, SiteName
+from ...enums import ActorGender, CompletenessItem, Language, MetadataField
 from ...lineage.guard import (
     annotate_cast_films,
     lineage_entry,
@@ -188,8 +189,8 @@ def _new_cast_names(old: Mapping[str, Any] | None, new: Mapping[str, Any] | None
 
     def names(raw: Mapping[str, Any], *, current: bool) -> set[str]:
         found: set[str] = set()
-        for key, snap in raw.items():
-            if not isinstance(snap, Mapping) or key == SiteName.LOCAL_NFO:
+        for snap in raw.values():
+            if not isinstance(snap, Mapping):
                 continue
             if current and (is_stale(snap) or is_identity_marked(snap)):
                 continue
@@ -199,7 +200,8 @@ def _new_cast_names(old: Mapping[str, Any] | None, new: Mapping[str, Any] | None
                     found.add(name.strip())
         return found
 
-    return names(new, current=True) - names(old or {}, current=False)
+    # 旧 NFO 的署名不算新依据
+    return names(evidence_snapshots(new), current=True) - names(old or {}, current=False)
 
 
 def _without_raw_sites(raw: Mapping[str, Any], sites: Collection[str]) -> dict[str, Any]:
