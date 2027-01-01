@@ -92,6 +92,12 @@ async def compilation_sound_status(runtime: RuntimeDep) -> CompilationSoundStatu
         failed=[
             CompilationSoundFailure(number=film, part=part, reason=f.reason, tried_at=f.tried_at)
             for (film, part), f in failures
+        ]
+        + [  # (fork, Q611)
+            CompilationSoundFailure(
+                number=film, part=part, reason=f"视频不在 (盘没挂上或已删除), 等它回来: {path}", tried_at=""
+            )
+            for film, part, path in service.waiting_for_files()
         ],
     )
 
