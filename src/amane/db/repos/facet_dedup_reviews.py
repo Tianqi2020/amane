@@ -7,7 +7,7 @@ from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from typing import Any
 
 from pydantic_core import to_jsonable_python
-from sqlalchemy import Select, bindparam, func, text
+from sqlalchemy import Select, bindparam, func, or_, text
 from sqlalchemy import delete as sqla_delete
 from sqlalchemy.sql.functions import count
 from sqlmodel import col, select
@@ -1246,6 +1246,19 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                 col(FacetDedupReview.decided_canonical) == name,
             )
             return (await session.exec(stmt)).first() is not None
+
+    async def list_actor_renames(self, name: str) -> list[FacetDedupReview]:
+        """(fork, B-07) 和展示名 ``name`` 有关的改名记录: 改成它的 (``decided_canonical``) 与从它改走的 (``names[0]``), 含已撤销的."""
+        async with self._session() as session:
+            stmt = select(FacetDedupReview).where(
+                col(FacetDedupReview.kind) == FacetKind.ACTOR,
+                col(FacetDedupReview.status).in_([FacetDedupStatus.AUTO_MERGED, FacetDedupStatus.UNDONE]),
+                or_(
+                    col(FacetDedupReview.decided_canonical) == name,
+                    func.json_extract(col(FacetDedupReview.names), "$[0]") == name,
+                ),
+            )
+            return list((await session.exec(stmt)).all())
 
     async def replace_pending_facet_dedup(
         self, kind: FacetKind, drafts: Sequence[tuple[FacetGroupDraft, dict[str, int]]]

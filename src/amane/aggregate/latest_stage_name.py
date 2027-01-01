@@ -346,6 +346,7 @@ def _latest_in_use(
     sougouwiki: ActorMetadata | None,
     credits: Sequence[NameCredit],
     works_index: WorkIndex | None,
+    fill_only: Collection[str] = (),
 ) -> CurrentName | None:
     """第 0 条的结论 (``periods`` 已知互不重叠): 最新的名字; 没有单人作品, 或展示名一部都没有 (比不出先后) 时 ``None``."""
     if not periods:
@@ -371,7 +372,7 @@ def _latest_in_use(
     if shown and key != shown and (kept := _later_original(newest, display, snapshots, works_index)) is not None:
         return kept
     if shown and key != shown:  # (fork) 新名只有一个独立来源时保持现名
-        lacking = second_source_missing(newest.name, display, snapshots, sougouwiki, credits, works_index)
+        lacking = second_source_missing(newest.name, display, snapshots, sougouwiki, credits, works_index, fill_only)
         if lacking is not None:
             return CurrentName(display, lacking)
     earlier = "; ".join(p.describe() for p in periods if p != newest)
@@ -381,6 +382,8 @@ def _latest_in_use(
 
 _PACK_TITLE = re.compile(r"【[^】]*パック[^】]*】|特別編集")
 """片名带「【…パック…】」标签的是合辑, 带「特別編集」的是旧素材再编辑, 都不算原创署名."""
+_NOT_A_NAME_SOURCE = frozenset({str(SiteName.GFRIENDS), "local_nfo"})
+"""图片源和旧 NFO 的页名不是独立的资料来源."""
 LATER_MARK = "最晚作品之后还有原创"
 """现名在新名之后还有原创时依据里带的标记 (重算挑人用)."""
 
@@ -532,18 +535,18 @@ def _held_back(
     credits: Sequence[NameCredit],
     works_index: WorkIndex | None,
 ) -> str | None:
-    """第 0 条改名前的两道保护: 新名最近这一段只有一家片商, 而它是回到旧名, 或与现名写法相近. 返回保持现名的理由."""
+    """第 0 条改名前的两道保护: 新名比现名更早用过 (不论几家片商用着); 或新名最近这一段只有一家片商, 又与现名写法相近.
+    返回保持现名的理由."""
     if works_index is None:
         return None
     # 没写片商的作品按番号前缀算一家
     makers = {works_index.maker(n) or n.rpartition("-")[0] or n for n in newest.numbers}
-    if len(makers) != 1:
-        return None
-    where = f"「{newest.name}」最近一段 ({newest.first} 至 {newest.last}) 只有 {next(iter(makers))} 一家片商"
+    where = f"「{newest.name}」最近一段 ({newest.first} 至 {newest.last}) "
+    where += f"只有 {next(iter(makers))} 一家片商" if len(makers) == 1 else f"有 {len(makers)} 家片商"
     older = _older_than(newest.name, display, snapshots, sougouwiki, credits, works_index)
     if older:
         return f"保持现名「{display}」: {where}, {older}, 像旧片或片商沿用旧名, 不是改名"
-    if _spelled_alike(newest.name, display):
+    if len(makers) == 1 and _spelled_alike(newest.name, display):
         return f"保持现名「{display}」: {where}, 与现名写法相近, 不当改名"
     return None
 
@@ -622,16 +625,16 @@ def settle_current_name(
                     f"按单人作品要从「{display}」改成「{name}」, 但按新名再算几个名字的使用时间重叠, 没有改名: {why}"
                 )
                 return CurrentName(display, doubt, doubt, name)
-        if step is None or (result is not None and _same_name(step.name, name)):
+        if step is None or (result is not None and same_name(step.name, name)):
             return result
-        if _same_name(step.name, name):
+        if same_name(step.name, name):
             return step
         name, result = step.name, step
     logger.warning("actor stage name did not settle, keeping the current name", display=display, last=name)
     return None
 
 
-def _same_name(new: str, shown: str) -> bool:
+def same_name(new: str, shown: str) -> bool:
     """改名那一步当作没改的几种写法 (与 ``StageNameUpdater.apply`` 同一口径): 比对键 / 新旧字体相同, 或只多了年份括号."""
     return (
         match_key(new) == match_key(shown) or to_standard(new) == to_standard(shown) or year_marked_base(new) == shown
@@ -645,11 +648,13 @@ def second_source_missing(
     sougouwiki: ActorMetadata | None,
     credits: Sequence[NameCredit] = (),
     works_index: WorkIndex | None = None,
+    fill_only: Collection[str] = (),
 ) -> str | None:
     """(fork, 用户 12-19「多源交叉核对, 只有一个独立来源的不采用」) 把展示名 ``display`` 换成 ``name`` 还差第二个独立来源时给出理由.
 
-    够数: 至少两个来源组的资料页主名是它; 或它在至少两个片商 (查不到片商的按番号前缀) 的单人作品上署过 (再版、合集不算).
-    只在一个厂牌用过的化名只作别名."""
+    够数: 至少两个来源组的资料页主名或现名是它; 或它在至少两个片商 (查不到片商的按番号前缀) 的单人作品上署过
+    (再版、合集不算); 或只在一个片商署过 (作品署名算一个来源), 另有至少一个资料页主名或现名是它.
+    图片源、``fill_only`` 里只填空的页不算票."""
     key, shown = _usage_key(name), _usage_key(display)
     if not shown or key == shown or to_standard(name) == to_standard(display):
         return None
@@ -658,7 +663,7 @@ def second_source_missing(
         pages.append((str(SiteName.SOUGOUWIKI), sougouwiki))
     mains: defaultdict[str, set[str]] = defaultdict(set)
     for site, meta in pages:
-        if main := _main_name(meta):
+        if site not in _NOT_A_NAME_SOURCE and site not in fill_only and (main := _main_name(meta)):
             mains[_usage_key(main)].add(source_group(site))
     if len(mains[key]) >= 2:
         return None
@@ -669,7 +674,7 @@ def second_source_missing(
         if _usage_key(p.name) == key
         for n in p.numbers
     }
-    if len(makers) >= 2:
+    if len(makers) >= 2 or (makers and mains[key]):
         return None
     return (
         f"「{name}」只有一个独立来源 (单人作品片商 {len(makers)} 个, 资料页主名 {len(mains[key])} 组), "
@@ -698,7 +703,7 @@ def decide_current_name(
     if (short := _newer_short_name(snapshots, sougouwiki, display, credits, works_index)) is not None:
         return short
     periods = name_usage(snapshots, sougouwiki, display, credits, works_index)
-    if (in_use := _latest_in_use(periods, display, snapshots, sougouwiki, credits, works_index)) is not None:
+    if (in_use := _latest_in_use(periods, display, snapshots, sougouwiki, credits, works_index, fill_only)) is not None:
         return in_use
     avbase = snapshots.get(str(SiteName.AVBASE))
     denied = label_alias(avbase.current_name_basis) if avbase is not None else ""

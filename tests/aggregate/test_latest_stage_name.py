@@ -631,7 +631,9 @@ def test_newer_short_name_is_not_dropped_silently(short: str, old: str, later: s
 @pytest.mark.parametrize(
     ("numbers", "main_new", "main_old", "backed"),
     [
-        (["AAA-001"], ["minnano"], [], False),  # 只在一个片商用过 (955)
+        (["AAA-001"], [], [], False),  # 只在一个片商用过 (955)
+        (["AAA-001"], ["minnano"], [], True),  # 一个片商的作品署名加一个资料站主名, 两个独立来源
+        (["AAA-001"], ["gfriends"], [], False),  # 图片源不算
         (["AAA-001", "BBB-001"], ["minnano"], [], True),
         (["AAA-001"], ["minnano", "javdb"], [], True),  # 两个独立站的主名
         (["AAA-001", "BBB-001"], [], ["minnano", "javdb"], True),  # 两个片商用过就够
@@ -649,6 +651,30 @@ def test_a_new_name_needs_a_second_independent_source(
         snapshots[site] = ActorMetadata(name="架空旧", aliases=["架空新"])
     found = second_source_missing("架空新", "架空旧", snapshots, None)
     assert (found is None) is backed
+
+
+def test_a_fill_only_page_does_not_back_a_new_name() -> None:
+    credits = {"架空新": [["2026-01-01", "AAA-001"]]}
+    snapshots = {
+        "avbase": ActorMetadata(name="架空旧", solo_credits=credits),
+        "minnano": ActorMetadata(name="架空新"),
+    }
+    assert second_source_missing("架空新", "架空旧", snapshots, None, fill_only={"minnano"}) is not None
+
+
+def test_a_name_used_earlier_is_not_taken_however_many_makers_reuse_it() -> None:
+    """(fork) 834: 新名在现名之前就用过, 两家片商重新署它也不自动改."""
+    credits = {
+        "架空新": [["2018-01-01", "AAA-001"], ["2026-01-01", "BBB-002"], ["2026-02-01", "CCC-003"]],
+        "架空旧": [["2020-01-01", "DDD-004"]],
+    }
+    snapshots = {
+        "avbase": ActorMetadata(name="架空旧", solo_credits=credits),
+        "minnano": ActorMetadata(name="架空旧", aliases=["架空新"]),
+    }
+    decided = settle_current_name(snapshots, None, "架空旧", works_index=WorkIndex())
+    assert decided is not None and (decided.name, decided.other) == ("架空旧", "架空新")
+    assert decided.doubt
 
 
 def test_a_staff_name_behind_a_year_mark_is_still_a_role_name() -> None:

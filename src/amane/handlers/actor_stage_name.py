@@ -34,7 +34,7 @@ from ..aggregate.actor_split import is_mixed_page
 from ..aggregate.latest_stage_name import (  # (fork)
     SOUGOUWIKI_BASIS,
     CurrentName,
-    second_source_missing,
+    same_name,
     settle_current_name,
 )
 from ..aggregate.name_strength import (
@@ -371,38 +371,34 @@ class StageNameUpdater:
         return outcome
 
     async def _withdraw_rename(self, actor: Actor, meta: ActorMetadata, sync_nfo: bool) -> Actor | None:
-        """(fork, B-07) 程序自动改过的现名达不到「两个独立来源」时改回改名前的名字. 原名被别的演员占着、名字被钉住的不动."""
+        """(fork, B-07) 程序按单人作品时间自动改过的现名, 从改名前的名字用现行完整规则重算算不到它时改回原名.
+        撤回过一次的不再撤 (含用户撤销了撤回的); 原名被别的演员占着、名字被钉住、作品索引读不到的不动."""
         assert actor.id is not None
-        rows, _ = await self._repo.list_facet_dedup_reviews(
-            statuses=[FacetDedupStatus.AUTO_MERGED], kind=FacetKind.ACTOR, limit=100_000
-        )
+        rows = await self._repo.list_actor_renames(actor.name)
         renames = [
             r
             for r in rows
-            if r.decided_canonical == actor.name
+            if r.status is FacetDedupStatus.AUTO_MERGED
+            and r.decided_canonical == actor.name
             and len(r.names) == 2
             and r.names[1] == actor.name != r.names[0]
-            and (r.reason.startswith(_WITHDRAWN) or "单人作品 (含素人)" in r.reason)  # 只撤按单人作品时间改的
+            and "单人作品 (含素人)" in r.reason  # 只撤按单人作品时间改的
         ]
         if (
             not renames
-            or any(r.reason.startswith(_WITHDRAWN) for r in renames)
+            or any(r.reason.startswith(_WITHDRAWN) for r in rows)
             or await self._repo.facet_name_pinned(FacetKind.ACTOR, actor.name)
+            or await names_unjudgeable(actor_id=actor.id)
         ):
             return None
         old = max(renames, key=lambda r: r.id or 0).names[0]
-        records = await self._repo.list_actor_identity_records(actor.id)
-        lacking = second_source_missing(
-            actor.name,
-            old,
-            trusted_snapshots(actor.raw, {r.site: r.status for r in records}),
-            meta,
-            await self._repo.get_actor_name_credits(actor.id),
-            await work_index(self._repo),
-        )
-        if lacking is None or await self._repo.find_actors_like_name(old, exclude_id=actor.id):
+        settled = await self._settle_from(actor, meta, old)
+        if settled is not None and same_name(settled.name, actor.name):
             return None
-        draft = self._draft([actor.name, old], f"{_WITHDRAWN}: {lacking}", old)
+        if await self._repo.find_actors_like_name(old, exclude_id=actor.id):
+            return None
+        why = settled.basis if settled is not None else "按现行规则从原名算不到改名"
+        draft = self._draft([actor.name, old], f"{_WITHDRAWN}: {why}", old)
         renamed = await self._repo.rename_actor_with_review(actor.id, old, draft)
         if renamed is None:
             return None
@@ -417,6 +413,11 @@ class StageNameUpdater:
         assert actor.id is not None
         if await names_unjudgeable(actor_id=actor.id):
             return None
+        return await self._settle_from(actor, meta, actor.name)
+
+    async def _settle_from(self, actor: Actor, meta: ActorMetadata | None, display: str) -> CurrentName | None:
+        """(fork) 以 ``display`` 为展示名按现行规则算到不动的最新艺名."""
+        assert actor.id is not None
         records = await self._repo.list_actor_identity_records(actor.id)
         _, _, views = await self._repo.get_actor_official_views(actor.id)
         credited = [
@@ -428,7 +429,7 @@ class StageNameUpdater:
         return settle_current_name(
             trusted_snapshots(actor.raw, {r.site: r.status for r in records}),
             meta,
-            actor.name,
+            display,
             credited,
             await self._repo.get_actor_name_credits(actor.id),
             {r.site for r in records if r.detail.get(FILL_ONLY)},
