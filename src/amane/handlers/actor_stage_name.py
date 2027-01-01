@@ -34,6 +34,7 @@ from ..aggregate.actor_split import is_mixed_page
 from ..aggregate.latest_stage_name import (  # (fork)
     SOUGOUWIKI_BASIS,
     CurrentName,
+    rename_unsupported,
     same_name,
     settle_current_name,
 )
@@ -371,7 +372,8 @@ class StageNameUpdater:
         return outcome
 
     async def _withdraw_rename(self, actor: Actor, meta: ActorMetadata, sync_nfo: bool) -> Actor | None:
-        """(fork, B-07) 程序按单人作品时间自动改过的现名, 从改名前的名字用现行完整规则重算算不到它时改回原名.
+        """(fork, B-07) 程序按单人作品时间自动改过的现名, 从改名前的名字用现行完整规则重算算不到它、
+        且说得出它错在哪 (``rename_unsupported``) 时改回原名.
         撤回过一次的不再撤 (含用户撤销了撤回的); 原名被别的演员占着、名字被钉住、作品索引读不到的不动."""
         assert actor.id is not None
         rows = await self._repo.list_actor_renames(actor.name)
@@ -397,7 +399,17 @@ class StageNameUpdater:
             return None
         if await self._repo.find_actors_like_name(old, exclude_id=actor.id):
             return None
-        why = settled.basis if settled is not None else "按现行规则从原名算不到改名"
+        records = await self._repo.list_actor_identity_records(actor.id)
+        why = rename_unsupported(
+            actor.name,
+            old,
+            trusted_snapshots(actor.raw, {r.site: r.status for r in records}),
+            await self._repo.get_actor_name_credits(actor.id),
+            await work_index(self._repo),
+            {r.site for r in records if r.detail.get(FILL_ONLY)},
+        )
+        if why is None:
+            return None
         draft = self._draft([actor.name, old], f"{_WITHDRAWN}: {why}", old)
         renamed = await self._repo.rename_actor_with_review(actor.id, old, draft)
         if renamed is None:

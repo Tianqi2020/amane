@@ -1184,3 +1184,17 @@ async def test_an_undone_withdrawal_is_not_repeated(repo: Repository) -> None:
     assert await repo.undo_facet_group(withdrawal.id) is not None
     await StageNameUpdater(repo, _hot()).apply(actor_id, meta)
     assert await _name(repo, actor_id) == "月島新子"
+
+
+@pytest.mark.asyncio
+async def test_a_rename_is_not_withdrawn_unless_something_is_wrong_with_it(repo: Repository) -> None:
+    """(fork, B-07) 新名有两个资料站作主名: 只是从原名推不出它, 不撤."""
+    actor_id = await _renamed_by_usage(repo, ["2026-01-01"], "月島新子")
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None and actor.raw is not None
+    actor.raw = {**actor.raw, "minnano": ActorMetadata(name="月島新子").model_dump(mode="json")}
+    await repo.save_actor(actor)
+    updater = StageNameUpdater(repo, _hot())
+    updater._settle_from = AsyncMock(return_value=None)
+    await updater._withdraw_rename(actor, _meta(names=["月島新子"], current=None, films=["CAWD-089"]), False)
+    assert await _name(repo, actor_id) == "月島新子"

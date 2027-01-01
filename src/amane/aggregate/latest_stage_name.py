@@ -641,6 +641,23 @@ def same_name(new: str, shown: str) -> bool:
     )
 
 
+def rename_unsupported(
+    name: str,
+    original: str,
+    snapshots: Mapping[str, ActorMetadata],
+    credits: Sequence[NameCredit] = (),
+    works_index: WorkIndex | None = None,
+    fill_only: Collection[str] = (),
+) -> str | None:
+    """(fork, B-07) 已经从 ``original`` 改成 ``name`` 的现名说得出哪里错时给出理由: 缺第二个独立来源, 或它比原名更早用过.
+    说不出错处的 (只是按现行规则从原名推不出它) 返回 ``None``, 不撤."""
+    missing = second_source_missing(name, original, snapshots, None, credits, works_index, fill_only)
+    if missing or works_index is None:
+        return missing
+    older = _older_than(name, original, snapshots, None, credits, works_index)
+    return f"「{name}」比原名「{original}」更早用过: {older}" if older else None
+
+
 def second_source_missing(
     name: str,
     display: str,
