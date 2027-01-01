@@ -222,6 +222,7 @@ class UndoRepoMixin(RepositoryMixinBase):
             total.films += one.films
             total.libraries_restored += one.libraries_restored
             total.merges_undone += one.merges_undone
+            total.reverted += one.reverted
             await asyncio.sleep(YIELD_SECONDS)  # 给别的进程留写库的空当
         return total
 

@@ -26,6 +26,7 @@ from ..utils.dates import normalize_calendar_date
 from .models import (
     ActorOverviewFilter,
     ActorSortField,
+    DuplicateResolution,
     FacetDedupReview,
     FacetDedupSource,
     FacetKind,
@@ -767,6 +768,19 @@ class DurationSyncResult:
     @property
     def cleared(self) -> int:
         return len(self.cleared_files)
+
+
+@dataclass(frozen=True)
+class DuplicateOutcome:
+    """(fork) 删文件行同时结掉的重复审核: 与删行同一事务、同一条修改记录."""
+
+    review_id: int
+    resolution: DuplicateResolution
+    label: str
+    """修改记录标题里的处理方式."""
+    path: str | None = None
+    """移进回收目录后的位置 (被拦下的文件 / 库里已有的文件), 没动的一侧为空."""
+    other_path: str | None = None
 
 
 @dataclass(frozen=True)

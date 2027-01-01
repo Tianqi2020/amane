@@ -1568,6 +1568,7 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
         rejudge_log: dict[str, Any] | None = None,  # (fork) 给出时同事务写重审日志, 并把同类待审行改记撤回而不是删掉
         rename_single: bool = False,  # 组里只有一个现存实体、``canonical`` 是新名字时改名 (去掉「(自定义)」标记用), 不当作「合并不了」
         record: bool = False,  # (fork) 用户点的合并: 同一事务里记一条修改记录
+        record_batch: str | None = None,  # (fork) 批量确认的几组记在同一批次, 可整批撤销
         follow_translations: bool = False,  # (fork) 自动查重: 标签译名表同一事务里跟着改名 (提交后再改, 中间被杀就补不回)
     ) -> FacetGroupMerge | None:
         """把一组重名并成 ``canonical``, 在同一个事务里记下审核行 (已有行改状态, 或按草稿新建).
@@ -1731,6 +1732,7 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                     entity=str(_entity_model(kind).__tablename__),
                     entity_id=target.id,
                     payload={"review_id": row.id, "reopen": existing is not None},
+                    batch=record_batch,
                 ) as entry:
                     await entry.commit()
             else:

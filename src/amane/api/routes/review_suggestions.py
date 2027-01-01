@@ -2,11 +2,12 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Response
 
 from ...aggregate.review_suggest import SuggestAsker
 from ...db.models import ReviewSuggestionKind
 from ...handlers.review_suggest import ReviewSuggestService
+from ...undo import new_batch
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models.review_suggestions import (
     ReviewSuggestionAskResponse,
@@ -15,6 +16,7 @@ from ..models.review_suggestions import (
     ReviewSuggestionBatchList,
     ReviewSuggestionItem,
 )
+from ..support.undo_header import offer_undo
 from .facet_dedup_reviews import batch_threshold
 
 router = APIRouter(prefix="/review-suggestions", tags=["review-suggestions"])
@@ -71,9 +73,17 @@ async def list_batch_suggestions(
 
 @router.post("/{kind}/batch-confirm")
 async def batch_confirm_suggestions(
-    kind: ReviewSuggestionKind, req: ReviewSuggestionBatchConfirmRequest, repo: RepoDep, config: ConfigDep
+    kind: ReviewSuggestionKind,
+    req: ReviewSuggestionBatchConfirmRequest,
+    repo: RepoDep,
+    config: ConfigDep,
+    response: Response,
 ) -> ReviewSuggestionBatchConfirmResponse:
     """把清单里的建议按各审核页自己的决定一次执行: 共演 ``adopt`` = 采纳、``reject`` = 撤回 (与逐条同一路径, 不改名单, 重刮才生效);
-    演员来源 ``other`` = 确认保留库里现值、``same`` = 确认页面就是这个演员 (与逐条确认同一条路径, 并排一次按缓存的演员刮削). 每条的依据 (理由、把握度) 记在日志与建议行里; 某条失败不影响别的."""
-    result = await _service(repo, config, None).confirm(kind, {item.ref_id: item.choice for item in req.items})
+    演员来源 ``other`` = 确认保留库里现值、``same`` = 确认页面就是这个演员 (与逐条确认同一条路径, 并排一次按缓存的演员刮削). 每条的依据 (理由、把握度) 记在日志与建议行里; 某条失败不影响别的.
+    这一次的决定记在同一个修改记录批次 (应答头 ``X-Undo-Batch``), 可整批撤销."""
+    batch = new_batch()  # (fork)
+    picks = {item.ref_id: item.choice for item in req.items}
+    result = await _service(repo, config, None).confirm(kind, picks, batch=batch)
+    offer_undo(response, batch, len(result.done))
     return ReviewSuggestionBatchConfirmResponse(done=result.done, failed=result.failed, skipped=result.skipped)

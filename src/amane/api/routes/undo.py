@@ -8,11 +8,13 @@ import structlog
 from fastapi import APIRouter, HTTPException, Query
 
 from ...app.runtime import AppRuntime
-from ...db.models import FacetKind
+from ...db.models import CostarStatus, FacetKind, TaskType
 from ...db.repo_types import FacetRename
 from ...db.repository import Repository
 from ...db.undo_models import UndoRecord
+from ...handlers.models import ActorScrapePayload
 from ...handlers.nfo_field_sync import nfo_sync_payload, reverse_sync_payloads
+from ...handlers.rule_rerun import adopt_payload
 from ...undo import RestoreBlocked, RestoreResult
 from ...undo.store import is_hidden, is_secret_column
 from ...utils.model import to_resp
@@ -89,10 +91,30 @@ async def _follow_restore(repo: Repository, runtime: AppRuntime, result: Restore
     payload = nfo_sync_payload(renames, result.films)
     if payload is not None and await submit_nfo_sync(repo, runtime.config, [payload]):
         result.notes.append("已提交任务把改回的名字同步进 NFO")
+    await _follow_reviews(repo, result)  # (fork)
     for kind, changes in result.merges_undone:  # 撤掉的合并: 同查重页的撤销
         _BRIEF_CACHES.pop(repo, None)
         if await submit_nfo_sync(repo, runtime.config, reverse_sync_payloads(FacetKind(kind), changes)):
             result.notes.append("已提交任务把改回的名字同步进 NFO")
+
+
+async def _follow_reviews(repo: Repository, result: RestoreResult) -> None:
+    """(fork) 审核决定退回之后, 当初决定带来的影片 / 演员资料变化也跟着重算回去 (按缓存, 不整理)."""
+    costars = [(before, after) for table, before, after in result.reverted if table == "costar_records"]
+    await repo.note_costar_restored(costars)
+    films: dict[int, set[str]] = {}
+    for before, after in costars:
+        if before["status"] == CostarStatus.ADOPTED.name and after["status"] != before["status"]:
+            films.setdefault(after["metadata_id"], set()).add(after["name"])
+    for metadata_id, names in films.items():
+        meta = await repo.get_metadata(metadata_id)
+        if meta is not None and names & set(meta.actors):  # 名单里已经补进去了才要重算
+            await repo.create_task(task_type=TaskType.SCRAPE, payload=adopt_payload(meta))
+    actors = {after["actor_id"] for table, _, after in result.reverted if table == "actor_identity_records"}
+    for actor_id in sorted(actors):  # 撤掉「是同一人」: 按缓存重算演员资料
+        # recheck=1: 在跑的那条可能已读过撤销前的判定, 在它之后再跑一次
+        payload = ActorScrapePayload(actor_id=actor_id, offline=True, sync_nfo=True, recheck=1)
+        await repo.create_task(task_type=TaskType.ACTOR_SCRAPE, payload=payload)
 
 
 def _restore_response(result: RestoreResult) -> UndoRestoreResponse:

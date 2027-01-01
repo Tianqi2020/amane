@@ -214,7 +214,10 @@ class ReviewSuggestService:
             ),
         )
 
-    async def confirm(self, kind: ReviewSuggestionKind, picks: Mapping[int, str]) -> ConfirmResult:
+    async def confirm(
+        self, kind: ReviewSuggestionKind, picks: Mapping[int, str], *, batch: str | None = None
+    ) -> ConfirmResult:
+        """``batch``: 这一次确认的修改记录批次号, 可整批撤销."""
         result = ConfirmResult()
         # (fork) 结论和用户看到的不一样 (之后重问过) 的也跳过
         items = [i for i in await self.suggested(kind) if i.applies and picks.get(i.ref_id) == i.choice]
@@ -224,18 +227,18 @@ class ReviewSuggestService:
             try:
                 if kind is ReviewSuggestionKind.COSTAR:
                     status = CostarStatus.ADOPTED if item.choice == "adopt" else CostarStatus.REVOKED
-                    row = await self._repo.set_costar_decision(item.ref_id, status, pending_only=True)
+                    row = await self._repo.set_costar_decision(item.ref_id, status, pending_only=True, batch=batch)
                     if row is None:
                         result.failed[item.ref_id] = "记录已处理过或已不存在"
                         continue
                 elif item.choice == "same":
-                    review = await self._repo.adopt_actor_source(item.ref_id)
+                    review = await self._repo.adopt_actor_source(item.ref_id, batch=batch)
                     if review is None:
                         result.failed[item.ref_id] = "记录已不存在"
                         continue
                     await self._queue_actor_merge(review.actor_id)
                 else:
-                    review = await self._repo.resolve_actor_field_review(item.ref_id)
+                    review = await self._repo.resolve_actor_field_review(item.ref_id, batch=batch)
                     if review is None:
                         result.failed[item.ref_id] = "记录已不存在"
                         continue

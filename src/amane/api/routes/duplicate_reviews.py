@@ -21,6 +21,7 @@ from ...db.models import (
     Metadata,
     Task,
 )
+from ...db.repo_types import DuplicateOutcome  # (fork)
 from ...db.repos import DuplicateAlreadyResolved, DuplicateReviewRow
 from ...db.siblings import match_sibling, new_variant_label
 from ...handlers.duplicates import find_duplicates, finish_trash, trash_media_file
@@ -436,11 +437,11 @@ async def _resolve_locked(
                 )
             except OSError as exc:
                 raise HTTPException(status_code=500, detail=f"移入回收目录失败: {exc}") from exc
-            await recheck_after_removal(
-                repo, config.hot.video_info, await repo.delete_media_file(other.id, moved=moved)
-            )
+            done = DuplicateOutcome(review_id, DuplicateResolution.REPLACE, "替换", other_path=str(trashed))
+            removed = await repo.delete_media_file(other.id, moved=moved, duplicate=done)  # (fork) 审核项同一条记录
+            await recheck_after_removal(repo, config.hot.video_info, removed)
             finish_trash()
-            resolved = await repo.resolve_duplicate(review_id, DuplicateResolution.REPLACE, other_path=str(trashed))
+            resolved = await repo.get_duplicate_review(review_id)
             other = None
         case DuplicateAction.KEEP_OLD:
             library = await repo.get_library(media.library_id)
@@ -458,11 +459,11 @@ async def _resolve_locked(
                 )
             except OSError as exc:
                 raise HTTPException(status_code=500, detail=f"移入回收目录失败: {exc}") from exc
-            await recheck_after_removal(
-                repo, config.hot.video_info, await repo.delete_media_file(media.id, moved=moved)
-            )
+            done = DuplicateOutcome(review_id, DuplicateResolution.KEEP_OLD, "保留旧的", path=str(trashed))
+            removed = await repo.delete_media_file(media.id, moved=moved, duplicate=done)  # (fork) 审核项同一条记录
+            await recheck_after_removal(repo, config.hot.video_info, removed)
             finish_trash()
-            resolved = await repo.resolve_duplicate(review_id, DuplicateResolution.KEEP_OLD, path=str(trashed))
+            resolved = await repo.get_duplicate_review(review_id)
             queue_organize = False
             media = None
         case DuplicateAction.KEEP_BOTH:

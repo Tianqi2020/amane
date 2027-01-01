@@ -4,13 +4,14 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
   askReviewSuggestionsMutation,
-  batchConfirmSuggestionsMutation,
   listBatchSuggestionsOptions,
   listBatchSuggestionsQueryKey,
 } from "@/client/@tanstack/react-query.gen";
+import { batchConfirmSuggestions } from "@/client/sdk.gen";
 import type { ReviewSuggestionKind } from "@/client/types.gen";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
+import { useUndoToast, withUndoBatch } from "@/lib/undo-toast";
 
 /**
  * 大模型先判 + 建议批量确认 (共演待审、演员资料来源待审): 「让大模型先判」给还没有建议的待审行出建议,
@@ -31,6 +32,7 @@ export function ReviewSuggestButtons({
 }) {
   const { t } = useTranslation(["nfoReviews", "common"]);
   const queryClient = useQueryClient();
+  const showUndo = useUndoToast();
   const query = { path: { kind } };
   const { data } = useQuery(listBatchSuggestionsOptions(query));
   const refresh = () =>
@@ -58,19 +60,21 @@ export function ReviewSuggestButtons({
     onError,
   });
   const run = useMutation({
-    ...batchConfirmSuggestionsMutation(),
+    mutationFn: (options: Parameters<typeof batchConfirmSuggestions>[0]) =>
+      withUndoBatch(batchConfirmSuggestions({ ...options, throwOnError: true })),
     onSuccess: (res) => {
       const failed = Object.keys(res.failed).length;
       const skipped = res.skipped?.length ?? 0;
-      notifications.show({
-        message: [
+      showUndo(
+        [
           t("reviewSuggest.done", { done: res.done.length, failed }),
           skipped > 0 ? t("reviewSuggest.skipped", { skipped }) : null,
         ]
           .filter(Boolean)
           .join(" "),
-        color: failed > 0 || skipped > 0 ? "yellow" : "teal",
-      });
+        failed > 0 || skipped > 0 ? "yellow" : "teal",
+        res.undoBatch,
+      );
     },
     onError,
     onSettled: () => {

@@ -81,7 +81,7 @@ async def _alias_names(session: AsyncSession, actors: set[int]) -> dict[str, lis
 
 
 @asynccontextmanager
-async def reviewing(session: AsyncSession, kind: str) -> AsyncGenerator[ReviewRecord]:
-    """一次审核动作的记录范围: 改之前 ``watch``, 用 ``commit`` 提交."""
-    async with recording(session, kind=kind, title="", action="update") as recorder:
+async def reviewing(session: AsyncSession, kind: str, *, batch: str | None = None) -> AsyncGenerator[ReviewRecord]:
+    """一次审核动作的记录范围: 改之前 ``watch``, 用 ``commit`` 提交. 同一次批量操作的几条给同一个 ``batch``, 可整批放回."""
+    async with recording(session, kind=kind, title="", action="update", batch=batch) as recorder:
         yield ReviewRecord(session, recorder)
