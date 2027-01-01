@@ -1602,12 +1602,12 @@ async def test_resources_put_back_after_the_scan_are_not_cleared(
     store = app.state.runtime.resource_store
     image = await store.get_by_url(IMAGE_URL)
     assert image is not None
-    values = image.model_dump(exclude={"id"})
-    seen = _by_key((await client.get("data-usage")).json())["data_dir/image_cache"]["snapshot"]
-    url = "https://example.invalid/put-back.jpg"
-    assert await store.adopt_row(values | {"url": url, "downloaded_at": datetime(2020, 1, 1, tzinfo=UTC)})
-    # 行号复用 (统计后删过最大的行) 时只靠放回记录认
-    for snapshot in (seen, seen | {"resources_through_id": 10**9}):
+    values = image.model_dump(exclude={"id"}) | {"downloaded_at": datetime(2020, 1, 1, tzinfo=UTC)}
+
+    async def seen_now() -> dict[str, object]:
+        return _by_key((await client.get("data-usage")).json())["data_dir/image_cache"]["snapshot"]
+
+    async def clear(snapshot: dict[str, object]) -> None:
         resp = await client.post(
             "data-usage/clear",
             json={
@@ -1617,7 +1617,20 @@ async def test_resources_put_back_after_the_scan_are_not_cleared(
             },
         )
         assert resp.status_code == 200
-        assert await store.get_by_url(url) is not None
+
+    seen = await seen_now()
+    image_file = store.full_path(image)
+    payload = image_file.read_bytes()
+    await store.purge_urls([IMAGE_URL], reason="test")  # 统计之后片子弃置, 再恢复: 同一 URL 的行和文件放回来
+    image_file.parent.mkdir(parents=True, exist_ok=True)
+    image_file.write_bytes(payload)
+    assert await store.adopt_row(values)
+    # 行号复用 (统计后删过最大的行) 时只靠放回记录认
+    for snapshot in (seen, seen | {"resources_through_id": 10**9}):
+        await clear(snapshot)
+        assert await store.get_by_url(IMAGE_URL) is not None
+    await clear(await seen_now())  # 对照: 重新统计后这一行照常清
+    assert await store.get_by_url(IMAGE_URL) is None
 
 
 def _old(path: Path) -> Path:
