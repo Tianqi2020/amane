@@ -391,6 +391,8 @@ SCRIPT_ALLOWED: Final[tuple[tuple[str, tuple[tuple[str, str], ...]], ...]] = (
                 "/cloud115/login/password",
                 "/cloud115/login/sms",
                 "/cloud115/login/qrcode",
+                "/cloud115/login/qrcode/confirm",  # (fork, Q606) 登录与检查登录从 GET 改成写请求
+                "/cloud115/login/check",
                 "/forum/login",
             ),
             *_routes("DELETE", "/config/sites/{site}/login", "/cloud115/login", "/forum/login"),

@@ -117,7 +117,13 @@ class Cloud115QrToken(BaseModel):
 
 class Cloud115QrState(BaseModel):
     status: Cloud115QrStatus
-    login: Cloud115Login | None = Field(default=None, description="确认登录后才有")
+    login: Cloud115Login | None = Field(default=None, description="只有确认登录的 POST 返回")
+
+
+class Cloud115QrConfirm(BaseModel):
+    """(fork, Q606)"""
+
+    uid: str = Field(min_length=1, max_length=128, description="手机上已确认的那张二维码")
 
 
 class Cloud115ScanRequest(BaseModel):

@@ -211,6 +211,44 @@ class TestListRoots:
         assert denied.status_code == 403
 
 
+@pytest.mark.parametrize(
+    ("safe", "allowed"),
+    [
+        ([], False),
+        (["Z:/"], True),
+        (["//nas/share"], True),  # 启动时映射盘解析成 UNC
+        (["//nas/share/media"], False),
+        (["//nas/other"], False),
+        (["Z:/media"], False),
+    ],
+)
+def test_network_drive_roots_are_compared_without_touching_the_share(
+    monkeypatch: pytest.MonkeyPatch, safe: list[str], allowed: bool
+) -> None:
+    """(fork, Q606) 列盘符是读请求, 不能解析网络盘."""
+    if os.name != "nt":
+        pytest.skip("盘符与 UNC 只有 Windows")
+    touched: list[str] = []
+    real = os.path.realpath
+
+    def realpath(path: str, **kwargs: bool) -> str:
+        touched.append(os.fspath(path))
+        return real(path, **kwargs)
+
+    def resolve(self: Path, strict: bool = False) -> Path:
+        touched.append(str(self))
+        return self
+
+    monkeypatch.setattr(os.path, "realpath", realpath)
+    monkeypatch.setattr(Path, "resolve", resolve)
+    monkeypatch.setattr(files_route, "_drive_roots", lambda: [("Z:\\", "network", "\\\\nas\\share")])
+    body = asyncio.run(files_route._list_roots_sync([Path(p) for p in safe]))
+    assert [d.allowed for d in body.drives] == [allowed]
+    # 放行目录就是盘根 (两种写法) 时不再单列
+    assert len(body.allowed_dirs or []) == (0 if safe in (["Z:/"], ["//nas/share"]) else len(safe))
+    assert touched == []
+
+
 @pytest.mark.asyncio(loop_scope="function")
 async def test_unresponsive_disk_gives_up(client: AsyncClient, safe_path: Path, monkeypatch: pytest.MonkeyPatch):
     """(fork) 网络盘没有响应: 到时限回 503, 不一直占着线程池."""
