@@ -25,7 +25,7 @@ from ..aggregate.actor_avatar import (  # (fork)
 from ..aggregate.actor_conflict_settle import user_decided  # (fork)
 from ..aggregate.actor_dup import normalize_id  # (fork) wikidata 按编号查人
 from ..aggregate.actor_fill_only import apply_fill_only  # (fork)
-from ..aggregate.actor_id_vote import settle_provider_ids  # (fork)
+from ..aggregate.actor_id_vote import is_foreign_page, settle_provider_ids  # (fork)
 from ..aggregate.actor_identity import (
     BIRTHDAY_CONTRADICTION_YEARS,
     PAGE_MIXED,
@@ -68,6 +68,7 @@ from ..aggregate.actor_split import SplitPlan, is_mixed_page
 from ..aggregate.actor_unverified import COMPILATION_ACTORS  # (fork)
 from ..aggregate.actor_vote import (
     minority_conflicts,
+    outside_height_dissent,
     still_opposed,
 )  # (fork)
 from ..aggregate.actor_withdraw import WithdrawPlan  # (fork)
@@ -113,7 +114,13 @@ from ..db.models import (
 )
 from ..db.repo_types import FacetChange, FacetGroupDraft, FacetRename, MetadataFacetChange
 from ..db.repos import ActorFieldReviewDraft, ActorIdentityDraft
-from ..db.repos.actor_field_reviews import AUTO_MAJORITY, AUTO_PRIORITY, draft_fingerprint, is_manual_resolution
+from ..db.repos.actor_field_reviews import (
+    AUTO_MAJORITY,
+    AUTO_PRIORITY,
+    FANZA_REVIEW_FIELD,
+    draft_fingerprint,
+    is_manual_resolution,
+)
 from ..db.repos.actor_unmerge import MergeStuck  # (fork)
 from ..db.repos.facet_helpers import gender_source_label
 from ..enum_text import enum_text  # (fork)
@@ -131,7 +138,7 @@ from ..net.urls import normalize_detail_url
 from ..observability import current, get_task_id, invoke_source
 from ..observability.models import SiteOutcomeKind
 from ..parsing.actor_name import normalize_actor_name
-from ..parsing.bio_text import not_intro_tagline  # (fork)
+from ..parsing.bio_text import corrected_birthday, not_intro_tagline  # (fork)
 from ..parsing.placeholder import is_placeholder
 from ..sources import runtime as sources_runtime
 from ..sources.actor_answers import (  # (fork) 查无记忆与打断续做
@@ -208,6 +215,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
 
     from ..config import HotSettings
+    from ..config.manager import ActorScrapingConfig
     from ..db.repository import Repository
     from ..media import ResourceStore
     from ..net.http import WebClient
@@ -301,9 +309,14 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         pause_left: dict[str, float] = {}
         left_token = _PAUSE_LEFT.set(pause_left)  # (fork)
         try:
-            if payload.reparse_sites:  # (fork) 解析改了: 先用存着的原文重新解析
+            if payload.reparse_sites or payload.fetch_absent_sites:  # (fork) 解析改了: 先用存着的原文重新解析
                 await reparse_before_recompute(
-                    self._repo, payload.actor_id, payload.reparse_sites, payload.refetch_sites, BACKFILL_PRIORITY
+                    self._repo,
+                    payload.actor_id,
+                    payload.reparse_sites,
+                    payload.refetch_sites,
+                    BACKFILL_PRIORITY,
+                    payload.fetch_absent_sites,
                 )
             with backfill_share_scope(payload.daily_share):  # (fork) 缺项补问自己的每天份额
                 result = await self._scrape_settled(payload)
@@ -461,10 +474,87 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             await self._reassign_alias_films(payload)  # (fork)
             withdrawn = result.result is not None and bool(result.result.withdrawn_fields)
             merged = set(await self._repo.get_actor_film_numbers(payload.actor_id)) != films
-            if after.name != before.name or withdrawn or merged:
+            settled = await self._gender_settled(before, after)  # (fork, Q595)
+            if after.name != before.name or withdrawn or merged or settled:
                 reason = "renamed" if after.name != before.name else "fields withdrawn" if withdrawn else "films merged"
+                if settled and not (after.name != before.name or withdrawn or merged):
+                    reason = "gender settled"
                 _add_followups(result, await self._recheck_offline(payload.actor_id, reason, sync_nfo=payload.sync_nfo))
             return result
+
+    async def _fanza_doubt(
+        self,
+        actor: Actor,
+        by_site: Mapping[str, ActorMetadata | None],
+        resolution: Resolution,
+        aliases: Sequence[str],
+        *,
+        offline: bool = False,
+    ) -> ActorFieldReviewDraft | None:
+        """(fork, Q529) 库里女优编号从没在她影片的官方署名里出现、官方署名给的又是别的号时, 看按库里编号取到的 DMM 女优页:
+        页上是她 (名字、旧名或读音对得上她的名字 / 别名 / 身份核对通过的页面名字与别名, 或身份核对认了这一页) 就什么都不做; 页上是别人、
+        或这一页还没取到, 记一行待审, **不换号** (复审必修 1): 改名后另登记的旧号、接口改版后名字不对、旧艺名没记进别名, 和号真挂错了
+        在这一页上分不出来, 由用户定. 离线重算时还没有这一页的先不记 (登记另排了联网取一次, ``sources/reparse_actor``), 联网取过仍没有才记."""
+        stored = (actor.provider_ids or {}).get("fanza")
+        kept = normalize_id("fanza", stored)
+        if actor.id is None or kept is None:
+            return None
+        accepted = [
+            meta
+            for site, status in resolution.status.items()
+            if site != SiteName.DMM and status is SiteStatus.ACCEPTED and (meta := by_site.get(site)) is not None
+        ]
+        names = [actor.name, *aliases, *(meta.name for meta in accepted if meta.name)]
+        page = by_site.get(SiteName.DMM)
+        if page is not None and normalize_id("fanza", page.provider_ids.get("fanza")) != kept:
+            page = None  # 不是按库里这个编号取的页
+        own = [*names, *(alias for meta in accepted for alias in meta.aliases)]
+        if page is not None and (
+            resolution.status.get(SiteName.DMM) is SiteStatus.ACCEPTED or not is_foreign_page(page, stored, own)
+        ):
+            return None  # 页上是她
+        if page is None and offline:
+            return None
+        if kept in await self._repo.get_actor_recorded_dmm_ids(actor.id):
+            return None
+        credits = await self._repo.get_actor_credit_id_sites(actor.id, names)
+        if not credits or kept in credits:
+            return None
+        backers = [
+            str(site)
+            for site, meta in by_site.items()
+            if site != SiteName.DMM
+            and meta is not None
+            and normalize_id("fanza", meta.provider_ids.get("fanza")) == kept
+        ]
+        seen = (
+            f"按它取的 DMM 女优页写的是「{page.name}」, 不是她的名字或别名, 身份核对也没认这一页"
+            if page is not None
+            else "按它取的 DMM 女优页还没取到, 核对不了"
+        )
+        current().warning("actor fanza id doubtful", actor_id=actor.id, stored=kept, credited=sorted(credits))
+        return ActorFieldReviewDraft(
+            field=FANZA_REVIEW_FIELD,
+            kind=ActorFieldReviewKind.CONFLICT,
+            candidates={kept: backers, **{pid: sorted(sites) for pid, sites in sorted(credits.items())}},
+            kept_value=kept,
+            reason=(
+                f"库里的 DMM 女优编号 {kept} 从没在她影片的官方署名里出现, 官方署名给的是 {'、'.join(sorted(credits))}; {seen}."
+                " 可能是别人的号, 也可能是她改名前另登记的号: 请核对, 程序不自动换号"
+            ),
+        )
+
+    async def _gender_settled(self, before: Actor, after: Actor) -> bool:
+        """(fork, Q595) 性别是这次刮削里才定下的, 而有站因为「性别未知、没有作品佐证」没用上: 那次判定记下的输入指纹已是新性别,
+        按指纹排复核的路径永远不会排, 当场重核."""
+        if (
+            getattr(before, "gender", None) is not ActorGender.UNKNOWN
+            or after.gender is ActorGender.UNKNOWN
+            or after.id is None
+        ):
+            return False
+        rows = await self._repo.list_actor_identity_records(after.id)
+        return any(row.status == SiteStatus.UNCHECKED for row in rows)
 
     async def _undo_misfiled_merges(self, payload: ActorScrapePayload) -> list[int]:
         """(fork) 靠错挂的片并进这位的两条官方记录由程序撤回 (``repos/actor_unmerge.py``); 返回建回的条目. 失败不挡刮削."""
@@ -1227,6 +1317,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         merged = merge_actor_scrape_result(site_agg, current_agg)
         tied_ids: set[str] = set()  # (fork) 不同来源组打平、不采用的编号键
         signed_ids = await self._repo.get_actor_dmm_ids(payload.actor_id)
+        # (fork, Q529) 只记待审, 不换号
+        fanza_doubt = await self._fanza_doubt(actor, by_site, resolution, existing_aliases, offline=payload.offline)
         merged = settle_provider_ids(
             merged, site_agg, current_agg, resolution.kept, tied_ids, signed_ids
         )  # (fork) 编号按来源组计票
@@ -1408,7 +1500,11 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         if not (exhausted and payload.offline):
             await self._repo.set_actor_data_exhausted(payload.actor_id, exhausted)
         await self._save_field_reviews(
-            payload.actor_id, actor, resolution, {site: meta.fetched_at for site, meta in by_site.items() if meta}
+            payload.actor_id,
+            actor,
+            resolution,
+            {site: meta.fetched_at for site, meta in by_site.items() if meta},
+            [fanza_doubt] if fanza_doubt is not None else [],
         )
         withdrawn = WithdrawOutcome(WithdrawPlan())
         final_overview = saved.overview
@@ -1854,9 +1950,14 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         return drafts
 
     async def _save_field_reviews(
-        self, actor_id: int, actor: Actor, resolution: Resolution, snapshot_times: Mapping[str, str | None]
+        self,
+        actor_id: int,
+        actor: Actor,
+        resolution: Resolution,
+        snapshot_times: Mapping[str, str | None],
+        extra: Sequence[ActorFieldReviewDraft] = (),
     ) -> None:
-        """独立来源无法定论的字段与被判疑似错人的站点记待审; 本次不再有的待审行一并清掉."""
+        """独立来源无法定论的字段与被判疑似错人的站点记待审; 本次不再有的待审行一并清掉. ``extra``: 表决之外查出的待审 (女优编号存疑, Q529)."""
         drafts = [
             ActorFieldReviewDraft(
                 field=vote.field,
@@ -1935,6 +2036,10 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             )
         )
         drafts.extend(await self._still_opposed(actor_id, actor, resolution, {d.field for d in drafts}))  # (fork)
+        drafts.extend(  # (fork, Q531)
+            _stated_dissent(actor, resolution, {d.field for d in drafts}, self._config.actor_scraping)
+        )
+        drafts.extend(extra)
         drafts = _one_draft_per_field(drafts)
         drafts.extend(
             ActorFieldReviewDraft(
@@ -2749,6 +2854,54 @@ def _closed(draft: ActorFieldReviewDraft, resolution: Resolution) -> ActorFieldR
         return draft
     code, reason, digest = found
     return replace(draft, reason=reason, resolution=code, evidence_digest=digest)
+
+
+def _stated_dissent(
+    actor: Actor, resolution: Resolution, listed: set[str], settings: ActorScrapingConfig
+) -> list[ActorFieldReviewDraft]:
+    """(fork, Q531) 表决看不见的两种分歧, 只记待审行、不改值: 资料页简介写明生日改正为另一天; 只填空来源的身高差到进审核的门槛
+    (清单 B-18)."""
+    raw = actor.raw or {}
+    out: list[ActorFieldReviewDraft] = []
+    said: dict[str, list[str]] = {}
+    for site, meta in raw.items():
+        if not isinstance(meta, Mapping) or resolution.status.get(site) is not SiteStatus.ACCEPTED:
+            continue
+        stated = corrected_birthday(str(meta.get("overview") or ""))
+        if stated and actor.birthday and stated != actor.birthday:
+            said.setdefault(stated, []).append(site)
+    if said:
+        vote = resolution.votes.get("birthday")
+        candidates = {v: [str(s) for s in sites] for v, sites in (vote.candidates if vote else {}).items()}
+        for day, sites in said.items():
+            candidates[day] = list(dict.fromkeys([*candidates.get(day, []), *map(str, sites)]))
+        out.append(
+            ActorFieldReviewDraft(
+                field="birthday",
+                kind=ActorFieldReviewKind.CONFLICT,
+                candidates=candidates,
+                kept_value=actor.birthday,
+                reason=f"资料页简介写明生日改正为 {'、'.join(said)}, 与库内值不同, 请核对",
+                evidence_digest="stated",  # 按多数结掉的同一组候选要重开
+            )
+        )
+    if "height" not in listed and (
+        found := outside_height_dissent(actor.height, raw, resolution, settings.height_review_gap_cm)
+    ):
+        vote = resolution.votes.get("height")
+        backing = vote.candidates.get(str(actor.height), ()) if vote else ()
+        out.append(
+            ActorFieldReviewDraft(
+                field="height",
+                kind=ActorFieldReviewKind.CONFLICT,
+                candidates={str(actor.height): [str(x) for x in backing], **found},
+                kept_value=actor.height,
+                reason=f"保留 {actor.height} 厘米; 只填空来源给出的值差得太多: "
+                + "、".join(f"{v} ({'/'.join(sites)})" for v, sites in found.items()),
+                evidence_digest="stated",  # 按多数结掉的同一组候选要重开
+            )
+        )
+    return out
 
 
 def _scalar_of(value: object) -> str | int | None:

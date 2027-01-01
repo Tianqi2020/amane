@@ -3576,7 +3576,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
     @staticmethod
     def _drop_listed_costars(result: AggregateResult) -> None:
         """待审的共演里名字 (规范化后) 已在最终名单里的, 不记 (用户采纳 / 撤回过的行由记录表保留, 不受影响). 同名异人的指认待审
-        (``identity_ambiguous``: 人已在名单里, 问的是挂哪个实体) 与资料页补进、没自动撤下的 (``page_unmatched_listed``) 照记."""
+        (``identity_ambiguous``: 人已在名单里, 问的是挂哪个实体) 与当初凭资料页补进、这次撤下待定的 (``page_unmatched_listed``) 照记."""
         listed = [key for actor in result.metadata.actors for key in name_keys(actor.name)]
         if not listed or not result.costars:
             return

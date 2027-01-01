@@ -17,7 +17,11 @@ import structlog
 
 from .. import failures
 from ..media.nfo_marks import FileMarksNfoOutcome
-from ._common import LibraryTaskLocks, judge_external_subtitle
+from ._common import (
+    LibraryTaskLocks,
+    judge_external_subtitle,
+    stalled_postpone,  # (fork, Q425)
+)
 from .file_marks import ALERT_GROUP, FileMarksItem, auto_marks_ineligible_reason, update_file_marks
 from .hot_source import HotSource
 from .models import FileMarksImageOutcome, FileMarksPayload, FileMarksTaskResult
@@ -88,6 +92,8 @@ class FileMarksHandler(TaskHandler[FileMarksPayload, FileMarksTaskResult]):
         if library is None:
             return self._skipped(payload, "所属媒体库不存在", path=media.path)
 
+        if waiting := await stalled_postpone(self._repo, [media.library_id]):  # (fork, Q425)
+            return waiting
         async with AsyncExitStack() as stack:
             # 与整理 / 删除 / 手动更新文件标记同一把库锁; 任务里等锁, 不像手动接口那样直接 409.
             assert library.id is not None

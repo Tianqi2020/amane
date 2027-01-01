@@ -47,7 +47,10 @@ from ..organize.legacy_cleanup import (
 from ..utils.path import is_descendant, path_key
 from ..utils.settle import finish_despite_cancel, settle_before_cancel
 from ..utils.threads import in_thread, path_is_dir
-from ._common import LibraryTaskLocks
+from ._common import (
+    LibraryTaskLocks,
+    stalled_postpone,  # (fork, Q425)
+)
 from .models import LEGACY_CLEANUP_SKIP_LIMIT, LegacyCleanupPayload, LegacyCleanupResult, LegacyCleanupSkip
 from .protocol import TaskHandler, TaskResult
 
@@ -675,6 +678,8 @@ class LegacyCleanupHandler(TaskHandler[LegacyCleanupPayload, LegacyCleanupResult
             )
         if path_key(library.path) != path_key(preview.library_root):
             return TaskResult(success=False, error=f"库路径已变更: {preview.library_root} → {library.path}")
+        if waiting := await stalled_postpone(self._repo, [payload.library_id]):  # (fork, Q425)
+            return waiting
         if not await path_is_dir(preview.library_root):
             return TaskResult(success=False, error=f"不是目录: {library.path}")
         assert library.id is not None

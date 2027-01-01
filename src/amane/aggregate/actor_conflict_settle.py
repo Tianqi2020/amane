@@ -35,7 +35,7 @@ from .actor_identity import (
 )
 from .actor_profile_fix import sane_profile
 from .birthday_precision import date_precision
-from .birthday_slip import EARLY_DAY_SITES
+from .birthday_slip import EARLY_DAY_SITES, SHIFTED_SITES
 
 MEASUREMENTS = ("bust", "waist", "hip")
 SETTLED_FIELDS = ("birthday", *MEASUREMENTS)
@@ -80,7 +80,7 @@ def _same_birthday(value: str, site: str, stored: str) -> bool:
     )
     if year_only:
         return value[:4] == stored[:4]
-    if site not in EARLY_DAY_SITES:
+    if site not in EARLY_DAY_SITES - SHIFTED_SITES:  # (fork, Q538) 传进来的 xslist 已挪过一天
         return False
     try:
         return date.fromisoformat(value) + timedelta(days=1) == date.fromisoformat(stored)

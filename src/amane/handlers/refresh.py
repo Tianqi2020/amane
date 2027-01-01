@@ -24,7 +24,7 @@ from ..library.subtitle_judgement import SubtitleOutcome, is_read_error
 from ..media.video_probe import probe_video_size
 from ..parsing import effective_definition, parse_file_info
 from ..utils.path import nfc_path, path_is_under, path_key
-from ..utils.threads import in_thread, path_is_dir
+from ..utils.threads import path_is_dir, read_in_thread
 from ._common import (
     ExternalSubtitleState,
     find_moved_row,
@@ -127,7 +127,7 @@ def subtitle_rules_changed(previous: Mapping[str, Any] | None, current: Mapping[
     return "extensions" in previous and previous["extensions"] != current.get("extensions")
 
 
-@in_thread
+@read_in_thread
 def _is_ruled_out(path: Path, scope: Path, scan: LibraryScan) -> bool:
     """文件还在、扫描 ``scope`` 却没命中: 是不是被库规则, 或遍历不进入的目录排除的."""
     if scan.classify(path) is not LibraryFileKind.MEDIA:

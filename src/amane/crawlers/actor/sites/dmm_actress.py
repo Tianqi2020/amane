@@ -69,6 +69,9 @@ def parse_actress(data: object, actress_id: str) -> ActorMetadata | None:
     name, aliases = split_actor_aliases(str(actress.get("name") or ""))  # 改过名的写成 ``新名（旧名）``
     if not name:
         return None
+    # (fork, Q529, 清单 B-29) 官方读音 (``nameRuby``, 改过名的同样写成 ``新读音（旧读音）``) 当别名收下
+    ruby, former = split_actor_aliases(str(actress.get("nameRuby") or ""))
+    aliases = [*aliases, *(r for r in dict.fromkeys([ruby, *former]) if r and r != name and r not in aliases)]
     bust_text = str(actress.get("bust") or "").strip()
     bust = _BUST.fullmatch(bust_text)
     image = str(actress.get("imageUrl") or "").strip()

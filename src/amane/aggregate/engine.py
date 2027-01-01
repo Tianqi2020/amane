@@ -114,6 +114,7 @@ from ..utils.trailer_quality import best_first, trailer_quality  # (fork)
 from .actor_identity import identity_key  # (fork)
 from .actor_merge import (
     ACTOR_MIN_INDEPENDENT_SOURCES,
+    CAST_CLEANED_SITES,
     JAVLIBRARY_ACTOR_DISPLAY_CAP,
     NON_INDEPENDENT_SITES,
     OFFICIAL_ACTOR_SITES,
@@ -4245,10 +4246,6 @@ def title_noise_patterns(patterns: Sequence[str]) -> Generator[None]:
         yield
     finally:
         _TITLE_NOISE.reset(token)
-
-
-CAST_CLEANED_SITES = frozenset({"sougouwiki_film", "sougouwiki"})
-"""(fork) 演员名带编辑备注 / 连写 / 括号役名的来源: 进入聚合前也过一遍 ``clean_cast_names`` (快照里存的可能是旧解析结果)."""
 
 
 def _clean_cast_actors(actors: list[FilmActor]) -> list[FilmActor]:

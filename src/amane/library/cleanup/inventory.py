@@ -20,9 +20,10 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from ...concurrency import stall  # (fork, Q425)
 from ...parsing.file_info import SubtitleIndex
 from ...utils.path import is_name_surrogate, path_key
-from ...utils.threads import in_thread
+from ...utils.threads import in_thread, walk_in_thread
 from ..recycle import IGNORE_FILE_NAME
 from ..rules import RESERVED_DIRNAMES, WORK_FILENAMES, media_file_size
 from ..scan import LibraryFileKind, LibraryHit, LibraryScan, UnwantedKind
@@ -298,7 +299,7 @@ class _DirResult:
     """子树内的系统产物; 与附属文件同样登记为条目, 登记时标 `InventoryEntry.noise`."""
 
 
-@in_thread
+@walk_in_thread
 def scan_inventory(
     scope_dir: Path,
     *,
@@ -419,6 +420,7 @@ def _walk(
     # 边遍历边传递会让排在媒体之前的子目录漏掉这个条件 (目录枚举顺序不保证). 本层媒体与
     # 最新 mtime 在第一个循环里一并算出, 不为此重扫子项.
     for child in children:
+        stall.beat()  # (fork, Q425)
         if child.name in WORK_FILENAMES:
             # 整理工作文件: 既不是条目也不是库内容, 不计入子项, 不影响任何目录的判定.
             continue

@@ -20,7 +20,7 @@ from ..net.site_session import (
 )
 from ..plugins.models import SourceCapability, SourceDescriptor, SourceTrait
 from . import number_routing
-from .editions import tight_runtime
+from .editions import strip_edition_markers, tight_runtime
 from .hint import release_years
 from .http import HttpClient, capture_detail, page_rewinder
 from .login_form import LoginForm
@@ -407,6 +407,7 @@ class Crawler(ABC):
                 path_clue=path_clue(page, path_text),
                 hint_match=hint_supports(page, query.hint),
                 year_clue=year_clue(years, query.file_path),
+                title=norm_text(strip_edition_markers(page.title)),  # (fork, Q566)
                 detail=f"{url} / {page.studio or '-'} / {page.release or '-'} / {page.runtime or '-'} 分 / {page.title or '-'}",
             )
             for url, page in pages.items()

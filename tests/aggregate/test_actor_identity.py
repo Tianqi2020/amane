@@ -76,6 +76,13 @@ class TestAssessFilmOverlap:
         meta = ActorMetadata(name="X", film_numbers=["aaa001"])
         assert assess_film_overlap(meta, LIBRARY).evidence is Evidence.CONFIRMED
 
+    def test_title_hits_are_recorded(self):
+        """(fork, Q530④) 按片名对上的作品写进判定记录."""
+        title = "夫の目の前で…。NTR依存症夫婦の日常性活"
+        refs = _refs(["AAA-001"], titles={"AAA-001": title})
+        assessment = assess_film_overlap(ActorMetadata(name="X", film_titles=[title]), refs)
+        assert assessment.detail["matched_titles"]
+
     def test_titles_match_when_page_has_no_numbers(self):
         refs = _refs(["AAA-001"], titles={"AAA-001": "夫の目の前で…。NTR依存症夫婦の日常性活"})
         meta = ActorMetadata(name="X", film_titles=["夫の目の前で...。ＮＴＲ依存症夫婦の日常性活"])
@@ -1961,3 +1968,32 @@ def test_the_same_stash_box_data_does_not_vouch_for_a_number(witness: str, excus
         assessments={s: actor_identity.Assessment(actor_identity.Evidence.NONE) for s in present}
     )
     assert actor_identity._id_gap_excused("javstash", page, res, present, anchored) is excused
+
+
+@pytest.mark.parametrize(
+    ("backer_day", "filled"),
+    [
+        pytest.param(_DAY, True, id="页面原值同一天"),
+        pytest.param("1994-06-18", False, id="它的原值早一天-挪后才对上不算"),
+    ],
+)
+@pytest.mark.parametrize("page_site", ["stashdb", "minnano"])
+def test_q538_identity_checks_compare_xslist_page_values_not_the_shifted_day(
+    backer_day: str, filled: bool, page_site: str
+) -> None:
+    """(fork, Q538 第四轮) xslist 先挪一天只用在生日计票: 拿生日认人 (「主名是已知别名, 生日与 xslist 一致」) 仍比页面原值, 不因挪了一天判成不一致."""
+    results = {
+        "xslist": ActorMetadata(name="天月叶菜", birthday=backer_day, film_numbers=["AAA-001", "AAA-002"]),
+        page_site: ActorMetadata(name="なごみ", aliases=["天月叶菜"], birthday=_DAY, height=170),
+    }
+    res = resolve_site_results(
+        results,
+        LIBRARY,
+        display_name="天月叶菜",
+        order=[page_site, "xslist"],
+        known_names={"なごみ": frozenset({page_site})},
+    )
+    assert res.status["xslist"] is SiteStatus.ACCEPTED
+    assert (res.status[page_site] is SiteStatus.ACCEPTED) is filled
+    if filled:
+        assert "生日与 xslist 一致" in res.reasons[page_site] and page_site in res.fill_only_sites

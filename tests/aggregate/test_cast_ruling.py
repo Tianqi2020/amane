@@ -1,6 +1,6 @@
 """(fork) 出演名单与共演待审的收尾裁定 (``aggregate/cast_ruling.py``). 名字全是编的."""
 
-from dataclasses import astuple
+from dataclasses import astuple, replace
 
 import pytest
 
@@ -89,10 +89,10 @@ def test_javbus_only_name_needs_the_wiki_and_another_site_as_counter_evidence():
         assert _by_name(kept)["山川三奈"] == ("pending", "mirror_unchecked")
 
 
-def test_page_listing_before_her_first_work_waits_for_review():
+def test_page_listing_before_her_first_work_is_not_added():
     result = _rule(["青空一花"], {"dmm": ["青空一花"]}, pages=[_page("山川三奈", ("javdb", "avbase"), early=True)])
     assert not result.added
-    assert _by_name(result)["山川三奈"] == ("pending", "before_debut")
+    assert _by_name(result)["山川三奈"] == ("withdrawn", "before_debut")
 
 
 def test_nothing_known_keeps_the_current_verdict():
@@ -247,7 +247,7 @@ def test_one_listing_page_is_enough_when_nothing_speaks_against_it():
     full = _rule(["青空一花"], sources, pages=page, stated=1)
     assert _by_name(full)["山川三奈"] == ("withdrawn", "official_complete")
     early = _rule(["青空一花"], sources, pages=[_page("山川三奈", ("avwiki_perfect",), early=True)])
-    assert _by_name(early)["山川三奈"] == ("pending", "before_debut")
+    assert _by_name(early)["山川三奈"] == ("withdrawn", "before_debut")
 
 
 def test_a_list_confirmed_by_most_of_its_people_is_taken_whole():
@@ -438,6 +438,7 @@ def test_number_known_to_be_shared_holds_an_undated_page():
     sources = {"dmm": ["青空一花"], "javbus": ["青空一花"]}
     undated = _page("山川三奈", ("avbase",))
     shared = _rule(["青空一花"], sources, pages=[undated], elsewhere=[("白石二葉", "XQ-1 那一条是另一部片")])
+    # (Q567) 分不清是哪部片、分不清哪位是多的, 不是说得死的反证: 仍交人定
     assert not shared.added and _by_name(shared)["山川三奈"] == ("pending", "page_counter")
     names = ("白石二葉", "黒木四季")
     waiting = [_page(n, ("avwiki_perfect",), unread=("avwiki_perfect",)) for n in names]
@@ -504,9 +505,9 @@ def test_only_one_of_career_and_studio_waits_for_the_user(career: dict):
         assert part in basis
 
 
-def test_unmatched_person_already_in_the_cast_is_not_dropped():
+def test_q517_unmatched_person_already_in_the_cast_waits_for_the_user():
     result = _checked(_page("山川三奈", ("javdb",), listed=True))
-    assert [item.name for item, _ in result.added] == ["山川三奈"]
+    assert not result.added
     assert _by_name(result)["山川三奈"] == ("pending", "page_unmatched_listed")
 
 
@@ -536,7 +537,10 @@ def test_one_own_page_does_not_add_somebody_to_an_agreed_cast(listed: bool):
     person = _page("椎名五月", ("avwiki_perfect",), listed=listed, costars=tuple(_FOUR[:3]))
     result = _rule(list(_FOUR), _FILM_SOURCES, pages=[person])
     assert not result.added
-    assert _by_name(result)["椎名五月"] == ("pending", "page_counter")
+    # (Q567) 以前添上的撤下待人定 (记 page_unmatched_listed, 重算仍认得她原在名单上); 新人直接不补
+    assert _by_name(result)["椎名五月"] == (
+        ("pending", "page_unmatched_listed") if listed else ("withdrawn", "page_counter")
+    )
 
 
 def test_agreed_cast_still_takes_two_independent_pages_and_sources_that_write_her():
@@ -556,6 +560,12 @@ def test_agreed_cast_still_takes_two_independent_pages_and_sources_that_write_he
     assert [a.name for a, _ in open_cast.added] == ["椎名五月"]
 
 
+def test_q567_a_disproved_newcomer_is_not_added():
+    """(fork, Q567) 条目共演者与名单零交集是反证: 直接不补、留依据 (可能是名单里某人的见 ``test_cast_counter``)."""
+    person = _page("山川三奈", ("javdb",), costars=("白石二葉", "黒木四季"), **_CAREER)
+    assert _by_name(_checked(person))["山川三奈"] == ("withdrawn", "page_counter")
+
+
 _FIVE = ["白雪一花", "若宮二葉", "及川三奈", "椎菜四季", "花澤美玲"]
 _NEW_NAMES = ["月島七海", "百田八重", "結城九美"]
 _FIVE_SOURCES = {
@@ -573,7 +583,9 @@ def test_page_entry_that_does_not_fit_the_film_on_both_sides_is_counter_evidence
     """(fork, Q324, PFES-035 形态) 条目漏了多源一致的第五人, 又另列了三个哪里都没有本片的人: 不添, 以前添上的也拿下."""
     result = _rule(list(_FIVE), _FIVE_SOURCES, pages=[_six(listed=listed)])
     assert not result.added
-    assert _by_name(result)["白石六花"] == ("pending", "page_counter")
+    assert _by_name(result)["白石六花"] == (
+        ("pending", "page_unmatched_listed") if listed else ("withdrawn", "page_counter")
+    )
     basis = next(e["basis"] for e in result.entries if e["name"] == "白石六花")
     for part in ("一个独立来源", "花澤美玲 (avbase、avwiki)", *_NEW_NAMES):
         assert part in basis
@@ -716,3 +728,129 @@ def test_unknown_romaji_single_credits_wait_instead_of_becoming_new_actors():
     assert {n: _by_name(result)[n] for n in ("MINAMI", "MIZUKI")} == dict.fromkeys(
         ("MINAMI", "MIZUKI"), ("pending", "short_name")
     )
+
+
+def test_q535_kana_stand_in_credit_keeps_other_names_for_review():
+    """(fork, Q535) 官方署名是查无其人的只写名 / 角色名, 别的站给出真人但凑不成一致名单: 不换, 写着的人进待审."""
+    sources = {"dmm": ["ナナ", "ユカ"], "javdb": ["青空一花"], "javstash": ["海野二葉", "青空一花"]}
+    result = _rule(["ナナ", "ユカ"], sources)
+    assert not result.added and not result.removed
+    assert _by_name(result) == {"青空一花": ("pending", "single_source"), "海野二葉": ("pending", "single_source")}
+
+
+@pytest.mark.parametrize(("costar", "added"), [("別人花子", []), ("青空一花", ["山川三奈"])])
+def test_q517_listed_person_whose_entry_names_none_of_the_cast(costar: str, added: list[str]):
+    """(fork) 当初凭资料页补进的人, 条目共演者与现名单零交集时不再因为「库里已有」留下."""
+    result = _checked(_page("山川三奈", ("avbase",), dates=("2016-12-17",), listed=True, costars=(costar,)))
+    assert [item.name for item, _ in result.added] == added
+
+
+def _rerun(build, person: PagePerson) -> tuple[dict[str, tuple[str, str]], dict[str, tuple[str, str]]]:
+    """(fork, Q567) 同一部片连跑两遍: 第二遍她「库里名单上有没有」按第一遍的记录认 (同 ``db/repos/costars.page_listed``)."""
+    first = build(person)
+    entry = next(e for e in first.entries if e["name"] == person.name)
+    listed = (entry["status"], entry["reason"]) == ("adopted", "actor_pages") or entry[
+        "reason"
+    ] == "page_unmatched_listed"
+    return _by_name(first), _by_name(build(replace(person, listed=listed)))
+
+
+@pytest.mark.parametrize("listed", [False, True], ids=["newcomer", "added_before"])
+@pytest.mark.parametrize(
+    "path",
+    ["strangers", "seats_taken", "entry_mismatch", "before_debut"],
+)
+def test_q567_the_second_recompute_gives_the_same_verdict(path: str, listed: bool):
+    """(fork, Q567 复审必修 2) 名单上原有、撤下待人定的人, 再算一遍不会被当成新人按反证悄悄改成不补; 新人两遍都不补."""
+    cases = {
+        "strangers": (
+            lambda p: _checked(p),
+            _page("山川三奈", ("javdb",), costars=("白石二葉", "黒木四季"), **_CAREER),
+        ),
+        "seats_taken": (
+            lambda p: _rule(list(_FOUR), _FILM_SOURCES, pages=[p]),
+            _page("椎名五月", ("avwiki_perfect",), costars=tuple(_FOUR[:3])),
+        ),
+        "entry_mismatch": (lambda p: _rule(list(_FIVE), _FIVE_SOURCES, pages=[p]), _six()),
+        "before_debut": (
+            lambda p: _rule(["青空一花"], {"dmm": ["青空一花"]}, pages=[p]),
+            _page("山川三奈", ("javdb", "avbase"), early=True),
+        ),
+    }
+    build, person = cases[path]
+    first, second = _rerun(build, replace(person, listed=listed))
+    assert first == second
+    expected = ("pending", "page_unmatched_listed") if listed else ("withdrawn", first[person.name][1])
+    assert first[person.name] == expected
+
+
+@pytest.mark.parametrize("listed", [False, True], ids=["newcomer", "added_before"])
+def test_q567_costars_brought_in_only_by_an_entry_of_another_film_are_not_added(listed: bool):
+    """(fork, Q567, CLUB-254 / HUNBL-156 形态) 条目判成另一部片 (``_entry_mismatch``): 只有这条条目写的共演一并不补, 留依据, 不进待审."""
+    only_there = PagePerson(_NEW_NAMES[0], ("sougouwiki",), mentioned_by="白石六花")
+    result = _rule(list(_FIVE), _FIVE_SOURCES, pages=[_six(listed=listed), only_there])
+    assert _by_name(result)[_NEW_NAMES[0]] == ("withdrawn", "page_counter")
+    basis = next(e["basis"] for e in result.entries if e["name"] == _NEW_NAMES[0])
+    assert "白石六花" in basis and "不是本片" in basis
+    fits = _rule(list(_FIVE), _FIVE_SOURCES, pages=[_six(costars=_FIVE[:2]), only_there])  # 条目是本片: 照旧待审
+    assert _by_name(fits)[_NEW_NAMES[0]] == ("pending", "single_source")
+
+
+@pytest.mark.parametrize("listed", [False, True], ids=["newcomer", "added_before"])
+def test_q567_costars_of_an_entry_naming_none_of_the_cast_are_not_added(listed: bool):
+    """(fork, Q567 第四轮, CLUB-254 / HUNBL-156 实际形态) 条目写的共演者与现名单一个都对不上 (``_strangers``), 条目是另一部片:
+    条目带出的共演一并不补, 留依据, 不进待审. 条目点到了名单上的人时照旧待审."""
+    owner = _page("山川三奈", ("sougouwiki",), costars=("白石二葉", "黒木四季"), listed=listed, **_CAREER)
+    brought = [PagePerson(name, ("sougouwiki",), mentioned_by="山川三奈") for name in ("白石二葉", "黒木四季")]
+    result = _checked_with(owner, *brought)
+    assert _by_name(result)["山川三奈"] == (
+        ("pending", "page_unmatched_listed") if listed else ("withdrawn", "page_counter")
+    )
+    for person in brought:
+        assert _by_name(result)[person.name] == ("withdrawn", "page_counter")
+        basis = next(e["basis"] for e in result.entries if e["name"] == person.name)
+        assert "山川三奈" in basis and "不是本片" in basis and "与现名单没有一个相同" in basis
+    fits = _checked_with(replace(owner, costars=("青空一花", "白石二葉")), brought[0])  # 条目点到了名单上的人: 照旧待审
+    assert _by_name(fits)["白石二葉"] == ("pending", "single_source")
+    # 另一位的条目 (点到了名单上的人) 也写了她: 不是只有另一部片的条目写她, 照旧待审
+    other = _page("海野二葉", ("sougouwiki",), costars=("青空一花", "白石二葉"), **_CAREER)
+    both = _checked_with(owner, other, *brought, PagePerson("白石二葉", ("sougouwiki",), mentioned_by="海野二葉"))
+    assert _by_name(both)["白石二葉"] == ("pending", "single_source")
+    assert _by_name(both)["黒木四季"] == ("withdrawn", "page_counter")
+
+
+def _checked_with(*people: PagePerson):
+    return _rule(["青空一花"], _OFFICIAL, pages=list(people), facts=_FACTS)
+
+
+def test_a_javbus_only_name_in_a_seat_the_agreed_official_cast_fills_is_not_kept() -> None:
+    """(fork, ⑦b) javbus 把各来源一致写的那批人里的一位换成了她: 位置有主, 素人百科没取到这部片也结案."""
+    sources = {"dmm": ["青空一花"], "prestige": ["青空一花"], "javbus": ["山川三奈"]}
+    for entries in ((), [_pending("山川三奈", "mirror_unchecked")]):
+        result = _rule(["青空一花"], sources, entries)
+        assert _by_name(result)["山川三奈"] == ("withdrawn", "mirror_only")
+        assert "青空一花" in result.entries[0]["basis"]
+        assert not result.removed and not result.added
+    two = {"dmm": ["青空一花", "海野二葉"], "mgstage": ["海野二葉", "青空一花"], "javbus": ["青空一花", "山川三奈"]}
+    assert _by_name(_rule(["青空一花", "海野二葉"], two))["山川三奈"] == ("withdrawn", "mirror_only")
+
+
+@pytest.mark.parametrize(
+    ("sources", "listed", "kwargs"),
+    [
+        # javbus 多写一位, 不是换人
+        ({"dmm": ["青空一花"], "prestige": ["青空一花"], "javbus": ["青空一花", "山川三奈"]}, ["青空一花"], {}),
+        # 官方只有一个独立来源组
+        ({"dmm": ["青空一花"], "r18dev": ["青空一花"], "javbus": ["山川三奈"]}, ["青空一花"], {}),
+        # 总集编的名单本来就不全
+        ({"dmm": ["青空一花"], "prestige": ["青空一花"], "javbus": ["山川三奈"]}, ["青空一花"], {"compilation": True}),
+        # 可能是同一人换了写法
+        ({"dmm": ["青空一花"], "prestige": ["青空一花"], "javbus": ["一花"]}, ["青空一花"], {}),
+    ],
+)
+def test_a_javbus_only_name_still_waits_when_the_seat_says_nothing(
+    sources: dict[str, list[str]], listed: list[str], kwargs: dict
+) -> None:
+    name = next(n for n in sources["javbus"] if n not in listed)
+    result = _rule(listed, sources, **kwargs)
+    assert _by_name(result)[name] == ("pending", "mirror_unchecked")

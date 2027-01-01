@@ -13,8 +13,10 @@ from typing import TYPE_CHECKING
 
 from parsel import Selector
 
+from ..aggregate.actor_overview_pick import has_facts, is_thin_overview
 from ..crawlers.actor import ActorMetadata
 from ..crawlers.actor.minnano_overview import parse_minnano_overview
+from ..crawlers.actor.models import clean_overview
 from ..db.actor_person import locked_fields_of
 from ..db.repos import ActorCorrectionDraft
 from ..enums import ActorField, SiteName
@@ -36,7 +38,14 @@ async def add_stored_minnano_overview(
     meta = results.get(SiteName.MINNANO)
     if meta is None or (page := await stored_minnano_page(actor_id, raw)) is None:
         return
-    results[SiteName.MINNANO] = meta.model_copy(update={"overview": parse_minnano_overview(Selector(text=page))})
+    # (fork, Q527) ``model_copy`` 不走模型校验: 简介照入库的口径清洗 (「2016.10.31 引退」这种只有资料的文字当没有简介)
+    overview = clean_overview(parse_minnano_overview(Selector(text=page)))
+    results[SiteName.MINNANO] = meta.model_copy(update={"overview": overview})
+
+
+def _no_intro(text: str) -> bool:
+    """(fork) 不成介绍又不含经历事实 (``actor_overview_pick``)."""
+    return is_thin_overview(text) and not has_facts(text)
 
 
 async def withdraw_emptied_overview(
@@ -50,8 +59,9 @@ async def withdraw_emptied_overview(
     if (
         actor.id is None
         or meta is None
-        or meta.overview
         or not actor.overview
+        # (fork, Q527) 页面现在解析出来的与库里存着的都不成介绍也没有经历事实时, 库里的旧文同样撤下 (聚合里换不掉库里的兜底值)
+        or (meta.overview and not (site == SiteName.MINNANO and _no_intro(meta.overview) and _no_intro(actor.overview)))
         or ActorField.OVERVIEW in locked_fields_of(actor)
         or (await repo.restored_actor_values(actor.id)).holds_field("overview", actor.overview)
     ):

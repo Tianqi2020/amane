@@ -57,7 +57,7 @@ COSTAR_ADD_REASONS: Final[Mapping[str, Reason]] = {
 - ``profile_backed`` 不是「她的资料页列了本片」, 是只有一个站点组列了、演员库里她不是占位、没有冲突, 所以归单一来源;
 - ``list_backed`` 的说明明说她自己的作品表没列本片, ``unverified_credit`` (``ADOPTED``) 是官方署名查无其人、换上别的来源写的真人,
   都不是别名对上, 按列她的组数归单一 / 多个来源;
-- ``page_unmatched_listed`` 是待审行, 但人按 ``actor_pages`` 留在名单里."""
+- ``page_unmatched_listed`` 是待审行; 改版 (Q517) 前的记录里人按 ``actor_pages`` 留在名单里."""
 
 COSTAR_REMOVE_REASONS: Final[Mapping[str, Reason]] = {
     "single_source": Reason.SINGLE_SOURCE_SCREENED,
@@ -97,7 +97,7 @@ COSTAR_REMOVE_REASONS: Final[Mapping[str, Reason]] = {
 
 _REMOVE_TEXT: Final[Mapping[str, str]] = {
     "official_complete": "官方名单完整且人数与片名一致，里面没有{person}，结案不收",
-    "mirror_only": "只有 javbus 在官方之外列了{person}，素人百科有这部片而没列她，结案不收（{detail}）",
+    "mirror_only": "只有 javbus 在官方之外列了{person}，另有反证，结案不收（{detail}）",
     "male_protected": "别的影片里有男优证据但带变性者标记，{person}没有当男优去掉，没写入名单、转共演待审",
     "unverified_credit": "官方署名{person}查无其人（化名 / 角色名），名单换成别的来源写的真人（{detail}）",
     "duplicate_suspect": "{person}与名单里的某人疑似同一人，名单只写网上的写法，转共演待审",

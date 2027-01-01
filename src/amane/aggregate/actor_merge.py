@@ -9,6 +9,7 @@ import unicodedata
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
+from ..crawlers.cast_names import clean_cast_names  # (fork)
 from ..crawlers.models import FilmActor
 from ..enums import ActorGender, SiteName
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
@@ -1678,6 +1679,10 @@ LEGACY_NFO_KEY = "local_nfo"
 """``Metadata.raw`` 里旧 NFO 导入留下的快照键 (``SiteName.LOCAL_NFO``)."""
 
 
+CAST_CLEANED_SITES = frozenset({"sougouwiki_film", "sougouwiki"})
+"""(fork) 演员名带编辑备注 / 连写 / 括号役名的来源: 进入聚合前、判只在旧 NFO 时都过一遍 ``clean_cast_names``."""
+
+
 def live_web_cast_lists(raw: Mapping[str, object]) -> list[list[str]]:
     """各网上来源快照 (不含旧 NFO、过期的、身份未放行的) 里各自的演员名单 (一个来源一份; 没有名单的来源不出现)."""
     out: list[list[str]] = []
@@ -1692,7 +1697,10 @@ def live_web_cast_lists(raw: Mapping[str, object]) -> list[list[str]]:
         actors = snapshot.get("actors")
         if not isinstance(actors, list) or not actors:
             continue
-        out.append(_snapshot_actor_names(actors))
+        names = _snapshot_actor_names(actors)
+        if key.split(":", 1)[0] in CAST_CLEANED_SITES:  # (fork, Q535) 连写、备注同聚合前一样拆开
+            names = [clean for name in names for clean in clean_cast_names(name, known=names)]
+        out.append(names)
     return out
 
 
