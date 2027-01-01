@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 import structlog
 from sqlalchemy import bindparam, text
 
+from ..crawlers.r18dev.database import report_read_failure  # (fork)
 from ..db.models import FacetKind
 from ..reviews.rejudge.protocol import RejudgeOutcome
 
@@ -109,8 +110,9 @@ async def official_works(hot: HotSettings, kind: FacetKind, names: Sequence[str]
                 for found in (first, second):
                     if found in wanted:
                         out[wanted[found]][int(entity_id)] = int(count)
-    except Exception:
+    except Exception as exc:
         logger.warning("official facet ids lookup failed", kind=str(kind), exc_info=True)
+        report_read_failure("查官方资料库编号", str(kind), exc)  # (fork)
         return None
     finally:
         await db.close()

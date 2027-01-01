@@ -477,3 +477,22 @@ async def test_rechecking_unchanged_content_does_not_append_page_records(
     await handler.handle(_payload())
     new_pages, new_seen, new_snapshots = await counts()
     assert (new_pages, new_seen, new_snapshots) == (pages + 1, seen + 2, snapshots + 1)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_unreadable_mirror_is_not_recorded_as_missing(
+    repo: Repository, store: SourcesStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(fork) 镜像库读不出是没取到: 不记 ``r18dev_not_in_mirror``, 任务失败, 续跑位置停在这一部之前."""
+    await _movie(repo)
+
+    async def fake(*args: object, **kwargs: object) -> None:
+        raise ConnectionRefusedError
+
+    monkeypatch.setattr(R18Repository, "get_detail", fake)
+    monkeypatch.setattr(R18Repository, "get_detail_by_content_id", fake)
+    handler, _ = _handler(repo)
+    res = await handler.handle(_payload())
+    assert not res.success and res.result is not None and res.error is not None
+    assert (res.result.r18dev_rechecked, res.result.r18dev_recheck_missing, res.result.r18dev_last_id) == (0, 0, 0)
+    assert await _attempts(store) == [] and await _snapshots(store) == []

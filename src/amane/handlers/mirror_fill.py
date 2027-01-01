@@ -17,7 +17,13 @@ import structlog
 
 from ..aggregate.engine import _normalize_source_text
 from ..aggregate.models import SiteObservation
-from ..crawlers.r18dev import R18Repository, content_id_candidates, to_metadata
+from ..crawlers.r18dev import (
+    R18Repository,
+    R18Unavailable,
+    content_id_candidates,
+    report_read_failure,
+    to_metadata,
+)
 from ..enums import Language
 
 if TYPE_CHECKING:
@@ -86,7 +92,7 @@ async def fill_from_mirror(
     task_id: int | None = None,
     progress: Callable[[int, int], Awaitable[None]] | None = None,
 ) -> int:
-    """返回写了新快照的影片数; 单部查询失败只记日志."""
+    """返回写了新快照的影片数; 单部查询失败记任务警告, 库连不上抛 ``R18Unavailable``."""
     changed = 0
     for index, metadata_id in enumerate(metadata_ids):
         if progress is not None and index % 200 == 0:
@@ -110,8 +116,11 @@ async def fill_from_mirror(
                     payloads = await _filled(mirror, meta.number, stored)
                 else:
                     payloads = await _newly_found(mirror, meta.number) if single else {}
-        except Exception:
+        except Exception as exc:
             logger.warning("mirror fill query failed", metadata_id=metadata_id, exc_info=True)
+            error = report_read_failure("按 r18 镜像库补项", meta.number, exc)
+            if isinstance(error, R18Unavailable):  # 连不上: 任务失败, 不能「成功但什么都没补」
+                raise error from exc
             continue
         if not payloads:
             continue

@@ -1,7 +1,7 @@
 """查询离线 PostgreSQL 镜像, 不经 HTTP.
 
-override ``fetch()``. PG 未配置 (``db is None``) 或查询失败时返回 None, 不中断多源聚合.
-不允许把 ``RequestError`` 当作 None — 本源无 HTTP, 查询异常在本函数内降级.
+override ``fetch()``. PG 未配置 (``db is None``) 时返回 None. (fork) 查询失败抛 ``SourceError`` (连不上为 ``NETWORK``, 表缺失 / 结构不符
+为 ``UNEXPECTED``): 聚合记成这个站失败 = 没取到, 不是「库里没有」, 也不中断别的来源.
 """
 
 import json
@@ -16,7 +16,7 @@ from ..base import Crawler, CrawlerProfile
 from ..http import capture_detail, record_source_page
 from ..models import FetchOptions, MediaMetadata, SearchQuery
 from ..preferred_id import preferred_for
-from ..r18dev import R18Repository, content_id_candidates, to_metadata
+from ..r18dev import R18Repository, content_id_candidates, read_failure, to_metadata
 from ..r18dev_version import mirror_version
 
 if TYPE_CHECKING:
@@ -87,9 +87,9 @@ class R18DevCrawler(Crawler):
                     else:
                         detail = await repository.get_detail(*args)
         except Exception as e:
-            # 镜像未导入 / 表缺失 / 连接失败: 降级为无结果, 不影响其它源.
+            # (fork) 镜像未导入 / 表缺失 / 连接失败: 记成这个站失败 (没取到), 不当「没有」.
             self.logger.warning("query failed", error=str(e), duration_s=round(time.monotonic() - t0, 3))
-            return None
+            raise read_failure(e) from e
 
         elapsed = round(time.monotonic() - t0, 3)
         if detail is None:
