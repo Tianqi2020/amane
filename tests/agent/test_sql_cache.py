@@ -207,3 +207,34 @@ def test_result_cache_ttl(monkeypatch: pytest.MonkeyPatch) -> None:
     cache.put(CachedResult(1, "SELECT 1", ["id"], [[1]], created_at=0.0))
     monkeypatch.setattr("amane.agent.cache.time.monotonic", lambda: 11.0)
     assert cache.get(1, "SELECT 1") is None
+
+
+@pytest.mark.asyncio
+async def test_feed_token_columns_read_as_null(tmp_path: Path) -> None:
+    """(fork) 订阅地址与条目链接带 passkey: 沙箱查询 (结果交给大模型) 里这几列读成 NULL, 按内容筛也筛不出."""
+    db = tmp_path / "feeds.db"
+    secret = "abc123def456ghi789"
+    async with aiosqlite.connect(db) as conn:
+        await conn.execute("CREATE TABLE feeds (id INTEGER PRIMARY KEY, name TEXT, url TEXT)")
+        await conn.execute(
+            "CREATE TABLE feed_items (id INTEGER PRIMARY KEY, feed_id INTEGER, item_key TEXT, link TEXT, description TEXT)"
+        )
+        await conn.execute("INSERT INTO feeds VALUES (1, 'pt', ?)", (f"https://t.example/rss?passkey={secret}",))
+        await conn.execute(
+            "INSERT INTO feed_items VALUES (1, 1, ?, ?, ?)",
+            (f"k-{secret}", f"https://t.example/dl?passkey={secret}", f"desc {secret}"),
+        )
+        await conn.commit()
+    sandbox = ReadonlySqlSandbox(db)
+    for sql in (
+        "SELECT * FROM feeds",
+        "SELECT url, upper(url) FROM feeds",
+        "SELECT * FROM feed_items",
+        "SELECT item_key || link || description FROM feed_items",
+    ):
+        result = await sandbox.execute(sql, timeout_ms=1000)
+        assert secret not in str(result.rows), sql
+    hit = await sandbox.execute(f"SELECT count(*) FROM feeds WHERE url LIKE '%{secret[:6]}%'", timeout_ms=1000)
+    assert hit.rows == [[0]]
+    names = await sandbox.execute("SELECT name FROM feeds", timeout_ms=1000)
+    assert names.rows == [["pt"]]

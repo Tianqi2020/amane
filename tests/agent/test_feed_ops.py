@@ -274,3 +274,58 @@ def test_create_feed_name_documents_auto_title() -> None:
     description = _toolset().tools["create_feed"].description or ""
     assert "left empty" in description and "own title" in description
     assert "description" not in AgentFeedCreate.model_json_schema()["properties"]["name"]
+
+
+@pytest.mark.asyncio
+async def test_feed_token_never_reaches_model(feed_deps: AgentDeps) -> None:
+    """(fork) 订阅地址里的 passkey 不交给大模型; 大模型把脱敏后的地址原样填回, 库里的原文不变."""
+
+    async def poll(_feed_id: int) -> None:
+        return None
+
+    feed_deps.bridge.poll_feed = poll
+    secret = "abc123def456ghi789"
+    real_url = f"https://tracker.example/rss?passkey={secret}&cat=7"
+    create = await _tool_fn("create_feed")(ToolCallContext(feed_deps), request=AgentFeedCreate(name="pt", url=real_url))
+    feed_id = int(create["feed_id"])
+
+    info = await _tool_fn("get_feed")(ToolCallContext(feed_deps), feed_id=feed_id)
+    assert secret not in str(info)
+    assert "tracker.example" in str(info["url"])
+
+    updated = await _tool_fn("update_feed")(
+        ToolCallContext(feed_deps), feed_id=feed_id, patch=AgentFeedUpdate(url=str(info["url"]), name="pt2")
+    )
+    assert updated == TOOL_OK
+    stored = await feed_deps.repo.get_feed(feed_id)
+    assert stored is not None
+    assert stored.url == real_url
+    assert stored.name == "pt2"
+
+
+@pytest.mark.asyncio
+async def test_partly_edited_redacted_url_is_refused(feed_deps: AgentDeps) -> None:
+    """(fork) 大模型改了脱敏地址的一部分再填回: 拒绝, 库里原文不变; 新建时用脱敏地址同样拒绝."""
+
+    async def poll(_feed_id: int) -> None:
+        return None
+
+    feed_deps.bridge.poll_feed = poll
+    real_url = "https://tracker.example/rss?passkey=abc123def456ghi789&cat=7"
+    create = await _tool_fn("create_feed")(ToolCallContext(feed_deps), request=AgentFeedCreate(name="pt", url=real_url))
+    feed_id = int(create["feed_id"])
+    info = await _tool_fn("get_feed")(ToolCallContext(feed_deps), feed_id=feed_id)
+    edited = str(info["url"]).replace("cat=7", "cat=8")
+    assert edited != info["url"]
+
+    updated = await _tool_fn("update_feed")(
+        ToolCallContext(feed_deps), feed_id=feed_id, patch=AgentFeedUpdate(url=edited)
+    )
+    assert "error" in updated
+    stored = await feed_deps.repo.get_feed(feed_id)
+    assert stored is not None
+    assert stored.url == real_url
+
+    for url in (edited, "https://other.example/rss?passkey=%2A%2A%2A"):
+        created = await _tool_fn("create_feed")(ToolCallContext(feed_deps), request=AgentFeedCreate(name="x", url=url))
+        assert "error" in created, url
