@@ -2614,3 +2614,20 @@ async def _q325_rescue_and_remaster(repo: Repository, lineage: LineageStore, sou
 
 
 MOVIE_TARGETS["movie-q325-rescue-remaster"] = _q325_rescue_and_remaster
+
+
+async def _q603_official_compilation(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork, Q603) 片商官网快照标了「総集編」的片."""
+    found: set[int] = set()
+    async for metadata_id, _tags, raw in repo.iter_live_raws():
+        if any(
+            key.split(":", 1)[0] in STUDIO_OFFICIAL_SITES
+            and isinstance(snap, Mapping)
+            and any("総集編" in str(tag) for tag in snap.get("tags") or ())
+            for key, snap in raw.items()
+        ):
+            found.add(metadata_id)
+    return found
+
+
+MOVIE_TARGETS["movie-q603-official-compilation"] = _q603_official_compilation

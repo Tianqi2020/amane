@@ -973,6 +973,15 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         affected_only=True,
     ),
     RuleChange(
+        id="movie-q603-official-compilation",
+        title="只有片商官网标了总集编、DMM 分类里没有的长片以下作品不认这个分类",
+        effective_at=datetime(2027, 1, 1, 18, 0, tzinfo=UTC),
+        commit="",
+        subject="movie",
+        rerun_task=TaskType.RECOMPUTE,
+        affected_only=True,
+    ),
+    RuleChange(
         id="movie-q334-substituted-seat",
         title="混着两个人的资料页所在的站在片页上拿一位顶了另一位的位置时, 不凭这个站认",
         effective_at=datetime(2027, 1, 1, 18, 0, tzinfo=UTC),

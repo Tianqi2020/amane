@@ -57,7 +57,7 @@ from ..crawlers.queue_clock import (
     current_queue_clock,  # (fork, Q229)
 )
 from ..crawlers.same_number import node_undecided_scope
-from ..crawlers.series_kinds import mentions_compilation  # (fork)
+from ..crawlers.series_kinds import LONG_RUNTIME_MINS, mentions_compilation  # (fork)
 from ..crawlers.site_roles import (
     MULTI_LANGUAGE_SOURCE_IDS,
     OFFICIAL_ARCHIVE_SITES,
@@ -2917,6 +2917,8 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
                 if f"edition_label:{cache_key}" not in notes:
                     notes.append(f"edition_label:{cache_key}")
                 continue
+            if field == MetadataField.TAGS:
+                data = _without_lone_compilation(data, cache_key, fetched)  # (fork, Q603)
             if field == MetadataField.TAGS and only_attribute_tags(data.tags, state.number):
                 # (fork) 标签全是属性类 / 生成型 (単体作品、サンプル動画...): 收敛后为空, 不算命中, 取下一个站.
                 state.field_notes.setdefault(str(field), []).append(f"attribute_only:{cache_key}")
@@ -3742,6 +3744,25 @@ def _fill_resolved(
     else:
         setattr(result, field, resolved.value)
     result.field_sources[field] = source_key
+
+
+def _without_lone_compilation(
+    data: MediaMetadata, cache_key: SourceKey, fetched: Mapping[SourceKey, MediaMetadata | None]
+) -> MediaMetadata:
+    """(fork, Q603) 只有片商官网标了「総集編」, DMM 一系同一部片的分类里没有, 标题没有合集字样且不到 4 小时: 这个分类不认."""
+    if cache_key.split(":", 1)[0] not in STUDIO_OFFICIAL_SITES or not any("総集編" in tag for tag in data.tags):
+        return data
+    dmm = [
+        tag
+        for key, other in fetched.items()
+        if other is not None and key.split(":", 1)[0] in PRIMARY_NAME_SITES
+        for tag in other.tags
+    ]
+    if not dmm or any("総集" in tag or "ベスト" in tag for tag in dmm):
+        return data
+    if not data.runtime or data.runtime >= LONG_RUNTIME_MINS or mentions_compilation(data.title or ""):
+        return data
+    return data.model_copy(update={"tags": [tag for tag in data.tags if "総集編" not in tag]})
 
 
 def _assemble_url_fields(
