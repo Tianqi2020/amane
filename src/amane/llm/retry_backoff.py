@@ -15,7 +15,7 @@ from ..live_setting import live
 
 logger = structlog.get_logger()
 
-STREAK = 3
+STREAK = 2
 """连续几次不合格起开始等."""
 BASE_SECONDS = 30.0
 MAX_SECONDS = 300.0

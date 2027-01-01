@@ -1274,6 +1274,36 @@ async def test_english_bio_with_kanji_name_joins_the_romanized_pass(repo: Reposi
 
 
 @pytest.mark.asyncio
+async def test_single_actor_retry_chain_waits_between_retries(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(Q599, R-25) 一位演员一直不合格: 相邻两次重试隔 30-300 秒, 试满后不再排."""
+    now = [1000.0]
+    monkeypatch.setattr(actor_overview_backoff, "_clock", lambda: now[0])
+    text = "女優は東京都出身。多くの作品に出演した。"
+    actor_id = await _actor(repo, "Bad", text, url=None)
+    translator = FakeTranslator({text: text})  # 原样抄回: 不合格
+    payload = ActorOverviewTranslatePayload(actor_ids=[actor_id])
+    hold = TranslationHold()
+    waits: list[float] = []
+    while True:
+        res = await _run(repo, translator, payload)
+        retry = next((f for f in res.followups or [] if f.key.startswith("actor-overview-retry")), None)
+        if retry is None:
+            break
+        waited = 0.0
+        while hold.active():
+            now[0] += 0.5
+            waited += 0.5
+            assert waited <= 300
+        waits.append(waited)
+        payload = ActorOverviewTranslatePayload.model_validate(retry.payload)
+
+    # 首次到第 1 次重试之间只失败过一次, 不算连续
+    assert waits == [0, 30, 60]
+
+
+@pytest.mark.asyncio
 async def test_flawed_retries_wait_before_running_again(repo: Repository) -> None:
     """(Q599, R-25) 连续不合格起, 排队的重译任务暂缓认领; 有一个合格就清零."""
     ids = [await _actor(repo, f"Bad{i}", f"女優{i}は東京都出身。多くの作品に出演した。", url=None) for i in range(3)]

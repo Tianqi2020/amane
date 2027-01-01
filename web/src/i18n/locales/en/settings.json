@@ -2983,7 +2983,7 @@
       },
       "retry_hold_streak": {
         "label": "Retry back-off: failures in a row",
-        "description": "After this many rejected plot translations in a row, queued retranslation tasks wait. 1-100, default 3"
+        "description": "After this many rejected plot translations in a row, queued retranslation tasks wait. 1-100, default 2"
       },
       "retry_hold_base_seconds": {
         "label": "Retry back-off: first wait (seconds)",
