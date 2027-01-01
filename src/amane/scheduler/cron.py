@@ -207,6 +207,10 @@ class CronScheduler:
             probed = probed if probed.tzinfo else probed.replace(tzinfo=UTC)
             if now - probed < timedelta(hours=config.external_check_hours):
                 return
+        if await self._repo.count_tasks(
+            statuses=[TaskStatus.QUEUED, TaskStatus.RUNNING], task_types=[TaskType.R18_IMPORT]
+        ):
+            return  # 不记检查时刻: 下一轮再看
         try:
             record = await self.r18_record()
         except Exception:
@@ -218,18 +222,17 @@ class CronScheduler:
         seen = state.get("external")
         if key is None or (isinstance(seen, dict) and seen.get("seen") == key):
             return
-        active = await self._repo.count_tasks(
-            statuses=[TaskStatus.QUEUED, TaskStatus.RUNNING], task_types=[TaskType.R18_IMPORT]
-        )
-        if active:
-            return
-        await self._repo.create_task_in_new_group(
-            TaskGroupKind.SCHEDULE,
-            "R18 导入后核对（外部导入了新数据包）",
-            {"task_type": str(RoutineType.R18_IMPORT)},
-            TaskType.R18_IMPORT,
-            R18ImportPayload(),
-        )
+        try:
+            await self._repo.create_task_in_new_group(
+                TaskGroupKind.SCHEDULE,
+                "R18 导入后核对（外部导入了新数据包）",
+                {"task_type": str(RoutineType.R18_IMPORT)},
+                TaskType.R18_IMPORT,
+                R18ImportPayload(),
+            )
+        except Exception:
+            update_state(self._data_dir, external_probe_at=state.get("external_probe_at"))
+            raise
         reset_version_cache()
         logger.info("r18 external import check queued")
 

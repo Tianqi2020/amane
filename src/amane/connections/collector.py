@@ -333,26 +333,32 @@ def _r18_notices(config: ConfigManager, version: R18Version | None, *, scheduled
 
 
 def _r18_external(cfg: R18Config, version: R18Version, state: dict[str, Any]) -> dict[str, str]:
-    """(fork) 外部导入那一版现在的状况: 还没核对 / 查不到超过门槛 / 有查不到 / 已核对."""
+    """(fork) 外部导入那一版现在的状况: 还没核对 / 核对没做成 / 查不到超过门槛 / 有查不到 / 已核对.
+    核对过而本次清单里有变化或新查到的, ``state`` 加 ``_changes`` 并带计数与清单文件名."""
     facts = {"state": "pending", "date": str(version.dump_date or "?")}
     checked = state.get("external")
-    if not isinstance(checked, dict):
-        return facts
-    if checked.get("seen") != import_key(version.etag, version.imported_at, version.filename):
-        return facts
+    if not isinstance(checked, dict) or checked.get("seen") != import_key(
+        version.etag, version.imported_at, version.filename
+    ):
+        return {**facts, "state": "failed"} if state.get("last_status") == "failed" else facts
     lost = checked.get("lost") or 0
-    if not lost:
-        return {**facts, "state": "checked"}
-    numbers = [str(number) for number in checked.get("lost_numbers") or []]
-    return {
-        **facts,
-        "state": "over_limit" if checked.get("over_limit") else "lost",
-        "lost": str(lost),
-        "limit": str(checked.get("limit")),
-        "numbers": ", ".join(numbers[:10]) + (" …" if lost > 10 else ""),
-        "db": cfg.db_name,
-        "etag": str(version.etag or version.filename or "?"),
-    }
+    facts["state"] = "checked"
+    if lost:
+        numbers = [str(number) for number in checked.get("lost_numbers") or []]
+        facts |= {
+            "state": "over_limit" if checked.get("over_limit") else "lost",
+            "lost": str(lost),
+            "limit": str(checked.get("limit")),
+            "numbers": ", ".join(numbers[:10]) + (" …" if lost > 10 else ""),
+            "db": cfg.db_name,
+            "etag": str(version.etag or version.filename or "?"),
+        }
+    affected = state.get("affected")
+    # 只记了版本 (``checked`` 为假) 时状态里的清单是更早那次的
+    if checked.get("checked") and isinstance(affected, dict) and (affected.get("changed") or affected.get("newly")):
+        facts["state"] += "_changes"
+        facts |= {key: str(affected.get(key)) for key in ("file", "changed", "newly")}
+    return facts
 
 
 async def _r18_item(

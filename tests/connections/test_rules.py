@@ -246,7 +246,18 @@ def test_r18_notices_are_assembled_from_state_and_database(tmp_path: Path) -> No
     [
         (None, ("ok", "external_pending")),
         ({"seen": "older"}, ("ok", "external_pending")),
+        ({"seen": "older", "last_status": "failed"}, ("warn", "external_failed")),
         ({"lost": 0}, ("ok", "external_checked")),
+        ({"lost": 0, "checked": True, "changed": 2}, ("ok", "external_checked_changes")),
+        ({"lost": 0, "checked": False, "changed": 2}, ("ok", "external_checked")),
+        (
+            {"lost": 1, "limit": 5, "lost_numbers": ["ABC-001"], "checked": True, "changed": 2},
+            ("warn", "external_lost_changes"),
+        ),
+        (
+            {"lost": 7, "over_limit": True, "limit": 0, "lost_numbers": [], "checked": True, "changed": 2},
+            ("error", "external_over_limit_changes"),
+        ),
         ({"lost": 1, "over_limit": False, "limit": 5, "lost_numbers": ["ABC-001"]}, ("warn", "external_lost")),
         ({"lost": 7, "over_limit": True, "limit": 0, "lost_numbers": ["ABC-001"]}, ("error", "external_over_limit")),
     ],
@@ -263,11 +274,20 @@ def test_r18_externally_imported_database(
         last_modified=None,
         dump_date="2026-01-06",
         filename="dump.sql.gz",
-        instance_id="nas-updater",
+        instance_id="external-importer",
     )
     if checked is not None:
+        extra = dict(checked)
+        last_status = extra.pop("last_status", "remote_late")
+        changed = extra.pop("changed", 0)
         seen = import_key(version.etag, version.imported_at, version.filename)
-        update_state(tmp_path, external={"seen": seen, **checked}, available={"etag": "x"}, last_status="remote_late")
+        update_state(
+            tmp_path,
+            external={"seen": seen, **extra},
+            affected={"file": "r18_affected/a.json", "changed": changed, "newly": 0, "lost": 0},
+            available={"etag": "x"},
+            last_status=last_status,
+        )
     manager: Any = SimpleNamespace(hot=SimpleNamespace(r18=R18Config()), cold=SimpleNamespace(data_dir=tmp_path))
 
     facts = _r18_notices(manager, version, scheduled=True, now=now.timestamp())
@@ -275,6 +295,12 @@ def test_r18_externally_imported_database(
 
     assert (verdict.level, verdict.code) == expected
     assert verdict.params["date"] == "2026-01-06"
+    if verdict.code.endswith("_changes"):
+        assert (verdict.params["changed"], verdict.params["newly"], verdict.params["file"]) == (
+            "2",
+            "0",
+            "r18_affected/a.json",
+        )
     if verdict.code == "external_over_limit":
         assert verdict.params == {
             "date": "2026-01-06",

@@ -190,8 +190,8 @@ def judge_r18(
     # (fork) ↓
     outside = dict(external or {})
     state = outside.pop("state", None)
-    if state == "over_limit":
-        return Verdict("error", "external_over_limit", outside)
+    if state in ("over_limit", "over_limit_changes"):
+        return Verdict("error", f"external_{state}", outside)
     # (fork) ↑
     if data_age_days is not None and data_age_days > stale_days:
         return Verdict("error", "data_stale", {"days": str(data_age_days)})
@@ -203,12 +203,10 @@ def judge_r18(
         return Verdict("warn", "update_available", {"date": available})
     if remote_late is not None:
         return Verdict("warn", "remote_late", {"date": remote_late})
-    if state == "lost":  # (fork) ↓
-        return Verdict("warn", "external_lost", outside)
-    if state == "pending":
-        return Verdict("ok", "external_pending", outside)
-    if state == "checked":
-        return Verdict("ok", "external_checked", outside)  # (fork) ↑
+    if state in ("lost", "lost_changes", "failed"):  # (fork) ↓
+        return Verdict("warn", f"external_{state}", outside)
+    if state is not None:  # pending / checked / checked_changes
+        return Verdict("ok", f"external_{state}", outside)  # (fork) ↑
     if affected is not None:
         return Verdict("ok", "affected_pending", affected)
     if not imported:

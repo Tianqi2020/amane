@@ -2,7 +2,7 @@
 
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -237,7 +237,7 @@ async def test_unreadable_late_retry_leaves_other_schedules_alone(repo: Reposito
 
 # -- (fork) 外部程序导入了库 ---------------------------------------------------
 
-_RECORD = {"instance_id": "nas-updater", "etag": "e1", "imported_at": _DUE, "filename": "dump.sql.gz"}
+_RECORD = {"instance_id": "external-importer", "etag": "e1", "imported_at": _DUE, "filename": "dump.sql.gz"}
 
 
 class _Record:
@@ -318,7 +318,25 @@ async def test_external_import_check_leaves_an_active_import_alone(
     await repo.create_task(TaskType.R18_IMPORT, R18ImportPayload())
     if running:
         assert await repo.claim_next_task() is not None
-    await _external_scheduler(repo, tmp_path, _DUE, _Record())._tick()
+    record = _Record()
+    await _external_scheduler(repo, tmp_path, _DUE, record)._tick()
+    assert await _imports(repo) == 1 and record.reads == 0
+    assert "external_probe_at" not in load_state(tmp_path)
+
+
+@pytest.mark.asyncio
+async def test_external_import_check_is_retried_when_the_task_cannot_be_created(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    earlier = (_DUE - timedelta(days=3)).isoformat()
+    update_state(tmp_path, external_probe_at=earlier)
+    scheduler = _external_scheduler(repo, tmp_path, _DUE, _Record())
+    with monkeypatch.context() as broken:
+        broken.setattr(repo, "create_task_in_new_group", AsyncMock(side_effect=RuntimeError("busy")))
+        await scheduler._tick()
+    assert load_state(tmp_path)["external_probe_at"] == earlier
+
+    await scheduler._tick()
     assert await _imports(repo) == 1
 
 

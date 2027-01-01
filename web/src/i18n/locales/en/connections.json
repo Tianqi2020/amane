@@ -125,7 +125,11 @@
     "external_over_limit": "Too many missing",
     "external_lost": "Films missing",
     "external_pending": "Check pending",
-    "external_checked": "Connected"
+    "external_checked": "Connected",
+    "external_over_limit_changes": "Too many missing",
+    "external_lost_changes": "Films missing",
+    "external_checked_changes": "Connected",
+    "external_failed": "Check failed"
   },
   "reason": {
     "guest_mode": "No login cookie set; visiting as a guest, which the site rate-limits.",
@@ -168,7 +172,11 @@
     "external_over_limit": "{{lost}} library films are not found in the externally imported dump {{date}} (limit {{limit}}): {{numbers}}. To go back: on the importer, swap {{db}}_prev back to {{db}} and make it skip ETag {{etag}}.",
     "external_lost": "{{lost}} library films are not found in the externally imported dump {{date}}: {{numbers}}.",
     "external_pending": "A new dump {{date}} was imported externally and is waiting to be checked.",
-    "external_checked": "Imported externally; latest {{date}}."
+    "external_checked": "Imported externally; latest {{date}}.",
+    "external_over_limit_changes": "{{lost}} library films are not found in the externally imported dump {{date}} (limit {{limit}}): {{numbers}}. To go back: on the importer, swap {{db}}_prev back to {{db}} and make it skip ETag {{etag}}. {{changed}} films changed and {{newly}} newly found; list: {{file}} in the data directory.",
+    "external_lost_changes": "{{lost}} library films are not found in the externally imported dump {{date}}: {{numbers}}. {{changed}} films changed and {{newly}} newly found; list: {{file}} in the data directory.",
+    "external_checked_changes": "Imported externally; latest {{date}}. {{changed}} films changed and {{newly}} newly found; list: {{file}} in the data directory.",
+    "external_failed": "The check of the externally imported dump did not complete; see Tasks."
   },
   "action": {
     "login": "Log in",

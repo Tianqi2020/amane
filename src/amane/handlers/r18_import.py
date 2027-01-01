@@ -11,7 +11,7 @@ dsn 未配置时返回失败, 不抛异常.
 """
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -23,7 +23,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from ..config.manager import VideoInfoConfig
 from ..crawlers.models import FileDuration
 from ..crawlers.r18dev import R18Importer, RemoteMeta
-from ..crawlers.r18dev import external as r18_external
+from ..crawlers.r18dev import external as r18_external  # (fork)
 from ..crawlers.r18dev.affected import AffectedReport, LibraryFilm, compare_libraries, write_report
 from ..crawlers.r18dev_version import (
     external_key,
@@ -55,6 +55,8 @@ logger = structlog.get_logger()
 __all__ = ["R18ImportHandler"]
 
 _FILM_BATCH = 500
+_SWAPPED_AGAIN = "核对期间导入端又换了一次库，这次结果作废，下次检查再核"  # (fork)
+_SETTLE_MIN_S = 3  # (fork) 比对出错后至少等这么久再读导入记录: 换库正在进行时记录还读不到新的
 
 
 def _published_at(meta: RemoteMeta) -> datetime | None:
@@ -114,6 +116,7 @@ class R18ImportHandler(TaskHandler[R18ImportPayload, R18ImportResult]):
         self._state_dir = state_dir
         self._repo = repo
         self.now: Callable[[], datetime] = lambda: datetime.now(UTC)
+        self.sleep: Callable[[float], Awaitable[None]] = asyncio.sleep  # (fork)
 
     async def _ensure_indexes(self, importer: R18Importer) -> None:
         """(fork) 库里现有的镜像缺索引就补 (手工导入的、旧版本导入的); 已经有的不动."""
@@ -181,8 +184,7 @@ class R18ImportHandler(TaskHandler[R18ImportPayload, R18ImportResult]):
         try:
             meta = await r18_external.read_record(config, live)
         except Exception as exc:  # 读不到不等于没有记录
-            self._record_check("failed", success=False)
-            return TaskResult(success=False, error=r18_external.unreadable_message(config, live, exc))
+            return self._external_failed(r18_external.failure_message(config, "record", exc))
         key = external_key(meta, read_instance_id(self._state_dir))
         if meta is None or key is None:
             # 未配置下载地址即「不自动导入」: 定时导入任务不应因此反复失败. 结果里标「已跳过」, 不当作更新成功.
@@ -220,38 +222,45 @@ class R18ImportHandler(TaskHandler[R18ImportPayload, R18ImportResult]):
         prev = importer.previous_db_name
         try:
             has_previous = await r18_external.database_exists(config, prev)
-            if has_previous:
-                await r18_external.check_readable(config, prev)
         except Exception as exc:
-            self._record_check("failed", success=False)
-            return TaskResult(success=False, error=r18_external.unreadable_message(config, prev, exc), result=outcome)
-        if not has_previous:
+            return self._external_failed(r18_external.failure_message(config, "exists", exc), outcome)
+        if has_previous:
+            try:
+                await r18_external.check_readable(config, prev)
+            except Exception as exc:
+                return self._external_failed(r18_external.failure_message(config, "previous", exc), outcome)
+        else:
+            try:
+                current = await self._live_key()
+            except Exception as exc:
+                return self._external_failed(r18_external.failure_message(config, "record", exc), outcome)
+            if current != key:
+                return self._external_failed(_SWAPPED_AGAIN, outcome)
             outcome.status = "external_first"
             reset_version_cache()
             self._record_check(outcome.status, success=True, external=record(checked=False))
             warning = TaskWarning(step="已跳过", reason="外部导入的库没有上一版，只记下版本、不比对")
             return TaskResult(success=True, result=outcome, warnings=[warning])
 
+        if self._repo is None:  # 没接本库就没法核对, 不记成核对过
+            return TaskResult(success=False, error="没有本库可核对", result=outcome)
         report: AffectedReport | None = None
         failure: Exception | None = None
-        if self._repo is not None:
-            try:
-                report = await self._compare_into(outcome, prev, live, url=lambda name: config.read_url(database=name))
-            except Exception as exc:  # 比对中途换库会断开连接: 下面按导入记录分辨
-                failure = exc
         try:
-            after = external_key(await r18_external.read_record(config, live), read_instance_id(self._state_dir))
+            report = await self._compare_into(outcome, prev, live, url=lambda name: config.read_url(database=name))
+        except Exception as exc:  # 比对中途换库会断开连接: 等一等再按导入记录分辨
+            failure = exc
+            logger.warning("r18 external comparison failed", error=r18_external.error_name(exc))
+            await self.sleep(max(config.connect_timeout, _SETTLE_MIN_S))
+        try:
+            current = await self._live_key()
         except Exception as exc:
-            self._record_check("failed", success=False)
-            error = r18_external.unreadable_message(config, live, failure or exc)
-            return TaskResult(success=False, error=error)
-        if after != key:
-            self._record_check("failed", success=False)
-            return TaskResult(success=False, error="核对期间导入端又换了一次库，这次结果作废，下次检查再核")
-        if failure is not None:
-            raise failure
-        if report is None:  # 没接本库就没法核对, 不记成核对过
-            return TaskResult(success=False, error="没有本库可核对")
+            return self._external_failed(r18_external.failure_message(config, "record", exc))
+        if current != key:
+            return self._external_failed(_SWAPPED_AGAIN)
+        if report is None:
+            assert failure is not None
+            return self._external_failed(r18_external.disconnected_message(failure))
         await self._save_report(outcome, dump_date, report)
 
         outcome.status = "external_checked"
@@ -272,6 +281,15 @@ class R18ImportHandler(TaskHandler[R18ImportPayload, R18ImportResult]):
         elif outcome.lost:
             warnings.append(self._lost_warning(outcome))
         return TaskResult(success=True, result=outcome, followups=self._followups(), warnings=warnings)
+
+    async def _live_key(self) -> str | None:
+        """正式库此刻的外部导入键; 读不了照抛."""
+        meta = await r18_external.read_record(self._config, self._config.db_name)
+        return external_key(meta, read_instance_id(self._state_dir))
+
+    def _external_failed(self, error: str, outcome: R18ImportResult | None = None) -> TaskResult[R18ImportResult]:
+        self._record_check("failed", success=False)
+        return TaskResult(success=False, error=error, result=outcome)
 
     async def _compare_into(
         self, outcome: R18ImportResult, old_db: str, new_db: str, *, url: Callable[[str], str] | None = None
@@ -452,11 +470,16 @@ class R18ImportHandler(TaskHandler[R18ImportPayload, R18ImportResult]):
     # -- (fork) 本库影片比对 ------------------------------------------------
 
     async def _compare(self, old_db: str, new_db: str, *, url: Callable[[str], str] | None = None) -> AffectedReport:
-        url = url or self._config.admin_url  # 自带导入用管理连接; 外部导入只有只读账号
+        # 自带导入用管理连接; 外部导入只有只读账号, 另给建连超时
+        extra: dict[str, Any] = {}
+        if url is None:
+            url = self._config.admin_url
+        else:
+            extra["connect_args"] = {"timeout": self._config.connect_timeout}
         films = await self._library_films()
         concurrency = self._config.compare_concurrency
         engines = [
-            create_async_engine(url(name), pool_size=concurrency, max_overflow=0, hide_parameters=True)
+            create_async_engine(url(name), pool_size=concurrency, max_overflow=0, hide_parameters=True, **extra)
             for name in (old_db, new_db)
         ]
 

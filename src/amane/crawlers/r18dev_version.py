@@ -155,7 +155,7 @@ async def _db_meta(db: R18Database) -> dict[str, Any] | None:
     """(fork) 库里的导入记录 (只读角色可读); 没有表 / 读不了为 ``None``."""
     try:
         async with db.session() as session:
-            row = (await session.execute(text("SELECT * FROM amane_import_meta LIMIT 1"))).mappings().first()
+            row = (await session.execute(text("SELECT * FROM public.amane_import_meta LIMIT 1"))).mappings().first()
         return dict(row) if isinstance(row, Mapping) else None
     except Exception as exc:  # 手工导入的库没有这张表
         logger.debug("r18dev import meta unavailable", error=type(exc).__name__)

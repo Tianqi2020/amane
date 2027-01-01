@@ -342,7 +342,7 @@ JAVStash (`javstash`) 与 StashDB (`stashdb`) 各有一个影片来源 (`crawler
 
 - 判定 (`r18dev_version.external_key`, 定时检查与导入任务共用): 库里的 `amane_import_meta` 读得到且 `instance_id` 不是本实例. 区分「哪一次导入」的键是 `etag|imported_at|文件名`.
 - 发现: 定时任务循环 (`scheduler/cron.py`) 在 r18 启用、地址为空、`external_check_hours` 大于 0 时, 距状态文件的 `external_probe_at` 超过这么多小时才读一次导入记录 (读不到也记时刻); 是还没核对过的外部导入且没有排队 / 在跑的导入时提交一个 `R18_IMPORT`.
-- 核对 (`R18ImportHandler._external`): 正式库没有外部导入记录 = 照旧 `no_url`; 键核对过 = `external_unchanged` (`force` 重新核对); 没有 `<库名>_prev` = `external_first` (只记版本); 否则旧 = `<库名>_prev`、新 = 正式库, 按换库前那套比对出清单 (`external_checked`). 比对前后导入记录的键不同 = 期间又换了库, 任务失败、不记为已核对. 只读账号读不了 `_prev` 时任务失败, 错误里写明要补的授权. 查不到超过 `max_lost_hits` 时库已经换完, 只记警告和退回办法. 不写任何影片的值、不排刮削.
+- 核对 (`R18ImportHandler._external`): 正式库没有外部导入记录 = 照旧 `no_url`; 键核对过 = `external_unchanged` (`force` 重新核对); 没有 `<库名>_prev` = `external_first` (只记版本); 否则旧 = `<库名>_prev`、新 = 正式库, 按换库前那套比对出清单 (`external_checked`). 比对前后导入记录的键不同 = 期间又换了库, 任务失败、不记为已核对. 读不到库时任务失败, 文字按原因分 (`external.failure_message`): 登录不了、连不上 (含「连不上」, 走网络类自动再试)、没权限 (写明要补的授权). 比对中途出错先等一会再读导入记录, 分辨是换了库还是连接断开. 当前这次导入还没核对而上次检查失败时, 连接页告警. 查不到超过 `max_lost_hits` 时库已经换完, 只记警告和退回办法. 不写任何影片的值、不排刮削.
 - 状态: `r18_import.json` 的 `external` 键 (`seen` 等于当前键 = 已核对), 连接页照它提示.
 - 退回: 外部导入的库 `r18_rollback` 直接失败 (只读账号改不了库名), 说明在导入端怎么退.
 - 导入端要做到: 换库时把旧库留作 `<库名>_prev`; 写 `amane_import_meta` (`instance_id` 用固定值); 两个库都给只读账号 `CONNECT`、`GRANT USAGE ON SCHEMA public` 和 `GRANT SELECT ON ALL TABLES IN SCHEMA public`; 建好 `R18Repository.index_statements()` 那几个索引 (只读账号建不了, 缺了比对很慢).

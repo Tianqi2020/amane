@@ -23,6 +23,7 @@ from amane.crawlers.r18dev_version import import_key, imported_at, load_state, u
 from amane.db.models import Metadata
 from amane.handlers import R18ImportHandler, R18ImportPayload, R18RollbackHandler, R18RollbackPayload
 from amane.handlers import r18_import as handler_module
+from amane.transient import network_reason
 from tests.helpers import read_text, write_text
 
 _NOW = datetime(2026, 1, 8, 12, tzinfo=UTC)
@@ -512,12 +513,17 @@ class _Library:
 # -- (fork) 库由外部程序导入 ----------------------------------------------------
 
 _RECORD = {
-    "instance_id": "nas-updater",
+    "instance_id": "external-importer",
     "etag": "e1",
     "filename": "dump.sql.gz",
     "dump_date": "2026-01-06",
     "imported_at": _NOW,
 }
+
+
+class _Sql(Exception):
+    def __init__(self, sqlstate: str) -> None:
+        self.sqlstate = sqlstate
 
 
 class InsufficientPrivilegeError(Exception):
@@ -579,13 +585,14 @@ def _external_handler(tmp_path: Path, **config: Any) -> R18ImportHandler:
     cfg = R18Config(**{"dsn": _DSN, **config})
     handler = R18ImportHandler(cfg, AsyncMock(), tmp_path, repo=_Library([]))  # type: ignore[arg-type]
     handler.now = lambda: _NOW
+    handler.sleep = AsyncMock()
     handler._followups = lambda: ["preview"]  # type: ignore[method-assign, return-value, list-item]
     return handler
 
 
 class TestR18ExternalImport:
     async def test_own_record_is_still_no_url(self, tmp_path, outside):
-        write_text(tmp_path / "r18_instance_id", "nas-updater")
+        write_text(tmp_path / "r18_instance_id", "external-importer")
         result = await _external_handler(tmp_path).handle(R18ImportPayload())
         assert result.result is not None and result.result.status == "no_url"
         assert not outside.compares and "external" not in load_state(tmp_path)
@@ -646,6 +653,108 @@ class TestR18ExternalImport:
         assert 'GRANT CONNECT ON DATABASE "r18dev_prev" TO r18dev_readonly' in result.error
         assert "GRANT SELECT ON ALL TABLES IN SCHEMA public TO r18dev_readonly" in result.error
         assert "s3cret" not in result.error and "external" not in load_state(tmp_path)
+        assert network_reason(result.error) is None and load_state(tmp_path)["last_status"] == "failed"
+
+    @pytest.mark.parametrize("step", ["record", "exists", "previous"])
+    @pytest.mark.parametrize(
+        ("error", "expected", "retried", "grant"),
+        [
+            (_Sql("28P01"), "只读账号登录不了", False, False),
+            (ConnectionRefusedError(), "连不上", True, False),
+            (_Sql("57P01"), "连不上", True, False),
+            (_Sql("42501"), "", False, True),
+            (_Sql("42703"), "", False, False),
+        ],
+        ids=["auth", "refused", "shutdown", "denied", "other"],
+    )
+    async def test_the_failure_text_follows_the_cause(
+        self, tmp_path, outside, monkeypatch, step, error, expected, retried, grant
+    ):
+        target = {"record": "read_record", "exists": "database_exists", "previous": "check_readable"}[step]
+        monkeypatch.setattr(r18_external, target, AsyncMock(side_effect=error))
+
+        result = await _external_handler(tmp_path).handle(R18ImportPayload())
+
+        assert result.success is False and result.error is not None and expected in result.error
+        assert (network_reason(result.error) is not None) is retried
+        assert ("GRANT" in result.error) is grant
+        named = "r18dev_prev" if step == "previous" else "正式库 r18dev"
+        assert named in result.error and ("r18dev_prev" in result.error) is (step == "previous")
+        assert "external" not in load_state(tmp_path)
+
+    async def test_a_missing_table_in_the_previous_database_asks_for_grants(self, tmp_path, outside):
+        outside.unreadable = _Sql("42P01")
+        result = await _external_handler(tmp_path).handle(R18ImportPayload())
+        assert result.error is not None and "GRANT USAGE ON SCHEMA public" in result.error
+
+    async def test_a_swap_before_the_first_version_is_recorded(self, tmp_path, outside, monkeypatch):
+        outside.has_previous = False
+
+        async def exists(_config: R18Config, _name: str) -> bool:
+            outside.record = {**_RECORD, "etag": "e2"}
+            return False
+
+        monkeypatch.setattr(r18_external, "database_exists", exists)
+        result = await _external_handler(tmp_path).handle(R18ImportPayload())
+
+        assert result.success is False and result.error is not None and "又换了一次库" in result.error
+        assert "external" not in load_state(tmp_path)
+
+    @pytest.mark.parametrize("swapped", [True, False])
+    async def test_a_broken_comparison_waits_before_telling_why(self, tmp_path, outside, swapped):
+        waits: list[float] = []
+
+        def break_connection() -> None:
+            raise ConnectionResetError
+
+        async def sleep(seconds: float) -> None:
+            waits.append(seconds)
+            if swapped:  # 记录过一会儿才换成新的
+                outside.record = {**_RECORD, "etag": "e2"}
+
+        outside.during_compare = break_connection
+        handler = _external_handler(tmp_path, connect_timeout=1)
+        handler.sleep = sleep
+
+        result = await handler.handle(R18ImportPayload())
+
+        assert result.success is False and result.error is not None and waits == [3]
+        if swapped:
+            assert "又换了一次库" in result.error and network_reason(result.error) is None
+        else:
+            assert "比对中途连接断开（ConnectionResetError），这次没核对" in result.error
+            assert network_reason(result.error) is not None
+        assert "external" not in load_state(tmp_path) and load_state(tmp_path)["last_status"] == "failed"
+
+    async def test_rollback_is_refused_when_the_record_cannot_be_read(self, tmp_path, outside, monkeypatch):
+        rollback = AsyncMock()
+        monkeypatch.setattr("amane.handlers.r18_rollback.R18Importer.rollback", rollback)
+        monkeypatch.setattr(r18_external, "read_record", AsyncMock(side_effect=ConnectionRefusedError()))
+        handler = R18RollbackHandler(R18Config(dsn=_DSN), AsyncMock(), tmp_path)
+
+        result = await handler.handle(R18RollbackPayload())
+
+        assert result.success is False and result.error is not None and "没有退回" in result.error
+        rollback.assert_not_awaited()
+
+    async def test_only_the_read_only_comparison_limits_the_connect_time(self, tmp_path, monkeypatch):
+        seen: list[Any] = []
+
+        async def compare(*_args: Any, **_kwargs: Any) -> AffectedReport:
+            return AffectedReport()
+
+        monkeypatch.setattr(
+            "amane.handlers.r18_import.create_async_engine",
+            lambda *_a, **kwargs: seen.append(kwargs.get("connect_args")) or AsyncMock(),
+        )
+        monkeypatch.setattr("amane.handlers.r18_import.compare_libraries", compare)
+        cfg = R18Config(dsn=_DSN, connect_timeout=7)
+        handler = R18ImportHandler(cfg, AsyncMock(), tmp_path, repo=_Library([]))  # type: ignore[arg-type]
+
+        await handler._compare("r18dev", "r18dev_import_1")
+        await handler._compare("r18dev_prev", "r18dev", url=cfg.admin_url)
+
+        assert seen == [None, None, {"timeout": 7}, {"timeout": 7}]
 
     async def test_too_many_lost_films_is_a_warning_with_the_way_back(self, tmp_path, outside):
         outside.report = AffectedReport(checked=2, lost=[{"number": "ABC-001"}, {"number": "ABC-002"}])
@@ -688,7 +797,7 @@ class TestR18ExternalImport:
         result = await handler.handle(R18RollbackPayload())
 
         assert result.success is False and result.error is not None
-        assert "外部程序导入（nas-updater）" in result.error
+        assert "外部程序导入（external-importer）" in result.error
         assert "在导入端做：把 r18dev_prev 换回 r18dev，并让导入端跳过 ETag e1" in result.error
         rollback.assert_not_awaited()
 
@@ -718,11 +827,6 @@ class _Engine:
 
     async def dispose(self) -> None:
         self.disposed = True
-
-
-class _Sql(Exception):
-    def __init__(self, sqlstate: str) -> None:
-        self.sqlstate = sqlstate
 
 
 @pytest.mark.parametrize(
