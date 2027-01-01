@@ -1246,6 +1246,34 @@ async def test_japanese_finishes_before_romanized_starts(repo: Repository, limit
 
 
 @pytest.mark.asyncio
+async def test_english_bio_with_kanji_name_joins_the_romanized_pass(repo: Repository) -> None:
+    """(Q597) 分遍看送翻译的文字: 英文正文夹汉字名的, 换完占位符是罗马字, 归英文那一遍, 模型只换一次."""
+    sent: list[str] = []
+
+    class Recording(FakeTranslator):
+        async def translate_overview(
+            self, text: str, target: Language, *, use_cache: bool = True, glossary: Sequence[str] = ()
+        ) -> str | None:
+            lang = "en" if is_romanized(text) else "ja"
+            sent.append(lang)
+            await asyncio.sleep(0.05 if lang == "ja" else 0)
+            return ZH
+
+    mixed = "Yume Mion (美音ゆめ, born in Tokyo) is a Japanese actress."
+    assert not is_romanized(mixed)
+    await _actor(repo, "美音ゆめ", mixed, url=None)
+    for i in range(4):
+        await _actor(repo, f"Ja{i}", f"女優{i}は東京都出身。多くの作品に出演した。", url=None)
+    hot = _hot()
+    hot.llm.max_concurrency = 2
+    await ActorOverviewTranslateHandler(repo, hot, Recording()).handle(ActorOverviewTranslatePayload())
+
+    first_english = sent.index("en")
+    assert set(sent[:first_english]) == {"ja"}
+    assert set(sent[first_english:]) == {"en"}
+
+
+@pytest.mark.asyncio
 async def test_flawed_retries_wait_before_running_again(repo: Repository) -> None:
     """(Q599, R-25) 连续不合格起, 排队的重译任务暂缓认领; 有一个合格就清零."""
     ids = [await _actor(repo, f"Bad{i}", f"女優{i}は東京都出身。多くの作品に出演した。", url=None) for i in range(3)]

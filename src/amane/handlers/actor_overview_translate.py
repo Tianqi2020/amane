@@ -32,7 +32,7 @@ from ..llm.fallback import collect_fallbacks  # (fork)
 from ..llm.protocol import OverviewTranslator
 from ..llm.retry_backoff import actor_overview_backoff  # (fork)
 from ..llm.stand_in import assign_roles, playing
-from ..llm.term_guard import protect, unromanized_glossary
+from ..llm.term_guard import GuardedText, protect, unromanized_glossary
 from ..llm.translation_check import (
     CHECK_PREFIX,
     check_translation,
@@ -215,12 +215,15 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
                 await self.report_progress(done, len(ids), f"actor {actor_id}")
 
         # (fork, Q597) 原文是罗马字的走英译模型: 日文 (主模型) 的简介与介绍全做完才开始, 一批只换一次模型. 混着提交时
-        # 英文的占着本处理器的并发名额等换模型, 日文进不来, 两个模型来回换载
-        romanized = {
-            actor.id
-            for actor in await self._repo.get_actors(ids)
-            if (source := overview_source(actor)) is not None and is_romanized(source.text)
-        }
+        # 英文的占着本处理器的并发名额等换模型, 日文进不来, 两个模型来回换载. 翻译器按送去的文字 (名字换成占位符
+        # 之后) 选模型, 这里同一依据: 英文正文里只夹着汉字名的, 按原文看不是罗马字, 送去的却是
+        romanized: set[int] = set()
+        for actor in await self._repo.get_actors(ids):
+            if actor.id is None or (source := overview_source(actor)) is None:
+                continue
+            terms = await self._terms(actor.id, actor.name, source.text, known)
+            if is_romanized(_guard(source.text, terms).text):
+                romanized.add(actor.id)
         tagline_failed = False
         with collect_fallbacks() as fallbacks:  # (fork)
             for english in (False, True):
@@ -591,7 +594,7 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
         """(fork) 单独翻译一整句日文, 专名保护同 ``_translate``. 返回 (译句, 被采用那次作答的备用型号; 主用答的为 ``None``);
         两次都没译成或没保住名字时译句为 ``None``: 这一句保留原文."""
         required, aliases, glossary = terms
-        guarded = protect(sentence, required, aliases, droppable=opening_readings(sentence))
+        guarded = _guard(sentence, terms)
         roles = assign_roles(guarded.terms, (*required, *aliases))
         altered = False
         for attempt in (1, 2, 3):  # 第二次起跳过缓存: 第一次的坏译文已按相同键写进缓存
@@ -653,7 +656,7 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
         status_code: int | None = None
         translated: str | None = None
         required, aliases, glossary = terms
-        guarded = protect(source.text, required, aliases, droppable=opening_readings(source.text))
+        guarded = _guard(source.text, terms)
         roles = assign_roles(guarded.terms, (*required, *aliases))
         # (fork, Q480) 只有本人名字与事务所名带假名的原文 (经历串之类), 原样返回就是对的
         echo_ok = lang == "ja" and only_names_have_kana(source.text, own_names)
@@ -749,6 +752,12 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
     def _note(result: ActorOverviewTranslateResult, name: str, reason: str) -> None:
         if len(result.failures) < _FAILURES_LIMIT:
             result.failures.append(f"{name}: {reason}")
+
+
+def _guard(text: str, terms: tuple[Sequence[str], Sequence[str], Sequence[str]]) -> GuardedText:
+    """(fork) 送翻译的写法: ``terms`` 里的名字换成占位符."""
+    required, aliases, _ = terms
+    return protect(text, required, aliases, droppable=opening_readings(text))
 
 
 async def _all_or_cancel(jobs: Sequence[Coroutine[Any, Any, None]]) -> None:
