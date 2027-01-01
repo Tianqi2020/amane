@@ -3,12 +3,13 @@
 import re
 from typing import NamedTuple
 
+from ...utils.name_variants import romaji_keys
+
 __all__ = ["BRACKETED_NAME_SQL", "StageName", "split_stage_names"]
 
 BRACKETED_NAME_SQL = "name_kanji ~ '[（(]'"
 """先在库里把范围缩到带括号的行, 再拆."""
 
-_OPEN_RE = re.compile(r"[（(]")
 _BRACKETED_RE = re.compile(r"^\s*(?P<head>[^（()）]+?)\s*[（(](?P<inner>[^（()）]*)[）)]\s*$")
 _SEPARATOR_RE = re.compile(r"[、,，\t]")  # 不拆「・」: 它是名字的一部分
 
@@ -29,13 +30,23 @@ def _bracketed(value: str) -> list[str] | None:
 
 
 def _align(value: str | None, count: int) -> list[str | None]:
-    """读音按同样的括号和个数对齐; 对不齐只留现名的 (没有括号 = 整段是现名的读音)."""
-    value = (value or "").strip()
-    parts = _bracketed(value)
+    """读音带着对得上的括号 (个数相同) 才按段配; 否则谁都不给: 没括号的整段可能是几个读音连写、旧名的读音或写错的."""
+    parts = _bracketed((value or "").strip())
     if parts is not None and len(parts) == count:
         return list(parts)
-    head = _OPEN_RE.split(value)[0].strip()
-    return [head or None, *[None] * (count - 1)]
+    return [None] * count
+
+
+def _agreeing_romaji(kana: str | None, romaji: str | None) -> str | None:
+    """同一段两种读音都有时核对一下, 对不上不给罗马字. 任一边转不出罗马字键则没法核对, 照给.
+
+    只比整串 (两段时连颠倒顺序一起比), 姓名断点错位的 (``Yuki Makimotochi`` 对 ``まきもとちゆき``) 查不出.
+    """
+    if kana and romaji:
+        spoken, written = romaji_keys(kana), romaji_keys(romaji)
+        if spoken and written and spoken.isdisjoint(written):
+            return None
+    return romaji
 
 
 def split_stage_names(kanji: str, kana: str | None = None, romaji: str | None = None) -> list[StageName]:
@@ -43,4 +54,9 @@ def split_stage_names(kanji: str, kana: str | None = None, romaji: str | None = 
     names = _bracketed(kanji)
     if names is None:
         return []
-    return [StageName(*item) for item in zip(names, _align(kana, len(names)), _align(romaji, len(names)), strict=True)]
+    return [
+        StageName(name, kana_part, _agreeing_romaji(kana_part, romaji_part))
+        for name, kana_part, romaji_part in zip(
+            names, _align(kana, len(names)), _align(romaji, len(names)), strict=True
+        )
+    ]
