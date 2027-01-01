@@ -603,3 +603,25 @@ async def test_dmm_catalog_rule_refetches_missed_films_with_a_listed_dvd(repo: R
         assert (payload.number, payload.only_sites, payload.fresh_sites) == ("VDD-001", ["dmm"], ["dmm"])
     finally:
         await sources.close()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_pending_refetch_does_not_name_sites_the_crawler_would_skip(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(fork, Q625) 爬虫不收这个番号的站点名问也不发请求: 补取任务里不点它的名."""
+    await _pending_film(repo, "XQ-001")
+    create = AsyncMock(return_value=1)
+    monkeypatch.setattr(repo, "create_rerun_group", create)
+    monkeypatch.setattr(repo, "rerun_groups", AsyncMock(return_value=[]))
+
+    async def named() -> set[str]:
+        await FacetRuleRerun(repo, lambda: None, get_hot=HotSettings)._queue_refetch({"costar-own-rows"})
+        assert create.await_args is not None
+        [(_task_type, data)] = create.await_args.args[2]
+        return set(data["only_sites"])
+
+    listed = await named()  # 片上没有演员名: 按演员名找作品的两个站会跳过这个番号
+    monkeypatch.setattr("amane.handlers.online_check._accepts", lambda _hot, _site, _query: True)
+
+    assert listed and await named() - listed == {"minnano_film", "avwiki_perfect"}

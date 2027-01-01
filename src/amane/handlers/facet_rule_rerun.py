@@ -46,7 +46,7 @@ from .models import (
     ScrapePayload,
     SeriesRefreshPayload,
 )
-from .online_check import askable_sites
+from .online_check import accepted_sites, askable_sites
 from .rule_rerun import pending_movie_rules, queue_rule_rerun, reparse_sites
 from .rule_targets import ACTOR_ACTIONS, actor_targets, movie_targets, series_evidence_films, weak_casts
 
@@ -250,7 +250,13 @@ class FacetRuleRerun:
                     film = (number, content_type, variant)
                     listed = [site for site in change.refetch if site in missing]
                     hot = self._get_hot() if self._get_hot is not None else None
-                    if asked := await askable_sites(hot, self._get_sources(), number, content_type, None, listed):
+                    asked = await askable_sites(hot, self._get_sources(), number, content_type, None, listed)
+                    # (fork, Q625) 爬虫不收这个番号的站点名问也不发请求; 收不收可能看演员名, 用库里现值判
+                    meta = await self._repo.get_metadata_by_number(number, variant) if hot and asked else None
+                    if hot is not None and meta is not None:
+                        kept = accepted_sites(hot, meta, asked)
+                        asked = [site for site in asked if site in kept]
+                    if asked:
                         named.add(film)
                         sites = wanted.setdefault(film, [])
                         sites.extend(site for site in asked if site not in sites)
