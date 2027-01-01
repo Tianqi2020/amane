@@ -40,6 +40,7 @@ if TYPE_CHECKING:
 logger = structlog.get_logger(__name__)
 
 _TITLE_SIMILARITY = 0.5
+_RESELECT_ALERT = "r18_edition_reselect"  # (fork)
 
 
 def _normalize(number: str) -> tuple[str, str] | None:
@@ -563,13 +564,16 @@ class R18Repository:
                     row, mono_row, edition, candidates = await EditionLookup(self.session).reselect(
                         number, row, mono_row, file_duration, year
                     )
+            # (fork) ↓ 没做成不能静默: 记进任务警告与告警栏, 结果打上「版次没核全」; 做成一次就撤掉告警
             except (SQLAlchemyError, OSError, TimeoutError) as exc:
                 logger.warning("edition reselect failed, keeping the first row", number=number, exc_info=True)
-                # (fork) ↓ 没做成不能静默: 记进任务警告与告警栏, 结果打上「版次没核全」
                 report_read_failure("从 r18 按片长重选版本", number, exc)
-                failures.note("r18_edition_reselect", "r18 按片长重选版本没做成", exc)
+                # 原因只写异常类型和番号: 驱动异常文本带整条 SQL
+                failures.note(_RESELECT_ALERT, "r18 按片长重选版本没做成", f"{type(exc).__name__} ({number})")
                 partial.missed(partial.EDITION)
-                # (fork) ↑
+            else:
+                failures.ok(_RESELECT_ALERT)
+            # (fork) ↑
 
         detail = await self._build_detail(row, mono_row, edition, candidates)
         return await fill_from_siblings(self, number, row, detail)  # (fork) 主记录空的导演 / 系列 / 厂牌

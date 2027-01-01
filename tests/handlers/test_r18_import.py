@@ -49,6 +49,7 @@ class _Fake:
         self.runs: list[dict[str, Any]] = []
         self.ensured = 0
         self.granted = 0
+        self.rejected: str | None = None
         fake = self
 
         async def fetch(_self: Any) -> RemoteMeta | None:
@@ -69,6 +70,7 @@ class _Fake:
             if kwargs["compare"] is not None:
                 await kwargs["compare"]("r18dev", "r18dev_import_1")
             ok, error = fake.result
+            _self.rejected = fake.rejected
             return ok, error, kwargs["meta"] if ok else None
 
         for name, method in (
@@ -169,11 +171,63 @@ class TestR18ImportHandler:
     async def test_force_imports_the_same_dump_again(self, tmp_path, fake, make):
         """同一份重导: 上一版与它的记录保持不动, 结果里说明."""
         update_state(tmp_path, **_meta()._asdict(), previous={"etag": "older"}, last_check_at="x")
+        fake.live = {"etag": "abc"}
         result = await make().handle(R18ImportPayload(force=True))
         assert result.result is not None and result.result.status == "imported" and len(fake.runs) == 1
         assert fake.runs[0]["same_as_live"] is True
         assert [w.step for w in result.warnings] == ["重导同一份数据包"]
         assert load_state(tmp_path)["previous"] == {"etag": "older"}
+
+    async def test_the_state_file_alone_does_not_make_it_a_reimport(self, tmp_path, fake, make):
+        """库里没有导入记录时状态文件不算数: 照常轮换上一版."""
+        update_state(tmp_path, **_meta()._asdict(), last_check_at="x")
+        result = await make().handle(R18ImportPayload(force=True))
+        assert fake.runs[0]["same_as_live"] is False and not result.warnings
+
+    async def test_a_rejected_dump_is_not_downloaded_again_by_checks(self, tmp_path, fake, make):
+        fake.result, fake.rejected = (False, "查不到 3 部"), "查不到 3 部"
+        handler = make(auto_import=True)
+        assert (await handler.handle(R18ImportPayload())).success is False
+        assert load_state(tmp_path)["rejected"] == {"etag": "abc", "reason": "查不到 3 部", "at": _NOW.isoformat()}
+
+        for payload in (R18ImportPayload(), R18ImportPayload(import_now=True)):
+            result = await handler.handle(payload)
+            assert result.success and result.result is not None
+            assert result.result.status == "update_available"
+            assert "查不到 3 部" in result.warnings[0].reason and "allow_lost_hits" in result.warnings[0].reason
+        assert len(fake.runs) == 1 and load_state(tmp_path)["available"]["etag"] == "abc"
+
+        fake.result, fake.rejected = (True, ""), None
+        for payload in (R18ImportPayload(force=True), R18ImportPayload(allow_lost_hits=True)):
+            update_state(tmp_path, rejected={"etag": "abc", "reason": "r"}, etag="older")
+            result = await make().handle(payload)  # 自动导入关着, 手动带这两项照常下
+            assert result.result is not None and result.result.status == "imported"
+            assert load_state(tmp_path)["rejected"] is None
+
+    async def test_a_new_dump_clears_the_rejection(self, tmp_path, fake, make):
+        update_state(tmp_path, rejected={"etag": "older", "reason": "r"}, last_check_at="x")
+        result = await make(auto_import=True).handle(R18ImportPayload())
+        assert result.result is not None and result.result.status == "imported"
+        assert load_state(tmp_path)["rejected"] is None
+
+    async def test_other_failures_do_not_mark_the_dump_as_rejected(self, tmp_path, fake, make):
+        fake.result = (False, "下载 dump 失败")
+        await make(auto_import=True).handle(R18ImportPayload())
+        assert "rejected" not in load_state(tmp_path)
+
+    async def test_a_rejected_run_keeps_the_film_list_the_state_points_at(self, tmp_path, fake, monkeypatch):
+        folder = tmp_path / "r18_affected"
+        folder.mkdir()
+        pointed = folder / "2025-12-30-1765000000001.json"
+        write_text(pointed, "{}")
+        update_state(tmp_path, affected={"file": f"r18_affected/{pointed.name}"}, last_check_at="x")
+        monkeypatch.setattr(R18ImportHandler, "_compare", AsyncMock(return_value=AffectedReport()))
+        fake.result, fake.rejected = (False, "查不到"), "查不到"
+        cfg = R18Config(dsn=_DSN, download_url=_URL, auto_import=True, affected_keep=1)
+
+        await R18ImportHandler(cfg, AsyncMock(), tmp_path, repo=AsyncMock()).handle(R18ImportPayload())
+
+        assert pointed.exists() and len(list(folder.iterdir())) == 2
 
     async def test_force_with_a_new_dump_rotates_as_usual(self, fake, make):
         fake.live = {"etag": "older"}

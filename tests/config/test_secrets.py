@@ -135,7 +135,6 @@ NOT_SECRET_PATHS: frozenset[str] = frozenset(
         "nfo_import.cli_path",
         "nfo_import.cli_workdir",
         "nfo_import.model",
-        "r18.bucket_list_url",  # (fork) 公开存储桶目录地址
         "r18.db_name",
         "r18.psql_path",
         "r18.read_user",

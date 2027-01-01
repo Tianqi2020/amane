@@ -11,7 +11,7 @@ import asyncio
 import json
 import re
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -151,8 +151,10 @@ async def compare_libraries(
     return report
 
 
-def write_report(data_dir: Path, dump_date: str | None, report: AffectedReport, *, keep: int) -> str:
-    """写进 ``数据目录/r18_affected/<数据包日期>-<毫秒>.json``, 只留最近 ``keep`` 份; 返回相对数据目录的文件名."""
+def write_report(
+    data_dir: Path, dump_date: str | None, report: AffectedReport, *, keep: int, protect: Collection[str] = ()
+) -> str:
+    """写进 ``数据目录/r18_affected/<数据包日期>-<毫秒>.json``, 只留最近 ``keep`` 份 (``protect`` 里的文件名另外保留); 返回相对数据目录的文件名."""
     name = f"{dump_date or 'unknown'}-{int(time.time() * 1000)}.json"
     folder = data_dir / AFFECTED_DIR
     folder.mkdir(parents=True, exist_ok=True)
@@ -173,14 +175,16 @@ def write_report(data_dir: Path, dump_date: str | None, report: AffectedReport, 
     partial = folder / f"{name}.part"
     partial.write_text(json.dumps(body, ensure_ascii=False, indent=1), encoding="utf-8", newline="\n")
     partial.replace(folder / name)
-    _prune_reports(folder, keep)
+    _prune_reports(folder, keep, protect)
     return f"{AFFECTED_DIR}/{name}"
 
 
-def _prune_reports(folder: Path, keep: int) -> None:
+def _prune_reports(folder: Path, keep: int, protect: Collection[str]) -> None:
     """按文件名里的毫秒时间留最近 ``keep`` 份清单; 别的文件不碰; 删不掉只告警."""
     found = [(int(match.group(1)), path) for path in folder.iterdir() if (match := _REPORT_NAME.fullmatch(path.name))]
     for _stamp, path in sorted(found, reverse=True)[keep:]:
+        if path.name in protect:
+            continue
         try:
             path.unlink()
         except OSError as exc:

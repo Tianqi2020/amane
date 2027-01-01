@@ -135,23 +135,44 @@ class R18ImportHandler(TaskHandler[R18ImportPayload, R18ImportResult]):
             return TaskResult(success=False, error="连不上数据包地址, 取不到远端数据包信息")
 
         state = load_state(self._state_dir)
+        rejected = state.get("rejected")  # 上次没过门槛的那一份
+        if not isinstance(rejected, dict):
+            rejected = None
+        elif rejected.get("etag") != meta.etag:
+            update_state(self._state_dir, rejected=None)  # 远端换了新的一份
+            rejected = None
         live_meta = await importer.read_meta()
         current = _meta_from(live_meta) or _meta_from(state)
         changed = payload.force or not meta.same_as(current)
 
         if changed and not payload.force and meta.etag and meta.etag == state.get("skip_etag"):
             return await self._skip(importer, meta, "skipped_version", available=None)
-        if changed and not (self._config.auto_import or payload.import_now or payload.force):
+        if changed and rejected is not None and not (payload.force or payload.allow_lost_hits):
+            warning = TaskWarning(
+                step="这份数据包上次没过门槛",
+                reason=f"这份上次没过门槛：{rejected.get('reason')}；要导入请手动带 allow_lost_hits 或 force",
+            )
+            return await self._skip(importer, meta, "update_available", available=meta._asdict(), warnings=[warning])
+        wanted = self._config.auto_import or payload.import_now or payload.force
+        # 手动带 allow_lost_hits 重导上次没过门槛的那份: 本身就是要导
+        if changed and not (wanted or (rejected is not None and payload.allow_lost_hits)):
             return await self._skip(importer, meta, "update_available", available=meta._asdict())
         if not changed:
             return await self._skip(importer, meta, "unchanged", available=None)
         replaced = version_snapshot(live_meta, {**state, "imported_at": imported_at(self._state_dir)})
-        # 重导的就是正式库这一份 (只有 ``force`` 走得到): 上一版保持不动
-        return await self._import(importer, meta, payload, replaced, reimport=meta.same_as(current))
+        # 重导的就是正式库这一份 (只有 ``force`` 走得到): 上一版保持不动. 只认库里的导入记录, 状态文件可能和库对不上
+        reimport = meta.same_as(_meta_from(live_meta))
         # (fork) ↑
+        return await self._import(importer, meta, payload, replaced, reimport=reimport)
 
     async def _skip(  # (fork)
-        self, importer: R18Importer, meta: RemoteMeta, status: R18ImportStatus, *, available: dict[str, Any] | None
+        self,
+        importer: R18Importer,
+        meta: RemoteMeta,
+        status: R18ImportStatus,
+        *,
+        available: dict[str, Any] | None,
+        warnings: list[TaskWarning] | None = None,
     ) -> TaskResult[R18ImportResult]:
         """这次不换库: 记下检查结果; 远端早该出新包却还没出时另记下打算再查的时刻."""
         await self._ensure_indexes(importer)  # (fork) 远程没变也补建缺的索引
@@ -178,6 +199,7 @@ class R18ImportHandler(TaskHandler[R18ImportPayload, R18ImportResult]):
             result=R18ImportResult(
                 imported=False, status=status, etag=meta.etag, dump_date=meta.dump_date, next_check_at=next_at
             ),
+            warnings=warnings or [],
         )
 
     async def _import(  # (fork) 换库与记状态
@@ -200,8 +222,15 @@ class R18ImportHandler(TaskHandler[R18ImportPayload, R18ImportResult]):
             outcome.lost = len(report.lost)
             outcome.both_missing = report.both_missing
             outcome.lost_numbers = report.lost_numbers[:R18_LOST_SAMPLE_LIMIT]
+            previous = load_state(self._state_dir).get("affected")  # 状态还指着的清单不删
+            pointed = previous.get("file") if isinstance(previous, dict) else None
             outcome.affected_file = await asyncio.to_thread(
-                write_report, self._state_dir, meta.dump_date, report, keep=self._config.affected_keep
+                write_report,
+                self._state_dir,
+                meta.dump_date,
+                report,
+                keep=self._config.affected_keep,
+                protect={Path(pointed).name} if isinstance(pointed, str) else set(),
             )
             return report
 
@@ -213,7 +242,11 @@ class R18ImportHandler(TaskHandler[R18ImportPayload, R18ImportResult]):
             same_as_live=reimport,
         )
         if not success:
-            self._record_check("failed", success=False)
+            changes: dict[str, Any] = {}
+            if importer.rejected and meta.etag:  # 没过门槛: 定时检查不再反复下这一份
+                stamp = self.now().isoformat(timespec="seconds")
+                changes["rejected"] = {"etag": meta.etag, "reason": importer.rejected, "at": stamp}
+            self._record_check("failed", success=False, **changes)
             return TaskResult(success=False, error=error, result=outcome)
 
         outcome.imported, outcome.status = True, "imported"
@@ -235,6 +268,7 @@ class R18ImportHandler(TaskHandler[R18ImportPayload, R18ImportResult]):
             imported_at=self.now().isoformat(timespec="seconds"),
             available=None,
             skip_etag=None,
+            rejected=None,
             late_retry=None,
             remote_latest=meta.dump_date,
             affected=affected,

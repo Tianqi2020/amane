@@ -204,6 +204,27 @@ class TestSchedules:
         assert outer.status_code == 422
 
     @pytest.mark.asyncio(loop_scope="function")
+    async def test_r18_import_schedule_only_carries_force(self, client: AsyncClient, repo: Repository):
+        """(fork) 定时任务的 r18 导入没有「现在导入」「查不到也换库」; 库里旧载荷读出来也不带."""
+        schema = (await client.get("schedules/schema")).json()
+        fields = schema["$defs"]["R18ImportRoutineSubmission"]["properties"]
+        assert set(fields) == {"type", "force"}
+        assert "R18ImportSubmission" not in schema["$defs"]
+
+        sched = await repo.create_schedule(
+            cron="0 0 * * *",
+            task_type=RoutineType.R18_IMPORT,
+            payload={"force": True, "import_now": True, "allow_lost_hits": True},
+            name="old",
+        )
+        got = await client.get(f"schedules/{sched.id}")
+        assert got.status_code == 200
+        assert got.json()["payload"] == {"type": "r18_import", "force": True}
+        for key in ("import_now", "allow_lost_hits"):
+            body = {"cron": "0 0 * * *", "submission": {"type": "r18_import", key: True}}
+            assert (await client.post("schedules", json=body)).status_code == 422
+
+    @pytest.mark.asyncio(loop_scope="function")
     async def test_rejects_invalid_payloads(self, client: AsyncClient):
         assert (
             await client.post("schedules", json={"cron": "invalid", "submission": {"type": "cleanup"}})

@@ -15,8 +15,8 @@ import shutil
 import tempfile
 import time
 import xml.etree.ElementTree as ET
-from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
-from contextlib import asynccontextmanager, suppress
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence  # (fork) AsyncGenerator
+from contextlib import asynccontextmanager, suppress  # (fork)
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -59,7 +59,7 @@ _LOCK_KEY = 0x72313864657601
 """(fork) 导入与退回互斥的 advisory lock 键 (任意固定值)."""
 _LOCK_DB = "postgres"
 """(fork) 持锁连接所在的库: advisory lock 按库区分, 各实例须连同一个; 不能用 ``template1`` (有别的会话连着时 ``CREATE DATABASE`` 会失败)."""
-BUSY_MESSAGE = "另一个 r18dev 导入或退回在跑"
+BUSY_MESSAGE = "另一个 r18dev 导入或退回在跑"  # (fork)
 _ETAG_PART_MIB = (5, 8, 15, 16, 64)
 _DUMP_DATE = re.compile(r"(\d{4}-\d{2}-\d{2})\.sql\.gz$")
 _MD5_ETAG = re.compile(r"([0-9a-fA-F]{32})(?:-(\d+))?")
@@ -118,6 +118,8 @@ class R18Importer:
         self.config = config
         self.client = web_client
         self._sleep: Callable[[float], Awaitable[None]] = asyncio.sleep  # (fork) 换名重试的等待 (测试可换)
+        self.rejected: str | None = None
+        """(fork) 最近一次 ``run`` 因没过门槛 (行数、本库影片查不到) 而没换库时的原因."""
 
     @asynccontextmanager
     async def _exclusive(self) -> AsyncGenerator[bool]:
@@ -230,6 +232,7 @@ class R18Importer:
         admin_template = create_async_engine(
             self.config.admin_url("template1"), isolation_level="AUTOCOMMIT", hide_parameters=True
         )
+        self.rejected = None  # (fork)
         pending_db: list[str] = []  # (fork, Q373) 还没换成正式库的临时库, 失败或取消时删掉
         try:
             async with self._exclusive() as locked:  # (fork)
@@ -263,6 +266,7 @@ class R18Importer:
                             return False, error, None
                         # (fork) 行数与本库命中的门槛; 任一条不过就不换名 (临时库在 finally 里删)
                         if error := await self._gate(admin_template, temp_db, compare, allow_lost_hits):
+                            self.rejected = error
                             return False, error, None
                         await self._write_meta(temp_db, meta, instance_id)
 
@@ -357,6 +361,23 @@ class R18Importer:
             task_issues.warn("r18 已换库、授权没做成", self.config.db_name, message)
             logger.warning("r18 readonly grant failed", db=self.config.db_name, error=message)
 
+    async def _readonly_login_works(self) -> bool:
+        """(fork) 设置里的只读账号和密码现在连不连得上正式库."""
+        engine = None
+        try:
+            engine = create_async_engine(
+                self.config.read_url(), connect_args={"timeout": self.config.connect_timeout}, hide_parameters=True
+            )
+            async with engine.connect() as conn:
+                await conn.execute(text("SELECT 1"))
+            return True
+        except Exception as exc:  # 账号还没建 / 密码改了: 照常建或改
+            logger.debug("r18 readonly login failed", error=type(exc).__name__)
+            return False
+        finally:
+            if engine is not None:
+                await engine.dispose()
+
     async def ensure_readonly(self) -> None:
         """(fork) 不换库时给正式库补一次只读授权 (上次换库后可能没做成); 正式库不在就不做, 失败只记警告."""
         live = self.config.db_name
@@ -368,7 +389,8 @@ class R18Importer:
             async with admin.connect() as conn:
                 if not await _db_exists(conn, live):
                     return
-            await self._ensure_readonly_role(admin)
+            # 连得上就不再发密码 (``ALTER ROLE ... PASSWORD`` 的语句可能进 PG 日志); 授权与超时照常补
+            await self._ensure_readonly_role(admin, set_password=not await self._readonly_login_works())
         except Exception as exc:
             message = self._scrub(str(exc))
             task_issues.warn("r18 补只读授权", live, message)
@@ -391,7 +413,7 @@ class R18Importer:
         ``keep`` 时旧库改名为 ``<库名>_prev`` 留一版: 更早的那份先挪到 ``_old_<毫秒>``, 全部成功后才删, 失败时改回来.
         不 ``keep`` 时 ``_prev`` 不动."""
         live = self.config.db_name
-        aside = temp_db.replace("_import_", "_old_")
+        aside = f"{live}_old_{temp_db.rsplit('_', 1)[-1]}"
         async with admin_template.connect() as conn:
             done: list[tuple[str, str]] = []
             replacing = await _db_exists(conn, live)
@@ -445,11 +467,11 @@ class R18Importer:
 
     async def _clean_leftovers(self, admin_template) -> None:
         """删掉本库名下残留的临时库 / 让位旧库 / 退回中间库与系统临时目录里的残留目录. 正式库不在时不删任何库 (旧库可能是仅有的一份);
-        开着保留上一版却没有 ``_prev`` 时, 让位旧库与中间库也不删 (强杀在换名中途, 它就是上一版). ``_old_`` 只认本程序的格式
-        (13 位毫秒), 手工起名的不碰. 还有别的连接在用的库 (另一个实例正在导入) 不动; 删不掉只告警."""
+        开着保留上一版却没有 ``_prev`` 时, 让位旧库与中间库也不删 (强杀在换名中途, 它就是上一版). 只认本程序的格式
+        (后缀后是 13 位毫秒), 手工起名的不碰. 还有别的连接在用的库 (另一个实例正在导入) 不动; 删不掉只告警."""
         await asyncio.to_thread(_clean_temp_dirs, time.time(), self.config.stale_temp_hours * 3600)
         live = self.config.db_name
-        pattern = re.compile(rf"{re.escape(live)}_(?:import_\d+|rb_\d+|old_\d{{13}})")
+        pattern = re.compile(rf"{re.escape(live)}_(?:import|rb|old)_\d{{13}}")
         try:
             async with admin_template.connect() as conn:
                 if not await _db_exists(conn, live):
@@ -614,7 +636,10 @@ class R18Importer:
                     steps = [(live, rb), (prev, live), (rb, prev)]
                 try:
                     for old, new in steps:
-                        await _rename_db(conn, old, new)
+                        if old == live:  # 第一步: 正式库让位, 有连接赖着时重试
+                            await self._rename_live(conn, old, new)
+                        else:
+                            await _rename_db(conn, old, new)
                         done.append((old, new))
                 except BaseException as exc:
                     for old, new in reversed(done):
@@ -736,7 +761,7 @@ class R18Importer:
                 await engine.dispose()
         return built
 
-    async def _ensure_readonly_role(self, admin_template) -> None:
+    async def _ensure_readonly_role(self, admin_template, *, set_password: bool = True) -> None:
         async with admin_template.connect() as conn:
             role = await _quote_ident(conn, self.config.read_user)
             db = await _quote_ident(conn, self.config.db_name)
@@ -759,7 +784,7 @@ class R18Importer:
                 logger.debug("r18 import readonly role created", role=self.config.read_user)
             elif privileged or self.config.read_user == make_url(self.config.dsn or "").username:  # (fork, Q374)
                 logger.warning("r18 import role password not changed (privileged role)", role=self.config.read_user)
-            else:  # (fork, Q374) 设置里的密码写进已有的只读角色
+            elif set_password:  # (fork, Q374) 设置里的密码写进已有的只读角色
                 try:
                     await conn.exec_driver_sql(f"ALTER ROLE {role} PASSWORD {pw}")
                 except Exception as exc:  # 异常文本带整条语句, 只留类型; 不因此判导入失败

@@ -278,8 +278,9 @@ async def test_pool_exhaustion_is_not_retried_and_never_pauses() -> None:
     errors: list[BaseException] = [sa_exc.TimeoutError("pool") for _ in range(3)]
     db, log = _database(errors, clock, swap_retries=2, breaker_failures=1)
     for _ in range(3):
-        with pytest.raises(R18Unavailable):
+        with pytest.raises(R18Unavailable) as raised:
             await _use(db)
+        assert raised.value.detail == "连接池等不到连接"
     assert log.count("connect") == 3 and clock.slept == []
     await _use(db)  # 没有暂停
     assert log.count("connect") == 4
@@ -308,3 +309,14 @@ async def test_an_outer_timeout_is_reported_as_a_timeout(monkeypatch: pytest.Mon
 
     assert "超时" in warned.call_args.args[2] and "连不上" not in warned.call_args.args[2]
     noted.assert_not_called()
+
+
+async def test_a_busy_pool_does_not_raise_the_mirror_alert(monkeypatch: pytest.MonkeyPatch) -> None:
+    noted = MagicMock()
+    monkeypatch.setattr("amane.failures.note", noted)
+    for error in (sa_exc.TimeoutError("pool"), R18Unavailable.of(sa_exc.TimeoutError("pool"))):
+        reported = report_read_failure("步骤", "对象", error)
+        assert isinstance(reported, R18Unavailable) and reported.detail == "连接池等不到连接"
+    assert "r18_mirror" not in [c.args[0] for c in noted.call_args_list]  # 任务外的步骤警告另算
+    report_read_failure("步骤", "对象", ConnectionRefusedError())
+    assert "r18_mirror" in [c.args[0] for c in noted.call_args_list]

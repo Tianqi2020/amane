@@ -24,6 +24,7 @@ logger = structlog.get_logger()
 # (fork) ↓ 连接类错误的判断与归一
 ALERT_KEY = "r18_mirror"
 ALERT_TITLE = "r18 镜像库连不上"
+POOL_BUSY = "连接池等不到连接"
 #: 除 08 (连接异常) 与 28 (认证失败) 两类外, 算「连不上」的 SQLSTATE: 库不存在、管理员终止、崩溃、暂不接受连接、库被删、连接数满.
 #: 语句超时 (57014)、表缺失 (42P01)、权限不足 (42501) 不在内: 库连得上.
 _CONNECTION_CODES = frozenset({"3D000", "57P01", "57P02", "57P03", "57P04", "53300"})
@@ -61,13 +62,25 @@ class R18Unavailable(SourceError):
 
     @classmethod
     def of(cls, error: BaseException) -> R18Unavailable:
+        if isinstance(error, sa_exc.TimeoutError):
+            return R18PoolBusy()
         inner = getattr(error, "orig", None) or error
         return cls(type(inner.__cause__ or inner).__name__)
+
+
+class R18PoolBusy(R18Unavailable):
+    """(fork) 连接池等不到连接: 本进程并发太多, 库本身没问题. 仍算没取到, 但不上「镜像库连不上」的告警."""
+
+    def __init__(self) -> None:
+        self.cause = POOL_BUSY
+        SourceError.__init__(self, FailureReason.NETWORK, detail=POOL_BUSY)
 
 
 def read_failure(exc: BaseException) -> SourceError:
     """(fork) 读库异常归一: 连接类为 ``R18Unavailable``, 其余 (表缺失、结构不符) 为 ``UNEXPECTED``. 两种都不是「没有」.
     总是返回新对象, 调用方可直接 ``raise ... from exc``."""
+    if isinstance(exc, R18PoolBusy):
+        return R18PoolBusy()
     if isinstance(exc, R18Unavailable):
         return R18Unavailable(exc.cause)
     if isinstance(exc, SourceError):
@@ -81,7 +94,7 @@ def report_read_failure(step: str, subject: str, exc: BaseException) -> SourceEr
     """(fork) 辅助查询没做成: 记进当前任务的警告, 连不上的另上告警栏. 返回归一后的异常供调用方决定抛不抛."""
     error = read_failure(exc)
     task_issues.warn(step, subject, error.detail or str(error))
-    if isinstance(error, R18Unavailable):
+    if isinstance(error, R18Unavailable) and not isinstance(error, R18PoolBusy):
         failures.note(ALERT_KEY, ALERT_TITLE, error)
     return error
 

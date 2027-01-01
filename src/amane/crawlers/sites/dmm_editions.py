@@ -229,7 +229,8 @@ async def _mirror_products(
     """r18 镜像里这个番号同一部片的全部商品; 镜像未配置或查询失败返回 ``None`` (只记日志, 不影响刮削)."""
     if r18_db is None:
         return None
-    budget = r18_db.lookup_timeout_s  # (fork) 总时限按读库的超时与重试设置算; 超时只丢版次判断, 不拖垮整站抓取
+    # (fork) 总时限按读库的超时与重试设置算; 超时只丢版次判断, 不拖垮整站抓取
+    budget = r18_db.lookup_timeout_s
     try:
         async with asyncio.timeout(budget), r18_db.session() as session:
             rows = await R18Repository(session).find_edition_rows(number, anchor_cid=anchor_cid)

@@ -606,6 +606,13 @@ class R18ImportSubmission(StrictSubmission, R18ImportPayload):
     type: Literal["r18_import"]
 
 
+class R18ImportRoutineSubmission(StrictSubmission):  # (fork)
+    """定时任务里的 r18 导入: 只有 ``force``. 「现在导入」与「查不到也换库」是人看过之后的决定, 只能手动提交."""
+
+    type: Literal["r18_import"]
+    force: bool = False
+
+
 class R18RollbackSubmission(StrictSubmission, R18RollbackPayload):  # (fork)
     type: Literal["r18_rollback"]
 
@@ -744,7 +751,7 @@ TaskSubmission = Annotated[
 RoutineSubmission = Annotated[
     CleanupSubmission
     | UpscaleSubmission
-    | R18ImportSubmission
+    | R18ImportRoutineSubmission  # (fork)
     | RescrapeSubmission
     | SemanticIndexSubmission
     | SeriesRefreshSubmission

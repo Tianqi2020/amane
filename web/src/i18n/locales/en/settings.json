@@ -3001,15 +3001,15 @@
       },
       "read_user": {
         "label": "Read-only Role",
-        "description": "Read-only account for queries, created and granted by the importer. Written to the database only during an import; re-import after renaming"
+        "description": "Read-only account used for queries; the importer creates it and grants access. Written to the database at the next check that reaches the remote, or the next import"
       },
       "read_password": {
         "label": "Read-only Password",
-        "description": "Password of the read-only account. The next import writes it to this account (accounts with superuser, create-role or create-database rights, and the account the connection string logs in with, are not changed); until then the query connection fails"
+        "description": "Password of the read-only account. Written to it at the next check that reaches the remote, or the next import (accounts with superuser, create-role or create-database rights, and the login used in the connection string, are left alone); until then query connections fail"
       },
       "read_timeout": {
         "label": "Query Timeout (s)",
-        "description": "Timeout in seconds for a single query by the read-only account. Written to the database account only at the next import"
+        "description": "Per-query timeout (seconds) of the read-only account. Written to the database account at the next check that reaches the remote, or the next import; changes do not apply immediately"
       },
       "download_url": {
         "label": "Data package URL",
@@ -3073,7 +3073,7 @@
       },
       "compare_concurrency": {
         "label": "Comparison concurrency",
-        "description": "How many films are looked up at once when comparing the library before swapping databases"
+        "description": "How many films are looked up at once when comparing the library before swapping databases. The old and new databases each open this many connections, so mind the PostgreSQL connection limit (100 by default) when raising it"
       },
       "other_instance_days": {
         "label": "Other instance warning (days)",
@@ -5187,7 +5187,7 @@
   },
   "apply": {
     "restart": "Takes effect after restarting Amane",
-    "next_import": "Takes effect at the next import",
+    "next_import": "Takes effect at the next check that reaches the remote, or the next import",
     "new_items": "Only affects items processed afterwards; items already processed are not redone"
   },
   "saveNote": "After saving, tasks that start later use the new settings; the remaining steps of running tasks also use them, while steps already finished keep the old settings.",

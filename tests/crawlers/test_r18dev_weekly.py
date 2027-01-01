@@ -342,22 +342,29 @@ async def test_a_failed_rollback_step_restores_every_name(monkeypatch, server: _
 
     async def flaky(conn: Any, old: str, new: str) -> None:
         kind = "rb" if "_rb_" in old else "prev" if old.endswith("_prev") else "live"
-        if kind == step and not failed:
+        if kind == step and (step == "live" or not failed):  # 第一步会重试: 一直失败
             failed.append(old)
             raise RuntimeError("rename failed")
         await rename(conn, old, new)
 
     monkeypatch.setattr(importer_module, "_rename_db", flaky)
-    outcome = await _importer(monkeypatch).rollback()
+    importer = _importer(monkeypatch)
+    importer._sleep = AsyncMock()
+    outcome = await importer.rollback()
     assert not outcome.success and server.databases == {"r18dev", "r18dev_prev"}
 
 
 @pytest.mark.asyncio
 async def test_leftovers_of_killed_runs_are_removed(monkeypatch, server: _Server, tmp_path: Path) -> None:
     # 手工起名的 ``_old_`` 不是本程序的格式
-    kept = {"r18dev", "r18dev_prev", "r18dev_old_20261201", "other_import_1", "r18dev_import_7"}
-    server.databases |= kept | {"r18dev_import_1", "r18dev_old_1767000000000", "r18dev_rb_5"}
-    server.busy.add("r18dev_import_7")  # 另一个实例正在导入
+    busy = "r18dev_import_1767000000007"
+    kept = {"r18dev", "r18dev_prev", "r18dev_old_20261201", "r18dev_import_20261201", "other_import_1", busy}
+    server.databases |= kept | {
+        "r18dev_import_1767000000001",
+        "r18dev_old_1767000000002",
+        "r18dev_rb_1767000000003",
+    }
+    server.busy.add(busy)  # 另一个实例正在导入
     old, fresh = tmp_path / "amane-r18-import-old", tmp_path / "amane-r18-import-new"
     old.mkdir()
     fresh.mkdir()
@@ -374,9 +381,10 @@ async def test_leftovers_of_killed_runs_are_removed(monkeypatch, server: _Server
 
 @pytest.mark.asyncio
 async def test_what_may_be_the_only_previous_version_is_not_cleaned(monkeypatch, server: _Server) -> None:
-    server.databases |= {"r18dev_old_1767000000000", "r18dev_rb_5", "r18dev_import_1"}  # 没有 _prev
+    kept = {"r18dev_old_1767000000000", "r18dev_rb_1767000000001"}
+    server.databases |= kept | {"r18dev_import_1767000000002"}  # 没有 _prev
     await _importer(monkeypatch)._clean_leftovers(server)
-    assert server.databases == {"r18dev", "r18dev_old_1767000000000", "r18dev_rb_5"}
+    assert server.databases == kept | {"r18dev"}
 
 
 @pytest.mark.asyncio
@@ -725,3 +733,80 @@ def test_only_the_newest_film_lists_are_kept(tmp_path: Path) -> None:
     name = affected_module.write_report(tmp_path, "2026-01-06", AffectedReport(), keep=2)
 
     assert sorted(p.name for p in folder.iterdir()) == sorted([old[2].name, Path(name).name, "notes.json"])
+
+
+@pytest.mark.asyncio
+async def test_rollback_retries_moving_the_live_database(monkeypatch, server: _Server) -> None:
+    server.databases.add("r18dev_prev")
+    rename = importer_module._rename_db
+    failures_left = [1]
+
+    async def flaky(conn: Any, old: str, new: str) -> None:
+        if old == "r18dev" and failures_left[0]:
+            failures_left[0] -= 1
+            raise RuntimeError("being accessed by other users")
+        await rename(conn, old, new)
+
+    monkeypatch.setattr(importer_module, "_rename_db", flaky)
+    importer = _importer(monkeypatch)
+    importer._sleep = AsyncMock()
+    monkeypatch.setattr(importer, "read_meta", AsyncMock(return_value=None))
+
+    outcome = await importer.rollback()
+
+    assert outcome.success, outcome.error
+    assert server.databases == {"r18dev", "r18dev_prev"} and importer._sleep.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_a_previous_version_that_cannot_be_renamed_back_is_kept(monkeypatch, server: _Server) -> None:
+    """换库失败后 ``_old_`` 改不回 ``_prev``: 只告警, 那一版还在, 下一次清理也不删."""
+    server.databases.add("r18dev_prev")
+    server.fail_rename |= {"r18dev_import_42", "r18dev_old_42"}
+    versions = {"r18dev": "live", "r18dev_prev": "older"}
+    _track(monkeypatch, versions)
+    warned = MagicMock()
+    monkeypatch.setattr(importer_module.task_issues, "warn", warned)
+    importer = _importer(monkeypatch)
+
+    ok, _, _ = await importer.run(meta=_REMOTE)
+
+    assert not ok and versions == {"r18dev": "live", "r18dev_old_42": "older"}
+    assert server.databases == {"r18dev", "r18dev_old_42"}
+    assert "r18 上一版库名没改回" in [c.args[0] for c in warned.call_args_list]
+
+
+@pytest.mark.asyncio
+async def test_nothing_is_dropped_when_the_live_database_cannot_be_restored(monkeypatch, server: _Server) -> None:
+    server.databases.add("r18dev_prev")
+    server.fail_rename.add("r18dev_import_1767000000042")  # 临时库改不成正式名
+    rename = importer_module._rename_db
+
+    async def stuck(conn: Any, old: str, new: str) -> None:
+        if new == "r18dev":  # 任何库都改不回正式名
+            raise RuntimeError("rename failed")
+        await rename(conn, old, new)
+
+    monkeypatch.setattr(importer_module, "_rename_db", stuck)
+    importer = _importer(monkeypatch)
+    monkeypatch.setattr(importer, "_temp_db_name", AsyncMock(return_value="r18dev_import_1767000000042"))
+
+    ok, error, _ = await importer.run(meta=_REMOTE)
+
+    left = {"r18dev_prev", "r18dev_old_1767000000042", "r18dev_import_1767000000042"}
+    assert not ok and "改不回原名" in error and server.databases == left
+    await importer._clean_leftovers(server)
+    assert server.databases == left
+
+
+def test_a_pointed_at_film_list_survives_pruning(tmp_path: Path) -> None:
+    folder = tmp_path / "r18_affected"
+    folder.mkdir()
+    pointed = folder / "2025-12-01-1765000000001.json"
+    stale = folder / "2025-12-02-1765000000002.json"
+    for path in (pointed, stale):
+        path.write_text("{}", encoding="utf-8")
+
+    name = affected_module.write_report(tmp_path, "2026-01-06", AffectedReport(), keep=1, protect={pointed.name})
+
+    assert sorted(p.name for p in folder.iterdir()) == sorted([pointed.name, Path(name).name])

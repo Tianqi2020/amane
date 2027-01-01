@@ -487,16 +487,16 @@ class R18Config(SettingsModel):
     read_user: str = Field(
         default="r18dev_readonly", pattern=_PG_IDENT, max_length=63, json_schema_extra=_apply(ApplyTiming.NEXT_IMPORT)
     )
-    """运行时查询使用的只读角色; 导入器自动创建并授权. 只在导入时写入数据库, 改名后须再导入一次."""
+    """运行时查询使用的只读角色; 导入器自动创建并授权. (fork) 下一次拿到远端信息的检查或导入时写入数据库."""
 
     read_password: str = Field(
         default="r18dev_readonly",
         json_schema_extra={"x-secret": True, "x-secret-bound-to": "dsn", **_apply(ApplyTiming.NEXT_IMPORT)},
     )
-    """仅本机连接, 仍不应留默认值用于公网暴露的 PG. 下一次导入把它写进已存在的只读角色 (角色带超级用户 / 建角色 / 建库权限, 或就是 ``dsn`` 的登录用户时不改); 只改这里、还没再导入时读库连接会失败."""
+    """仅本机连接, 仍不应留默认值用于公网暴露的 PG. (fork) 下一次拿到远端信息的检查或导入时把它写进已存在的只读角色 (角色带超级用户 / 建角色 / 建库权限, 或就是 ``dsn`` 的登录用户时不改); 在那之前读库连接会失败."""
 
     read_timeout: int = Field(default=30, ge=1, le=600, json_schema_extra=_apply(ApplyTiming.NEXT_IMPORT))
-    """只读角色 statement_timeout (秒). 只在下一次导入时写入角色."""
+    """只读角色 statement_timeout (秒). (fork) 下一次拿到远端信息的检查或导入时写入角色."""
 
     download_url: str | None = Field(default=None, json_schema_extra={"x-secret": "url"})
     """dump 归档下载地址. 为空 = 不自动导入: 导入任务直接成功并跳过."""
@@ -508,7 +508,10 @@ class R18Config(SettingsModel):
     auto_import: bool = False
     """(fork) 定时检查发现新数据包时自动导入. 关着 (默认) 只检查, 有新包在连接页提醒, 由用户手动导入 (清单 R-61 的默认做法)."""
 
-    bucket_list_url: str = "https://r18dotdev.s3.eu-west-1.wasabisys.com/?list-type=2&prefix=dumps/"
+    bucket_list_url: str = Field(
+        default="https://r18dotdev.s3.eu-west-1.wasabisys.com/?list-type=2&prefix=dumps/",
+        json_schema_extra={"x-secret": "url"},
+    )
     """(fork) 数据包地址取不到 (入口被质询 / 连不上) 时退到这个存储桶目录, 取日期最新的一份. 为空 = 不退."""
 
     keep_previous: bool = True
@@ -545,7 +548,7 @@ class R18Config(SettingsModel):
     """(fork) r18.dev 每周出一份; 远端最新一份比这么多小时还老 (默认 7 天 6 小时) = 远端还没更新."""
 
     compare_concurrency: int = Field(default=8, ge=1, le=32)
-    """(fork) 换库前比对本库影片时同时查几部."""
+    """(fork) 换库前比对本库影片时同时查几部. 新旧两个库各开这么多连接, 设大了要留意 PG 的连接上限 (默认 100)."""
 
     other_instance_days: int = Field(default=30, ge=1, le=365)
     """(fork) 另一个实例在这么多天内导入过这份库, 且本实例也开着定时导入时, 在连接页提醒."""
