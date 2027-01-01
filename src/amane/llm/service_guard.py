@@ -6,7 +6,9 @@
 - 服务在跑但模型不在列表里: 软件管理的服务先核对启动环境 (模型目录 ``OLLAMA_MODELS``); 服务是在缺模型目录时起的、而现在有了, 就按正确环境重启一次,
   等 ``/api/tags`` 列出该模型; 重启过仍没有, 说明模型确实不在: 只定时看 ``/api/tags``, 不再重启 (模型出现自动恢复);
 - 模型确实不在期间: 自动重译与纯翻译任务留队不跑 (不丢、不白跑), 状态接口报出原因 (``local_service.ServiceStatus.translation_pause``);
-- 服务不在本机 / 没交给软件管理: 管不了, 只按间隔放一次请求去试 (开闸, 失败了翻译器再合上).
+- 服务不在本机 / 没交给软件管理: 不起不重启. 本机的照样能看: 服务在跑且模型在列表里就开闸 (开了马上又合上说明这样看不准,
+  退回按间隔试); 看不到的 (远程) 按间隔放一次请求去试 (开闸, 失败了翻译器再合上);
+- 任何一种: 合闸期间翻译的地址或模型设置改过了就开闸, 按新设置试 (E-15 模型起来就重试).
 
 没有失败就不轮询: 平时只等唤醒.
 """
@@ -50,6 +52,8 @@ class BackendProbe:
     """配置的模型在 ``/api/tags`` 里吗 (服务没在运行或取不到列表为 None)."""
     models_dir: str | None
     """起服务时会带上的模型目录; 没有为 None."""
+    config: str = ""
+    """翻译用的地址与模型 (只用来看设置改没改)."""
 
 
 class TranslationBackend(Protocol):
@@ -84,6 +88,12 @@ class TranslationServiceGuard:
         self._restarted = False
         """本轮等待里已按正确环境重启过一次 (重启过仍没有 = 模型确实不在, 之后只等; 开闸后清零)."""
         self._blocked_at: float | None = None
+        self._blocked_config = ""
+        """合闸时的 ``BackendProbe.config``."""
+        self._opened_on_probe = float("-inf")
+        """没交给软件管理的服务上次凭探测开闸的时刻."""
+        self._probe_misleads = False
+        """凭探测开闸后马上又合上过: 探测说不准, 只按间隔试; 设置改过或按间隔试过一次后清掉."""
         self._failed_starts = 0
         """连续起了几次都没起来."""
         self._next_attempt = float("-inf")
@@ -126,16 +136,29 @@ class TranslationServiceGuard:
         if gate.reason is None:
             return
         now = self._clock()
+        first = self._blocked_at is None
         if self._blocked_at is None:
             self._blocked_at = now
+            if now - self._opened_on_probe <= 2 * self._poll:
+                self._probe_misleads = True
             logger.info("translation backend paused", reason=str(gate.reason))
         probe = await self._backend.probe()
         if not probe.active:
             self._open("translation disabled")
             return
+        if first:
+            self._blocked_config = probe.config
+        elif probe.config != self._blocked_config:
+            self._probe_misleads = False
+            self._open("translation settings changed")
+            return
         if not probe.managed:
-            # 管不了: 放一次请求去试 (翻译器遇到同样的失败会再合上)
-            if now - self._blocked_at >= self._unmanaged_retry:
+            # 管不了起停: 本机看得到模型在列表里就开闸; 否则放一次请求去试 (翻译器遇到同样的失败会再合上)
+            if probe.local and probe.running and probe.listed and not self._probe_misleads:
+                self._opened_on_probe = now
+                self._open("unmanaged backend lists the model")
+            elif now - self._blocked_at >= self._unmanaged_retry:
+                self._probe_misleads = False
                 self._open("unmanaged backend, retrying")
             return
         if not probe.running:

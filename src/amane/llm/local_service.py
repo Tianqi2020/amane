@@ -650,8 +650,11 @@ class ManagerTranslationBackend:
         ls = llm.local_service
         ep = local_endpoint(llm.base_url)
         active = llm.enabled and bool(llm.api_key)
+        config = f"{llm.api_type}|{llm.base_url}|{llm.model}"
         if ep is None:
-            return BackendProbe(active=active, local=False, managed=False, running=True, listed=None, models_dir=None)
+            return BackendProbe(
+                active=active, local=False, managed=False, running=True, listed=None, models_dir=None, config=config
+            )
         running = await m._probe_version(ep) is not None
         listed = model_in_list(llm.model, await m._probe_tags(ep)) if running else None
         return BackendProbe(
@@ -661,6 +664,7 @@ class ManagerTranslationBackend:
             running=running,
             listed=listed,
             models_dir=m.start_env(ls).get("OLLAMA_MODELS"),
+            config=config,
         )
 
     async def start(self) -> bool:

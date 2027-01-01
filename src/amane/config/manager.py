@@ -2881,7 +2881,7 @@ class LLMConfig(SettingsModel):
     """凭据放 Hot, 可在 UI 修改并热生效. 与 agent section 隔离."""
 
     retry_hold_streak: int = Field(
-        default=3, ge=1, le=100, description="简介译文连续几次不合格起, 队尾的重译任务开始等"
+        default=2, ge=1, le=100, description="简介译文连续几次不合格起, 队尾的重译任务开始等"
     )  # (fork, Q576)
 
     retry_hold_base_seconds: float = Field(

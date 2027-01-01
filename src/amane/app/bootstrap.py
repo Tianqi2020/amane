@@ -25,7 +25,7 @@ from ..cloud115.jobs.service import JobService  # (fork)
 from ..cloud115.repack.service import RepackService  # (fork)
 from ..compilation.auto import CompilationAuto  # (fork)
 from ..compilation.sound.service import SoundService  # (fork)
-from ..config import SAFE_DIRS_ALLOW_ALL, ColdSettings, ConfigManager
+from ..config import SAFE_DIRS_ALLOW_ALL, ColdSettings, ConfigManager, HotSettings
 from ..config.access import log_access_policy  # (fork) 允许访问的网段
 from ..config.token import API_TOKEN_FILE, IMAGE_TOKEN_FILE, resolve_api_token, resolve_image_token
 from ..connections.log import connection_log
@@ -38,6 +38,7 @@ from ..db.repository import Repository
 from ..db.task_group_context import as_system_origin
 from ..dependencies.registry import build_dependency_service  # (fork)
 from ..downloads.auto import DownloadsAuto  # (fork)
+from ..enums import MetadataField
 from ..events import EventBus
 from ..forum.auto import ForumAuto  # (fork)
 from ..forum.hub import ForumHub  # (fork)
@@ -68,6 +69,7 @@ from ..handlers.rescue_failures import resolve_filled_elsewhere, resolve_never_a
 from ..handlers.scan_duplicates import cancel_scan_alert_rebuilds, request_scan_alert_rebuild
 from ..handlers.scrape import set_alert_sink
 from ..handlers.translation_rejudge import rejudge_translations  # (fork)
+from ..handlers.translation_rekey import rekey_translation_cache  # (fork)
 from ..handlers.video_info_backfill import queue_subtitle_rejudge  # (fork)
 from ..javlibrary_sync.auto import JavlibrarySyncAuto  # (fork)
 from ..library import InventoryStore, op_intents
@@ -231,6 +233,19 @@ async def label_legacy_translations(repo: Repository, cache: TranslationCache) -
         return
     if labelled:
         logger.info("legacy translations labelled", rows=labelled, models=sorted(models))
+
+
+async def rekey_translations(repo: Repository, cache: TranslationCache, hot: HotSettings) -> None:
+    """(fork, Q570) 译文缓存的旧行按原文补一份键, 只跑一次; 失败只记日志, 不挡启动 (旧行照旧按送翻译写法认)."""
+    try:
+        with failures.startup("translation_rekey", "启动时旧译文缓存没按原文补键"):
+            target = hot.scraping.field_language.get(MetadataField.PLOT)
+            result = await rekey_translation_cache(repo, cache, target)
+    except Exception:
+        logger.error("rekeying translation cache failed", exc_info=True)
+        return
+    if result is not None:
+        logger.info("translation cache rekeyed", **result)
 
 
 async def _fill_output_numbers(store: OutputsStore, db_path: Path) -> None:
@@ -1116,9 +1131,13 @@ async def start_app(
     model_rerun_task = asyncio.create_task(
         AutoModelRerun(repo, lambda: config.hot, lambda: runtime.lineage_store, counts=retry_counts).run()
     )  # (fork) 自动重跑里「要模型」的片, 模型可用时补一次带模型的重算
-    rejudge_task = asyncio.create_task(  # (fork) 存量译文按译后检查重判一次, 不合格的排队重译
-        rejudge_translations(repo, lineage_store, config.hot, facet_rule_rerun.settled)
-    )
+
+    async def rekey_then_rejudge() -> None:  # (fork)
+        # (Q570) 补键要几分钟, 放后台; 没补完的旧行照旧按送翻译写法认. 重判排的重译在补键之后
+        await rekey_translations(repo, translation_cache, config.hot)
+        await rejudge_translations(repo, lineage_store, config.hot, facet_rule_rerun.settled)
+
+    rejudge_task = asyncio.create_task(rekey_then_rejudge())  # (fork) 存量译文按译后检查重判一次, 不合格的排队重译
     orphan_sweep_task = asyncio.create_task(  # (fork) 没有影片用的空条目: 有请求时与每天各清一次
         OrphanSweep(
             repo,
