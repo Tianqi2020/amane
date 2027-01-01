@@ -517,6 +517,28 @@ def test_account_name_is_masked_in_every_spelling(written: str):
     assert scrub_body(f"<p>{written}</p>".encode(), names) == b"<p>***</p>"
 
 
+@pytest.mark.parametrize(
+    ("name", "written", "masked"),
+    [
+        ("abcd", "ABCD", True),
+        ("abcd", "aBcD", True),
+        ("abcd", "%41%62%43%64", True),
+        ("abcd", "&#x0061;&#X0062;&#x43;&#100;", True),
+        ("abcd", "&#0097;&#00098;&#0099;&#000100;", True),
+        ("abcd", "&#97&#98&#99&#100", True),  # 浏览器也认省掉分号的实体
+        ("abcd", "\\u0041\\u0062\\u0063\\u0044", True),
+        ("甲乙丙", "&#x07532;&#x4e59;&#019993;", True),
+        ("abcd", "&#971;bcd", False),  # 是另一个字
+        ("abcd", "&#x61a;bcd", False),
+        ("甲乙丙", "甲乙", False),
+    ],
+)
+def test_account_name_case_and_entity_spellings(name: str, written: str, masked: bool):
+    """(fork, Q490) ASCII 账号名不分大小写; HTML 数字实体带前导零、省分号的也算同一个字."""
+    text = f"<p>{written}</p>"
+    assert (scrub_body(text.encode(), {name}) == b"<p>***</p>") is masked
+
+
 def test_short_configured_account_name_and_url_are_masked(tmp_path: Path, task: Task):
     register_secrets({"scraping": {"site_config": {"javdb": {"login_username": "abq"}}}})
     try:

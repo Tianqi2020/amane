@@ -202,16 +202,20 @@ def _configured_account_names(value: Any) -> set[str]:
 
 
 def _char_forms(char: str) -> str:
-    """一个字符在页面和地址里的几种写法: 原样、百分号编码、JSON ``\\u``、HTML 实体."""
-    encoded = [
-        "".join(f"%{byte:02x}" for byte in char.encode("utf-8", "surrogateescape")),
-        json.dumps(char)[1:-1] if ord(char) > 127 else f"\\u{ord(char):04x}",
-        f"&#x{ord(char):x};",
-        f"&#{ord(char)};",
-    ]
+    """一个字符在页面和地址里的几种写法: 原样、百分号编码、JSON ``\\u``、HTML 实体 (十六进制 / 十进制; 可带前导零, 可省分号).
+    ASCII 字母不分大小写: 站点显示的账号名大小写可能和填的不同."""
+    forms: list[str] = []
+    for variant in sorted({char.lower(), char.upper()} if char.isascii() and char.isalpha() else {char}):
+        code = ord(variant)
+        encoded = [
+            "".join(f"%{byte:02x}" for byte in variant.encode("utf-8", "surrogateescape")),
+            json.dumps(variant)[1:-1] if code > 127 else f"\\u{code:04x}",
+        ]
+        forms += [re.escape(variant), *(f"(?i:{re.escape(form)})" for form in encoded)]
+        forms += [f"&#[xX]0*(?i:{code:x})(?:;|(?![0-9a-fA-F]))", f"&#0*{code}(?:;|(?![0-9]))"]
     if char == " ":
-        encoded.append("+")
-    return "(?:" + "|".join([re.escape(char), *(f"(?i:{re.escape(form)})" for form in encoded)]) + ")"
+        forms.append(re.escape("+"))
+    return "(?:" + "|".join(forms) + ")"
 
 
 def scrub_names(text: str, names: set[str]) -> str:
