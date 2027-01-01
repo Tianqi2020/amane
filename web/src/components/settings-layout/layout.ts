@@ -637,6 +637,7 @@ export const SETTINGS_LAYOUT = [
               "window_mode",
               "idle_minutes",
               "cron",
+              "keepalive_hours",
               "request_gap_min_s",
               "request_gap_max_s",
               "search_min_interval_s",

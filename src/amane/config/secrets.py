@@ -445,7 +445,7 @@ def _check_list_aligned(value: list[Any], old: Any, *, text: bool = False) -> No
 
 
 @contextmanager
-def _at(key: str) -> abc.Iterator[None]:
+def _at(key: str) -> abc.Generator[None]:
     """(fork) 里层的 ``SecretConfigError`` 往外抛时补上这一段路径."""
     try:
         yield
