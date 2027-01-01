@@ -614,6 +614,7 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "forum.source_priority": ("tests/api/test_forum.py::test_first_only_follows_the_priority_setting",),
     "forum.window_mode": ("tests/forum/test_browser.py::test_launch_options_follow_proxy_and_window_mode",),
     "forum.idle_minutes": ("tests/forum/test_browser.py::test_user_active_defers_without_launching_browser",),
+    "forum.keepalive_hours": ("tests/forum/test_handler_auto.py::test_auto_keeps_the_session_alive",),
     "forum.post_order": ("tests/api/test_forum.py::test_quality_example_quality_first",),
     "forum.quality_priority": ("tests/api/test_forum.py::test_quality_priority_setting_reorders_and_is_validated",),
     "forum.proxy": ("tests/forum/test_browser.py::test_launch_options_follow_proxy_and_window_mode",),

@@ -40,6 +40,8 @@ class ForumState:
     """因「用户在用电脑」推迟的搜索的重试时刻 (unix 秒); 没有待重试的为 ``None``."""
     deferred_since: float | None = None
     """连续推迟的起点 (unix 秒)."""
+    visited_at: float | None = None
+    """(fork, Q588) 最近一次顺利用上登录态的时间 (unix 秒); 定期续期按它算."""
 
 
 def _stamp(raw: object) -> float | None:
@@ -66,6 +68,7 @@ class ForumStateStore:
                 _stamp(raw.get("updated_at")),
                 _stamp(raw.get("retry_at")),
                 _stamp(raw.get("deferred_since")),
+                _stamp(raw.get("visited_at")),
             )
         except FileNotFoundError:
             return ForumState()
@@ -81,6 +84,7 @@ class ForumStateStore:
             "updated_at": state.updated_at,
             "retry_at": state.retry_at,
             "deferred_since": state.deferred_since,
+            "visited_at": state.visited_at,
         }
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -103,6 +107,11 @@ class ForumStateStore:
         """后台任务的结论 (登录失效 / 需要验证 / 又能用了); 保留最近登录时间."""
         current = self.get()
         state = replace(current, status=status, updated_at=time.time() if now is None else now)
+        self._save(state)
+        return state
+
+    def visited(self, now: float | None = None) -> ForumState:
+        state = replace(self.get(), visited_at=time.time() if now is None else now)
         self._save(state)
         return state
 

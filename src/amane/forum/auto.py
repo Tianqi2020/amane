@@ -10,7 +10,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 import structlog
@@ -22,6 +22,7 @@ from ..handlers.models import ForumSearchPayload
 from ..scheduler.cron import next_run_after
 from .hub import IDLE_RETRY_DELAY
 from .offscreen import launch_blocker
+from .state import LoginStatus
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -35,6 +36,8 @@ logger = structlog.get_logger()
 
 CHECK_INTERVAL = 60.0
 FIRST_DELAY = 180.0
+KEEPALIVE_RETRY = timedelta(hours=1)
+"""(fork, Q588) 续登录没成时隔这么久再试."""
 
 
 def next_run_at(cron: str, now: datetime) -> datetime:
@@ -56,15 +59,42 @@ class ForumAuto:
         self._blocker = blocker or (lambda c: launch_blocker(c.window_mode, c.idle_minutes))
         self._next: datetime | None = None
         self._cron: str | None = None
+        self._kept_tried: datetime | None = None  # (fork, Q588)
 
     async def tick(self, now: datetime | None = None) -> int | None:
         """到点入队, 返回任务 id; 没到点 / 未启用 / 已有任务返回 ``None``."""
+        now = now or datetime.now(UTC)
+        task_id = await self._search_tick(now)
+        return task_id if task_id is not None else await self._keepalive_tick(now)
+
+    async def _keepalive_tick(self, now: datetime) -> int | None:
+        """(fork, Q588) 登录着、超过设定时间没用过论坛: 排一次只续登录的任务."""
+        cfg = self._config.hot.forum
+        if not cfg.enabled or not cfg.keepalive_hours or self._hub is None:
+            return None
+        state = self._hub.state.get()
+        seen = max(state.visited_at or 0.0, state.last_login_at or 0.0)
+        if state.status is not LoginStatus.LOGGED_IN or not seen or now.timestamp() - seen < cfg.keepalive_hours * 3600:
+            return None
+        if self._kept_tried is not None and now - self._kept_tried < KEEPALIVE_RETRY:
+            return None
+        if self._blocker(cfg) is not None:  # 锁屏 / 全屏等: 不开浏览器, 也不算试过
+            return None
+        with as_system_origin():
+            task = await self._repo.create_task_if_none_active(
+                TaskType.FORUM_SEARCH, ForumSearchPayload(keepalive=True)
+            )
+        if task is None:
+            return None
+        self._kept_tried = now
+        return task.id
+
+    async def _search_tick(self, now: datetime) -> int | None:
         cfg = self._config.hot.forum
         if not cfg.enabled:
             self._next = None
             self._clear_retry("disabled")
             return None
-        now = now or datetime.now(UTC)
         if self._next is None or self._cron != cfg.cron:
             if self._next is None:
                 self._expire_stale_deferral(cfg.cron, now)  # 启动后第一次检查: 停机期间过期的重试与计时不补

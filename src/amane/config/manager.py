@@ -4866,6 +4866,12 @@ class ForumConfig(SettingsModel):
         le=240,
         description="Windows 上「屏外」模式的后台任务只在你离开电脑这么多分钟之后才启动浏览器 (启动与过人机验证的十几秒里窗口会出现在屏幕右下角并抢走前台); 默认 0 = 搜索由点击或定时触发, 不要求离开电脑 (锁屏或全屏时仍然推迟). 大于 0 时没到就推迟, 15 分钟后自动再试 (手动「立即搜索」也一样)",
     )
+    keepalive_hours: int = Field(
+        default=12,
+        ge=0,
+        le=720,
+        description="保持登录: 登录着、超过这么多小时没用过论坛时, 开一次会员页续期 (不搜不下, 和搜索一样遇锁屏、全屏会推迟). 0 = 不续期",
+    )
     proxy: str | None = Field(
         default=None,
         json_schema_extra={"x-secret": "url"},

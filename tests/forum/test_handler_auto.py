@@ -496,3 +496,37 @@ async def test_daily_restarts_do_not_hide_the_24_hour_warning(repo: Repository, 
     with structlog.testing.capture_logs() as logs:
         hub.defer_retry(t0 + 2 * day + timedelta(minutes=10))
     assert [entry for entry in logs if entry["log_level"] == "warning"]
+
+
+async def test_auto_keeps_the_session_alive(repo: Repository, tmp_path: Path) -> None:
+    """Q588: 登录着且超过设定时间没用过论坛时排一次续登录任务; 0 = 不续; 没登录不续."""
+    hub = ForumHub(tmp_path)
+    hot = _hot()
+    hot.forum.cron = "0 0 1 1 *"
+    auto = ForumAuto(repo, _Config(hot), hub, lambda _cfg: None)  # type: ignore[arg-type]
+    now = datetime(2026, 3, 2, 12, tzinfo=UTC)
+    assert await auto.tick(now) is None  # 没登录过
+    hub.state.mark_logged_in(now.timestamp())
+    assert await auto.tick(now + timedelta(hours=11)) is None
+    hot.forum.keepalive_hours = 0
+    assert await auto.tick(now + timedelta(hours=13)) is None
+    hot.forum.keepalive_hours = 12
+    assert await auto.tick(now + timedelta(hours=13)) is not None
+    assert [t.payload["keepalive"] for t in await _tasks(repo)] == [True]
+
+
+async def test_keepalive_run_only_opens_the_member_page(repo: Repository, tmp_path: Path) -> None:
+    calls: list[str] = []
+
+    class Gateway:
+        async def fetch_wallet(self) -> None:
+            calls.append("wallet")
+
+        async def aclose(self) -> None:
+            calls.append("close")
+
+    handler, hub = _handler(repo, tmp_path, Gateway())  # type: ignore[arg-type]
+    result = await handler.handle(ForumSearchPayload(keepalive=True))
+
+    assert result.success and calls == ["wallet", "close"]
+    assert hub.state.get().visited_at is not None

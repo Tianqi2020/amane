@@ -4306,6 +4306,10 @@
           "headless": "Headless"
         }
       },
+      "keepalive_hours": {
+        "label": "Keep-alive interval (hours)",
+        "description": "While logged in, if the forum has not been used for this many hours, open a member page once to renew the session (no search, no download). 0 = off"
+      },
       "idle_minutes": {
         "label": "Minutes away before running",
         "description": "On Windows, Off-screen background tasks only start the browser after you have been away from the computer this many minutes: while it starts and passes the human check (about ten seconds) its window shows at the bottom-right of the screen and takes the foreground. The default 0 = searches run when clicked or scheduled, without waiting for you to leave (a locked or full-screen desktop still postpones). Above 0, if you are not away yet the run is postponed and retried every 15 minutes (until the next scheduled run; a manual search waits too)"

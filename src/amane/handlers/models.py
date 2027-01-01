@@ -2755,6 +2755,8 @@ class ForumSearchPayload(BaseModel):
     """论坛按番号搜帖、下载附件、抽出链接. ``numbers`` 给了就只搜这些 (手动指定, 立刻搜); 空 = 处理全部到期的追踪项."""
 
     numbers: list[str] = Field(default_factory=list)
+    keepalive: bool = False
+    """(fork, Q588) 只打开会员页保持登录, 不搜不下."""
 
 
 class ForumBoardQuota(BaseModel):
