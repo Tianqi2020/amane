@@ -222,6 +222,7 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
     ("unmask-unequal-source", "2026-12-31T19:30:00Z", "", "打码还原 (Q524, 清单 A-32): 同片别的来源在 ● 处写了字数不同的明文 (DMM「●●は、僕達の性処理ペット。」, 官网写「女子マネージャーは、…」) 不再当片商的泛指占位保留, 进审核并列出来源写法; 片商自己写的 ○○ 空位照旧保留"),
     ("unmask-pending-reask", "2026-12-31T20:00:00Z", "", "打码还原 (Q406 追加, 清单 A-32): 停在待审、没有候选也没有来源写法、模型从没看过的打码处 (如 TUE-151「女●生」、VDD-195「美人●師」) 装后交大模型重算, 问是不是审查打码; 备选词 (教師、淫汁、剛毛、陰毛, Q596) 盖得住的处同时给候选"),
     ("unmask-official-series", "2026-12-31T20:30:00Z", "", "打码还原 (Q524, 清单 A-32, 用户 12-31): 系列名被 ● 打码、同片官方站 (prestige、mgstage) 给了字数不同的明文时直接取官方写法, 不再停在审核里; 同片没有官方明文、而同一 DMM 系列号的系列目录记了 mgstage 系列名时取它 (A-32, 12-31); 两样都没有的仍按 unmask-unequal-source 进审核, ○○ 空位照旧保留"),
+    ("sample-picture-jacket", "2027-01-01T10:00:00Z", "", "没有横版封套候选时, DMM 剧照首张是本片封套扫描图 (DVD 封套比例, 正面与竖版封面是同一幅画) 就当封套; 封套空着、缓存里有这样剧照的片重做图片"),
 )
 # fmt: on
 
@@ -351,6 +352,7 @@ MOVIE_RULES_AFFECTED_ONLY: frozenset[str] = frozenset(
         "cover-hd-first",
         "cover-hd-first-download",
         "portrait-cover-rescue",
+        "sample-picture-jacket",
         "costar-given-full",
         "costar-cast-notes",
         "cast-wiki-listed-verified",

@@ -54,6 +54,14 @@ def _unbound_settings() -> Iterator[None]:  # (fork, Q576)
 
 
 @pytest.fixture(autouse=True)
+def _reset_left_to_user() -> Iterator[None]:  # (fork, Q625)
+    """``duration_review`` 记「留给用户的文件号」是进程级的, 每例新库的号从 1 起: 清掉, 免得前面用例的号冒进后面的告警."""
+    yield
+    if (module := sys.modules.get("amane.handlers.duration_review")) is not None:
+        module._left_to_user.clear()
+
+
+@pytest.fixture(autouse=True)
 def _reset_known_secrets():
     """已知密钥登记是进程级状态: 每个测试后清空, 避免假密钥串到别的测试 (Q116)."""
     yield

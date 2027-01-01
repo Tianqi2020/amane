@@ -270,6 +270,21 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
             ).all()
         return [(metadata_id, raw or {}) for metadata_id, raw in rows if metadata_id is not None]
 
+    async def coverless_stills(self) -> list[tuple[int, dict[str, list[str]]]]:
+        """(fork, Q625) 封套空着 (海报有没有不论)、有剧照、没弃置的影片 (id, 剧照分组)."""
+        async with self._session() as session:
+            rows = (
+                await session.exec(
+                    select(col(Metadata.id), col(Metadata.extrafanart_urls))
+                    .where(
+                        col(Metadata.discarded_at).is_(None),
+                        func.json_array_length(func.coalesce(col(Metadata.thumb_urls), "[]")) == 0,
+                    )
+                    .order_by(col(Metadata.id))
+                )
+            ).all()
+        return [(metadata_id, stills) for metadata_id, stills in rows if metadata_id is not None and stills]
+
     async def metadata_ids_sourced_from(self, site: str, field: str | None = None) -> set[int]:
         """没弃置、``field`` (不给: 任一字段) 的取值来源记为 ``site`` (含带语言后缀的键, 含逗号分隔的多来源里任一项) 的影片 id."""
         clause = text(

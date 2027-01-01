@@ -186,6 +186,24 @@ async def test_archive_of_mgs_is_listed_only_when_the_engine_would_ask_it(
 
 
 @pytest.mark.asyncio
+async def test_sites_the_crawler_would_skip_do_not_count(repo: Repository, store: SourcesStore) -> None:
+    """(fork, Q625) 爬虫不收这个番号的站 (点名问也不发请求) 不算「能给这一项的站」: 其余站都答过没有就是「暂时找不到」."""
+    meta = await _film(repo, "CLO-292", raw={"dmm": {"title": "t"}})
+    assert meta.id is not None
+    await _answered(store, "dmm", number="CLO-292")
+    hot = _hot(
+        ("dmm",),
+        required=(CompletenessItem.THUMB,),
+        rescue_routes={ContentType.CENSORED: ["wayback_official"]},
+    )
+    summary = await scan_source_gaps(repo, hot, store=store, ids=[meta.id], now=_NOW, dry_run=True)
+    gap = summary.films[meta.id].gaps[CompletenessItem.THUMB]
+    assert gap.state == NOSOURCE
+    assert "wayback_official" not in {s.site for s in gap.sites}
+    assert "wayback_official" not in {site for site, _version in gap.considered}
+
+
+@pytest.mark.asyncio
 async def test_first_scan_records_without_queueing(repo: Repository, store: SourcesStore) -> None:
     meta = await _film(repo)
     await _answered(store, "dmm")
