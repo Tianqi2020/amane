@@ -1686,7 +1686,7 @@ def resolve_site_results(
     from .actor_unverified import apply_chain, settle_unadopted  # (fork) 该模块反过来用本模块
 
     apply_chain(res, present, refs, display_name, compilations, placeholders)  # (fork) 经她核对通过的页面能证明是她的
-    from .actor_conflict_settle import settle_votes  # (fork) 同上
+    from .actor_conflict_settle import library_birthday_unbacked, settle_votes  # (fork) 同上
 
     for site, ids in (page_ids or {}).items():  # (fork) 站点自己的人物编号记进身份记录, 供别的演员核对「同一外部页」
         if site in res.assessments and ids:
@@ -1974,6 +1974,11 @@ def resolve_site_results(
     }
     voting = {site: sane_profile(meta) for site, meta in voting.items()}  # (fork) 英寸三围、不是地名的出身地
     voting = drop_lone_stash_box(voting)  # (fork)
+    if library and "birthday" in library and "birthday" not in decided:  # (fork, Q526)
+        pages = {site: str(m.birthday) for site, m in voting.items() if m.birthday}
+        if library_birthday_unbacked(str(library["birthday"].value), pages, evidence):
+            stored = {**(stored or {}), "birthday": library["birthday"]}  # 差一年以上的单一来源新值仍转人工
+            library = {name: value for name, value in library.items() if name != "birthday"}
     res.votes = vote_fields(
         voting,
         evidence,

@@ -88,6 +88,13 @@ def _same_birthday(value: str, site: str, stored: str) -> bool:
         return False
 
 
+def library_birthday_unbacked(kept: str, given: Mapping[str, str], evidence: Mapping[str, Evidence]) -> bool:
+    """(fork, Q526) 库里的生日只有只凭名字采用的页面写着, 而作品核对通过的页面写的是别的日期: 当初的多源核对已不成立
+    (清单 R-43、B-15), 它不再算一票, 也不因为那些页面而保留."""
+    proven = [(site, value) for site, value in given.items() if evidence.get(site) is Evidence.CONFIRMED]
+    return bool(kept and proven) and not any(_same_birthday(value, site, kept) for site, value in proven)
+
+
 def _birthday(
     metas: Mapping[str, ActorMetadata],
     evidence: Mapping[str, Evidence],
@@ -100,7 +107,9 @@ def _birthday(
     if not given:
         return None
     kept = str(stored.value) if stored is not None and stored.value else ""
-    if kept:
+    unbacked = library_birthday_unbacked(kept, given, evidence)  # (fork, Q526)
+    verified = verified and not unbacked
+    if kept and not unbacked:
         backing = {source_group(s) for s, v in given.items() if _same_birthday(v, s, kept)}
         others: dict[str, set[str]] = {}
         for site, value in given.items():
@@ -113,8 +122,10 @@ def _birthday(
     if verified:
         return None
     metas = dict(metas)
+    if unbacked:  # (fork, Q526) 写着这个库值的只凭名字页面不参与重投, 库值本身也不算一票
+        metas = {s: m for s, m in metas.items() if not (m.birthday and _same_birthday(str(m.birthday), s, kept))}
     origin = stored.origin.partition(":")[0] if stored is not None else ""
-    if kept and origin and source_group(origin) not in {source_group(s) for s in given}:
+    if kept and not unbacked and origin and source_group(origin) not in {source_group(s) for s in given}:
         metas[origin] = ActorMetadata(name="", birthday=kept)  # 库里值是它记录的那个站的一票
     given = {site: str(m.birthday) for site, m in metas.items() if m.birthday}
     ranked = [s for s in order if s in given] + [s for s in given if s not in order]

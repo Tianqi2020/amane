@@ -55,3 +55,22 @@ def test_measurement_takes_group_majority_and_never_asks() -> None:
 def test_hand_written_value_is_not_replaced() -> None:
     metas = {"minnano": ActorMetadata(name="X", hip=95)}
     assert _settle("hip", metas, 88, origin="manual") is None
+
+
+def test_library_birthday_written_only_by_name_only_pages_is_not_kept() -> None:
+    """(fork, Q526) 库值只有只凭名字的页面写着, 核对通过的页面写别的日期: 不因为那些页面保留, 按表决定."""
+    from amane.aggregate.actor_identity import Evidence
+
+    metas = _birthdays(minnano="1989-08-02", javstash="1989-08-02", avbase="1990-01-30", wikipedia="1990-01-30")
+    proven = {"avbase": Evidence.CONFIRMED, "wikipedia": Evidence.CONFIRMED}
+    for evidence, kept in ((proven, False), ({**proven, "minnano": Evidence.CONFIRMED}, True)):
+        found = settle_conflict(
+            "birthday",
+            metas,
+            evidence=evidence,
+            stored=LibraryValue("1989-08-02", "minnano"),
+            order=ORDER,
+            tiers=DEFAULT_BIRTHDAY_TIERS,
+            verified=True,
+        )
+        assert (found is not None and found.winner_site == LIBRARY_SITE) is kept

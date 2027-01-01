@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 
 from parsel import Selector
 
+from ..aggregate.actor_conflict_settle import library_birthday_unbacked  # (fork)
 from ..aggregate.actor_dup import normalize_id
 from ..aggregate.actor_identity import (
     CLAIM_HELD,
@@ -2631,3 +2632,28 @@ async def _q603_official_compilation(repo: Repository, lineage: LineageStore, so
 
 
 MOVIE_TARGETS["movie-q603-official-compilation"] = _q603_official_compilation
+
+
+async def _q526_unbacked_birthday(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork, Q526) 库里生日只有只凭名字采用的页面写着、作品核对通过的页面写别的日期的演员."""
+    confirmed: dict[int, set[str]] = {}
+    for record in await repo.list_actor_identity_records():
+        if record.evidence == Evidence.CONFIRMED:
+            confirmed.setdefault(record.actor_id, set()).add(record.site)
+    found: set[int] = set()
+    for actor in await repo.get_actors(sorted(actor_ids)):
+        assert actor.id is not None
+        if actor.birthday is None:
+            continue
+        pages = {
+            site: str(page.birthday)
+            for site, raw in (actor.raw or {}).items()
+            if (page := _stored_snapshot(raw)) is not None and page.birthday
+        }
+        evidence = dict.fromkeys(confirmed.get(actor.id, ()), Evidence.CONFIRMED)
+        if library_birthday_unbacked(str(actor.birthday), pages, evidence):
+            found.add(actor.id)
+    return found
+
+
+ACTOR_TARGETS["actor-q526-unbacked-birthday"] = _q526_unbacked_birthday
