@@ -50,8 +50,8 @@ async def test_alert_comes_back_after_restart_until_a_new_apply(repo: Repository
 
 
 async def test_old_applies_are_cancelled_before_the_worker_can_claim_them() -> None:
-    """启动顺序: 中断的任务放回之后、执行器建立之前取消 (R-94)."""
+    """启动顺序: 中断的任务放回之后、执行器开始认领之前取消 (R-94)."""
     source = inspect.getsource(bootstrap)
-    steps = ('steps.run("interrupted_tasks"', '"cloud115_stale_apply"', "AsyncWorker(")
+    steps = ('steps.run("interrupted_tasks"', '"cloud115_stale_apply"', "worker.start()")
     found = [source.index(step) for step in steps]
     assert found == sorted(found)
