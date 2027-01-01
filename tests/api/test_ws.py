@@ -2,6 +2,7 @@
 
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
@@ -108,7 +109,7 @@ class TestWebSocketEndpoint:
         """Create a minimal FastAPI app with ws router and runtime state"""
         app = FastAPI()
         app.include_router(router)
-        app.state.runtime = type("Runtime", (), {"event_bus": event_bus, "api_token": None})()
+        app.state.runtime = _minimal_runtime(event_bus)
         return app
 
     @pytest.fixture
@@ -183,3 +184,36 @@ class TestWorkerEventBroadcast:
 
                 assert started, f"未收到 task.started 事件, 收到: {events}"
                 assert completed, f"未收到 task.completed 事件, 收到: {events}"
+
+
+def _minimal_runtime(event_bus: EventBus) -> object:
+    """token 关闭的最小 runtime: 握手的来源检查要读 ``config.cold.trusted_origins``."""
+    config = SimpleNamespace(cold=SimpleNamespace(trusted_origins=[]))
+    return SimpleNamespace(event_bus=event_bus, api_token=None, config=config)
+
+
+def test_ws_refuses_cross_site_origin_with_token_off() -> None:
+    """(fork, Q501) token 关闭时握手也查来源: 外站网页不能连上来读实时日志; 同源与不带 Origin 的脚本照常."""
+    from starlette.websockets import WebSocketDisconnect
+
+    bus = EventBus()
+    app = FastAPI()
+    app.include_router(router)
+    app.state.runtime = _minimal_runtime(bus)
+    client = TestClient(app)
+    with (
+        pytest.raises(WebSocketDisconnect),
+        client.websocket_connect(
+            "/ws", headers={"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"}
+        ) as ws,
+    ):
+        ws.receive_text()
+    with (
+        pytest.raises(WebSocketDisconnect),
+        client.websocket_connect("/ws", headers={"Origin": "https://evil.example"}) as ws,
+    ):
+        ws.receive_text()
+    with client.websocket_connect("/ws", headers={"Sec-Fetch-Site": "same-origin"}):
+        assert bus.connection_count == 1
+    with client.websocket_connect("/ws"):
+        assert bus.connection_count == 1
