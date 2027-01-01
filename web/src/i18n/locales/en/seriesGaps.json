@@ -28,7 +28,7 @@
   "new": "New",
   "deliveryStart": "Streaming since {{date}}",
   "notInSource": "Gone from source",
-  "unlisted": "Not on the DMM list",
+  "unlisted": "Not on any site's list",
   "actorHints": {
     "agreed": "Actor library: {{names}}",
     "single": "Only {{sites}}: {{names}}",
