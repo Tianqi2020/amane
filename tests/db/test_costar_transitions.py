@@ -49,6 +49,7 @@ async def test_each_path_records_one_row_with_the_operator(repo: Repository, rec
     assert (new.change, new.person, new.reason) == (ChangeKind.COSTAR_STATUS, "乙", Reason.COSTAR_RECOMPUTED)
     assert new.costar is not None and (new.costar.status_before, new.costar.status_after) == (None, "pending")
     assert new.before_list == ("甲",) and new.after_list == ("甲",)
+    assert "站点组：javdb" in new.reason_text  # (Q462) 整组替换的路径
     assert new.triggered_by is not None and new.anchor.startswith("costar:>pending@")
     recorded.clear()
 
@@ -63,6 +64,7 @@ async def test_each_path_records_one_row_with_the_operator(repo: Repository, rec
             assert await act()
         [change] = recorded
         assert (change.reason, change.decided_by) == (Reason.COSTAR_DECIDED, operator)
+        assert "站点组：javdb" in change.reason_text  # (Q462) 人工处置的路径
         assert change.costar is not None and change.costar.status_after == after
         assert change.triggered_by is not None
         assert (change.triggered_by.kind, change.triggered_by.operator) == (TriggerKind.COSTAR_DECISION, operator)
