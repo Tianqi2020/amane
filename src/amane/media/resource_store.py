@@ -138,6 +138,10 @@ META_SR_LEGACY = "sr_legacy"
 ``{"file": {path, size, width, height, sha256, mime}, "params": 旧 sr 标记, "archived_at": ISO}``. 只留存不对外提供,
 随记录删除; 原图与超分成品各存一份 (Q148)."""
 SR_LEGACY_SUBDIR = "legacy"
+META_SR_EXTRA = "sr_legacy_extra"
+"""(fork) ``meta["sr_legacy_extra"]``: 覆盖前盘上那份和已另存的那份都对不上记录时, 盘上这份另存的位置 (只留存)."""
+SR_META_KEYS = ("sr", META_SR_LEGACY, META_SR_EXTRA)
+"""``meta`` 里带 ``resources-sr`` 文件 (``["file"]["path"]``) 的键."""
 META_LOCAL = "local"
 """``meta["local"]``: 本机文件状态 ``{"state": "present" | "missing" | "offloaded", "at": ISO, ...}``.
 ``missing`` 是文件不在盘上 (记录保留, 需要时按 URL 重下); ``offloaded`` 是主动只删本机文件 (如整理落盘后的预告片到期清理)."""
@@ -306,6 +310,7 @@ def _has_provenance(record: Resource) -> bool:
         meta.get(META_PLACED)
         or meta.get(META_HISTORY)
         or meta.get(META_SR_LEGACY)
+        or meta.get(META_SR_EXTRA)
         or state in (LOCAL_OFFLOADED, LOCAL_MISSING)
     )
 
@@ -569,7 +574,7 @@ class ResourceStore:
         """一条外来资源行 (``.internal`` 清单) 里的路径是否都在各自的缓存树内."""
         if not self.within_tree("resources", file_path):
             return False
-        for key in ("sr", META_SR_LEGACY):
+        for key in SR_META_KEYS:
             block = meta.get(key) if isinstance(meta, dict) else None
             info = block.get("file") if isinstance(block, dict) else None
             path = info.get("path") if isinstance(info, dict) else None
@@ -2021,10 +2026,10 @@ class ResourceStore:
                 record.size = tmp.stat().st_size
                 record.mime_type = detect_media_type(tmp)
                 record.content_hash = self._hash_file(tmp)
-                legacy = (existing.meta or {}).get(META_SR_LEGACY) if existing is not None else None
+                kept = (existing.meta or {}) if existing is not None else {}
                 record.meta = {"op": op, "src": src_url, "args": args}
-                if legacy:  # 另存的旧就地超分结果跟着记录走, 重裁不能把它丢了 (丢了文件就成孤儿被清掉)
-                    record.meta[META_SR_LEGACY] = legacy
+                # 另存的旧就地超分结果跟着记录走, 重裁不能把它丢了 (丢了文件就成孤儿被清掉)
+                record.meta |= {key: kept[key] for key in (META_SR_LEGACY, META_SR_EXTRA) if kept.get(key)}
                 async with self._write_session() as session:
                     session.add(record)
                     await session.flush()
@@ -2160,9 +2165,9 @@ class ResourceStore:
         path = path.resolve()
         return path if path.is_relative_to(root) else None
 
-    def _sr_legacy_path(self, record: Resource) -> Path | None:
-        """另存的旧就地超分结果 (``meta["sr_legacy"]``), 只认落在 ``sr_dir`` 内的."""
-        legacy = (record.meta or {}).get(META_SR_LEGACY)
+    def _sr_legacy_path(self, record: Resource, key: str = META_SR_LEGACY) -> Path | None:
+        """另存的旧就地超分结果 (``meta["sr_legacy"]`` / ``sr_legacy_extra``), 只认落在 ``sr_dir`` 内的."""
+        legacy = (record.meta or {}).get(key)
         info = legacy.get("file") if isinstance(legacy, dict) else None
         rel = info.get("path") if isinstance(info, dict) else None
         if not isinstance(rel, str):
@@ -2174,46 +2179,77 @@ class ResourceStore:
 
     def registered_products(self, record: Resource) -> list[Path]:
         """记录登记的全部 ``sr_dir`` 文件: 超分成品与另存的旧就地超分结果."""
-        return [p for p in (self._sr_any_path(record), self._sr_legacy_path(record)) if p is not None]
+        found = (
+            self._sr_any_path(record),
+            self._sr_legacy_path(record),
+            self._sr_legacy_path(record, META_SR_EXTRA),
+        )
+        return [p for p in found if p is not None]
 
-    def _archive_legacy_product(self, record: Resource, current: Path) -> dict | None:
+    def _archive_legacy_product(self, record: Resource, current: Path, incoming: Path) -> dict:
         """旧就地超分资源: 盘上那份 (超分结果) 写回原图 / 重新裁切前复制进 ``resources-sr/legacy/``.
 
         盘上字节与记录对不上时同样另存, 记 ``verified: False`` (不确定是不是当初那份超分结果, 但覆盖前留一份);
         但另存的位置已有文件时沿用它、不覆盖 (上次换上原图后没来得及提交就被杀: 盘上是原图, 已有那份才是超分结果).
-        盘上没有文件或不带旧标记时返回 None. 已有另存的不重复做 (返回现有的).
+        返回要写进 ``meta`` 的键; 盘上没有文件或不带旧标记时为空. 已有另存的不重复做.
+        沿用已有那份时, 盘上这份若和记录、已有那份、马上要写上去的内容 (``incoming``) 都不同, 另存到
+        ``sr_legacy_extra``, 不让它没备份就被覆盖.
         先写临时文件再改名; 复制失败抛 ``OSError``, 调用方据此不覆盖盘上那份.
         调用方先把返回值登记进记录并提交 (``_register_legacy``), 再动盘上原文件: 没登记的另存件会被孤儿清理删掉.
         """
         existing = (record.meta or {}).get(META_SR_LEGACY)
-        if isinstance(existing, dict) and self._sr_legacy_path(record) is not None:
-            return existing
+        registered = self._sr_legacy_path(record) if isinstance(existing, dict) else None
+        if registered is not None:
+            return self._keep_unmatched(record, current, incoming, registered)
         if not self.has_legacy_marker(record) or not current.is_file():
-            return None
+            return {}
         verified = self._matches_record(current, record)
         h = _url_hash(record.url)
         target = self.sr_dir / SR_LEGACY_SUBDIR / h[:2] / f"{h}{current.suffix or '.jpg'}"
-        target.parent.mkdir(parents=True, exist_ok=True)
+        extra: dict = {}
         if not verified and target.is_file():
             verified = self._matches_record(target, record)
+            extra = self._keep_unmatched(record, current, incoming, target)
         else:
-            tmp = target.with_name(f"{target.stem}.{uuid4().hex}.sr_tmp{target.suffix}")
-            try:
-                shutil.copyfile(current, tmp)
-                tmp.replace(target)
-            finally:
-                with suppress(OSError):
-                    tmp.unlink(missing_ok=True)
+            self._copy_replace(current, target)
         return {
-            "file": self._sr_file_info(target, target),
-            "params": dict((record.meta or {}).get("sr") or {}),
-            "archived_at": datetime.now(UTC).isoformat(),
-            "verified": verified,
+            **extra,
+            META_SR_LEGACY: {
+                "file": self._sr_file_info(target, target),
+                "params": dict((record.meta or {}).get("sr") or {}),
+                "archived_at": datetime.now(UTC).isoformat(),
+                "verified": verified,
+            },
         }
 
-    async def _register_legacy(self, url: str, archived: dict | None) -> bool:
+    def _keep_unmatched(self, record: Resource, current: Path, incoming: Path, backup: Path) -> dict:
+        """(fork) 沿用 ``backup`` 时盘上那份的去处 (见 ``_archive_legacy_product``)."""
+        if not self.has_legacy_marker(record) or not current.is_file() or self._matches_record(current, record):
+            return {}
+        digest = self._hash_file(current)
+        if digest in (self._hash_file(backup), self._hash_file(incoming)):
+            return {}
+        h = _url_hash(record.url)
+        target = self.sr_dir / SR_LEGACY_SUBDIR / h[:2] / f"{h}.{digest[:12]}{current.suffix or '.jpg'}"
+        self._copy_replace(current, target)
+        return {
+            META_SR_EXTRA: {"file": self._sr_file_info(target, target), "archived_at": datetime.now(UTC).isoformat()}
+        }
+
+    @staticmethod
+    def _copy_replace(source: Path, target: Path) -> None:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_name(f"{target.stem}.{uuid4().hex}.sr_tmp{target.suffix}")
+        try:
+            shutil.copyfile(source, tmp)
+            tmp.replace(target)
+        finally:
+            with suppress(OSError):
+                tmp.unlink(missing_ok=True)
+
+    async def _register_legacy(self, url: str, archived: dict) -> bool:
         """(fork) 另存件先单独提交进记录, 之后才覆盖盘上原文件: 中途被杀也有记录指着它. 记录不在了返回假."""
-        return archived is None or await self._patch_meta_locked(url, {META_SR_LEGACY: archived}, ())
+        return not archived or await self._patch_meta_locked(url, archived, ())
 
     def is_upscaled(self, record: Resource) -> bool:
         """有有效的超分成品."""
@@ -2427,7 +2463,7 @@ class ResourceStore:
                     detail={"got": got, "expected": expected},
                 )
             try:
-                archived = self._archive_legacy_product(record, dest)  # 写回原图前另存超分结果 (Q148)
+                archived = self._archive_legacy_product(record, dest, part)  # 写回原图前另存超分结果 (Q148)
             except OSError as exc:
                 return RestoreFailure(f"另存旧超分结果失败: {exc}")
             if not await self._register_legacy(url, archived):  # (fork)
@@ -2492,7 +2528,7 @@ class ResourceStore:
                     return "重新裁切失败"
                 old_product = self._sr_any_path(record)
                 try:
-                    archived = self._archive_legacy_product(record, dest)  # 旧就地超分的裁切: 重做前另存 (Q148)
+                    archived = self._archive_legacy_product(record, dest, tmp)  # 旧就地超分的裁切: 重做前另存 (Q148)
                 except OSError as exc:
                     return f"另存旧超分结果失败: {exc}"
                 if not await self._register_legacy(url, archived):  # (fork)
@@ -2752,7 +2788,7 @@ class ResourceStore:
                 if plan(rel, src_root, dst_rel, dst_root):
                     record.file_path = dst_rel
                     changed = True
-            for key in ("sr", META_SR_LEGACY):
+            for key in SR_META_KEYS:
                 block = meta.get(key)
                 info = block.get("file") if isinstance(block, dict) else None
                 sr_rel = info.get("path") if isinstance(info, dict) else None
@@ -2822,6 +2858,7 @@ class ResourceStore:
                     .where(
                         (func.json_extract(col(Resource.meta), "$.sr.file.path") == rel)
                         | (func.json_extract(col(Resource.meta), f"$.{META_SR_LEGACY}.file.path") == rel)
+                        | (func.json_extract(col(Resource.meta), f"$.{META_SR_EXTRA}.file.path") == rel)
                     )
                     .limit(1)
                 )

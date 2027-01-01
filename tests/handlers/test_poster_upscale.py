@@ -1175,6 +1175,52 @@ async def test_unverified_legacy_bytes_are_archived_before_overwrite(
 @pytest.mark.asyncio(loop_scope="function")
 @pytest.mark.parametrize("path", ["restore", "rebuild"])
 @pytest.mark.parametrize("registered", [True, False])
+async def test_bytes_matching_neither_record_nor_backup_are_kept_before_overwrite(
+    repo: Repository,
+    resource_store: ResourceStore,
+    tmp_path: Path,
+    fake_sr: list[Path],
+    path: str,
+    registered: bool,
+) -> None:
+    """(fork) 已有另存件, 盘上那份和它、和记录、和要写上去的内容都不同: 覆盖前另存盘上那份, 已有那份不动."""
+    url = "https://s/p.jpg"
+    client, cfg = _Client(), _cfg(enabled=False)
+    await _legacy_overwritten(repo, resource_store, tmp_path, client, cfg, remote=True)
+    record = await resource_store.get_by_url(url)
+    assert record is not None
+    backup = resource_store._archive_legacy_product(record, resource_store.full_path(record), tmp_path / "nothing")[
+        "sr_legacy"
+    ]
+    if registered:
+        await resource_store.patch_meta(url, set_={"sr_legacy": backup})
+    odd = _jpeg(_SR_SIZE, "black")
+    resource_store.full_path(record).write_bytes(odd)
+
+    if path == "rebuild":
+
+        async def produce(tmp: Path) -> bool:
+            tmp.write_bytes(_jpeg(_SMALL, "red"))
+            return True
+
+        assert await resource_store.rebuild_derived(url, produce) is None
+    else:
+        fresh = await resource_store.get_by_url(url)
+        assert fresh is not None
+        assert await resource_store.restore_original(fresh, client) is None  # type: ignore[arg-type]
+
+    after = await resource_store.get_by_url(url)
+    assert after is not None
+    extra = resource_store.sr_dir / after.meta["sr_legacy_extra"]["file"]["path"]
+    assert extra.read_bytes() == odd
+    assert (resource_store.sr_dir / after.meta["sr_legacy"]["file"]["path"]).read_bytes() == _jpeg(_SR_SIZE, "green")
+    assert await resource_store.purge_orphan_products(min_age_seconds=0) == (0, 0)  # 记录指着, 不当孤儿
+    assert extra.exists()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("path", ["restore", "rebuild"])
+@pytest.mark.parametrize("registered", [True, False])
 async def test_kill_between_replace_and_commit_keeps_the_legacy_product(
     repo: Repository,
     resource_store: ResourceStore,
