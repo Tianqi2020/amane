@@ -14,7 +14,7 @@ import threading
 import time
 from contextlib import closing
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from itertools import count
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -432,7 +432,11 @@ async def test_clear_resources_goes_through_store(app: FastAPI, client: AsyncCli
 
     resp = await client.post(
         "data-usage/clear",
-        json={"keys": ["data_dir/trailer_cache", "data_dir/unreferenced_resources"], "confirm_lossy": True},
+        json={
+            "keys": ["data_dir/trailer_cache", "data_dir/unreferenced_resources"],
+            "confirm_lossy": True,
+            "snapshots": _seen(["data_dir/trailer_cache", "data_dir/unreferenced_resources"]),
+        },
     )
 
     assert resp.status_code == 200
@@ -445,7 +449,10 @@ async def test_clear_resources_goes_through_store(app: FastAPI, client: AsyncCli
     assert await store.get_by_url(IMAGE_URL) is not None and image_file.is_file()
     assert (world.data_dir / "resources" / "zz" / "orphan.bin").is_file()
 
-    images = await client.post("data-usage/clear", json={"keys": ["data_dir/image_cache"], "confirm_lossy": True})
+    images = await client.post(
+        "data-usage/clear",
+        json={"keys": ["data_dir/image_cache"], "confirm_lossy": True, "snapshots": _seen(["data_dir/image_cache"])},
+    )
     assert images.json()["results"][0]["removed"] == 2
     assert await store.get_by_url(IMAGE_URL) is None and not image_file.exists()
 
@@ -507,7 +514,14 @@ async def test_clear_resource_file_locked_reports_failure_and_keeps_record(
         original(self, missing_ok=missing_ok)
 
     monkeypatch.setattr(Path, "unlink", locked)
-    resp = await client.post("data-usage/clear", json={"keys": ["data_dir/trailer_cache"], "confirm_lossy": True})
+    resp = await client.post(
+        "data-usage/clear",
+        json={
+            "keys": ["data_dir/trailer_cache"],
+            "confirm_lossy": True,
+            "snapshots": _seen(["data_dir/trailer_cache"]),
+        },
+    )
 
     result = resp.json()["results"][0]
     assert result["status"] == "failed"
@@ -522,7 +536,9 @@ async def test_clear_resources_refused_while_tasks_running(
     monkeypatch.setattr(AppRuntime, "running_task_count", property(lambda _self: 2))
 
     for keys in (["data_dir/image_cache"], ["data_dir/database_backup", "data_dir/sr_tools"]):
-        resp = await client.post("data-usage/clear", json={"keys": keys, "confirm_lossy": True})
+        resp = await client.post(
+            "data-usage/clear", json={"keys": keys, "confirm_lossy": True, "snapshots": _seen(keys)}
+        )
         assert resp.status_code == 409
         assert "任务页" in resp.json()["detail"]
     assert len(list(world.data_dir.glob("amane.db.pre-migrate-*"))) == 2
@@ -589,12 +605,24 @@ async def test_clear_agent_sessions_removes_rows_and_directories(
     store = runtime.agent_service.store_for(session.id)
     _write(store.root / "events.jsonl", 900)
 
-    resp = await client.post("data-usage/clear", json={"keys": ["data_dir/agent_sessions"], "confirm_lossy": True})
+    resp = await client.post(
+        "data-usage/clear",
+        json={
+            "keys": ["data_dir/agent_sessions"],
+            "confirm_lossy": True,
+            "snapshots": _seen(["data_dir/agent_sessions"]),
+        },
+    )
 
     result = resp.json()["results"][0]
     assert result["removed"] == 1 and result["freed_bytes"] >= 900
     assert await runtime.repo.get_agent_session(session.id) is None
     assert not store.root.exists()
+
+
+def _seen(keys: list[str]) -> dict[str, dict[str, str]]:
+    """(Q510) 统计时看到的内容: 清资源与会话只清这个时刻之前就有的."""
+    return {key: {"through": datetime.now(UTC).isoformat()} for key in keys}
 
 
 async def _clear_trash(client: AsyncClient, key: str) -> Response:
@@ -1539,3 +1567,22 @@ async def test_log_retention_forgets_removed_and_half_removed_task_logs(
     )
     await janitor.run_logs_once()
     assert sorted(forgotten) == [5, 6]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_clear_agent_sessions_keeps_those_created_after_the_scan(app: FastAPI, client: AsyncClient) -> None:
+    """Q510: 统计之后新建的会话不在这次能清的范围里; 不带统计时的内容直接拒绝."""
+    runtime: AppRuntime = app.state.runtime
+    old = await runtime.repo.create_agent_session()
+    scanned = (await client.get("data-usage")).json()
+    (item,) = [i for i in scanned["items"] if i["type"] == "agent_sessions"]
+    new = await runtime.repo.create_agent_session()
+    assert old.id is not None and new.id is not None
+    body = {"keys": [item["key"]], "confirm_lossy": True}
+
+    assert (await client.post("data-usage/clear", json=body)).status_code == 422
+    resp = await client.post("data-usage/clear", json={**body, "snapshots": {item["key"]: item["snapshot"]}})
+
+    assert resp.json()["results"][0]["removed"] == 1
+    assert await runtime.repo.get_agent_session(old.id) is None
+    assert await runtime.repo.get_agent_session(new.id) is not None

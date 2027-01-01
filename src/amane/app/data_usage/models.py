@@ -165,11 +165,24 @@ class UndoWatermark(BaseModel):
     """没有记录时为空: 什么都不清."""
 
 
+SEEN_THROUGH_TYPES = frozenset(
+    {
+        DataUsageType.AGENT_SESSIONS,
+        DataUsageType.IMAGE_CACHE,
+        DataUsageType.TRAILER_CACHE,
+        DataUsageType.SERIES_CATALOG_CACHE,
+    }
+)
+"""(fork, Q510) 清除请求要带统计开始时刻的类型."""
+
+
 class DataSnapshot(BaseModel):
     """(fork) 用户在统计里看到的内容. 清库回收目录与撤销记录时原样带回, 只清它列出的."""
 
     trash_entries: list[TrashSeenEntry] | None = None
     undo: UndoWatermark | None = None
+    through: datetime | None = None
+    """(fork, Q510) 统计开始的时刻: 助理会话、图片 / 预告片 / 系列补全缓存只清此前就有的, 统计之后新增的不清."""
 
 
 class DataUsageItem(BaseModel):

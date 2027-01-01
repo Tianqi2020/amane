@@ -26,6 +26,7 @@ from .models import (
     DATA_LOCATION,
     LOG_LOCATION,
     POLICIES,
+    SEEN_THROUGH_TYPES,
     DataSnapshot,
     DataUsageItem,
     DataUsageLevel,
@@ -380,6 +381,7 @@ async def scan_data_usage(
 ) -> DataUsageResponse:
     last = runtime.data_usage_last
     generation = last.generation
+    started = datetime.now(UTC)  # (fork, Q510) 扫描开始时记: 扫的途中新增的不在能清的范围里
     cold = runtime.config.cold
     data_dir = cold.data_dir
     log_dir = cold.log_dir
@@ -456,6 +458,9 @@ async def scan_data_usage(
         for lib_items, where in scanned:
             items.extend(lib_items)
             locations.append(where)
+    for item in items:  # (fork, Q510)
+        if item.type in SEEN_THROUGH_TYPES:
+            item.snapshot = DataSnapshot(through=started)
     response = DataUsageResponse(
         items=items,
         locations=locations,

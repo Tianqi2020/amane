@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import os
 import threading
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -35,6 +36,7 @@ from .models import (
     LOG_LOCATION,
     LOG_TYPES,
     POLICIES,
+    SEEN_THROUGH_TYPES,
     DataClearResponse,
     DataClearResult,
     DataClearStatus,
@@ -61,7 +63,7 @@ _ERROR_SAMPLE = 3
 _RESOURCE_TYPES = frozenset(
     {DataUsageType.IMAGE_CACHE, DataUsageType.TRAILER_CACHE, DataUsageType.UNREFERENCED_RESOURCES}
 )
-_SNAPSHOT_TYPES = frozenset({DataUsageType.LIBRARY_TRASH, DataUsageType.UNDO_RECORDS})
+_SNAPSHOT_TYPES = frozenset({DataUsageType.LIBRARY_TRASH, DataUsageType.UNDO_RECORDS}) | SEEN_THROUGH_TYPES
 """(fork) 清了找不回、且统计之后还会进新东西的条目: 清除请求要带统计时看到的内容."""
 _RECHECK_EVERY = 50
 """(fork) 清资源时每删这么多行看一次库有没有被写过 (``repo.write_generation``), 写过就整表重核引用.
@@ -211,7 +213,40 @@ async def _clear_semantic_index(runtime: AppRuntime) -> _Outcome:
     return _Outcome(freed=max(0, before - after), removed=removed)
 
 
-async def _clear_agent_sessions(runtime: AppRuntime) -> _Outcome:
+def _seen(when: datetime, through: datetime) -> bool:
+    """(fork, Q510) ``when`` (库里读出的可能不带时区, 按 UTC) 不晚于统计开始时刻."""
+    return (when if when.tzinfo else when.replace(tzinfo=UTC)) <= through
+
+
+@in_thread
+def _clear_files_through(paths: list[Path], root: Path, through: datetime) -> _Outcome:
+    """(fork, Q510) 只删统计开始前就有的文件 (按修改时间); 链接不进去. 删空的目录留着, 下次扫描不计大小."""
+    files: list[Path] = []
+    for path in paths:
+        if path.is_dir():
+            files.extend(Path(folder) / name for folder, _, names in os.walk(path) for name in names)
+        elif path.exists():
+            files.append(path)
+    limit = through.timestamp()
+    chosen: list[Path] = []
+    for file in files:
+        with suppress(FileNotFoundError):
+            if file.lstat().st_mtime <= limit:
+                chosen.append(file)
+    outcome = _Outcome()
+    for file in chosen:
+        try:
+            size = file.lstat().st_size
+            remove_entry(file, root)
+        except OSError as exc:
+            outcome.errors.append(f"{file.name}: {exc}")
+            continue
+        outcome.freed += size
+        outcome.removed += 1
+    return outcome
+
+
+async def _clear_agent_sessions(runtime: AppRuntime, through: datetime) -> _Outcome:
     """经助理服务删会话 (数据库行与会话目录一起走), 回合进行中的会话跳过."""
     service = runtime.agent_service
     if service is None:
@@ -220,7 +255,7 @@ async def _clear_agent_sessions(runtime: AppRuntime) -> _Outcome:
     before = await _usage_bytes([agent_dir])
     outcome = _Outcome()
     for session in await runtime.repo.list_agent_sessions():
-        if session.id is None:
+        if session.id is None or not _seen(session.created_at, through):  # (fork, Q510)
             continue
         if service.is_turn_running(session.id):
             outcome.errors.append(f"会话 {session.id} 正在回答, 已跳过")
@@ -232,7 +267,7 @@ async def _clear_agent_sessions(runtime: AppRuntime) -> _Outcome:
     return outcome
 
 
-async def _clear_resources(runtime: AppRuntime, kind: DataUsageType) -> _Outcome:
+async def _clear_resources(runtime: AppRuntime, kind: DataUsageType, through: datetime | None) -> _Outcome:
     """资源记录与文件一起经 ``ResourceStore`` 删; 范围按此刻的引用情况重新判定, 不信任之前的扫描."""
     checked = runtime.repo.write_generation  # (fork) 读引用之前记, 读的当中有写入下面会重读
     live_urls, live_hashes = await collect_live_resource_refs(runtime.repo)
@@ -244,6 +279,7 @@ async def _clear_resources(runtime: AppRuntime, kind: DataUsageType) -> _Outcome
         row
         for row in rows
         if classify_resource(row, live_urls, live_hashes) is kind
+        and (through is None or _seen(row.downloaded_at, through))  # (fork, Q510)
         and not (protect and (row.meta or {}).get(META_PLACED))
     ]
     outcome = _Outcome()
@@ -443,11 +479,15 @@ async def _clear_one(runtime: AppRuntime, parsed: ParsedKey, snapshot: DataSnaps
     match kind:
         case DataUsageType.DATABASE_BACKUP:  # (fork)
             return await _clear_backups(runtime)
+        case DataUsageType.SERIES_CATALOG_CACHE:  # (fork, Q510)
+            assert snapshot.through is not None
+            data_dir = runtime.config.cold.data_dir
+            paths = data_dir_groups(data_dir).get(kind, [])
+            return await _clear_files_through(paths, data_dir, snapshot.through)
         case (
             DataUsageType.GFRIENDS_INDEX
             | DataUsageType.SR_TOOLS
             | DataUsageType.SR_POSTERS
-            | DataUsageType.SERIES_CATALOG_CACHE
             | DataUsageType.SEMANTIC_MODELS
         ):
             return await _clear_file_group(runtime, kind)
@@ -456,7 +496,8 @@ async def _clear_one(runtime: AppRuntime, parsed: ParsedKey, snapshot: DataSnaps
         case DataUsageType.SEMANTIC_INDEX:
             return await _clear_semantic_index(runtime)
         case DataUsageType.AGENT_SESSIONS:
-            return await _clear_agent_sessions(runtime)
+            assert snapshot.through is not None  # (fork)
+            return await _clear_agent_sessions(runtime, snapshot.through)
         case DataUsageType.UNDO_RECORDS:  # (fork)
             assert snapshot.undo is not None  # clear_data_usage 整批校验过
             done = await runtime.repo.clear_undo(
@@ -464,7 +505,7 @@ async def _clear_one(runtime: AppRuntime, parsed: ParsedKey, snapshot: DataSnaps
             )
             return _Outcome(freed=done.bytes, removed=done.records)
         case DataUsageType.IMAGE_CACHE | DataUsageType.TRAILER_CACHE | DataUsageType.UNREFERENCED_RESOURCES:
-            return await _clear_resources(runtime, kind)
+            return await _clear_resources(runtime, kind, snapshot.through)  # (fork)
         case DataUsageType.APP_LOGS:
             log_dir = runtime.config.cold.log_dir
             return await _clear_logs_sync(log_files(log_dir), log_dir)
@@ -514,6 +555,8 @@ def _has_snapshot(parsed: ParsedKey, snapshot: DataSnapshot | None) -> bool:
         return False
     if parsed.kind is DataUsageType.UNDO_RECORDS:
         return snapshot.undo is not None
+    if parsed.kind in SEEN_THROUGH_TYPES:  # (fork, Q510)
+        return snapshot.through is not None
     return snapshot.trash_entries is not None
 
 
