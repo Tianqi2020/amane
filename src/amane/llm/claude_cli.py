@@ -49,7 +49,6 @@ _MIN_COOLDOWN = timedelta(minutes=1)
 _MAX_COOLDOWN = timedelta(days=7)
 _ATTEMPTS = 2
 _LIMIT_LOG_CHARS = 500
-_YEAR_ROLLOVER = timedelta(days=180)
 
 _RESET_CLOCK = re.compile(
     r"resets?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?(?:\s*\(([A-Za-z_]+/[A-Za-z_]+(?:/[A-Za-z_]+)?)\))?",
@@ -151,15 +150,24 @@ def _parse_dated_reset(text: str, now: datetime) -> datetime | None:
         except Exception:
             zone = now.tzinfo
     local_now = now.astimezone(zone)
-    try:
-        target = local_now.replace(
-            month=_MONTHS[m.group(1).lower()], day=int(m.group(2)), hour=hour, minute=minute, second=0, microsecond=0
-        )
-        if local_now - target > _YEAR_ROLLOVER:  # 早了半年以上才是明年的这一天; 刚过的就是刚过 (调用方按最小冷却)
-            target = target.replace(year=target.year + 1)
-    except ValueError:
-        return None
-    return target
+    # 提示里只有月日: 取离现在最近的那一年 (Q613: 1 月 1 日读到 "Dec 31" 是去年的, 不是 12 个月后); 刚过的由调用方按最小冷却
+    candidates: list[datetime] = []
+    for year in (local_now.year - 1, local_now.year, local_now.year + 1):
+        try:
+            candidates.append(
+                local_now.replace(
+                    year=year,
+                    month=_MONTHS[m.group(1).lower()],
+                    day=int(m.group(2)),
+                    hour=hour,
+                    minute=minute,
+                    second=0,
+                    microsecond=0,
+                )
+            )
+        except ValueError:  # 这一年没有这一天
+            continue
+    return min(candidates, key=lambda at: abs(at - local_now), default=None)
 
 
 def parse_reset_time(text: str, now: datetime) -> datetime | None:

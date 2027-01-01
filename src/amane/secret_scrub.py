@@ -26,6 +26,10 @@ SECRET_KEY_PARTS = (
     "secret",
     "password",
     "passphrase",
+    # (fork) PT 站订阅地址里的凭据参数 (``?passkey=`` 等), 不带分隔符, 上面的独立词规则认不出
+    "passkey",
+    "authkey",
+    "rsskey",
     "cookie",
     "credential",
     "dsn",
@@ -194,9 +198,16 @@ def scrub_event_dict(_logger: Any, _method: str, event_dict: MutableMapping[str,
             event_dict[key] = PLACEHOLDER if value else value  # 只遮蔽字符串值; list / dict 只按值替换
         elif isinstance(value, dict | list):
             event_dict[key] = _scrub_nested(value, pattern)
-        elif pattern is not None and isinstance(value, str):
-            event_dict[key] = pattern.sub(PLACEHOLDER, value)
+        elif isinstance(value, str):
+            if _is_url_key(key):
+                # (fork) 地址字段一律脱敏: 订阅地址的 passkey 之类不是登记过的密钥值, 按值替换盖不住
+                value = redact_url(value)
+            event_dict[key] = value if pattern is None else pattern.sub(PLACEHOLDER, value)
     return event_dict
+
+
+def _is_url_key(key: str) -> bool:
+    return key == "url" or key.endswith("_url")
 
 
 def redact_proxy(proxy: str) -> str:
