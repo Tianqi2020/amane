@@ -436,6 +436,8 @@ def test_new_backup_failing_check_is_removed(data: Path, monkeypatch: pytest.Mon
         pytest.param("keep_days", 0, 3, (1, 3), id="keep_days"),
         pytest.param("keep_weeks", 0, 3, (1, 3), id="keep_weeks"),
         pytest.param("max_total_gb", 1e-9, 0, (1, 3), id="max_total_gb"),
+        pytest.param("over_keep_days", 2, 4, (2, 4), id="over_keep_days"),
+        pytest.param("over_keep_weeks", 1, 3, (1, 3), id="over_keep_weeks"),
     ],
 )
 def test_settings_change_what_is_deleted(
@@ -448,7 +450,10 @@ def test_settings_change_what_is_deleted(
             _bak(root, day)
         backup: dict[str, object] = {"keep_last": 1, "keep_days": 0, "keep_weeks": 0, "max_total_gb": 0}
         if field == "max_total_gb":
-            backup["keep_days"] = 3
+            backup.update(keep_days=3, over_keep_days=0, over_keep_weeks=0)
+        if field.startswith("over_keep"):
+            backup.update(max_total_gb=1e-9, over_keep_days=0, over_keep_weeks=0)
+            backup["keep_days" if field == "over_keep_days" else "keep_weeks"] = 5
         backup[field] = value
         backup["auto_cleanup"] = True
         hot = HotSettings.model_validate({"backup": backup, "test_mode": {"enabled": False}})
@@ -774,7 +779,7 @@ def test_manual_request_runs_in_background_even_when_disabled(data: Path) -> Non
 
 
 def test_sixty_days_of_backups(data: Path) -> None:
-    """跨 60 天、每天一份、两个库: 剩下的正好是规则该留的; 总量上限再紧, 每个库最近 3 份也在."""
+    """跨 60 天、每天一份、两个库: 剩下的正好是规则该留的; 总量上限再紧, 每个库最近 3 份也在, 主库多留一份每周."""
     _db(data / "sources.db")
     folder = data / BACKUP_DIRNAME
     made: dict[str, dict[int, Path]] = {}
@@ -794,7 +799,9 @@ def test_sixty_days_of_backups(data: Path) -> None:
 
     _already_warned(data)
     apply_retention(data, RetentionPolicy(max_total_gb=1e-9), now=NOW, tz=UTC)
-    assert left("amane.db") == left("sources.db") == {1, 2, 3}
+    # (Q618) 主库另留 2 份每日 (1、2) 和这之外最近 1 份每周 (9); 其它库只留最近 3 份
+    assert left("amane.db") == {1, 2, 3, 9}
+    assert left("sources.db") == {1, 2, 3}
 
 
 def test_backup_dirname_matches_migration_module() -> None:
@@ -1830,3 +1837,24 @@ def test_wrong_types_in_the_pin_file_keep_the_pin(data: Path, body: str) -> None
     _daily(data, [{**FULL, "reviews": 0}] * 3, start=5)
 
     assert made[3].is_file()
+
+
+def test_over_the_cap_the_main_database_keeps_two_daily_and_one_weekly_copy() -> None:
+    """(Q618) 其它库各留 3 份就已经超上限: 主库留最近 2 份每日和这之外最近 1 份每周, 提醒写明至少要多少."""
+    # FIRST_DAY 是周一: 0/1/2/3 天在本周, -1/-2 天在上周
+    main = [BackupItem("amane.db", Path(f"main{d}"), FIRST_DAY + timedelta(days=d), 10) for d in (-2, -1, 0, 1, 2, 3)]
+    other = [BackupItem("sources.db", Path(f"src{d}"), FIRST_DAY + timedelta(days=d), 40) for d in range(5)]
+    policy = RetentionPolicy(keep_last=1, keep_days=10, keep_weeks=3, min_good=1, max_total_gb=50 / 1024**3)
+
+    waiting = br.select_keep([*main, *other], policy, UTC, trim_main=False)
+    assert waiting.main_over
+    assert sum(p.name.startswith("main") for p in waiting.keep) == 6
+
+    done = br.select_keep([*main, *other], policy, UTC)
+    assert sorted(p.name for p in done.keep if p.name.startswith("main")) == ["main-1", "main2", "main3"]
+    assert [p.name for p in done.keep if p.name.startswith("src")] == ["src4"]
+    assert done.over_limit
+    assert done.floor_bytes == 30 + 40
+
+    again = br.select_keep([i for i in [*main, *other] if i.path in done.keep], policy, UTC, trim_main=False)
+    assert again.over_limit and not again.main_over and not again.drop

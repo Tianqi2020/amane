@@ -194,7 +194,11 @@ export function ForumCard() {
             });
           }}
         >
-          {data?.running ? t("forum:card.run.running") : t("forum:card.run.button")}
+          {data?.held
+            ? t("forum:card.run.held")
+            : data?.running
+              ? t("forum:card.run.running")
+              : t("forum:card.run.button")}
         </Button>
         <Button
           size="xs"

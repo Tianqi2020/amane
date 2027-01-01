@@ -20,7 +20,7 @@ from ..db.task_group_context import as_user_request  # (fork)
 from ..operator_context import approval_text, as_operator, declared_name  # (fork)
 from ..secret_scrub import is_secret_key
 from .client_access import remote_client_host  # (fork)
-from .human_only import READ_ONLY_TOOLS  # (fork)
+from .human_only import READ_ONLY_POSTS, READ_ONLY_TOOLS  # (fork)
 from .ui_session import Status, request_operator, ui_verdict  # (fork)
 
 if TYPE_CHECKING:
@@ -147,19 +147,22 @@ class UserRequestMiddleware:
 _LOGGED_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 _LOGGED_PATH_MAX = 500
 _FAILED_LOG_WAIT = 2.0
+_READ_ONLY_POSTS = re.compile(  # (fork, Q620)
+    "|".join("/api" + re.sub(r"\\\{\w+\\\}", "[^/]+", re.escape(path)) for path in READ_ONLY_POSTS)
+)
 _UNLOGGED_PATHS = frozenset(
     {"/api/webhooks/clouddrive", *(f"/api/tools/{name}" for name in READ_ONLY_TOOLS)}
 )  # 外部程序高频回调与只读查询
 
 
 def _logged_path(path: str) -> bool:
-    return path.startswith("/api/") and path not in _UNLOGGED_PATHS
+    return path.startswith("/api/") and path not in _UNLOGGED_PATHS and not _READ_ONLY_POSTS.fullmatch(path)
 
 
 class OperationLogMiddleware:
     """(fork) 通过网段与鉴权的每个 ``/api/*`` 写请求记一行 ``operation_log``, 含业务返回 4xx / 5xx 的; 新接口自动覆盖.
 
-    不记: CloudDrive 的文件变动回调、只读工具调用 (``api/human_only.py::READ_ONLY_TOOLS``).
+    不记: CloudDrive 的文件变动回调、只读工具调用 (``api/human_only.py::READ_ONLY_TOOLS``)、只读的 POST 查询 (``READ_ONLY_POSTS``).
     放在鉴权之内: 401 与网段 / cookie 来源的 403 不记. 响应发完才写库, 写失败只记 error; 请求抛异常时写库最多等
     ``_FAILED_LOG_WAIT`` 秒, 没写完的留在后台继续. 不记请求体与查询串;
     请求头只记操作者, 以及 ``api/human_only.py`` 放行时认下的用户同意原话.

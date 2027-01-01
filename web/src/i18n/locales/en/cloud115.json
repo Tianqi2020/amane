@@ -74,6 +74,7 @@
     "collapse": "Collapse {{name}}"
   },
   "scan": {
+    "held": "The scan is queued but held, not started: resume the queue or release this task type on the Tasks page",
     "title": "Inventory",
     "hint": "Read-only: lists the chosen folders and records names, sizes and SHA-1. No file is changed",
     "never": "No inventory yet",
@@ -228,6 +229,7 @@
     "executeNote": "At most {{limit}} steps per run. Run again to continue. Deleted files go to the 115 recycle bin, and the whole batch can be undone in History",
     "executeNoteUntilDone": "Runs until the list is done instead of stopping after {{limit}} steps, which can take hours. Still stops when 115 refuses. Deleted files go to the 115 recycle bin, and the whole batch can be undone in History",
     "running": "Organizing",
+    "applyHeld": "The tidy-up task is queued but held, not started: resume the queue or release this task type on the Tasks page",
     "needLogin": "Sign in to run",
     "limitReached_one": "The last run reached its step limit with {{count}} file left. Run again to continue. Tick \"Keep going until done\" to do it in one run",
     "limitReached_other": "The last run reached its step limit with {{count}} files left. Run again to continue. Tick \"Keep going until done\" to do it in one run",

@@ -34,6 +34,7 @@ class ForumTrackingCounts(BaseModel):
 class ForumStatus(BaseModel):
     enabled: bool = Field(description="总开关")
     running: bool = Field(description="有论坛任务在排队或运行")
+    held: bool = Field(default=False, description="排着队但被挡住, 没有在跑")
     browser_busy: bool = Field(description="浏览器配置目录正被占用 (登录窗口开着或任务在跑)")
     login: ForumLoginInfo
     boards: list[ForumBoardQuota] = Field(description="各板块今日次数 (取最近一次读到的)")

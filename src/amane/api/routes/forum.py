@@ -51,6 +51,7 @@ from ..models.forum import (
     ForumTrackingList,
 )
 from ..models.site_cookies import LoginWindowResponse
+from ..support.queued_held import queued_held
 
 logger = structlog.get_logger()
 
@@ -167,6 +168,7 @@ async def _status(repo: RepoDep, config: ConfigDep, runtime: RuntimeDep) -> Foru
     return ForumStatus(
         enabled=cfg.enabled,
         running=bool(active),
+        held=queued_held(active, runtime, config),
         browser_busy=hub.lock.held,
         login=ForumLoginInfo(
             state=state.status,

@@ -50,6 +50,8 @@ def backup_policy(settings: BackupConfig) -> RetentionPolicy:
         keep_days=settings.keep_days,
         keep_weeks=settings.keep_weeks,
         max_total_gb=settings.max_total_gb,
+        over_keep_days=settings.over_keep_days,
+        over_keep_weeks=settings.over_keep_weeks,
     )
 
 

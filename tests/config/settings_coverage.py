@@ -1068,6 +1068,8 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "backup.keep_days": ("tests/db/test_backup_retention.py::test_settings_change_what_is_deleted",),
     "backup.keep_weeks": ("tests/db/test_backup_retention.py::test_settings_change_what_is_deleted",),
     "backup.max_total_gb": ("tests/db/test_backup_retention.py::test_settings_change_what_is_deleted",),
+    "backup.over_keep_days": ("tests/db/test_backup_retention.py::test_settings_change_what_is_deleted",),
+    "backup.over_keep_weeks": ("tests/db/test_backup_retention.py::test_settings_change_what_is_deleted",),
     "backup.daily_other_max_gb": ("tests/db/test_store_upgrade_backup.py::test_daily_other_settings",),
     "backup.daily_other_keep": ("tests/db/test_store_upgrade_backup.py::test_daily_other_settings",),
     "sources.retention_days": ("tests/sources/test_purge.py::test_retention_days_setting_moves_the_cutoff",),

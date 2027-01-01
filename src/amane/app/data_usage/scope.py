@@ -87,7 +87,7 @@ def classify_data_name(name: str) -> DataUsageType | None:
     """数据目录顶层名字归哪一类; ``resources`` 另行按数据库记录细分, 返回 None."""
     if name == RESOURCES_DIRNAME:
         return None
-    if name in _DB_NAMES:
+    if name in _DB_NAMES or name.endswith(".db.upgrade-pending.json"):  # (fork, Q615) 迁移失败的记号
         return DataUsageType.DATABASE
     if _BACKUP_NAME.fullmatch(name):
         return DataUsageType.DATABASE_BACKUP

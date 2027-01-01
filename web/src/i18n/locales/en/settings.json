@@ -2392,7 +2392,7 @@
       },
       "resume_on_start": {
         "label": "Unfinished tasks on start",
-        "description": "What to do when the queue still holds scrape / organize tasks left from last run",
+        "description": "What to do when the queue still holds tasks left from last run",
         "options": {
           "ask": "Ask me (worker paused, decide on the Tasks page)",
           "continue": "Continue directly",
@@ -4171,6 +4171,14 @@
         "label": "Weekly backups",
         "description": "Keep the last backup of each of this many recent weeks that have one (weeks start on Monday)"
       },
+      "over_keep_days": {
+        "label": "Daily copies kept when over cap",
+        "description": "When the size cap forces trimming the main database, keep this many recent daily copies"
+      },
+      "over_keep_weeks": {
+        "label": "Weekly copies kept when over cap",
+        "description": "When the size cap forces trimming the main database, keep this many recent weekly copies besides the daily ones"
+      },
       "max_total_gb": {
         "label": "Size cap (GB)",
         "description": "Cap for all database backups together (trash folder excluded); above it old backups of other databases go first, then those of the main one; the latest ones of each database stay. 0 means no cap"
@@ -5423,6 +5431,7 @@
     "failed": "Task failed"
   },
   "javlibrarySync": {
+    "held": "Queued, held",
     "enabled": {
       "label": "Enable JavLibrary sync",
       "description": "When off, JavLibrary is neither read nor written, and the scheduled sync does not run"

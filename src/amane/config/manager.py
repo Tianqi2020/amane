@@ -2174,7 +2174,7 @@ MAX_PARKED_LIMIT = 500  # (fork)
 
 
 class WorkerConfig(SettingsModel):
-    resume_on_start: Literal["ask", "continue", "restart"] = "ask"
+    resume_on_start: Literal["ask", "continue", "restart"] = "continue"  # (fork, Q617)
     """启动时队列里还有上次没做完的刮削 / 整理任务怎么办. ask: worker 先暂停, 在任务页问你; continue: 直接接着跑;
     restart: 取消它们, 把还没整理落盘的影片重新刮削 (不复用网页缓存, 译文缓存保留)."""
 
@@ -2662,6 +2662,20 @@ class BackupConfig(SettingsModel):
         allow_inf_nan=False,
         description="全部库的备份合计上限 (GB, 不含回收文件夹), 超过时先清其它库的旧备份, 还超才清主库的, 各库最近几份不动. "
         "0 表示不限",
+        json_schema_extra={"x-hidden": True},
+    )
+    over_keep_days: int = Field(
+        default=2,
+        ge=0,
+        le=366,
+        description="超过总量上限要减主库备份时, 最近这么多份每日备份不删",
+        json_schema_extra={"x-hidden": True},
+    )
+    over_keep_weeks: int = Field(
+        default=1,
+        ge=0,
+        le=260,
+        description="超过总量上限要减主库备份时, 每日备份之外最近这么多份每周备份不删",
         json_schema_extra={"x-hidden": True},
     )
 

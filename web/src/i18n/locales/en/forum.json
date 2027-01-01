@@ -35,6 +35,7 @@
       "resetAt": "Next reset: {{time}}"
     },
     "run": {
+      "held": "Queued, held",
       "button": "Search now",
       "running": "Searching",
       "submitted": "Search task submitted",

@@ -407,7 +407,7 @@
     },
     "backupDaily": {
       "title": "Daily database backup failed",
-      "body": "{{detail}}. It will be retried automatically."
+      "body": "{{detail}}. Earlier backups are untouched; retrying in half an hour. If it keeps failing, check that backups in the data directory is a writable folder and that the disk has free space."
     },
     "backupCleanup": {
       "title": "Database backup cleanup needs attention",

@@ -72,6 +72,10 @@ class Cloud115Status(BaseModel):
     last_finished_scan_at: datetime | None = None
     scanning: bool
     applying: bool
+    apply_held: bool = False
+    """(Q620) 整理任务在排队、没有一个在跑, 而且被挡着认领不了 (队列暂停或类型挡住)."""
+    scan_held: bool = False
+    """(Q620) 盘点任务同上."""
     last_scan: Cloud115LastScan | None = None
     last_apply: Cloud115LastApply | None = None
     categories: dict[str, Cloud115CategoryTotal] = Field(

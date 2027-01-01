@@ -415,13 +415,13 @@ async def test_status_requests_are_computed_one_at_a_time(client: AsyncClient, m
     """整机变慢时页面定时重取的状态请求会同时来好几个: 不各算一遍."""
     original, active, runs = routes._status, 0, []
 
-    async def counted(repo: Repository, config: Any) -> Any:
+    async def counted(repo: Repository, config: Any, runtime: Any) -> Any:
         nonlocal active
         active += 1
         runs.append(active)
         await asyncio.sleep(0.05)
         try:
-            return await original(repo, config)
+            return await original(repo, config, runtime)
         finally:
             active -= 1
 

@@ -56,6 +56,7 @@ function WarningLines({ warnings }: { warnings: BackupWarning[] }) {
         table: warning.table ? pinTableName(t, warning.table) : "",
         before: warning.before,
         after: warning.after,
+        need: ((warning.after ?? 0) / 1024 ** 3).toFixed(1),
         day: warning.at ? formatTime(warning.at) : "",
       })}
       {warning.recorded ? ` ${t("backups.recorded", { value: warning.recorded })}` : null}
@@ -116,6 +117,25 @@ export function BackupRunStatus() {
         <WarningLines warnings={warnings} />
       </Stack>
     </Alert>
+  );
+}
+
+/** (fork, Q619) 每天备份的最近结果: 和自动清理开不开无关, 一直显示. */
+export function DailyBackupStatus() {
+  const { t } = useTranslation("dataUsage");
+  const { data } = useQuery(databaseBackupCleanupStatusOptions());
+  if (data?.daily_problem) {
+    return (
+      <Alert color={toneColor("danger")} variant="light" data-testid="daily-backup-status">
+        <Text size="sm">{t("backups.dailyFailed", { detail: data.daily_problem })}</Text>
+      </Alert>
+    );
+  }
+  if (!data?.daily_last_at) return null;
+  return (
+    <Text size="xs" c="dimmed" data-testid="daily-backup-status">
+      {t("backups.dailyLast", { time: formatTime(data.daily_last_at) })}
+    </Text>
   );
 }
 

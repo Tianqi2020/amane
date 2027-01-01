@@ -35,6 +35,7 @@
       "resetAt": "下次重置: {{time}}"
     },
     "run": {
+      "held": "排队中, 被挡住",
       "button": "立即搜索",
       "running": "搜索中",
       "submitted": "已提交搜索任务",

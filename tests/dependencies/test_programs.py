@@ -14,7 +14,15 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from amane.dependencies.fetch import FetchError, WebFetch
-from amane.dependencies.programs import ProgramError, Release, ensure_program, install, is_newer
+from amane.dependencies.programs import (
+    ProgramError,
+    Release,
+    ensure_program,
+    install,
+    is_newer,
+    sweep_leftovers,
+    tools_dir,
+)
 from amane.dependencies.records import Choice, RecordBook, read_records
 from amane.net.mihomo_program import MIHOMO
 from tests.dependencies.fakes import PINNED, PROGRAM, Site, sha, tool, zipped
@@ -195,3 +203,17 @@ async def test_web_fetch_goes_direct_when_the_proxy_does_not_work(
         assert target.read_bytes() == PROGRAM and seen[-1] == (len(PROGRAM), len(PROGRAM))
         with pytest.raises(FetchError, match="HTTP 404"):
             await fetch.text(f"{site}/missing")
+
+
+@pytest.mark.asyncio
+async def test_half_finished_downloads_are_swept(tmp_path: Path) -> None:
+    """(fork, Q616) 强杀留下的 .download / .partial 清掉并报出版本; 装好的版本不动."""
+    program = tool()
+    root = tools_dir(tmp_path) / program.name
+    (root / "2.0.0.partial").mkdir(parents=True)
+    (root / "2.0.0.download").write_bytes(b"half")
+    (root / "1.0.0").mkdir()
+    (root / "1.0.0" / EXE).write_bytes(PROGRAM)
+    assert await sweep_leftovers(program, tmp_path) == ["2.0.0"]
+    assert [entry.name for entry in root.iterdir()] == ["1.0.0"]
+    assert await sweep_leftovers(program, tmp_path) == []

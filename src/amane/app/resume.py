@@ -1,11 +1,12 @@
 """启动时对上次没做完的任务的处置: 摘要、继续 / 重新开始 / 全部放弃.
 
-「没做完」指仍排队的刮削、整理、演员刮削与刷新 (``RESUME_TYPES``). 三种处置都只动这几类, 且只动
-在启动快照里 (``scope``, 启动清扫后排队任务的 id 集合) 的任务: 等待决定期间新提交的不碰.
-其余类型 (清理、超分、删除、演员推送等) 一概不动.
+「没做完」指仍排队的任务. 询问时 worker 整个停住, 所以摘要里各类型都数 (``others``); 重新开始、全部放弃只动
+刮削、整理、演员刮削与刷新 (``RESUME_TYPES``), 且只动在启动快照里 (``scope``, 启动清扫后排队任务的 id 集合) 的任务:
+等待决定期间新提交的不碰. 其余类型 (清理、超分、删除、演员推送等) 不取消也不重提, 决定之后接着跑.
 所有写库经 Repository, 与手动取消 / 提交同路径 (本模块不碰文件).
 """
 
+from collections import Counter
 from collections.abc import Collection, Sequence
 from typing import Literal
 
@@ -35,11 +36,12 @@ class ResumeSummary(BaseModel):
     organize: int = 0
     actor_scrape: int = 0
     refresh: int = 0
+    others: dict[TaskType, int] = Field(default_factory=dict, description="(Q617) 一起停着的其它类型各几个")
     root_task_ids: list[int] = Field(default_factory=list, description="涉及的根任务 id (升序)")
 
     @property
     def total(self) -> int:
-        return self.scrape + self.organize + self.actor_scrape + self.refresh
+        return self.scrape + self.organize + self.actor_scrape + self.refresh + sum(self.others.values())
 
 
 class ResumeOutcome(BaseModel):
@@ -54,8 +56,8 @@ class ResumeOutcome(BaseModel):
 
 
 async def snapshot_unfinished(repo: Repository) -> frozenset[int]:
-    """启动清扫后排队的刮削 / 整理 / 演员刮削 / 刷新的 id 集合: 待决定的恢复只处理它们 (按集合而非 id 上限, id 可能被复用)."""
-    queued = await repo.find_tasks(statuses=[TaskStatus.QUEUED], task_types=RESUME_TYPES)
+    """启动清扫后排队任务的 id 集合: 待决定的恢复只处理它们 (按集合而非 id 上限, id 可能被复用)."""
+    queued = await repo.find_tasks(statuses=[TaskStatus.QUEUED])
     return frozenset(task.id for task in queued if task.id is not None)
 
 
@@ -66,7 +68,14 @@ async def _queued_in_scope(repo: Repository, scope: Collection[int]) -> list[Tas
     return queued
 
 
-async def summarize_unfinished(repo: Repository, scope: Collection[int]) -> ResumeSummary:
+async def summarize_unfinished(
+    repo: Repository, scope: Collection[int], held: Collection[TaskType] = ()
+) -> ResumeSummary:
+    """``held``: 设置里挡住的类型, 不管决定什么都不认领, 不算在「一起停着的其它类型」里."""
+    everything = await repo.find_tasks(statuses=[TaskStatus.QUEUED])
+    others = Counter(
+        task.type for task in everything if task.id in scope and task.type not in RESUME_TYPES and task.type not in held
+    )
     queued = await _queued_in_scope(repo, scope)
     by_type = {task_type: sum(task.type is task_type for task in queued) for task_type in RESUME_TYPES}
     roots = sorted({root for task in queued if (root := task.root_task_id or task.id) is not None})
@@ -75,6 +84,7 @@ async def summarize_unfinished(repo: Repository, scope: Collection[int]) -> Resu
         organize=by_type[TaskType.ORGANIZE],
         actor_scrape=by_type[TaskType.ACTOR_SCRAPE],
         refresh=by_type[TaskType.REFRESH],
+        others=dict(others),
         root_task_ids=roots,
     )
 

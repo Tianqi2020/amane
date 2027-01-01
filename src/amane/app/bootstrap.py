@@ -179,6 +179,8 @@ from .task_log_usage import TaskLogUsageCache  # (fork)
 from .trash_janitor import TrashJanitor
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from sqlalchemy.ext.asyncio import AsyncEngine
 
     from .data_usage.models import DataUsagePart  # (fork)
@@ -406,8 +408,13 @@ async def _rebuild_scan_alerts(repo: Repository, alerts: AlertBoard) -> None:
     await request_scan_alert_rebuild(repo, alerts)
 
 
-async def start_app(config: ConfigManager | None = None) -> AppSession:
-    """按约定顺序组装并启动完整进程, 返回可 ``aclose`` 的会话."""
+async def start_app(
+    config: ConfigManager | None = None, *, on_serving: Callable[[AppRuntime], None] | None = None
+) -> AppSession:
+    """按约定顺序组装并启动完整进程, 返回可 ``aclose`` 的会话.
+
+    (fork, Q605) ``on_serving`` 在运行时对象建好、启动补做开始之前调用一次.
+    """
     reset_sweep_throttle()  # 同一进程内重启: 清掉上一轮的「正在关闭」标志与节流记录
     config = config if config is not None else ConfigManager.with_cold()
     # (fork) 弃置压缩包的钥匙表: 当前与历史密码各补一把钥匙 (可重复跑)
@@ -654,6 +661,110 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         rehold_data_pack=data_pack_rehold(config),  # (fork)
     )
 
+    facet_rule_rerun = FacetRuleRerun(
+        repo, lambda: lineage_store, get_sources=lambda: sources_store, get_hot=lambda: config.hot
+    )  # (fork) 规则登记的自动重跑
+    post_batch_dedup = PostBatchDedup(repo, lambda: config.hot, facet_rule_rerun.underway)  # (fork)
+    outputs_stale_auto = OutputsStaleAuto(repo, facet_rule_rerun.underway)  # (fork) 自动重跑做完后的 NFO 过期检查
+    worker = AsyncWorker(
+        repo=repo,
+        handlers=handlers,
+        concurrency=hot.worker.concurrency,
+        poll_interval=hot.worker.poll_interval,
+        start_interval=hot.worker.start_interval,
+        shutdown_timeout=hot.worker.shutdown_timeout,
+        event_bus=event_bus,
+        log_dir=cold.log_dir,
+        get_hot=lambda: config.hot,
+        max_parked=hot.worker.effective_max_parked,  # (fork) 工作位软让位
+        on_groups_settled=settled_hooks(
+            ("规则重跑", facet_rule_rerun.on_groups),
+            ("自动查重", post_batch_dedup.on_groups),
+            ("NFO 过期检查", outputs_stale_auto.on_groups),
+            ("空条目清理", request_on_groups),
+        ),  # (fork) 规则重跑往下走 (先于批量查重: 它刚排上的同类查重就不再排)、批量刮削后自动查重、过期检查
+        on_groups_closing=post_batch_dedup.defer,  # (fork) 关闭时不再排任务, 只记下待查重的分组
+        extra_held_types=translation_gate().held_task_types,  # (fork) 翻译后端在等条件时纯翻译任务留队
+        unavailable_sites=lambda: unavailable_sites_of(
+            sessions, stack.browser, exit_health
+        ),  # (fork) 与重建 worker 时同一个构造
+    )
+    feed_service = FeedService(repo, web_client)
+
+    # (fork, Q501 / Q505) 界面会话与无人模式: 启动时从库里载入
+    access = AccessGeneration(repo, cold.data_dir)
+    ui_sessions = UiSessionService(repo, lambda: config.hot.access, cold.data_dir, generation=access)
+    unattended = UnattendedService(repo, event_bus, access)
+    ui_sessions.retract = partial(retract_after_reuse, ui_sessions, unattended, config)
+    await load_access(access, ui_sessions, unattended)
+
+    playback_state = PlaybackState()
+    runtime = AppRuntime(
+        ui_sessions=ui_sessions,  # (fork)
+        unattended=unattended,  # (fork)
+        data_usage_scans=data_usage_scans,  # (fork)
+        task_log_usage=task_log_usage,  # (fork)
+        repo=repo,
+        config=config,
+        worker=worker,
+        web_client=web_client,
+        http_client=http_client,
+        factory=factory,
+        event_bus=event_bus,
+        release_checker=ReleaseChecker(),
+        resource_store=resource_store,
+        proxy_failure_cache=ProxyFailureCache(),
+        feed_service=feed_service,
+        safe_dirs=safe_dirs,
+        api_token=api_token,
+        image_token=image_token,
+        translation_cache=translation_cache,
+        translation_coalescer=translation_coalescer,
+        ruling_store=ruling_store,
+        raw_page_store=raw_page_store,
+        sources_store=sources_store,
+        sources_purger=sources_purger,
+        lineage_store=lineage_store,
+        hot_source=hot_source,
+        r18_db=r18_db,
+        agent_service=agent_service,
+        plugin_manager=plugin_manager,
+        playback_state=playback_state,
+        library_locks=library_locks,
+        inventory_store=inventory_store,
+        legacy_cleanup_store=legacy_cleanup_store,
+        semantic=semantic_service,
+        playback_factory=PlaybackFactory(
+            plugin_manager=plugin_manager,
+            plugin_configs=hot.plugins,
+            http_client=http_client,
+            web_client=web_client,
+            data_dir=cold.data_dir,
+            proxy=hot.network.proxy,
+            state=playback_state,
+        ),
+        browser=stack.browser,
+        sessions=sessions,
+        exit_health=exit_health,  # (fork) 代理池
+        alerts=alerts,
+        forum=forum_hub,
+        recompute_worker=worker_main,  # (fork) 离线重算的多进程分片
+        cloud115_repack=cloud115_repack,  # (fork)
+        cloud115_jobs=cloud115_jobs,  # (fork)
+        transcode=transcode,  # (fork)
+        sound=sound,  # (fork)
+        dependencies=dependencies,  # (fork)
+        started_at=facet_rule_rerun.started_at,  # (fork)
+        llm_service=llm_service,
+    )
+    live: list[AppRuntime] = []
+    live.append(runtime)  # (fork)
+    # (fork, Q605) 到这里接口要用的东西都建好了: 可以开始接请求 (写请求仍等补做完, api/startup_gate.py).
+    # 下面的启动补做顺序不变.
+    if on_serving is not None:
+        on_serving(runtime)
+        await asyncio.sleep(0)
+
     # 上次若被强杀 (开发版重启脚本), 会留下永远 RUNNING 的行; 须在 worker 认领前清扫.
     # 先放回被中断的整理任务, 再对账整理意图 (被打断在「文件已挪、路径未提交」的补提交路径并补排整理):
     # 补排经 enqueue_organize 去重: 只有带 media_file_ids、选项相同的排队整理算覆盖; 放回的原任务按目录 / 整库时
@@ -676,8 +787,6 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         if requeued or failed:
             logger.warning("interrupted tasks from previous run", requeued=requeued, marked_failed=failed)
         await alert_interrupted(repo)  # (fork) 不自动续做的任务进告警栏
-
-    live: list[AppRuntime] = []
 
     def worker_running() -> bool:  # 改过设置后执行器会换新的, 要看现在的 (含退役中的)
         return any(r.running_task_count for r in live)
@@ -796,34 +905,6 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         if waiting:
             logger.info("files passed review, organize left to user", files=waiting)
 
-    facet_rule_rerun = FacetRuleRerun(
-        repo, lambda: lineage_store, get_sources=lambda: sources_store, get_hot=lambda: config.hot
-    )  # (fork) 规则登记的自动重跑
-    post_batch_dedup = PostBatchDedup(repo, lambda: config.hot, facet_rule_rerun.underway)  # (fork)
-    outputs_stale_auto = OutputsStaleAuto(repo, facet_rule_rerun.underway)  # (fork) 自动重跑做完后的 NFO 过期检查
-    worker = AsyncWorker(
-        repo=repo,
-        handlers=handlers,
-        concurrency=hot.worker.concurrency,
-        poll_interval=hot.worker.poll_interval,
-        start_interval=hot.worker.start_interval,
-        shutdown_timeout=hot.worker.shutdown_timeout,
-        event_bus=event_bus,
-        log_dir=cold.log_dir,
-        get_hot=lambda: config.hot,
-        max_parked=hot.worker.effective_max_parked,  # (fork) 工作位软让位
-        on_groups_settled=settled_hooks(
-            ("规则重跑", facet_rule_rerun.on_groups),
-            ("自动查重", post_batch_dedup.on_groups),
-            ("NFO 过期检查", outputs_stale_auto.on_groups),
-            ("空条目清理", request_on_groups),
-        ),  # (fork) 规则重跑往下走 (先于批量查重: 它刚排上的同类查重就不再排)、批量刮削后自动查重、过期检查
-        on_groups_closing=post_batch_dedup.defer,  # (fork) 关闭时不再排任务, 只记下待查重的分组
-        extra_held_types=translation_gate().held_task_types,  # (fork) 翻译后端在等条件时纯翻译任务留队
-        unavailable_sites=lambda: unavailable_sites_of(
-            sessions, stack.browser, exit_health
-        ),  # (fork) 与重建 worker 时同一个构造
-    )
     repo.set_group_notifier(worker.notify_groups)
     if paused := pause_state.load(cold.data_dir):  # (fork) 重启前按下的暂停还在
         worker.set_paused(True)
@@ -836,7 +917,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         try:  # (fork) 读不出上次没做完的任务: 照常启动, 自动任务先暂停, 由用户决定
             with failures.startup("unfinished_tasks", "启动时上次没做完的任务没读出来, 自动任务已暂停"):
                 resume_scope = await snapshot_unfinished(repo)
-                unfinished = await summarize_unfinished(repo, resume_scope)
+                unfinished = await summarize_unfinished(repo, resume_scope, hot.worker.held_types)
         except Exception:
             logger.warning("unfinished task snapshot failed", exc_info=True)
             worker.set_paused(True)
@@ -935,7 +1016,6 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
 
     outputs_fill_task = asyncio.create_task(_fill_output_numbers(outputs_store, cold.db_path))  # (fork)
 
-    feed_service = FeedService(repo, web_client)
     feed_task = asyncio.create_task(feed_service.start())
 
     emitter_task: asyncio.Task[None] | None = None
@@ -999,76 +1079,9 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
             hint=failures.NEXT_START,
         )
 
-    # (fork, Q501 / Q505) 界面会话与无人模式: 启动时从库里载入
-    access = AccessGeneration(repo, cold.data_dir)
-    ui_sessions = UiSessionService(repo, lambda: config.hot.access, cold.data_dir, generation=access)
-    unattended = UnattendedService(repo, event_bus, access)
-    ui_sessions.retract = partial(retract_after_reuse, ui_sessions, unattended, config)
-    await load_access(access, ui_sessions, unattended)
-
-    playback_state = PlaybackState()
-    runtime = AppRuntime(
-        ui_sessions=ui_sessions,  # (fork)
-        unattended=unattended,  # (fork)
-        data_usage_scans=data_usage_scans,  # (fork)
-        task_log_usage=task_log_usage,  # (fork)
-        repo=repo,
-        config=config,
-        worker=worker,
-        web_client=web_client,
-        http_client=http_client,
-        factory=factory,
-        event_bus=event_bus,
-        release_checker=ReleaseChecker(),
-        resource_store=resource_store,
-        proxy_failure_cache=ProxyFailureCache(),
-        watcher_service=watcher_service,
-        feed_service=feed_service,
-        resume_pending=resume_pending,
-        resume_scope=resume_scope,
-        safe_dirs=safe_dirs,
-        api_token=api_token,
-        image_token=image_token,
-        translation_cache=translation_cache,
-        translation_coalescer=translation_coalescer,
-        ruling_store=ruling_store,
-        raw_page_store=raw_page_store,
-        sources_store=sources_store,
-        sources_purger=sources_purger,
-        lineage_store=lineage_store,
-        hot_source=hot_source,
-        r18_db=r18_db,
-        agent_service=agent_service,
-        plugin_manager=plugin_manager,
-        playback_state=playback_state,
-        library_locks=library_locks,
-        inventory_store=inventory_store,
-        legacy_cleanup_store=legacy_cleanup_store,
-        semantic=semantic_service,
-        playback_factory=PlaybackFactory(
-            plugin_manager=plugin_manager,
-            plugin_configs=hot.plugins,
-            http_client=http_client,
-            web_client=web_client,
-            data_dir=cold.data_dir,
-            proxy=hot.network.proxy,
-            state=playback_state,
-        ),
-        browser=stack.browser,
-        sessions=sessions,
-        exit_health=exit_health,  # (fork) 代理池
-        alerts=alerts,
-        forum=forum_hub,
-        recompute_worker=worker_main,  # (fork) 离线重算的多进程分片
-        cloud115_repack=cloud115_repack,  # (fork)
-        cloud115_jobs=cloud115_jobs,  # (fork)
-        transcode=transcode,  # (fork)
-        sound=sound,  # (fork)
-        dependencies=dependencies,  # (fork)
-        started_at=facet_rule_rerun.started_at,  # (fork)
-        llm_service=llm_service,
-    )
-    live.append(runtime)  # (fork)
+    runtime.watcher_service = watcher_service
+    runtime.resume_pending = resume_pending
+    runtime.resume_scope = resume_scope
     agent_service.bridge.safe_dirs = None if safe_dirs is None else list(safe_dirs)
     agent_service.bridge.watcher = watcher_service
     agent_service.bridge.cancel_running_task = runtime.cancel_task

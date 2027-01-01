@@ -402,6 +402,7 @@ class TaskResumeStatus(BaseModel):
     organize: int = 0
     actor_scrape: int = 0
     refresh: int = 0
+    others: dict[TaskType, int] = Field(default_factory=dict, description="一起停着的其它类型各几个")
     root_task_ids: list[int] = Field(default_factory=list, description="涉及的根任务 id (升序)")
 
 

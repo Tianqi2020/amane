@@ -46,6 +46,27 @@ def _newest(root: Path, pattern: str, now: datetime) -> datetime | None:
     return max(stamps, default=None)
 
 
+def last_daily_backup(data_dir: Path, *, now: datetime | None = None) -> datetime | None:
+    """(Q619) 最近一份主库每日备份的时刻; 没有或目录读不了时为空."""
+    now = now or datetime.now(UTC)
+    try:
+        return _newest(data_dir / BACKUP_DIRNAME, f"amane.db.pre-migrate-{_LABEL}-*.bak", now)
+    except OSError:
+        return None
+
+
+def backups_dir_problem(data_dir: Path) -> Path | None:
+    """(Q619) ``backups`` 在而用不了 (不是文件夹、读不了) 时返回它."""
+    root = data_dir / BACKUP_DIRNAME
+    try:
+        next(root.iterdir(), None)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return root
+    return None
+
+
 def daily_backup(data_dir: Path, *, busy: bool, now: datetime | None = None) -> str:
     """返回 ``made`` / ``not_due`` / ``unchanged`` / ``busy``."""
     now = now or datetime.now(UTC)

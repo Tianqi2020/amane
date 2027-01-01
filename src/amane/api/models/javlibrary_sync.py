@@ -24,6 +24,7 @@ class JavlibrarySyncStatus(BaseModel):
     enabled: bool = Field(description="总开关")
     cron: str = Field(description="定时同步的 cron (本机时间)")
     running: bool = Field(description="有同步任务在排队或运行")
+    held: bool = Field(default=False, description="排着队但被挡住, 没有在跑")
     write_locked: bool = Field(
         description="写接口参数还没实测核对 (硬闸 FAVORITE_TYPE_VERIFIED 为假): 同步只读不写, 界面开关禁用"
     )
