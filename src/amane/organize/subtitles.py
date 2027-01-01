@@ -8,7 +8,7 @@ import structlog
 from ..enums import ActorGender, MoveMode
 from ..library.rules import MEDIA_EXTENSIONS
 from ..parsing import FileInfo, SubtitleIndex
-from ..utils.threads import in_thread
+from ..utils.threads import in_thread, read_in_thread
 from .file import PlaceOutcome, execute_organize
 from .multi_version import drop_owned_by_others
 from .path_templates import LEGACY_SUBTITLE_TEMPLATE_DEFAULT, resolve_subtitle_path
@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 logger = structlog.get_logger()
 
 
-@in_thread
+@read_in_thread
 def discover_subtitles(video_path: Path, extensions: Sequence[str]) -> list[Path]:
     """视频同层 (不递归) 的关联字幕; 空扩展名列表不发现.
 

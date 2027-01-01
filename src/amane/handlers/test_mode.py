@@ -22,7 +22,10 @@ from ..library.watch_suspension import get_watch_suspension
 from ..organize.worklog import RestoredMove, record_restored
 from ..utils.path import nfc_path, path_key
 from ..utils.settle import finish_despite_cancel, settle_before_cancel
-from ._common import LibraryTaskLocks
+from ._common import (
+    LibraryTaskLocks,
+    stalled_postpone,  # (fork, Q425)
+)
 from .discard import DiscardRestoreHandler
 from .file import wait_detached_organize
 from .models import (
@@ -114,6 +117,8 @@ class TestModeUndoHandler(TaskHandler[TestModeUndoPayload, TestModeUndoResult]):
         result = TestModeUndoResult()
         touched: set[int] = set()
         restored: list[JournalEntry] = []
+        if waiting := await stalled_postpone(self._repo, wanted):  # (fork, Q425)
+            return waiting
         async with AsyncExitStack() as stack:
             # 与 ORGANIZE / DELETE 共用库锁, 按 id 升序依次获取以避免死锁.
             for lib_id in wanted:

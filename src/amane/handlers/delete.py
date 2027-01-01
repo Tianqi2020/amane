@@ -43,7 +43,10 @@ from ..library.recycle import RecycleBatch, TrashBatchKind
 from ..utils.path import is_name_surrogate, path_key
 from ..utils.settle import finish_despite_cancel, settle_before_cancel
 from ..utils.threads import in_thread, path_is_dir
-from ._common import LibraryTaskLocks
+from ._common import (
+    LibraryTaskLocks,
+    stalled_postpone,  # (fork, Q425)
+)
 from .duration_review import recheck_after_removal
 from .models import DeletePayload, DeleteResult
 from .protocol import TaskHandler, TaskResult
@@ -116,6 +119,8 @@ class DeleteHandler(TaskHandler[DeletePayload, DeleteResult]):
         library_root = Path(library.path)
         if not same_path(inventory.root, library_root):
             return TaskResult(success=False, error=f"库路径已变更: {inventory.root} → {library_root}")
+        if waiting := await stalled_postpone(self._repo, [payload.library_id]):  # (fork, Q425)
+            return waiting
         if not await path_is_dir(library_root):
             return TaskResult(success=False, error=f"不是目录: {library.path}")
 

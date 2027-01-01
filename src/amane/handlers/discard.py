@@ -22,6 +22,7 @@ from pydantic import ValidationError
 
 from .. import task_issues  # (fork)
 from ..cloud115.parts import special_of
+from ..concurrency import stall  # (fork, Q425)
 from ..config import DiscardConfig, HotSettings
 from ..config.manager import DiscardPackKind
 from ..db.discard import DiscardedArchive, DiscardedMember, DiscardRecord, PackFile
@@ -46,7 +47,12 @@ from ..parsing.file_info import parse_file_info
 from ..utils.path import path_key
 from ..utils.settle import finish_despite_cancel  # (fork)
 from ..utils.threads import existing_disk_path
-from ._common import LibraryTaskLocks, finalize_media_file, register_media_file
+from ._common import (
+    LibraryTaskLocks,
+    finalize_media_file,
+    register_media_file,
+    stalled_postpone,  # (fork, Q425)
+)
 from .discard_data_pack import build_pack_material, data_job
 from .discard_leftovers import find_leftovers
 from .discard_movie_nfo import combine_mirror, ensure_movie_nfos, mirror_notes, remove_movie_nfos
@@ -224,6 +230,9 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
         config = self._hot.discard
         await asyncio.to_thread(locate_rar, config.rar_path)
         all_libraries = await self._repo.list_libraries()
+        involved = [m.library_id for m in await self._repo.get_media_by_metadata_id(payload.metadata_id)]
+        if waiting := await stalled_postpone(self._repo, involved, extra=[config.archive_root]):  # (fork, Q425)
+            return waiting
         archive_root = await asyncio.to_thread(
             files.check_archive_root, config.archive_root, [Path(r) for lib in all_libraries for r in lib.roots]
         )
@@ -269,6 +278,7 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
         ]
         return pack_stems(metadata.number, metadata.variant, cds, taken)
 
+    @stall.writes  # (fork, Q425)
     async def _execute(
         self,
         payload: DiscardPayload,
@@ -541,6 +551,10 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
             raise files.DiscardError("该影片不是弃置状态")
         record = _load_record(metadata, strict=not payload.clear_only)
         libraries = {lib.id: lib for lib in await self._repo.list_libraries() if lib.id is not None}
+        involved = [a.library_id for a in record.archives if a.library_id in libraries]
+        folders = [self._hot.discard.archive_root]
+        if waiting := await stalled_postpone(self._repo, involved, extra=folders):  # (fork, Q425)
+            return waiting
         async with AsyncExitStack() as stack:
             await _lock_libraries(
                 stack, self._locks, [a.library_id for a in record.archives if a.library_id in libraries]
@@ -557,6 +571,7 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
         info = (await self._repo.download_library_info([meta.number])).get(number_key(meta.number))
         return info is not None and info.has_video
 
+    @stall.writes  # (fork, Q425)
     async def _clear_only(
         self, payload: DiscardRestorePayload, record: DiscardRecord, libraries: dict[int, Library]
     ) -> TaskResult[DiscardRestoreResult]:
@@ -616,6 +631,7 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
             ),
         )
 
+    @stall.writes  # (fork, Q425)
     async def _extract_and_place(
         self, payload: DiscardRestorePayload, record: DiscardRecord, libraries: dict[int, Library], metadata: Metadata
     ) -> TaskResult[DiscardRestoreResult]:

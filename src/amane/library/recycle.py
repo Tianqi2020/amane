@@ -27,6 +27,7 @@ import structlog
 from pydantic import BaseModel, ValidationError
 
 from .. import failures  # (fork)
+from ..concurrency import stall  # (fork, Q425)
 from ..utils.path import is_name_surrogate
 from .rules import RESERVED_DIRNAMES, TRASH_DIRNAME
 
@@ -246,6 +247,7 @@ def tree_size(path: Path, on_entry: Callable[[], None] | None = None) -> int:
         except OSError:
             continue
         for child in children:
+            stall.beat()  # (fork, Q425)
             if on_entry is not None:  # (fork)
                 on_entry()
             try:
