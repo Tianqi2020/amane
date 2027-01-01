@@ -1014,3 +1014,29 @@ async def test_small_image_is_not_downloaded_twice_in_one_task(
     track_local_failures()
     assert await get() is None
     assert download.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_small_image_is_judged_from_memory_without_a_policy(
+    resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch
+):
+    """(Q593) 同一任务里先带大小判据、再不带判据要同一张: 只发一次整图请求, 两次都不采用; 下限调低的照常下."""
+    buffer = io.BytesIO()
+    Image.new("RGB", (8, 8)).save(buffer, "JPEG")
+    client, _ = _stub_client(monkeypatch, final_url=_REQUEST, content=buffer.getvalue())
+    download = AsyncMock(side_effect=client.download)
+    monkeypatch.setattr(client, "download", download)
+    monkeypatch.setattr("amane.media.resource_store.size_calibrated", lambda *_: True)
+
+    async def get(policy: SizePolicy | None) -> Path | None:
+        return await resource_store.acquire(_REQUEST, client, kind="cover", size_policy=policy)
+
+    track_local_failures()
+    assert await get(SizePolicy(min_bytes={"cover": 100_000})) is None
+    assert await get(None) is None
+    assert download.await_count == 1
+    problem = resource_store.problem(_REQUEST)
+    assert problem is not None and problem.cause == "rejected"
+
+    assert await get(SizePolicy(min_bytes={"cover": 1})) is not None
+    assert download.await_count == 2
