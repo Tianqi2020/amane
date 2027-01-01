@@ -11,8 +11,8 @@
 - 横图分两档: DVD 封套比例 (``DVD_JACKET_MIN`` ~ ``DVD_JACKET_MAX``) 排在 16:9 这类更宽的前面, 同档保持站点顺序.
   首张更宽而后面有 DVD 封套 (不是降级站 / 比例被换掉 / 带水印的) 时换成它.
 - 封套扫描图可能只在 DMM 剧照首张 (``sample_jacket``): DMM 把封面位 (``pl``) 换成只有正面的图后, 完整封套仍是 jp-1.
-  一张横版封套候选都没有时, 剧照首张是 DVD 封套比例、且正面与本片某张竖版封面是同一幅画的, 当封套用 (比例相符的普通剧照也很多,
-  只看比例不认).
+  一张横版封套候选都没有 (或首张比 DVD 封套宽, 如 16:9) 时, 剧照首张是 DVD 封套比例、且正面与本片某张竖版封面是同一幅画的, 当封套用 (比例相符的普通剧照也很多,
+  只看比例不认). 借到的照常再比版次官网 / DUGA 的大图.
 - mgstage 宣传横幅不当封套 (``is_promo_banner``): 那是「片商标志 + 小封面」拼成的图, 比例与尺寸像 16:9 横图, 不能当封套.
   它不被提前; 首张触发重排 (首张是横幅、竖图或更宽的图) 时从封套候选里去掉, 只剩它时按没有横图处理 (没有别的图时也不用它).
   首张本来就是合用的封套时不重排, 排在后面的横幅仍留在列表里, 不影响封面.
@@ -35,8 +35,9 @@ from urllib.parse import urlsplit
 
 from ..crawlers.sites.dmm_cdn import PICS_CDN
 from .cover_check import JACKET_RATIO_MAX
+from .cover_ratio import short_hash
 from .cover_watermark import is_watermarked_url
-from .duga_cover import clearly_larger, same_front, same_shape
+from .duga_cover import NEAR_FRONT, clearly_larger, front_correlation, same_front, same_shape
 from .images import probe_oriented_size
 from .resource_store import META_PLACEHOLDER, RESOURCE_URL_PREFIX, internal_url_hash
 
@@ -435,11 +436,12 @@ async def sample_jacket(
     front_ratio: float,
     client: WebClient | None = None,
     size_policy: SizePolicy | None = None,
+    notes: list[str] | None = None,
 ) -> tuple[str, Size] | None:
     """(fork) ``samples`` (DMM 剧照首张) 里第一张是本片封套扫描图的 (见模块说明) 与它的尺寸; 没有返回 ``None``.
 
     ``fronts`` 是本片的封面 / 海报网址, 只拿其中缓存里有的竖图比正面; 一张都没有时无从核对, 不认.
-    不给 ``client`` 时只看缓存, 不发请求."""
+    不给 ``client`` 时只看缓存, 不发请求. 没认出来、但有图正面「差一点」(``duga_cover.NEAR_FRONT``) 时往 ``notes`` 记一笔."""
     sizes = await cached_sizes(store, fronts)
     paths = [
         path
@@ -457,9 +459,16 @@ async def sample_jacket(
         size = await asyncio.to_thread(probe_oriented_size, local) if local is not None else None
         if local is None or size is None or not is_dvd_jacket(size):
             continue
+        best = 0.0
         for path in paths:
             if await asyncio.to_thread(same_front, path, local, front_ratio=front_ratio):
                 return url, size
+            if notes is not None:
+                best = max(
+                    best, await asyncio.to_thread(front_correlation, path, local, front_ratio=front_ratio) or 0.0
+                )
+        if notes is not None and best >= NEAR_FRONT:
+            notes.append(f"cover_orient:sample_jacket:near:{best:.2f}:{short_hash(url)}")
     return None
 
 

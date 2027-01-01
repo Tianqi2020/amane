@@ -48,6 +48,7 @@ from .cover_ratio import (  # (fork) 来源取舍
 from .cover_watermark import clean_first, is_watermarked_url  # (fork) 封面水印
 from .duga_cover import (  # (fork)
     EDITION_NOTE,
+    CoverPick,
     clearly_larger,
     larger_cover,
     same_front,
@@ -878,26 +879,27 @@ async def _materialize_images(
     ratio_thumb = thumb_winner
     larger_notes: list[str] = []
     edition_pick: str | None = kept_current if kept_current in edition_covers else None
-    if (edition_covers or duga_covers) and pinned_thumbs is None and thumb_winner and thumb_local and thumb_size:
-        current_size = thumb_size
+
+    async def larger_picks(current: tuple[str, Path, tuple[int, int]]) -> list[tuple[str, CoverPick]]:
+        """(fork) 先版次官网后 DUGA, 返回依次换上的 (留痕前缀, 图); 比对留痕并进 ``larger_notes``."""
+        picks: list[tuple[str, CoverPick]] = []
         for note, covers in ((EDITION_NOTE, edition_covers), ("duga_cover", duga_covers)):
             if not covers:
                 continue
             pick, notes = await larger_cover(
-                covers,
-                (thumb_winner, thumb_local, current_size),
-                store,
-                client,
-                recheck_hours=recheck,
-                size_policy=policy,
-                note=note,
+                covers, current, store, client, recheck_hours=recheck, size_policy=policy, note=note
             )
-            larger_notes += notes
-            if pick is None:
-                continue
+            larger_notes.extend(notes)
+            if pick is not None:
+                picks.append((note, pick))
+                current = (pick.url, pick.local, pick.size)
+        return picks
+
+    if pinned_thumbs is None and thumb_winner and thumb_local and thumb_size:
+        for note, pick in await larger_picks((thumb_winner, thumb_local, thumb_size)):
             thumb_urls = _winner_first(thumb_urls, thumb_winner, thumb_trace.rejected_urls)  # 原封面紧跟在它后面
             thumb_src = thumb_winner = pick.url
-            thumb_local, current_size = pick.local, pick.size
+            thumb_local = pick.local
             if note == EDITION_NOTE:
                 edition_pick = pick.url
     # (fork) 锁定的封面是用户手动导入的而海报没锁: 海报一律从这张封面裁, 不用来源海报 (能裁时).
@@ -1229,25 +1231,36 @@ async def _materialize_images(
                 logger.info("cover lifted to jacket", url=lift.url, over=lift.front, size=lift.size)
             elif arranged.posters is not None:
                 logger.info("no landscape cover, portraits not used as cover", poster=result_poster_urls[:1])
-    # (fork, Q625) 没有横版封套候选: DMM 剧照首张是本片的封套扫描图就用它 (正面要与竖版封面是同一幅画)
+    # (fork, Q625) 没有横版封套候选, 或首张是比 DVD 封套宽的 (16:9 排在 DVD 封套后面): DMM 剧照首张是本片的封套扫描图就用它
+    # (正面要与竖版封面是同一幅画). 借到的照常再比版次官网 / DUGA 的大图.
     borrowed: dict[str, str] = {}
-    if want_thumb and pinned_thumbs is None and (no_cover or thumb_winner is None):
-        groups = {urls[0]: site for site, urls in (extrafanart_urls or {}).items() if urls}
-        jacket = await sample_jacket(
-            store,
-            first_samples(extrafanart_urls),
-            [*result_poster_urls, *thumb_urls],
-            front_ratio=config.scraping.poster_ratio,
-            client=client,
-            size_policy=policy,
-        )
-        if jacket is not None:
-            url, (width, height) = jacket
-            ordered_thumbs = [url, *(u for u in ordered_thumbs if u != url)]
-            thumb_winner, no_cover = url, False
-            borrowed[url] = groups[url]
-            orient_notes.append(f"cover_orient:sample_jacket:{groups[url]}:{width}x{height}:{short_hash(url)}")
-            logger.info("sample picture used as jacket", url=url, site=groups[url], size=jacket[1])
+    if want_thumb and pinned_thumbs is None:
+        wide_first = False
+        if verify_cover and ordered_thumbs:
+            wide_first = is_wider_than_jacket((await cached_sizes(store, ordered_thumbs[:1]))[ordered_thumbs[0]])
+        if no_cover or thumb_winner is None or wide_first:
+            jacket = await sample_jacket(
+                store,
+                first_samples(extrafanart_urls),
+                [*result_poster_urls, *thumb_urls],
+                front_ratio=config.scraping.poster_ratio,
+                client=client,
+                size_policy=policy,
+                notes=orient_notes,
+            )
+            if jacket is not None:
+                url, size = jacket
+                # 按剧照的站点顺序认来源: 几个站首张相同时记排在前面的那个
+                site = next(site for site, urls in (extrafanart_urls or {}).items() if urls[:1] == [url])
+                ordered_thumbs = [url, *(u for u in ordered_thumbs if u != url)]
+                thumb_winner, no_cover = url, False
+                borrowed[url] = site
+                orient_notes.append(f"cover_orient:sample_jacket:{site}:{size[0]}x{size[1]}:{short_hash(url)}")
+                logger.info("sample picture used as jacket", url=url, site=site, size=size)
+                if (local := await store.resolve(url)) is not None:
+                    for _note, pick in await larger_picks((url, local, size)):
+                        ordered_thumbs = [pick.url, *(u for u in ordered_thumbs if u != pick.url)]
+                        thumb_winner = pick.url
     # (fork) 现用海报是同一画面、新挑出的 (含裁出来的) 明显更小: 留用现用这张, 不用小图换掉大图
     if (
         current_poster is not None

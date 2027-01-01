@@ -8,7 +8,7 @@ import pytest
 from PIL import Image
 
 from amane.config import HotSettings
-from amane.media import materialize_images
+from amane.media import cover_orient, materialize_images
 from amane.parsing import ContentType
 
 from .test_cover_orient import _picture
@@ -26,6 +26,7 @@ OTHER_SITE_STILL = "https://img.example.test/tst001/1.jpg"
 LANDSCAPE = "https://cover.example.test/tst001.jpg"
 PORTRAIT = (1537, 2184)
 SCAN = (800, 537)
+DUGA = "https://pic.duga.jp/unsecure/tst/0001/noauth/jacket.jpg"
 
 
 class _FrontClient(FakeClient):
@@ -56,7 +57,9 @@ class _FrontClient(FakeClient):
         pytest.param(SCAN, frozenset(), {}, STILL, id="首张是本片封套"),
         pytest.param(SCAN, frozenset({STILL}), {}, None, id="比例相符但是另一幅画"),
         pytest.param((800, 450), frozenset(), {}, None, id="截图比例"),
-        pytest.param(SCAN, frozenset(), {LANDSCAPE: (840, 472)}, LANDSCAPE, id="有横版候选不借"),
+        pytest.param(SCAN, frozenset(), {LANDSCAPE: (840, 565)}, LANDSCAPE, id="有封套比例的横版候选不借"),
+        pytest.param(SCAN, frozenset(), {LANDSCAPE: (840, 472)}, STILL, id="只有 16:9 候选时借"),
+        pytest.param((800, 600), frozenset({STILL}), {}, None, id="4:3 正片截图"),
     ],
 )
 @pytest.mark.asyncio
@@ -78,3 +81,53 @@ async def test_still_is_used_as_the_jacket(
     assert out.cover_missing is (expected is None)
     assert out.borrowed_thumbs == ({STILL: "dmm"} if expected == STILL else {})
     assert out.poster_urls[0] == PORTRAIT_URL
+
+
+@pytest.mark.parametrize(
+    ("other", "expected", "used"),
+    [
+        pytest.param(frozenset(), [DUGA, STILL], True, id="DUGA 同一幅画更大"),
+        pytest.param(frozenset({DUGA}), [STILL], False, id="DUGA 是另一幅画"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_borrowed_jacket_is_compared_with_duga(
+    resource_store: ResourceStore, tmp_path: Path, other: frozenset[str], expected: list[str], used: bool
+) -> None:
+    client = cast("WebClient", _FrontClient({PORTRAIT_URL: PORTRAIT, STILL: SCAN, DUGA: (1000, 671)}, other))
+    thumbs, posters = [PORTRAIT_URL], [PORTRAIT_URL]
+    for _ in range(2):  # 第二遍拿第一遍的结果再做一次, 结果不变
+        out = await materialize_images(
+            thumbs, posters, [], resource_store, client, HotSettings(), tmp_path,
+            content_type=ContentType.CENSORED, extrafanart_urls={"dmm": [STILL]}, duga_covers=[DUGA],
+        )  # fmt: skip
+        assert out.thumb_urls[: len(expected)] == expected
+        thumbs, posters = out.thumb_urls, out.poster_urls
+        if _ == 0:
+            assert any(n.startswith("duga_cover:used:") for n in out.ratio_notes["thumb_urls"]) is used
+            assert out.borrowed_thumbs == {STILL: "dmm"}
+
+
+@pytest.mark.asyncio
+async def test_source_of_a_shared_first_still_is_the_first_site(resource_store: ResourceStore, tmp_path: Path) -> None:
+    client = cast("WebClient", _FrontClient({PORTRAIT_URL: PORTRAIT, STILL: SCAN}))
+    out = await materialize_images(
+        [PORTRAIT_URL], [PORTRAIT_URL], [], resource_store, client, HotSettings(), tmp_path,
+        content_type=ContentType.CENSORED, extrafanart_urls={"wayback_dmm": [STILL], "dmm": [STILL]},
+    )  # fmt: skip
+    assert out.borrowed_thumbs == {STILL: "wayback_dmm"}
+
+
+@pytest.mark.asyncio
+async def test_nearly_matching_still_leaves_a_note(
+    resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cover_orient, "same_front", lambda *_a, **_k: False)
+    monkeypatch.setattr(cover_orient, "front_correlation", lambda *_a, **_k: 0.85)
+    client = cast("WebClient", _FrontClient({PORTRAIT_URL: PORTRAIT, STILL: SCAN}))
+    out = await materialize_images(
+        [PORTRAIT_URL], [PORTRAIT_URL], [], resource_store, client, HotSettings(), tmp_path,
+        content_type=ContentType.CENSORED, extrafanart_urls={"dmm": [STILL]},
+    )  # fmt: skip
+    assert out.cover_missing
+    assert any(n.startswith("cover_orient:sample_jacket:near:0.85:") for n in out.ratio_notes["thumb_urls"])
