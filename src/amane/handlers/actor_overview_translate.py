@@ -445,7 +445,9 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
                     and current_row.status is OverviewTranslationStatus.OK
                     and current_row.translated_text
                 ):
-                    old = check_translation(current_row.translated_text, source.text, target, terms[0], bio=True)
+                    old = check_translation(
+                        current_row.translated_text, source.text, target, terms[0], bio=True, stored=True
+                    )
                     if severity(old) <= severity(issues):  # 取毛病最少的一次
                         if last and await self._restore_kept(actor_id, source.text, current_row, target, terms[0]):
                             result.translated += 1

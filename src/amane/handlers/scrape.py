@@ -4555,7 +4555,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     [g.text.strip() for g in fewer_term_guards(plot, required, aliases)], target, MetadataField.PLOT
                 )
             )
-            return translated_before and not check_translation(existing_plot, plot, target, required)
+            return translated_before and not check_translation(existing_plot, plot, target, required, stored=True)
         existing_rank = _existing_plot_rank(plot_records, existing_plot, input_hash, guarded.restore)
         # 同级时缓存里的不覆盖库里的; 第二层记着同一份原文译过 (系统自己的记录) 同级时照旧采用它.
         # (fork) 同级的缓存译文比库里译文的记录新 (这份原文在库里译文之后又译过, 如调模型的离线重算写回的那份) 也照旧采用:
@@ -4991,7 +4991,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             return translated
         issues = check_translation(translated, plot, target, terms[0])
         if retried and existing and existing != translated:
-            old = check_translation(existing, plot, target, terms[0])
+            old = check_translation(existing, plot, target, terms[0], stored=True)
             if severity(old) <= severity(issues) and not needs_llm_translation(existing, target):
                 guarded = protect(plot, terms[0], terms[1])
                 await self._recache_first(

@@ -303,3 +303,39 @@ def test_lost_short_name_after_kanji_and_particle_is_reported() -> None:
 def test_given_name_before_honorific_and_particle(suffix: str) -> None:
     """名的假名写法只在全平假名读音里有时, 「名+称呼+助词」也认得出."""
     assert given_name_tokens(["日向理名", "ひなたりな"], f"3年生のりな{suffix}ドビューっと。") == ["りな"]
+
+
+@pytest.mark.parametrize(
+    ("source", "translated", "name"),
+    [
+        # 假名名: 汉字加助词后那处以前没换占位符, 写成了汉字
+        ("ゆうは帰った。教授の手はゆうの腰へ。", "ゆう回家了。教授的手伸向了优的腰间。", "ゆう"),
+        # 句数对不上也按次数认
+        ("ゆうは帰った。教授の手はゆうの腰へ。", "ゆう回家了，教授的手伸向了优的腰间。", "ゆう"),
+        # 「她们」说的不是她一个人
+        ("あいは帰った。北はあいを騙す。", "あい回家了。北欺骗了爱，把她们带走。", "あい"),
+        # 带称呼的署名按名本身数 (汉字名)
+        ("涼子は来た。俺は涼子を呼ぶ。", "涼子来了。我呼唤凉子。", "涼子さん"),
+    ],
+)
+def test_name_rewritten_in_one_of_several_places(source: str, translated: str, name: str) -> None:
+    issues = check_translation(translated, source, Language.ZH_CN, [name], stored=True)
+    assert [i.code for i in issues] == ["name_rewritten"]
+
+
+@pytest.mark.parametrize(
+    ("source", "translated"),
+    [
+        ("ゆうは帰った。教授の手はゆうの腰へ。", "ゆう回家了。教授的手伸向了她的腰间。"),  # 换成代词
+        ("ゆうは帰った。教授の手はゆうの腰へ。", "ゆう回家了。教授的手伸向了ゆう的腰间。"),  # 都保住了
+        ("ゆうは帰った。そして、ゆうは寝た。", "ゆう回家了。然后睡了。"),  # 那一处当时换了占位符: 只是省略
+    ],
+)
+def test_omitted_or_pronoun_is_not_a_rewritten_name(source: str, translated: str) -> None:
+    assert not check_translation(translated, source, Language.ZH_CN, ["ゆう"], stored=True)
+
+
+def test_fresh_translation_is_not_judged_by_kana_name_count() -> None:
+    """刚翻的译文名字是占位符送的, 少掉的只会是省略, 不为它重问."""
+    source = "ゆうは帰った。教授の手はゆうの腰へ。"
+    assert not check_translation("ゆう回家了。教授的手伸向腰间。", source, Language.ZH_CN, ["ゆう"])

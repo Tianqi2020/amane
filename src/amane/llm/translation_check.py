@@ -19,7 +19,7 @@ from ..aggregate import tunables
 from ..enums import Language
 from ..utils import zhconv
 from ..utils.language import is_chinese_target
-from .term_guard import compiled_term, squash
+from .term_guard import HONORIFICS, compiled_term, squash, term_pattern
 from .term_keep import is_common_katakana, is_genre_word
 
 __all__ = [
@@ -32,6 +32,7 @@ __all__ = [
     "named_readings",
     "opening_readings",
     "restore_reading",
+    "rewritten_names",
     "severity",
 ]
 
@@ -589,12 +590,66 @@ _READING = re.compile(r"[（(][ぁ-ゖァ-ヺー・\s]{2,30}[）)]")
 _PREDICATE = re.compile("ます|ました|ません|です|でした|ください|ている|ていた|される|られる")
 
 
-def _name_issues(translated: str, source: str, keep: list[str]) -> list[Issue]:
+_CALLED = re.compile(f"(?<=..)(?:{HONORIFICS}|ちゃ)$")
+_KANA_ONLY = re.compile("[ぁ-ゖァ-ヺー]+")
+_HER = re.compile("她(?!们)")
+"""译句里单指女演员本人的写法: 名换成代词不算改写."""
+
+
+def _missed_before(name: str, text: str) -> list[int]:
+    """以前的换占位符匹配式认不到、现在认得到的各处起点: 那时送翻译的就是原名, 模型才写得成别的字."""
+    old = {m.start() for m in re.finditer(term_pattern(name, False), text)}
+    return [m.start() for m in compiled_term(name).finditer(text) if m.start() not in old]
+
+
+def _kana_rewritten(name: str, translated: str, source: str) -> bool:
+    if not _missed_before(name, source) or squash(translated).count(name) >= len(compiled_term(name).findall(source)):
+        return False
+    before, after = _sentences(source), _sentences(translated)
+    if len(before) != len(after):
+        return True
+    pattern = compiled_term(name)
+    return any(
+        _missed_before(name, a) and squash(b).count(name) < len(pattern.findall(a)) and not _HER.search(b)
+        for a, b in zip(before, after)
+    )
+
+
+def rewritten_names(translated: str, source: str, keep: Iterable[str], *, stored: bool = False) -> list[str]:
+    """(Q602) 名字别处保住了、少掉的那处被改写的名字. 只查在不在看不出这种, 要按出现次数.
+
+    - 汉字名: 少了几处, 而译文里有它的简体写法 (原文没有): 任何时候都算.
+    - 假名名, 只查库里已有的译文 (``stored``): 原名有一处是以前的匹配式认不到的 (原样送给了模型), 译文里这个名又比原文少;
+      原文与译文句数相同时逐句看, 那一句的译句用单指她的代词代替的不算.
+      刚翻出来的译文不按这条: 名字是换成占位符送翻译的, 模型写不出别的字, 少掉的只会是省略主语, 重问白花调用."""
+    plain_source, plain = squash(source), squash(translated)
+    found: list[str] = []
+    for name in dict.fromkeys(squash(_CALLED.sub("", n.strip())) for n in keep):
+        if not name or name not in plain:
+            continue  # 整个没了的由 ``name_lost`` 管
+        if _KANA_ONLY.fullmatch(name):
+            if stored and _kana_rewritten(name, translated, source):
+                found.append(name)
+            continue
+        simplified = zhconv.convert(name, "zh-cn")
+        if (
+            simplified != name
+            and simplified in plain
+            and simplified not in plain_source
+            and plain.count(name) < plain_source.count(name)
+        ):
+            found.append(name)
+    return found
+
+
+def _name_issues(translated: str, source: str, keep: list[str], *, stored: bool = False) -> list[Issue]:
     squashed = squash(translated)
     found: list[Issue] = []
     lost = [n for n in keep if compiled_term(n).search(source) and squash(n) not in squashed]
     if lost:
         found.append(Issue("name_lost", False, lost[0]))
+    if rewritten := rewritten_names(translated, source, keep, stored=stored):
+        found.append(Issue("name_rewritten", False, rewritten[0]))
     known = zhconv.convert(source, "zh-cn") + source
     if all(match in known for match in _ZH_NICKNAME.findall(translated)):
         return found  # 没有冒出原文没有的「某某小姐 / 酱」
@@ -607,7 +662,8 @@ def _name_issues(translated: str, source: str, keep: list[str]) -> list[Issue]:
             or is_common_katakana(name)
         ):
             continue
-        found.append(Issue("name_rewritten", False, name))
+        if not any(i.code == "name_rewritten" for i in found):
+            found.append(Issue("name_rewritten", False, name))
         break
     return found
 
@@ -633,11 +689,18 @@ def _stray_words(translated: str, source: str, keep: list[str]) -> list[Issue]:
 
 
 def check_translation(
-    translated: str, source: str, target: Language, keep: Iterable[str] = (), *, bio: bool = False
+    translated: str,
+    source: str,
+    target: Language,
+    keep: Iterable[str] = (),
+    *,
+    bio: bool = False,
+    stored: bool = False,
 ) -> list[Issue]:
     """``translated`` 作为 ``source`` 的译文有哪些毛病 (空 = 合格). ``keep`` 是要原样保留的名字 (原文写法).
 
     ``bio`` = 演员简介: 另查开头的名字读音与多出来的语言标签.
+    ``stored`` = 查的是库里已有的译文 (不是刚翻出来的), 见 ``rewritten_names``.
 
     ``source`` 可以是带占位符的送翻译写法 (那时占位符是合法的, 由调用方另核对)."""
     found = _leftovers(translated, source)
@@ -647,7 +710,7 @@ def check_translation(
     if translated.strip() != source.strip():
         found += _number_issues(translated, source)
         found += _missing_sentences(translated, source)
-        found += _name_issues(translated, source, names)
+        found += _name_issues(translated, source, names, stored=stored)
         found += _stray_words(translated, source, [*names, *opening_readings(source)] if bio else names)
         if bio:
             found += _bio_issues(translated, source)
