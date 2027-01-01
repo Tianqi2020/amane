@@ -556,7 +556,7 @@ async def test_keepalive_waits_until_the_user_has_left(repo: Repository, tmp_pat
     now = datetime(2026, 3, 2, 12, tzinfo=UTC)
     assert await auto.tick(now) is None
     hub.state.mark_logged_in(now.timestamp())
-    later = now + timedelta(hours=13)
+    later = now + timedelta(hours=25)
     idle = 9 * 60
     assert await auto.tick(later) is None and not await _tasks(repo)
     idle = 10 * 60
@@ -590,3 +590,44 @@ async def test_keepalive_browser_checks_idle_time_again(repo: Repository, tmp_pa
     await handler.handle(ForumSearchPayload(keepalive=True))
 
     assert [(c.idle_minutes, c.window_mode) for c in seen] == [(10, ForumWindowMode.OFFSCREEN)]
+
+
+async def _queue_keepalive(repo: Repository, hot: HotSettings, hub: ForumHub) -> tuple[ForumAuto, datetime]:
+    """定时 04:00; 前一天登录过, 03:00 先排上一条续登录."""
+    hot.forum.cron = "0 4 * * *"
+    auto = ForumAuto(repo, _Config(hot), hub, lambda _cfg: None)  # type: ignore[arg-type]
+    hub.state.mark_logged_in(datetime(2026, 3, 1, 1, tzinfo=UTC).timestamp())
+    assert await auto.tick(datetime(2026, 3, 2, 3, tzinfo=UTC)) is not None
+    assert [t.payload["keepalive"] for t in await _tasks(repo)] == [True]
+    return auto, datetime(2026, 3, 2, 4, 1, tzinfo=UTC)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_scheduled_search_replaces_a_queued_keepalive(repo: Repository, tmp_path: Path) -> None:
+    hot = _hot()
+    auto, due = await _queue_keepalive(repo, hot, ForumHub(tmp_path))
+    hot.worker.held_types = [TaskType.FORUM_SEARCH]  # 排上之后才扣住
+    assert await auto.tick(due) is not None
+    assert [t.payload["keepalive"] for t in await _tasks(repo)] == [False]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_scheduled_search_waits_behind_a_running_keepalive(repo: Repository, tmp_path: Path) -> None:
+    auto, due = await _queue_keepalive(repo, _hot(), ForumHub(tmp_path))
+    assert await repo.claim_next_task() is not None
+    assert await auto.tick(due) is not None
+    assert sorted((t.status, t.payload["keepalive"]) for t in await _tasks(repo)) == [
+        ("queued", False),
+        ("running", True),
+    ]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_no_keepalive_while_forum_tasks_are_held(repo: Repository, tmp_path: Path) -> None:
+    hub = ForumHub(tmp_path)
+    hot = _hot()
+    hot.forum.cron = "0 4 * * *"
+    hot.worker.held_types = [TaskType.FORUM_SEARCH]
+    auto = ForumAuto(repo, _Config(hot), hub, lambda _cfg: None)  # type: ignore[arg-type]
+    hub.state.mark_logged_in(datetime(2026, 3, 1, 1, tzinfo=UTC).timestamp())
+    assert await auto.tick(datetime(2026, 3, 2, 3, tzinfo=UTC)) is None and not await _tasks(repo)

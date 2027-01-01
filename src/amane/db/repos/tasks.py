@@ -1445,23 +1445,34 @@ class TasksRepoMixin(RepositoryMixinBase):
         *,
         group_id: int | None = None,
     ) -> Task | None:
-        """同类型任务没有排队 / 运行中的才新建, 否则返回 ``None``. 查与建在同一个 ``BEGIN IMMEDIATE`` 事务里, 两个并发请求不会都建出来."""
+        """同类型任务没有排队 / 运行中的才新建, 否则返回 ``None``. 查与建在同一个 ``BEGIN IMMEDIATE`` 事务里, 两个并发请求不会都建出来.
+
+        (fork, Q588) 论坛的续登录任务 (``keepalive``) 不挡论坛搜索: 排着的那条直接改成这次搜索 (合并), 在跑的不算, 搜索另排一条等它跑完
+        (该类型并发上限 1)."""
+        data = _payload_dict(payload)
+        search = task_type == TaskType.FORUM_SEARCH and not data.get("keepalive")
         async with self._write_session() as session:
             connection = await session.connection()
             await connection.exec_driver_sql("BEGIN IMMEDIATE")
             active = (
                 await session.exec(
-                    select(Task.id).where(col(Task.type) == task_type, col(Task.status).in_(_ACTIVE_STATUSES)).limit(1)
+                    select(Task).where(col(Task.type) == task_type, col(Task.status).in_(_ACTIVE_STATUSES))
                 )
-            ).first()
-            if active is not None:
+            ).all()
+            if any(not (search and row.payload.get("keepalive")) for row in active):
                 return None
             group = await _resolve_group_id(session, group_id)
-            (task,) = await _insert_tasks(
-                session, [_PendingTask(task_type, _payload_dict(payload), priority, None, group)]
-            )
+            queued = next((row for row in active if row.status == TaskStatus.QUEUED), None)
+            if queued is None:
+                (task,) = await _insert_tasks(session, [_PendingTask(task_type, data, priority, None, group)])
+                groups = [group]
+            else:
+                groups = [queued.group_id, group]
+                queued.payload, queued.priority, queued.group_id = data, priority, group
+                session.add(queued)
+                task = queued
             await session.commit()
-        self._notify_groups([group])
+        self._notify_groups(groups)
         return task
 
     async def has_active_scrapes(self) -> bool:

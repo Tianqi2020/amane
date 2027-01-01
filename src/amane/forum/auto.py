@@ -1,4 +1,5 @@
-"""定时任务: 后台循环按设置 ``forum.cron`` (UTC, 默认 UTC 16:10 = 北京时间 0:10: 站方每日次数在北京时间 0 点重置, 晚 10 分钟) 入队 ``FORUM_SEARCH`` (与手动「立即搜索」同一路径, 已有同类任务在排队 / 运行时不重复入队).
+"""定时任务: 后台循环按设置 ``forum.cron`` (UTC, 默认 UTC 16:10 = 北京时间 0:10: 站方每日次数在北京时间 0 点重置, 晚 10 分钟) 入队 ``FORUM_SEARCH`` (与手动「立即搜索」同一路径, 已有搜索在排队 / 运行时不重复入队;
+续登录任务不挡搜索: 排着的并成这次搜索, 在跑的让搜索排在它后面).
 
 总开关 ``forum.enabled`` 关着不入队.
 
@@ -76,6 +77,8 @@ class ForumAuto:
             return None
         retry = timedelta(minutes=cfg.keepalive_retry_minutes)
         if self._kept_tried is not None and now - self._kept_tried < retry:
+            return None
+        if TaskType.FORUM_SEARCH in self._config.hot.worker.held_types:  # 这类任务被扣住: 排了也不会跑
             return None
         if self._blocker(keepalive_config(cfg)) is not None:  # 用户在用电脑 / 锁屏 / 全屏: 不开浏览器, 也不算试过
             return None
