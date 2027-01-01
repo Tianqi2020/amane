@@ -165,6 +165,30 @@ async def test_unreachable_fingerprint_leaves_the_version_empty(http_client: Htt
 
 
 @pytest.mark.asyncio
+async def test_a_missed_fingerprint_is_not_cached_nor_filled_from_the_state_file(tmp_path: Path) -> None:
+    """(fork) 连不上时版本记成没取到 (状态文件里的可能是旧版), 下一次照常再查."""
+    (tmp_path / "r18_import.json").write_text(
+        json.dumps({"etag": "old", "imported_at": "2026-01-01T00:00:00+00:00"}), encoding="utf-8"
+    )
+
+    class _Flaky(_FakeDb):
+        down = True
+
+        @asynccontextmanager
+        async def session(self) -> AsyncIterator[Any]:
+            if self.down:
+                raise ConnectionRefusedError
+            async with super().session() as session:
+                yield session
+
+    db = _Flaky()
+    missed = await mirror_version(db, tmp_path)  # type: ignore[arg-type]
+    assert (missed.fingerprint, missed.imported_at, missed.basis, missed.etag) == (None, None, None, None)
+    db.down = False
+    assert (await mirror_version(db, tmp_path)).fingerprint == 4242  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
 async def test_engine_snapshot_detail_url_stays_empty_and_both_languages_share_one_body(
     http_client: HttpClient, tmp_path: Path, detail: R18VideoDetail
 ) -> None:

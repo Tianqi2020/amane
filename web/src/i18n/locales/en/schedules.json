@@ -66,9 +66,7 @@
       "maxBytes": "Smaller than {{value}} bytes"
     },
     "r18_import": {
-      "skipUnchanged": "Skip if remote unchanged",
-      "importNow": "Import now",
-      "allowLostHits": "Allow lost films"
+      "skipUnchanged": "Skip if remote unchanged"
     },
     "rescrape": {
       "limit": "{{limit}} per target",

@@ -1609,6 +1609,7 @@ async def test_mirror_query_swallows_only_database_style_errors() -> None:
 
         db = MagicMock(spec=R18Database)
         db.session.side_effect = broken_session
+        db.lookup_timeout_s = 5.0
         return db
 
     logger = MagicMock()
@@ -1665,7 +1666,7 @@ def test_mirror_product_without_runtime_falls_back_to_the_suffix_rule() -> None:
 
 
 @pytest.mark.asyncio
-async def test_slow_mirror_query_gives_up_without_failing_the_scrape(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_slow_mirror_query_gives_up_without_failing_the_scrape() -> None:
     """镜像查询超过总时限: 当作镜像不可用 (返回 ``None``), 不拖垮整站抓取."""
     import asyncio
     from contextlib import asynccontextmanager
@@ -1679,7 +1680,7 @@ async def test_slow_mirror_query_gives_up_without_failing_the_scrape(monkeypatch
 
     db = MagicMock(spec=R18Database)
     db.session.side_effect = slow_session
-    monkeypatch.setattr(dmm_editions, "_MIRROR_TIMEOUT_S", 0.05)
+    db.lookup_timeout_s = 0.05
     assert await dmm_editions._mirror_products(db, "START-331", None, MagicMock()) is None
 
 

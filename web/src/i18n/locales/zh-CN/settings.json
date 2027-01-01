@@ -3066,6 +3066,26 @@
       "stale_days": {
         "label": "数据过旧天数",
         "description": "库里这一版的数据包日期比现在早这么多天就在连接页标红"
+      },
+      "late_after_hours": {
+        "label": "新包迟到判定 (小时)",
+        "description": "远端最新一份数据包比这么多小时还老, 就算远端还没更新 (默认 174, 即 7 天 6 小时)"
+      },
+      "compare_concurrency": {
+        "label": "比对并发数",
+        "description": "换库前比对本库影片时同时查几部"
+      },
+      "other_instance_days": {
+        "label": "另一实例提醒天数",
+        "description": "另一个实例在这么多天内导入过这份库, 且本实例也开着定时导入时, 在连接页提醒"
+      },
+      "stale_temp_hours": {
+        "label": "残留临时目录保留小时数",
+        "description": "导入开头清掉超过这么多小时没动过的残留临时目录 (进程被强杀时留下的)"
+      },
+      "affected_keep": {
+        "label": "影片清单保留份数",
+        "description": "数据目录 r18_affected 下的本库影片清单保留最近几份"
       }
     },
     "watermark": {

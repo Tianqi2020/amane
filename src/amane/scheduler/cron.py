@@ -13,7 +13,7 @@ from structlog.contextvars import bound_contextvars
 
 from .. import failures  # (fork)
 from ..crawlers.r18dev_version import load_state, update_state  # (fork)
-from ..db import RoutineType, Schedule, TaskStatus, TaskType
+from ..db import RoutineType, Schedule, TaskStatus, TaskType  # (fork) TaskStatus
 from ..db.models import TaskGroupKind
 from ..db.repo_types import ScheduleUpdates
 from ..handlers import (
@@ -261,8 +261,10 @@ def routine_task(task_type: RoutineType, payload: dict) -> tuple[TaskType, BaseM
                 }
             )
         case RoutineType.R18_IMPORT:
-            keys = ("force", "import_now", "allow_lost_hits")  # (fork)
-            return TaskType.R18_IMPORT, R18ImportPayload.model_validate({k: payload.get(k, False) for k in keys})
+            # (fork) 定时任务只认 ``force``: 「现在导入」「查不到也换库」是人看过之后的决定, 只能手动提交
+            if ignored := [key for key in ("import_now", "allow_lost_hits") if payload.get(key)]:
+                logger.warning("r18 schedule payload keys ignored", keys=ignored)
+            return TaskType.R18_IMPORT, R18ImportPayload.model_validate({"force": payload.get("force", False)})
         case RoutineType.RESCRAPE:
             return TaskType.RESCRAPE, RescrapePayload.model_validate(payload)
         case RoutineType.SEMANTIC_INDEX:

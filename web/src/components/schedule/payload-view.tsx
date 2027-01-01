@@ -95,8 +95,6 @@ function summaryParts(payload: SchedulePayload, t: Translate): string[] {
         payload.force
           ? t("tasks:submit.r18_import.force.label")
           : t("schedules:payload.r18_import.skipUnchanged"),
-        ...(payload.import_now ? [t("schedules:payload.r18_import.importNow")] : []),
-        ...(payload.allow_lost_hits ? [t("schedules:payload.r18_import.allowLostHits")] : []),
       ];
     case "semantic_index": {
       const parts = [
@@ -213,14 +211,6 @@ function factRows(payload: SchedulePayload, t: Translate): { label: string; valu
         {
           label: t("tasks:submit.r18_import.force.label"),
           value: yesNo(t, payload.force ?? false),
-        },
-        {
-          label: t("tasks:submit.r18_import.import_now.label"),
-          value: yesNo(t, payload.import_now ?? false),
-        },
-        {
-          label: t("tasks:submit.r18_import.allow_lost_hits.label"),
-          value: yesNo(t, payload.allow_lost_hits ?? false),
         },
       ];
     case "semantic_index":

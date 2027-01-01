@@ -2254,7 +2254,7 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         """(fork) 大模型成组的待审行是否带「原自动合并的护栏」: 命中的不进「建议批量确认」(逐条看), 界面显示原因. 空串 = 没有护栏命中.
 
         ``pruned`` 剔过成员的组 (把握度不再适用) / ``variant`` 任意两个名字有写法变体依据 / ``studio`` 系列片商集合不相交 /
-        ``id`` DMM 系列编号没有相同的 / ``declined`` 与用户判过不是同一个的集合重叠两个以上."""
+        ``id`` DMM 系列编号没有相同的 / ``declined`` 与用户判过不是同一个的集合重叠两个以上 / ``readings`` 读音没取到而组里有汉字名."""
         if pruned:
             return "pruned"
         if cls._has_variant_evidence(run, names):
@@ -2265,6 +2265,8 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             return "id"
         if cls._overlaps_declined(names, declined):
             return "declined"
+        if run.readings_failed and any(has_han(name) for name in names):  # (fork) 读音没取到: 汉字名少了一道核对
+            return "readings"
         return ""
 
     @classmethod

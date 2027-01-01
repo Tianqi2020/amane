@@ -145,6 +145,7 @@ class _Server:
         self.busy: set[str] = set()
         self.fail_rename: set[str] = set()
         self.statements: list[str] = []
+        self.locked_elsewhere = False  # 别的 worker 持着导入 / 退回锁
 
     def connect(self) -> _Server:
         return self
@@ -157,7 +158,10 @@ class _Server:
 
     async def execute(self, statement: object, _params: object = None) -> MagicMock:
         self.statements.append(str(statement))
-        return MagicMock()
+        result = MagicMock()
+        if "pg_try_advisory_lock" in str(statement):
+            result.scalar.return_value = not self.locked_elsewhere
+        return result
 
     async def dispose(self) -> None:
         return None
@@ -350,8 +354,9 @@ async def test_a_failed_rollback_step_restores_every_name(monkeypatch, server: _
 
 @pytest.mark.asyncio
 async def test_leftovers_of_killed_runs_are_removed(monkeypatch, server: _Server, tmp_path: Path) -> None:
-    kept = {"r18dev", "r18dev_prev", "r18dev_rb_5", "other_import_1", "r18dev_import_7"}
-    server.databases |= kept | {"r18dev_import_1", "r18dev_old_2"}
+    # 手工起名的 ``_old_`` 不是本程序的格式
+    kept = {"r18dev", "r18dev_prev", "r18dev_old_20261201", "other_import_1", "r18dev_import_7"}
+    server.databases |= kept | {"r18dev_import_1", "r18dev_old_1767000000000", "r18dev_rb_5"}
     server.busy.add("r18dev_import_7")  # 另一个实例正在导入
     old, fresh = tmp_path / "amane-r18-import-old", tmp_path / "amane-r18-import-new"
     old.mkdir()
@@ -359,10 +364,19 @@ async def test_leftovers_of_killed_runs_are_removed(monkeypatch, server: _Server
     long_ago = time.time() - 13 * 3600
     os.utime(old, (long_ago, long_ago))
 
+    await _importer(monkeypatch, stale_temp_hours=24)._clean_leftovers(server)
+    assert old.exists()  # 时限按设置
     await _importer(monkeypatch)._clean_leftovers(server)
 
     assert server.databases == kept
     assert not old.exists() and fresh.exists()
+
+
+@pytest.mark.asyncio
+async def test_what_may_be_the_only_previous_version_is_not_cleaned(monkeypatch, server: _Server) -> None:
+    server.databases |= {"r18dev_old_1767000000000", "r18dev_rb_5", "r18dev_import_1"}  # 没有 _prev
+    await _importer(monkeypatch)._clean_leftovers(server)
+    assert server.databases == {"r18dev", "r18dev_old_1767000000000", "r18dev_rb_5"}
 
 
 @pytest.mark.asyncio
@@ -458,7 +472,7 @@ async def test_films_are_sorted_into_four_groups(monkeypatch: pytest.MonkeyPatch
 
     monkeypatch.setattr(affected_module, "_lookup", lookup)
     films = [LibraryFilm(i, n) for i, n in enumerate(["SAME", "DIFF", "LOST", "NEW", "NONE"])]
-    report = await compare_libraries(MagicMock(), MagicMock(), films)
+    report = await compare_libraries(MagicMock(), MagicMock(), films, concurrency=2)
 
     assert (report.checked, report.unchanged, report.both_missing, report.found) == (5, 1, 1, 2)
     assert [c["number"] for c in report.changed] == ["DIFF"] and report.lost_numbers == ["LOST"]
@@ -470,7 +484,7 @@ async def test_a_query_error_fails_the_whole_comparison(monkeypatch: pytest.Monk
     monkeypatch.setattr(affected_module, "async_sessionmaker", lambda *_a, **_k: None)
     monkeypatch.setattr(affected_module, "_lookup", AsyncMock(side_effect=RuntimeError("boom")))
     with pytest.raises(RuntimeError, match="boom"):
-        await compare_libraries(MagicMock(), MagicMock(), [LibraryFilm(1, "ABC-001")])
+        await compare_libraries(MagicMock(), MagicMock(), [LibraryFilm(1, "ABC-001")], concurrency=1)
 
 
 @pytest.mark.asyncio
@@ -545,3 +559,169 @@ async def test_rollback_restores_grants_and_indexes(monkeypatch, server: _Server
     indexes.assert_awaited_once_with("r18dev")
     assert warned.call_count == int(grant_fails)
     assert "FAKE-PW" not in str(warned.call_args_list)
+
+
+# -- 授权失败、让位失败、互斥、重导同一份 ---------------------------------------
+
+
+def _track(monkeypatch: pytest.MonkeyPatch, versions: dict[str, str]) -> None:
+    """记下每个库名现在装的是哪一版."""
+    rename, drop = importer_module._rename_db, importer_module._drop_db
+
+    async def renamed(conn: Any, old: str, new: str) -> None:
+        await rename(conn, old, new)
+        versions[new] = versions.pop(old, "new")
+
+    async def dropped(conn: Any, name: str) -> None:
+        await drop(conn, name)
+        versions.pop(name, None)
+
+    monkeypatch.setattr(importer_module, "_rename_db", renamed)
+    monkeypatch.setattr(importer_module, "_drop_db", dropped)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_grant_after_the_swap_is_only_a_warning(monkeypatch, server: _Server) -> None:
+    importer = _importer(monkeypatch)
+    monkeypatch.setattr(importer, "_ensure_readonly_role", AsyncMock(side_effect=RuntimeError("no FAKE-PW")))
+    warned = MagicMock()
+    monkeypatch.setattr(importer_module.task_issues, "warn", warned)
+
+    ok, error, _ = await importer.run(meta=_REMOTE)
+
+    assert ok and not error and server.databases == {"r18dev", "r18dev_prev"}
+    assert warned.call_args.args[0] == "r18 已换库、授权没做成"
+    assert "FAKE-PW" not in str(warned.call_args_list)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("databases", [("r18dev",), ()], ids=["live", "no_live"])
+async def test_grants_are_topped_up_only_when_the_live_database_exists(
+    monkeypatch, server: _Server, databases: tuple[str, ...]
+) -> None:
+    server.databases = set(databases)
+    importer = _importer(monkeypatch)
+    await importer.ensure_readonly()
+    assert importer._ensure_readonly_role.await_count == len(databases)  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failing", ["r18dev", "r18dev_import_42"], ids=["live_not_moved", "temp_not_named"])
+async def test_a_failed_swap_keeps_the_previous_version(monkeypatch, server: _Server, failing: str) -> None:
+    server.databases.add("r18dev_prev")
+    versions = {"r18dev": "live", "r18dev_prev": "older"}
+    _track(monkeypatch, versions)
+    server.fail_rename.add(failing)
+    importer = _importer(monkeypatch, swap_retries=2)
+    importer._sleep = AsyncMock()
+
+    ok, _, _ = await importer.run(meta=_REMOTE)
+
+    assert not ok and server.databases == {"r18dev", "r18dev_prev"}
+    assert versions == {"r18dev": "live", "r18dev_prev": "older"}
+    assert importer._sleep.await_count == (2 if failing == "r18dev" else 0)
+
+
+@pytest.mark.asyncio
+async def test_moving_the_live_database_is_retried(monkeypatch, server: _Server) -> None:
+    server.databases.add("r18dev_prev")
+    rename = importer_module._rename_db
+    failures_left = [1]
+
+    async def flaky(conn: Any, old: str, new: str) -> None:
+        if old == "r18dev" and failures_left[0]:
+            failures_left[0] -= 1
+            raise RuntimeError("being accessed by other users")
+        await rename(conn, old, new)
+
+    monkeypatch.setattr(importer_module, "_rename_db", flaky)
+    importer = _importer(monkeypatch)
+    importer._sleep = AsyncMock()
+
+    ok, error, _ = await importer.run(meta=_REMOTE)
+
+    assert ok, error
+    assert server.databases == {"r18dev", "r18dev_prev"} and importer._sleep.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_reimporting_the_live_dump_leaves_the_previous_version(monkeypatch, server: _Server) -> None:
+    server.databases.add("r18dev_prev")
+    versions = {"r18dev": "live", "r18dev_prev": "older"}
+    _track(monkeypatch, versions)
+
+    ok, error, _ = await _importer(monkeypatch).run(meta=_REMOTE, same_as_live=True)
+
+    assert ok, error
+    assert server.databases == {"r18dev", "r18dev_prev"}
+    assert versions == {"r18dev": "new", "r18dev_prev": "older"}
+
+
+@pytest.mark.asyncio
+async def test_import_and_rollback_refuse_to_run_beside_another_one(monkeypatch, server: _Server) -> None:
+    server.databases |= {"r18dev_prev", "r18dev_import_1"}
+    server.locked_elsewhere = True
+    importer = _importer(monkeypatch)
+
+    ok, error, _ = await importer.run(meta=_REMOTE)
+    outcome = await importer.rollback()
+
+    assert not ok and error == outcome.error == "另一个 r18dev 导入或退回在跑" and not outcome.success
+    assert server.databases == {"r18dev", "r18dev_prev", "r18dev_import_1"}  # 别人的临时库没动
+    assert not any("pg_advisory_unlock" in s for s in server.statements)
+
+
+@pytest.mark.asyncio
+async def test_the_lock_is_released_after_a_run(monkeypatch, server: _Server) -> None:
+    ok, error, _ = await _importer(monkeypatch).run(meta=_REMOTE)
+    assert ok, error
+    assert sum("pg_advisory_unlock" in s for s in server.statements) == 1
+
+
+@pytest.mark.asyncio
+async def test_rollback_is_refused_when_the_previous_schema_does_not_match(monkeypatch, server: _Server) -> None:
+    server.databases.add("r18dev_prev")
+    importer = _importer(monkeypatch)
+    validate = AsyncMock(return_value=(False, "探针失败 [SELECT x]: column does not exist"))
+    monkeypatch.setattr(importer, "_validate", validate)
+    rename = AsyncMock()
+    monkeypatch.setattr(importer_module, "_rename_db", rename)
+
+    outcome = await importer.rollback()
+
+    assert not outcome.success and "column does not exist" in outcome.error
+    validate.assert_awaited_once_with("r18dev_prev")
+    rename.assert_not_awaited()
+
+
+# -- 存储桶翻页与清单保留 ------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_bucket_listing_is_followed_to_the_last_page() -> None:
+    pages = [
+        _listing("dumps/r18dotdev_dump_2025-12-16.sql.gz", token="a+b="),
+        _listing("dumps/r18dotdev_dump_2025-12-23.sql.gz", token="second"),
+        _listing("dumps/r18dotdev_dump_2026-01-06.sql.gz"),
+    ]
+    client = _client(*[SimpleNamespace(text=page) for page in pages])
+    importer = R18Importer(R18Config(bucket_list_url=_BUCKET), client)
+
+    latest = await importer._bucket_latest()
+
+    assert latest == "https://bucket.test/dumps/r18dotdev_dump_2026-01-06.sql.gz"
+    asked = [call.args[1] for call in client.request.await_args_list]
+    assert asked == [_BUCKET, f"{_BUCKET}&continuation-token=a%2Bb%3D", f"{_BUCKET}&continuation-token=second"]
+
+
+def test_only_the_newest_film_lists_are_kept(tmp_path: Path) -> None:
+    folder = tmp_path / "r18_affected"
+    folder.mkdir()
+    old = [folder / f"2025-12-0{i}-176500000000{i}.json" for i in range(1, 4)]
+    other = folder / "notes.json"
+    for path in (*old, other):
+        path.write_text("{}", encoding="utf-8")
+
+    name = affected_module.write_report(tmp_path, "2026-01-06", AffectedReport(), keep=2)
+
+    assert sorted(p.name for p in folder.iterdir()) == sorted([old[2].name, Path(name).name, "notes.json"])

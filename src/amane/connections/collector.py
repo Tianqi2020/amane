@@ -310,6 +310,7 @@ def _r18_notices(config: ConfigManager, version: R18Version | None, *, scheduled
             importer_id=version.instance_id,
             own_id=read_instance_id(data_dir),
             imported_ago_s=now - version.imported_at.timestamp(),
+            within_days=cfg.other_instance_days,
         )
     return facts
 

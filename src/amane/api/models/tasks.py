@@ -64,8 +64,8 @@ from ...handlers import (
     PosterUpscaleResult,
     R18ImportPayload,
     R18ImportResult,
-    R18RollbackPayload,
-    R18RollbackResult,
+    R18RollbackPayload,  # (fork)
+    R18RollbackResult,  # (fork)
     RecomputeResult,
     RefreshPayload,
     RefreshResult,
@@ -720,7 +720,7 @@ TaskSubmission = Annotated[
     | CleanupSubmission
     | UpscaleSubmission
     | R18ImportSubmission
-    | R18RollbackSubmission
+    | R18RollbackSubmission  # (fork)
     | ActorScrapeSubmission
     | ActorPushSubmission
     | ActorOverviewTranslateSubmission

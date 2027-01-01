@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -15,7 +16,8 @@ from amane.handlers import (
     SemanticIndexPayload,
     SeriesRefreshPayload,
 )
-from amane.scheduler.cron import CronScheduler
+from amane.scheduler import cron as cron_module
+from amane.scheduler.cron import CronScheduler, routine_task
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -231,3 +233,19 @@ async def test_unreadable_late_retry_leaves_other_schedules_alone(repo: Reposito
     await _late_scheduler(repo, tmp_path, _DUE)._tick()
     assert await _imports(repo) == 0
     assert len(await repo.list_tasks(task_types=[TaskType.SEMANTIC_INDEX])) == 1
+
+
+def test_a_schedule_only_carries_force_into_the_import(monkeypatch: pytest.MonkeyPatch) -> None:  # (fork)
+    warned = MagicMock()
+    monkeypatch.setattr(cron_module.logger, "warning", warned)
+
+    task_type, payload = routine_task(
+        RoutineType.R18_IMPORT, {"force": True, "import_now": True, "allow_lost_hits": True}
+    )
+
+    assert task_type is TaskType.R18_IMPORT
+    assert payload == R18ImportPayload(force=True)
+    assert warned.call_args.kwargs["keys"] == ["import_now", "allow_lost_hits"]
+    warned.reset_mock()
+    assert routine_task(RoutineType.R18_IMPORT, {})[1] == R18ImportPayload()
+    warned.assert_not_called()

@@ -332,7 +332,8 @@
       "variant": "The names have variant-spelling evidence and may be different writings",
       "studio": "The two series have disjoint studios; likely same-name series from two companies",
       "id": "The two series have no DMM series id in common; they are two series",
-      "declined": "Overlaps a group you judged not the same"
+      "declined": "Overlaps a group you judged not the same",
+      "readings": "Readings were unavailable, so names in kanji missed a check"
     },
     "unverified": {
       "badge": "Suggested from a {{site}} alias; not verified by any other source",

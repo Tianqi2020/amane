@@ -219,7 +219,10 @@ async def mirror_version(db: R18Database, data_dir: Path | None) -> R18Version:
     if cached is not None and now - cached[0] < CACHE_SECONDS:
         return cached[1]
     fingerprint = await r18_fingerprint(db)
-    meta = await _db_meta(db) if fingerprint is not None else None  # (fork) 连不上就不再查一次
+    if fingerprint is None:
+        # (fork) 连不上: 版本记成没取到, 不缓存, 也不拿状态文件里可能是旧版的导入时间顶上
+        return R18Version(fingerprint=None, imported_at=None, basis=None, etag=None, last_modified=None)
+    meta = await _db_meta(db)
     if meta is not None:
         stamp_at = meta.get("imported_at")
         version = R18Version(

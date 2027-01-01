@@ -116,6 +116,7 @@ class R18Database:
         )
         self._session_factory = async_sessionmaker(self._engine, class_=AsyncSession, expire_on_commit=False)
         # (fork) ↓
+        self._connect_timeout = connect_timeout
         self._swap_retries = swap_retries
         self._breaker_failures = breaker_failures
         self._breaker_pause_s = breaker_pause_minutes * 60
@@ -128,6 +129,12 @@ class R18Database:
     @property
     def engine(self) -> AsyncEngine:
         return self._engine
+
+    @property
+    def lookup_timeout_s(self) -> float:
+        """(fork) 一次辅助查询的总时限: 每次建连都超时 + 各次重试间隔 (1、2、… 秒) + 5 秒查询余量."""
+        waits = self._swap_retries * (self._swap_retries + 1) / 2
+        return self._connect_timeout * (self._swap_retries + 1) + waits + 5
 
     @asynccontextmanager
     async def session(self) -> AsyncGenerator[AsyncSession]:
@@ -164,6 +171,9 @@ class R18Database:
                     raise
                 with suppress(Exception):
                     await session.rollback()
+                if isinstance(exc, sa_exc.TimeoutError):
+                    # 连接池等不到连接: 是本进程并发太多, 不是库连不上; 算没取到, 不重试、不计入暂停
+                    raise R18Unavailable.of(exc) from exc
                 if attempt == self._swap_retries:
                     self._note_failed(exc)
                     raise R18Unavailable.of(exc) from exc

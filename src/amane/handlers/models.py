@@ -1425,10 +1425,10 @@ class R18ImportResult(BaseModel):
     """(fork) 远端最新一份数据包的日期."""
     checked: int = 0
     """(fork) 换库前比对过的本库影片数 (= 下面四项 + ``both_missing``)."""
-    unchanged: int = 0
+    unchanged: int = 0  # (fork) ↓ 比对分类
     changed: int = 0
     newly: int = 0
-    lost: int = 0
+    lost: int = 0  # (fork) ↑
     both_missing: int = 0
     """(fork) 新旧两版都查不到的部数."""
     lost_numbers: list[str] = Field(default_factory=list)
@@ -1439,7 +1439,7 @@ class R18ImportResult(BaseModel):
     """(fork) 远端还没出新包时, 打算再查一次的时刻 (由下一次定时检查照办)."""
 
 
-R18_LOST_SAMPLE_LIMIT = 50
+R18_LOST_SAMPLE_LIMIT = 50  # (fork) 结果里列出的查不到番号上限
 
 
 # --- R18 ROLLBACK ---

@@ -18,6 +18,7 @@ from amane.crawlers.r18dev import RemoteMeta
 from amane.crawlers.r18dev.affected import AffectedReport
 from amane.crawlers.r18dev.importer import RollbackOutcome
 from amane.crawlers.r18dev_version import imported_at, load_state, update_state
+from amane.db.models import Metadata
 from amane.handlers import R18ImportHandler, R18ImportPayload, R18RollbackHandler, R18RollbackPayload
 from tests.helpers import read_text, write_text
 
@@ -47,6 +48,7 @@ class _Fake:
         self.result: tuple[bool, str] = (True, "")
         self.runs: list[dict[str, Any]] = []
         self.ensured = 0
+        self.granted = 0
         fake = self
 
         async def fetch(_self: Any) -> RemoteMeta | None:
@@ -59,6 +61,9 @@ class _Fake:
             fake.ensured += 1
             return []
 
+        async def grant(_self: Any) -> None:
+            fake.granted += 1
+
         async def run(_self: Any, current_meta: Any = None, **kwargs: Any) -> tuple[bool, str, RemoteMeta | None]:
             fake.runs.append(kwargs)
             if kwargs["compare"] is not None:
@@ -70,6 +75,7 @@ class _Fake:
             ("fetch_remote_meta", fetch),
             ("read_meta", read_meta),
             ("ensure_indexes", ensure),
+            ("ensure_readonly", grant),
             ("run", run),
         ):
             monkeypatch.setattr(f"amane.handlers.r18_import.R18Importer.{name}", method)
@@ -150,7 +156,7 @@ class TestR18ImportHandler:
 
         assert result.success and result.result is not None
         assert (result.result.status, result.result.imported) == ("unchanged", False)
-        assert not fake.runs and fake.ensured == 1
+        assert not fake.runs and fake.ensured == 1 and fake.granted == 1
 
     async def test_checking_keeps_the_import_time_of_an_old_state_file(self, tmp_path, fake, make):
         path = tmp_path / "r18_import.json"
@@ -161,9 +167,18 @@ class TestR18ImportHandler:
         assert imported_at(tmp_path) == before
 
     async def test_force_imports_the_same_dump_again(self, tmp_path, fake, make):
-        write_text(tmp_path / "r18_import.json", json.dumps(_meta()._asdict()))
+        """同一份重导: 上一版与它的记录保持不动, 结果里说明."""
+        update_state(tmp_path, **_meta()._asdict(), previous={"etag": "older"}, last_check_at="x")
         result = await make().handle(R18ImportPayload(force=True))
         assert result.result is not None and result.result.status == "imported" and len(fake.runs) == 1
+        assert fake.runs[0]["same_as_live"] is True
+        assert [w.step for w in result.warnings] == ["重导同一份数据包"]
+        assert load_state(tmp_path)["previous"] == {"etag": "older"}
+
+    async def test_force_with_a_new_dump_rotates_as_usual(self, fake, make):
+        fake.live = {"etag": "older"}
+        result = await make().handle(R18ImportPayload(force=True))
+        assert fake.runs[0]["same_as_live"] is False and not result.warnings
 
     async def test_rolled_back_dump_needs_force(self, tmp_path, fake, make):
         update_state(tmp_path, skip_etag="abc", last_check_at="x")
@@ -171,7 +186,7 @@ class TestR18ImportHandler:
         for payload in (R18ImportPayload(), R18ImportPayload(import_now=True)):
             result = await handler.handle(payload)
             assert result.result is not None and result.result.status == "skipped_version"
-        assert not fake.runs
+        assert not fake.runs and load_state(tmp_path)["late_retry"] is None
         forced = await handler.handle(R18ImportPayload(force=True))
         assert forced.result is not None and forced.result.status == "imported"
         assert load_state(tmp_path)["skip_etag"] is None
@@ -189,6 +204,20 @@ class TestR18ImportHandler:
         assert seen == [due, due, None]
         state = load_state(tmp_path)
         assert state["remote_latest"] == "2025-12-30" and state["late_retry"]["count"] == 2
+
+    async def test_a_skipped_version_is_not_rechecked_as_late(self, tmp_path, fake, make):
+        fake.remote = _meta(dump_date="2025-12-23")
+        update_state(tmp_path, skip_etag="abc", last_check_at="x")
+        result = await make().handle(R18ImportPayload())
+        assert result.result is not None and result.result.status == "skipped_version"
+        assert result.result.next_check_at is None and load_state(tmp_path)["late_retry"] is None
+
+    async def test_late_threshold_follows_the_setting(self, fake, make):
+        fake.remote = _meta(dump_date="2026-01-06")  # 60 小时前
+        fake.live = {"etag": "abc"}
+        for hours, status in ((59, "remote_late"), (61, "unchanged")):
+            result = await make(late_after_hours=hours).handle(R18ImportPayload())
+            assert result.result is not None and result.result.status == status
 
     async def test_a_dump_a_week_old_is_not_overdue(self, fake, make):
         fake.remote = _meta(dump_date="2026-01-02")
@@ -305,8 +334,51 @@ class TestR18VersionRecords:
         assert load_state(tmp_path)["previous"] == {"etag": "older"}
 
     async def test_only_films_still_in_the_library_are_compared(self, tmp_path):
-        repo = AsyncMock()
-        repo.list_metadata_ids.return_value = []
-        handler = R18ImportHandler(R18Config(dsn=_DSN), AsyncMock(), tmp_path, repo=repo)
-        assert await handler._library_films() == []
-        repo.list_metadata_ids.assert_awaited_once_with(discarded=False)
+        library = _Library(
+            [
+                Metadata(id=1, number="ABC-001"),
+                Metadata(id=2, number="ABC-002", discarded_at=_NOW),
+                Metadata(id=3, number="ABC-003"),
+            ]
+        )
+        handler = R18ImportHandler(R18Config(dsn=_DSN), AsyncMock(), tmp_path, repo=library)  # type: ignore[arg-type]
+        films = await handler._library_films()
+        assert [(f.metadata_id, f.number) for f in films] == [(1, "ABC-001"), (3, "ABC-003")]
+
+    async def test_comparison_concurrency_follows_the_setting(self, tmp_path, monkeypatch):
+        seen: list[int] = []
+
+        async def compare(_old: Any, _new: Any, _films: Any, *, concurrency: int, progress: Any) -> AffectedReport:
+            seen.append(concurrency)
+            return AffectedReport()
+
+        monkeypatch.setattr(
+            "amane.handlers.r18_import.create_async_engine",
+            lambda *_a, pool_size, **_k: seen.append(pool_size) or AsyncMock(),
+        )
+        monkeypatch.setattr("amane.handlers.r18_import.compare_libraries", compare)
+        cfg = R18Config(dsn=_DSN, compare_concurrency=3)
+        handler = R18ImportHandler(cfg, AsyncMock(), tmp_path, repo=_Library([]))  # type: ignore[arg-type]
+
+        await handler._compare("r18dev", "r18dev_import_1")
+
+        assert seen == [3, 3, 3]
+
+
+class _Library:
+    """只实现比对取片用到的几个方法的假库; ``discarded`` 按条目的弃置时刻过滤."""
+
+    def __init__(self, films: list[Metadata]) -> None:
+        self.films = {m.id or 0: m for m in films}
+
+    async def list_metadata_ids(self, *, discarded: bool | None = None) -> list[int]:
+        return [i for i, m in self.films.items() if discarded is None or (m.discarded_at is not None) is discarded]
+
+    async def get_metadata_by_ids(self, ids: list[int]) -> list[Metadata]:
+        return [self.films[i] for i in ids]
+
+    async def list_metadata_by_numbers(self, numbers: list[str]) -> dict[str, list[Metadata]]:
+        return {n: [m for m in self.films.values() if m.number == n] for n in numbers}
+
+    async def bound_media_durations(self, ids: list[int]) -> dict[int, list[Any]]:
+        return {}

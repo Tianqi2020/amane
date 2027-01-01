@@ -1,5 +1,6 @@
 """(fork) r18 镜像连不上 = 没取到: 错误判断、重试与暂停、各读库处的处理. 假会话与可注入的时钟, 不连真实库."""
 
+import asyncio
 from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -181,6 +182,8 @@ async def test_disconnect_during_query_becomes_unavailable() -> None:
 class _Db:
     """``session()`` 直接抛给定异常的假库."""
 
+    lookup_timeout_s = 5.0
+
     def __init__(self, error: BaseException) -> None:
         self.error = error
 
@@ -267,3 +270,41 @@ async def test_connect_timeout_reaches_the_engine(monkeypatch: pytest.MonkeyPatc
     R18Database("postgresql+asyncpg://u:p@127.0.0.1:1/x", connect_timeout=7)
     R18Database("postgresql+asyncpg://u:p@127.0.0.1:1/x", connect_timeout=2)
     assert [kw["connect_args"]["timeout"] for kw in seen] == [7, 2]
+
+
+async def test_pool_exhaustion_is_not_retried_and_never_pauses() -> None:
+    """(fork) 连接池等不到连接: 算没取到, 但不是库连不上."""
+    clock = _Clock()
+    errors: list[BaseException] = [sa_exc.TimeoutError("pool") for _ in range(3)]
+    db, log = _database(errors, clock, swap_retries=2, breaker_failures=1)
+    for _ in range(3):
+        with pytest.raises(R18Unavailable):
+            await _use(db)
+    assert log.count("connect") == 3 and clock.slept == []
+    await _use(db)  # 没有暂停
+    assert log.count("connect") == 4
+
+
+async def test_lookup_budget_follows_the_connect_settings() -> None:
+    db = R18Database("postgresql+asyncpg://u:p@127.0.0.1:1/x", connect_timeout=20, swap_retries=3)
+    assert db.lookup_timeout_s == 20 * 4 + (1 + 2 + 3) + 5
+    await db.close()
+
+
+async def test_an_outer_timeout_is_reported_as_a_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _Slow(_Db):
+        lookup_timeout_s = 0.05
+
+        @asynccontextmanager
+        async def session(self):  # type: ignore[no-untyped-def]
+            await asyncio.sleep(10)
+            yield
+
+    warned, noted = MagicMock(), MagicMock()
+    monkeypatch.setattr("amane.task_issues.warn", warned)
+    monkeypatch.setattr("amane.failures.note", noted)
+
+    assert await _mirror_products(_Slow(RuntimeError()), "SSIS-001", None, MagicMock()) is None  # type: ignore[arg-type]
+
+    assert "超时" in warned.call_args.args[2] and "连不上" not in warned.call_args.args[2]
+    noted.assert_not_called()

@@ -954,6 +954,17 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/handlers/test_r18_import.py::TestR18ImportHandler::test_overdue_dump_is_reported_and_rechecks_are_counted",
     ),
     "r18.stale_days": ("tests/connections/test_rules.py::test_r18_weekly_notices_in_priority_order",),
+    "r18.late_after_hours": (
+        "tests/handlers/test_r18_import.py::TestR18ImportHandler::test_late_threshold_follows_the_setting",
+    ),
+    "r18.compare_concurrency": (
+        "tests/handlers/test_r18_import.py::TestR18VersionRecords::test_comparison_concurrency_follows_the_setting",
+    ),
+    "r18.other_instance_days": (
+        "tests/connections/test_rules.py::test_r18_notices_are_assembled_from_state_and_database",
+    ),
+    "r18.stale_temp_hours": ("tests/crawlers/test_r18dev_weekly.py::test_leftovers_of_killed_runs_are_removed",),
+    "r18.affected_keep": ("tests/crawlers/test_r18dev_weekly.py::test_only_the_newest_film_lists_are_kept",),
     "r18.dsn": ("tests/handlers/test_r18_import.py::TestR18ImportHandler::test_disabled_when_no_dsn",),
     "r18.download_url": (
         "tests/handlers/test_r18_import.py::TestR18ImportHandler::test_empty_download_url_is_skipped_not_updated",

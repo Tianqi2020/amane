@@ -533,13 +533,28 @@ class R18Config(SettingsModel):
     """(fork) 连不上后暂停读库的分钟数; 暂停期间查询直接记「没取到」, 不再等超时."""
 
     late_retry_hours: int = Field(default=6, ge=1, le=72)
-    """(fork) 该出新包 (远端最新一份已超过 7 天) 却还没出时, 隔这么多小时再查一次."""
+    """(fork) 该出新包 (远端最新一份已超过 ``late_after_hours``) 却还没出时, 隔这么多小时再查一次."""
 
     late_retry_max: int = Field(default=2, ge=0, le=10)
     """(fork) 远端还没出新包时最多再查几次."""
 
     stale_days: int = Field(default=14, ge=7, le=365)
     """(fork) 库里这一版的数据包日期比现在早这么多天 (连续两周没更新成功) 就在连接页标红."""
+
+    late_after_hours: int = Field(default=174, ge=24, le=720)
+    """(fork) r18.dev 每周出一份; 远端最新一份比这么多小时还老 (默认 7 天 6 小时) = 远端还没更新."""
+
+    compare_concurrency: int = Field(default=8, ge=1, le=32)
+    """(fork) 换库前比对本库影片时同时查几部."""
+
+    other_instance_days: int = Field(default=30, ge=1, le=365)
+    """(fork) 另一个实例在这么多天内导入过这份库, 且本实例也开着定时导入时, 在连接页提醒."""
+
+    stale_temp_hours: int = Field(default=12, ge=1, le=720)
+    """(fork) 导入开头清掉超过这么多小时没动过的残留临时目录 (进程被强杀时留下的)."""
+
+    affected_keep: int = Field(default=12, ge=1, le=1000)
+    """(fork) ``r18_affected/`` 下的本库影片清单保留最近几份."""
 
     @property
     def enabled(self) -> bool:

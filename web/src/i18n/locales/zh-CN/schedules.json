@@ -67,9 +67,7 @@
       "maxBytes": "文件小于 {{value}} 字节"
     },
     "r18_import": {
-      "skipUnchanged": "远程未变化则跳过",
-      "importNow": "现在导入",
-      "allowLostHits": "允许影片查不到"
+      "skipUnchanged": "远程未变化则跳过"
     },
     "rescrape": {
       "limit": "每类 {{limit}} 条",

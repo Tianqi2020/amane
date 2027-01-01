@@ -156,20 +156,16 @@ def judge_llm(
     return Verdict("ok", "ready")
 
 
-R18_OTHER_INSTANCE_DAYS = 30
-"""(fork) 别的实例这么多天内导入过才提醒."""
-
-
 def r18_other_instance(
-    *, scheduled: bool, importer_id: str | None, own_id: str | None, imported_ago_s: float | None
+    *, scheduled: bool, importer_id: str | None, own_id: str | None, imported_ago_s: float | None, within_days: int
 ) -> bool:
-    """(fork) 本实例开着定时导入, 而库里这版是另一个实例 30 天内导入的."""
+    """(fork) 本实例开着定时导入, 而库里这版是另一个实例 ``within_days`` 天内导入的."""
     return (
         scheduled
         and importer_id is not None
         and importer_id != own_id
         and imported_ago_s is not None
-        and imported_ago_s <= R18_OTHER_INSTANCE_DAYS * DAY
+        and imported_ago_s <= within_days * DAY
     )
 
 

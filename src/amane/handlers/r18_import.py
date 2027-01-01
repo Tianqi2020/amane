@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from ..config.manager import VideoInfoConfig
 from ..crawlers.models import FileDuration
 from ..crawlers.r18dev import R18Importer, RemoteMeta
-from ..crawlers.r18dev.affected import CONCURRENCY, AffectedReport, LibraryFilm, compare_libraries, write_report
+from ..crawlers.r18dev.affected import AffectedReport, LibraryFilm, compare_libraries, write_report
 from ..crawlers.r18dev_version import (
     imported_at,
     instance_id,
@@ -36,7 +36,7 @@ from .hot_source import HotSource
 from .models import R18_LOST_SAMPLE_LIMIT, R18ImportPayload, R18ImportResult, R18ImportStatus
 from .preferred_content_id import library_preferred_ids
 from .protocol import FollowupTask, TaskHandler, TaskResult
-from .scrape import ScrapeHandler
+from .scrape import sibling_hint  # (fork)
 
 if TYPE_CHECKING:
     from ..config import R18Config
@@ -46,10 +46,7 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger()
 
-__all__ = ["LATE_AFTER", "R18ImportHandler"]
-
-LATE_AFTER = timedelta(days=7, hours=6)
-"""(fork) r18.dev 每周出一份; 最新一份比这还老 = 远端还没更新."""
+__all__ = ["R18ImportHandler"]
 
 _FILM_BATCH = 500
 
@@ -117,6 +114,7 @@ class R18ImportHandler(TaskHandler[R18ImportPayload, R18ImportResult]):
         update_state(self._state_dir, last_check_at=stamp, last_status=status, **changes)
 
     async def handle(self, payload: R18ImportPayload) -> TaskResult[R18ImportResult]:
+        # (fork) ↓ 结局判定
         if not self._config.enabled:
             return TaskResult(success=False, error="r18.dsn 未配置, 无法导入")
         importer = R18Importer(self._config, self._web)
@@ -148,19 +146,23 @@ class R18ImportHandler(TaskHandler[R18ImportPayload, R18ImportResult]):
         if not changed:
             return await self._skip(importer, meta, "unchanged", available=None)
         replaced = version_snapshot(live_meta, {**state, "imported_at": imported_at(self._state_dir)})
-        return await self._import(importer, meta, payload, replaced)
+        # 重导的就是正式库这一份 (只有 ``force`` 走得到): 上一版保持不动
+        return await self._import(importer, meta, payload, replaced, reimport=meta.same_as(current))
+        # (fork) ↑
 
-    async def _skip(
+    async def _skip(  # (fork)
         self, importer: R18Importer, meta: RemoteMeta, status: R18ImportStatus, *, available: dict[str, Any] | None
     ) -> TaskResult[R18ImportResult]:
         """这次不换库: 记下检查结果; 远端早该出新包却还没出时另记下打算再查的时刻."""
         await self._ensure_indexes(importer)  # (fork) 远程没变也补建缺的索引
+        await importer.ensure_readonly()  # 上次换库后授权可能没做成
         published = _published_at(meta)
         next_at: str | None = None
         late: dict[str, Any] | None = None
-        if status != "update_available" and published is not None and self.now() - published > LATE_AFTER:
-            if status == "unchanged":
-                status = "remote_late"
+        late_after = timedelta(hours=self._config.late_after_hours)
+        # 有新包待导入、退回时换下的那版: 都不是「远端没出新包」, 不记再查
+        if status == "unchanged" and published is not None and self.now() - published > late_after:
+            status = "remote_late"
             previous = load_state(self._state_dir).get("late_retry")
             count = (
                 int(previous.get("count") or 0) + 1
@@ -178,8 +180,14 @@ class R18ImportHandler(TaskHandler[R18ImportPayload, R18ImportResult]):
             ),
         )
 
-    async def _import(
-        self, importer: R18Importer, meta: RemoteMeta, payload: R18ImportPayload, replaced: dict[str, Any]
+    async def _import(  # (fork) 换库与记状态
+        self,
+        importer: R18Importer,
+        meta: RemoteMeta,
+        payload: R18ImportPayload,
+        replaced: dict[str, Any],
+        *,
+        reimport: bool,
     ) -> TaskResult[R18ImportResult]:
         outcome = R18ImportResult(imported=False, etag=meta.etag, dump_date=meta.dump_date)
 
@@ -192,7 +200,9 @@ class R18ImportHandler(TaskHandler[R18ImportPayload, R18ImportResult]):
             outcome.lost = len(report.lost)
             outcome.both_missing = report.both_missing
             outcome.lost_numbers = report.lost_numbers[:R18_LOST_SAMPLE_LIMIT]
-            outcome.affected_file = await asyncio.to_thread(write_report, self._state_dir, meta.dump_date, report)
+            outcome.affected_file = await asyncio.to_thread(
+                write_report, self._state_dir, meta.dump_date, report, keep=self._config.affected_keep
+            )
             return report
 
         success, error, _ = await importer.run(
@@ -200,6 +210,7 @@ class R18ImportHandler(TaskHandler[R18ImportPayload, R18ImportResult]):
             compare=compare if self._repo is not None else None,
             allow_lost_hits=payload.allow_lost_hits,
             instance_id=await asyncio.to_thread(instance_id, self._state_dir),
+            same_as_live=reimport,
         )
         if not success:
             self._record_check("failed", success=False)
@@ -215,8 +226,8 @@ class R18ImportHandler(TaskHandler[R18ImportPayload, R18ImportResult]):
                 "newly": outcome.newly,
                 "lost": outcome.lost,
             }
-        # 没开「保留上一版」时这次不动 ``<库名>_prev``, 它的记录也不动
-        kept = {"previous": replaced} if self._config.keep_previous else {}
+        # 没开「保留上一版」或重导同一份时这次不动 ``<库名>_prev``, 它的记录也不动
+        kept = {"previous": replaced} if self._config.keep_previous and not reimport else {}
         self._record_check(
             "imported",
             success=True,
@@ -230,6 +241,8 @@ class R18ImportHandler(TaskHandler[R18ImportPayload, R18ImportResult]):
             **kept,
         )
         warnings = []
+        if reimport and self._config.keep_previous:
+            warnings.append(TaskWarning(step="重导同一份数据包", reason="上一版保持不动, 没有用这份替换它"))
         if outcome.lost:
             warnings.append(
                 TaskWarning(
@@ -240,7 +253,7 @@ class R18ImportHandler(TaskHandler[R18ImportPayload, R18ImportResult]):
             )
         return TaskResult(success=True, result=outcome, followups=self._followups(), warnings=warnings)
 
-    def _followups(self) -> list[FollowupTask]:
+    def _followups(self) -> list[FollowupTask]:  # (fork) 改成只预演
         """数据包换了, 接着按新的牌子名字出一次片商 / 厂牌同步的清单 (开关在 facet_names). (fork) 只预演, 不写库."""
         if self._hot_source is None:
             return []
@@ -254,9 +267,10 @@ class R18ImportHandler(TaskHandler[R18ImportPayload, R18ImportResult]):
 
     async def _compare(self, old_db: str, new_db: str) -> AffectedReport:
         films = await self._library_films()
+        concurrency = self._config.compare_concurrency
         engines = [
             create_async_engine(
-                self._config.admin_url(name), pool_size=CONCURRENCY, max_overflow=0, hide_parameters=True
+                self._config.admin_url(name), pool_size=concurrency, max_overflow=0, hide_parameters=True
             )
             for name in (old_db, new_db)
         ]
@@ -265,7 +279,7 @@ class R18ImportHandler(TaskHandler[R18ImportPayload, R18ImportResult]):
             await self.report_progress(done, total, "核对本库影片")
 
         try:
-            return await compare_libraries(engines[0], engines[1], films, progress=progress)
+            return await compare_libraries(engines[0], engines[1], films, concurrency=concurrency, progress=progress)
         finally:
             for engine in engines:
                 await engine.dispose()
@@ -275,12 +289,12 @@ class R18ImportHandler(TaskHandler[R18ImportPayload, R18ImportResult]):
         repo = self._repo
         assert repo is not None
         video_info = self._hot_source.hot().video_info if self._hot_source is not None else VideoInfoConfig()
-        gate = asyncio.Semaphore(CONCURRENCY)
+        gate = asyncio.Semaphore(self._config.compare_concurrency)
         films: list[LibraryFilm] = []
 
         async def one(meta: Metadata, shared: bool, file_path: str | None, seconds: float | None) -> LibraryFilm:
             assert meta.id is not None
-            hint = ScrapeHandler._build_hint(meta, meta.variant or "") if shared else None
+            hint = sibling_hint(meta, meta.variant or "") if shared else None
             async with gate:
                 preferred = await library_preferred_ids(repo, meta, sites=(SiteName.R18DEV.value,), hint=hint)
             duration = (

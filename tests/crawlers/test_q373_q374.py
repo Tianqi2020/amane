@@ -290,7 +290,8 @@ class _Admin:
     async def execute(self, statement: object, _params: object = None) -> MagicMock:
         self.statements.append(str(statement))
         result = MagicMock()
-        result.scalar.return_value = self.privileged
+        # (fork) 导入互斥锁总能拿到; 其余查询回角色权限
+        result.scalar.return_value = True if "pg_try_advisory_lock" in str(statement) else self.privileged
         return result
 
     async def exec_driver_sql(self, statement: str) -> None:

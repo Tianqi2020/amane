@@ -15,7 +15,9 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ... import failures  # (fork)
 from ...utils.trailer_quality import best_first  # (fork)
+from .. import partial  # (fork)
 from ..editions import EditionRef, tight_runtime
 from ..same_number import (
     Candidate,
@@ -28,6 +30,7 @@ from ..same_number import (
     year_clue,
 )
 from ..work_number import split_cid_number
+from .database import report_read_failure  # (fork)
 from .models import R18Named, R18Person, R18Product, R18SeriesWork, R18Video, R18VideoDetail, R18WorkTraits
 from .sibling_fill import fill_from_siblings, same_title_start
 
@@ -560,8 +563,13 @@ class R18Repository:
                     row, mono_row, edition, candidates = await EditionLookup(self.session).reselect(
                         number, row, mono_row, file_duration, year
                     )
-            except SQLAlchemyError, OSError, TimeoutError:
+            except (SQLAlchemyError, OSError, TimeoutError) as exc:
                 logger.warning("edition reselect failed, keeping the first row", number=number, exc_info=True)
+                # (fork) ↓ 没做成不能静默: 记进任务警告与告警栏, 结果打上「版次没核全」
+                report_read_failure("从 r18 按片长重选版本", number, exc)
+                failures.note("r18_edition_reselect", "r18 按片长重选版本没做成", exc)
+                partial.missed(partial.EDITION)
+                # (fork) ↑
 
         detail = await self._build_detail(row, mono_row, edition, candidates)
         return await fill_from_siblings(self, number, row, detail)  # (fork) 主记录空的导演 / 系列 / 厂牌

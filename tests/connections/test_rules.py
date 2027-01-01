@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from amane.config import R18Config
+from amane.connections.collector import _r18_notices
 from amane.connections.rules import (
     DAY,
     KeyFacts,
@@ -20,6 +25,7 @@ from amane.connections.rules import (
     judge_upstream,
     r18_other_instance,
 )
+from amane.crawlers.r18dev_version import R18Version, update_state
 
 NOW = 1_800_000_000.0
 
@@ -173,7 +179,7 @@ def test_r18_other_instance(
     scheduled: bool, importer_id: str | None, own_id: str | None, days: int, expected: bool
 ) -> None:
     found = r18_other_instance(
-        scheduled=scheduled, importer_id=importer_id, own_id=own_id, imported_ago_s=days * 86400.0
+        scheduled=scheduled, importer_id=importer_id, own_id=own_id, imported_ago_s=days * 86400.0, within_days=30
     )
     assert found is expected
     assert judge_media_server(enabled=False, outcome=None).level == "off"
@@ -197,3 +203,38 @@ def test_upstream(latest: str | None, expected: tuple[str, str, str | None]) -> 
     v = judge_upstream(current="0.33.2", latest=latest)
     assert (v.level, v.code, v.params.get("latest")) == expected
     assert v.params["current"] == "0.33.2" and not v.paused
+
+
+def test_r18_notices_are_assembled_from_state_and_database(tmp_path: Path) -> None:  # (fork)
+    now = datetime(2026, 1, 20, tzinfo=UTC)
+
+    def notices(version: R18Version | None, **config: Any) -> dict[str, Any]:
+        cfg = R18Config(**config)
+        manager: Any = SimpleNamespace(hot=SimpleNamespace(r18=cfg), cold=SimpleNamespace(data_dir=tmp_path))
+        return _r18_notices(manager, version, scheduled=True, now=now.timestamp())
+
+    assert notices(None) == {"no_url": True, "stale_days": 14}
+    update_state(
+        tmp_path,
+        dump_date="2026-01-01",
+        available={"etag": "new", "dump_date": "2026-01-13"},
+        last_status="remote_late",
+        remote_latest="2026-01-13",
+        affected={"file": "r18_affected/a.json", "changed": 1, "newly": 0, "lost": 0},
+    )
+    version = R18Version(
+        fingerprint=1,
+        imported_at=now - timedelta(days=5),
+        basis="db_meta",
+        etag="old",
+        last_modified=None,
+        dump_date="2026-01-06",
+        instance_id="someone-else",
+    )
+    facts = notices(version, download_url="https://x.test/latest")
+    assert (facts["no_url"], facts["data_age_days"], facts["available"]) == (False, 14, "2026-01-13")
+    assert facts["remote_late"] == "2026-01-13" and facts["other_instance"] is True
+    assert facts["affected"] == {"file": "r18_affected/a.json", "changed": "1", "newly": "0", "lost": "0"}
+    assert notices(version, other_instance_days=4)["other_instance"] is False
+    same = R18Version(1, None, None, "new", None)
+    assert "available" not in notices(same) and notices(same)["data_age_days"] == 19  # 库里读不到日期用状态文件

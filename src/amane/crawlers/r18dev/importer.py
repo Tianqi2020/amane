@@ -15,7 +15,8 @@ import shutil
 import tempfile
 import time
 import xml.etree.ElementTree as ET
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
+from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -54,7 +55,11 @@ ROW_COUNT_TABLES = ("derived_video", "derived_actress", "derived_video_actress")
 """(fork) 换库前比行数的主表 (都在结构探针里)."""
 
 _TEMP_PREFIX = "amane-r18-import-"
-_TEMP_STALE_S = 12 * 3600
+_LOCK_KEY = 0x72313864657601
+"""(fork) 导入与退回互斥的 advisory lock 键 (任意固定值)."""
+_LOCK_DB = "postgres"
+"""(fork) 持锁连接所在的库: advisory lock 按库区分, 各实例须连同一个; 不能用 ``template1`` (有别的会话连着时 ``CREATE DATABASE`` 会失败)."""
+BUSY_MESSAGE = "另一个 r18dev 导入或退回在跑"
 _ETAG_PART_MIB = (5, 8, 15, 16, 64)
 _DUMP_DATE = re.compile(r"(\d{4}-\d{2}-\d{2})\.sql\.gz$")
 _MD5_ETAG = re.compile(r"([0-9a-fA-F]{32})(?:-(\d+))?")
@@ -112,6 +117,26 @@ class R18Importer:
     def __init__(self, config: R18Config, web_client: WebClient):
         self.config = config
         self.client = web_client
+        self._sleep: Callable[[float], Awaitable[None]] = asyncio.sleep  # (fork) 换名重试的等待 (测试可换)
+
+    @asynccontextmanager
+    async def _exclusive(self) -> AsyncGenerator[bool]:
+        """(fork) 跨 worker / 实例互斥: 交出是否拿到锁; 退出时释放 (连接断开也自动释放)."""
+        engine = create_async_engine(
+            self.config.admin_url(_LOCK_DB), isolation_level="AUTOCOMMIT", hide_parameters=True
+        )
+        try:
+            async with engine.connect() as conn:
+                key = {"k": _LOCK_KEY}
+                locked = bool((await conn.execute(text("SELECT pg_try_advisory_lock(:k)"), key)).scalar())
+                try:
+                    yield locked
+                finally:
+                    if locked:
+                        with suppress(Exception):  # 长时间空闲的连接可能已被服务器断开, 锁随之释放
+                            await conn.execute(text("SELECT pg_advisory_unlock(:k)"), key)
+        finally:
+            await engine.dispose()
 
     async def fetch_remote_meta(self) -> RemoteMeta | None:
         """(fork) 远端最新一份数据包的信息; 取不到为 ``None``.
@@ -195,101 +220,162 @@ class R18Importer:
         compare: CompareDatabases | None = None,
         allow_lost_hits: bool = False,
         instance_id: str | None = None,
+        same_as_live: bool = False,
     ) -> tuple[bool, str, RemoteMeta | None]:
-        # 与远程一致时跳过, 返回 success=True. (fork) ``meta`` 给了就不再探测远端; ``compare`` 给了且正式库在时, 换名前比本库影片.
+        # 与远程一致时跳过, 返回 success=True. (fork) ``meta`` 给了就不再探测远端; ``compare`` 给了且正式库在时, 换名前比本库影片;
+        # ``same_as_live``: 重导的就是正式库这一份, 上一版保持不动.
         if not self.config.dsn:
             return False, "r18.dsn 未配置", None
 
         admin_template = create_async_engine(
             self.config.admin_url("template1"), isolation_level="AUTOCOMMIT", hide_parameters=True
         )
-        pending_db: str | None = None  # (fork, Q373) 还没换成正式库的临时库, 失败或取消时删掉
+        pending_db: list[str] = []  # (fork, Q373) 还没换成正式库的临时库, 失败或取消时删掉
         try:
-            await self._clean_leftovers(admin_template)  # (fork) 以前被强杀时留下的临时库与临时目录
-            # 探测远程 dump, 与已导入版本一致则跳过.
-            if meta is None:
-                meta = await self.fetch_remote_meta()
-            if meta and meta.same_as(current_meta):
-                logger.info("r18 dump unchanged, skip import", etag=meta.etag)
-                return True, "", meta
-
-            file_url = meta.file_url if meta else self.config.download_url
-            filename = meta.filename if meta else "r18.sql.gz"
-            if not file_url:
-                return False, "无下载地址且未配置 download_url", None
-
-            # 下载并解压.
-            with tempfile.TemporaryDirectory(prefix=_TEMP_PREFIX) as tmp:
-                tmp_path = Path(tmp)
-                archive = tmp_path / filename
-                logger.debug("r18 import downloading", url=file_url, target=str(archive))
-                if not await self.client.download(file_url, archive, max_bytes=_DUMP_MAX_BYTES):
-                    return False, "下载 dump 失败", None
-                logger.debug("r18 dump downloaded", path=str(archive), size=archive.stat().st_size)
-                if error := await self._verify_checksum(archive, meta.etag if meta else None):  # (fork)
-                    return False, error, None
-
-                sql_file = tmp_path / (archive.stem or "r18.sql")
-                logger.debug("r18 import decompressing", src=str(archive), dst=str(sql_file))
-                await asyncio.to_thread(_gunzip, archive, sql_file)
-                logger.debug("r18 dump decompressed", path=str(sql_file))
-
-                temp_db = await self._temp_db_name(admin_template)
-                logger.debug("r18 import creating temp db", db=temp_db)
-                pending_db = temp_db  # (fork, Q373)
-                async with admin_template.connect() as conn:
-                    await _create_db(conn, temp_db)
-                logger.debug("r18 import temp db created", db=temp_db)
-
-                # 导入临时库并校验 schema.
-                await self._psql_import(sql_file, temp_db)
-
-                ok, verr = await self._validate(temp_db)
-                if not ok:
-                    logger.warning("r18 import schema validation failed", db=temp_db, error=verr)
-                    return False, f"schema 校验失败, 已回滚: {verr}", None
-                logger.debug("r18 import schema validated", db=temp_db)
-
-                await self._ensure_indexes(temp_db)
-
-                # (fork) 行数与本库命中的门槛; 任一条不过就不换名 (临时库在 finally 里删)
-                async with admin_template.connect() as conn:
-                    has_live = await _db_exists(conn, self.config.db_name)
-                if has_live:
-                    if compare is not None:  # (fork) 手工灌的正式库缺索引时单条查询要几秒, 比对前先补 (失败只告警)
-                        await self._ensure_indexes(self.config.db_name)
-                    if error := await self._check_row_counts(temp_db):
-                        return False, error, None
-                    if compare is not None and (
-                        error := self._check_lost_hits(await compare(self.config.db_name, temp_db), allow_lost_hits)
-                    ):
-                        return False, error, None
-                await self._write_meta(temp_db, meta, instance_id)
-
-                # 校验通过后换名.
-                logger.debug("r18 import swapping db", old=temp_db, new=self.config.db_name)
+            async with self._exclusive() as locked:  # (fork)
+                if not locked:
+                    return False, BUSY_MESSAGE, None
                 try:
-                    await self._swap_db(admin_template, temp_db)  # (fork, Q374)
-                except _LiveDbLost:  # (fork, Q374) 旧库改不回原名: 新旧两份都留着
-                    pending_db = None
-                    raise
-                pending_db = None
-                logger.debug("r18 import db swapped", old=temp_db, new=self.config.db_name)
+                    await self._clean_leftovers(admin_template)  # (fork) 以前被强杀时留下的临时库与临时目录
+                    # 探测远程 dump, 与已导入版本一致则跳过.
+                    if meta is None:
+                        meta = await self.fetch_remote_meta()
+                    if meta and meta.same_as(current_meta):
+                        logger.info("r18 dump unchanged, skip import", etag=meta.etag)
+                        return True, "", meta
 
-                logger.debug("r18 import ensuring readonly role")
-                await self._ensure_readonly_role(admin_template)
+                    file_url = meta.file_url if meta else self.config.download_url
+                    filename = meta.filename if meta else "r18.sql.gz"
+                    if not file_url:
+                        return False, "无下载地址且未配置 download_url", None
 
-            logger.info("r18 import complete", db=self.config.db_name)
-            return True, "", meta
+                    # 下载并解压.
+                    with tempfile.TemporaryDirectory(prefix=_TEMP_PREFIX) as tmp:
+                        sql_file, error = await self._download_dump(
+                            Path(tmp), file_url, filename, meta.etag if meta else None
+                        )
+                        if sql_file is None:
+                            return False, error, None
+                        temp_db = await self._temp_db_name(admin_template)
+                        logger.debug("r18 import creating temp db", db=temp_db)
+                        pending_db.append(temp_db)  # (fork, Q373)
+                        if error := await self._load_temp_db(admin_template, temp_db, sql_file):
+                            return False, error, None
+                        # (fork) 行数与本库命中的门槛; 任一条不过就不换名 (临时库在 finally 里删)
+                        if error := await self._gate(admin_template, temp_db, compare, allow_lost_hits):
+                            return False, error, None
+                        await self._write_meta(temp_db, meta, instance_id)
+
+                        # 校验通过后换名.
+                        logger.debug("r18 import swapping db", old=temp_db, new=self.config.db_name)
+                        try:  # (fork, Q374)
+                            await self._swap_db(
+                                admin_template, temp_db, keep=self.config.keep_previous and not same_as_live
+                            )
+                        except _LiveDbLost:  # (fork, Q374) 旧库改不回原名: 新旧两份都留着
+                            pending_db.clear()
+                            raise
+                        pending_db.clear()
+                        logger.debug("r18 import db swapped", old=temp_db, new=self.config.db_name)
+
+                        # (fork) 已经换完: 授权没做成只记警告, 不能算整次失败 (状态还要照常记下)
+                        await self._grant_readonly(admin_template)
+
+                    logger.info("r18 import complete", db=self.config.db_name)
+                    return True, "", meta
+                finally:
+                    for leftover in pending_db:  # (fork, Q373) 在锁内删
+                        await self._drop_leftover(admin_template, leftover)
         except Exception as e:
             logger.exception(
                 "r18 import failed", db=self.config.db_name, meta=meta and meta._asdict()
             )  # (fork) 字典才过遮蔽
             return False, f"导入异常: {self._scrub(str(e))}", None
         finally:
-            if pending_db is not None:  # (fork, Q373)
-                await self._drop_leftover(admin_template, pending_db)
             await admin_template.dispose()
+
+    async def _download_dump(
+        self, tmp_path: Path, file_url: str, filename: str, etag: str | None
+    ) -> tuple[Path | None, str]:
+        """(fork) 下载、核对校验值、解压; 返回 SQL 文件, 失败时是 ``(None, 错误文案)``."""
+        archive = tmp_path / filename
+        logger.debug("r18 import downloading", url=file_url, target=str(archive))
+        if not await self.client.download(file_url, archive, max_bytes=_DUMP_MAX_BYTES):
+            return None, "下载 dump 失败"
+        logger.debug("r18 dump downloaded", path=str(archive), size=archive.stat().st_size)
+        if error := await self._verify_checksum(archive, etag):  # (fork)
+            return None, error
+
+        sql_file = tmp_path / (archive.stem or "r18.sql")
+        logger.debug("r18 import decompressing", src=str(archive), dst=str(sql_file))
+        await asyncio.to_thread(_gunzip, archive, sql_file)
+        logger.debug("r18 dump decompressed", path=str(sql_file))
+        return sql_file, ""
+
+    async def _load_temp_db(self, admin_template, temp_db: str, sql_file: Path) -> str | None:
+        """(fork) 建临时库、灌数据、查结构、建索引; 结构不过返回错误文案."""
+        async with admin_template.connect() as conn:
+            await _create_db(conn, temp_db)
+        logger.debug("r18 import temp db created", db=temp_db)
+
+        # 导入临时库并校验 schema.
+        await self._psql_import(sql_file, temp_db)
+
+        ok, verr = await self._validate(temp_db)
+        if not ok:
+            logger.warning("r18 import schema validation failed", db=temp_db, error=verr)
+            return f"schema 校验失败, 已回滚: {verr}"
+        logger.debug("r18 import schema validated", db=temp_db)
+
+        await self._ensure_indexes(temp_db)
+        return None
+
+    async def _gate(
+        self, admin_template, temp_db: str, compare: CompareDatabases | None, allow_lost_hits: bool
+    ) -> str | None:
+        """(fork) 换库前与正式库比行数和本库影片; 没有正式库不比."""
+        async with admin_template.connect() as conn:
+            if not await _db_exists(conn, self.config.db_name):
+                return None
+        if compare is not None:  # 手工灌的正式库缺索引时单条查询要几秒, 比对前先补 (失败只告警)
+            await self._ensure_indexes(self.config.db_name)
+        if error := await self._check_row_counts(temp_db):
+            return error
+        if compare is None:
+            return None
+        return self._check_lost_hits(await compare(self.config.db_name, temp_db), allow_lost_hits)
+
+    # -- (fork) 只读角色 ---------------------------------------------------
+
+    async def _grant_readonly(self, admin_template) -> None:
+        """换名之后建只读角色并授权; 没做成只记警告."""
+        logger.debug("r18 import ensuring readonly role")
+        try:
+            await self._ensure_readonly_role(admin_template)
+        except Exception as exc:
+            message = self._scrub(str(exc))
+            task_issues.warn("r18 已换库、授权没做成", self.config.db_name, message)
+            logger.warning("r18 readonly grant failed", db=self.config.db_name, error=message)
+
+    async def ensure_readonly(self) -> None:
+        """(fork) 不换库时给正式库补一次只读授权 (上次换库后可能没做成); 正式库不在就不做, 失败只记警告."""
+        live = self.config.db_name
+        admin = None
+        try:
+            admin = create_async_engine(
+                self.config.admin_url("template1"), isolation_level="AUTOCOMMIT", hide_parameters=True
+            )
+            async with admin.connect() as conn:
+                if not await _db_exists(conn, live):
+                    return
+            await self._ensure_readonly_role(admin)
+        except Exception as exc:
+            message = self._scrub(str(exc))
+            task_issues.warn("r18 补只读授权", live, message)
+            logger.warning("r18 readonly grant failed", db=live, error=message)
+        finally:
+            if admin is not None:
+                await admin.dispose()
 
     async def _drop_leftover(self, admin_template, db_name: str) -> None:
         """(fork, Q373) 删掉用不上的临时库 / 旧库; 删不掉只告警, 不改变导入结果."""
@@ -300,33 +386,56 @@ class R18Importer:
             task_issues.warn("r18 删除临时库", db_name, exc)
             logger.warning("r18 import leftover db not dropped", db=db_name, error=self._scrub(str(exc)))
 
-    async def _swap_db(self, admin_template, temp_db: str) -> None:
-        """(fork, Q374) 旧库改名让位 -> 临时库改为正式名 -> 删旧库; 第二步失败时把旧库改回原名.
-        ``keep_previous`` 开时旧库改名为 ``<库名>_prev`` 留一版 (更早的那份先删掉), 不删."""
+    async def _swap_db(self, admin_template, temp_db: str, *, keep: bool) -> None:
+        """(fork, Q374) 旧库改名让位 -> 临时库改为正式名 -> 删旧库; 任一步失败时把已改的名改回.
+        ``keep`` 时旧库改名为 ``<库名>_prev`` 留一版: 更早的那份先挪到 ``_old_<毫秒>``, 全部成功后才删, 失败时改回来.
+        不 ``keep`` 时 ``_prev`` 不动."""
         live = self.config.db_name
-        keep = self.config.keep_previous
-        old: str | None = None
+        aside = temp_db.replace("_import_", "_old_")
         async with admin_template.connect() as conn:
-            if await _db_exists(conn, live):
-                if keep:
-                    old = self.previous_db_name
-                    if await _db_exists(conn, old):
-                        await _drop_db(conn, old)
-                else:
-                    old = temp_db.replace("_import_", "_old_")
-                await _rename_db(conn, live, old)
+            done: list[tuple[str, str]] = []
+            replacing = await _db_exists(conn, live)
             try:
+                if replacing:
+                    target = aside
+                    if keep:
+                        target = self.previous_db_name
+                        if await _db_exists(conn, target):
+                            await _rename_db(conn, target, aside)
+                            done.append((target, aside))
+                    await self._rename_live(conn, live, target)
+                    done.append((live, target))
                 await _rename_db(conn, temp_db, live)
-            except BaseException as exc:
-                if old is not None:
-                    try:
-                        await _rename_db(conn, old, live)
-                    except Exception as restore:
-                        logger.error("r18 import live db not restored", old=old, temp=temp_db)
-                        raise _LiveDbLost(f"换名失败且旧库改不回原名, 旧库在 {old}, 新库在 {temp_db}") from restore
-                raise exc
-        if old is not None and not keep:
-            await self._drop_leftover(admin_template, old)
+            except BaseException:
+                await self._undo_swap(conn, done, temp_db)
+                raise
+            leftover = replacing and await _db_exists(conn, aside)
+        if leftover:
+            await self._drop_leftover(admin_template, aside)
+
+    async def _rename_live(self, conn: AsyncConnection, live: str, target: str) -> None:
+        """(fork) 正式库让位: 有连接赖着时改名会失败, 按 ``swap_retries`` 重试 (``_rename_db`` 每次先断开连接)."""
+        for attempt in range(self.config.swap_retries + 1):
+            try:
+                await _rename_db(conn, live, target)
+                return
+            except Exception:
+                if attempt == self.config.swap_retries:
+                    raise
+                logger.warning("r18 live db rename failed, retrying", db=live, attempt=attempt + 1, exc_info=True)
+                await self._sleep(attempt + 1)
+
+    async def _undo_swap(self, conn: AsyncConnection, done: list[tuple[str, str]], temp_db: str) -> None:
+        """(fork, Q374) 换名失败后倒着改回; 正式库改不回原名抛 ``_LiveDbLost``."""
+        live = self.config.db_name
+        for old, new in reversed(done):
+            try:
+                await _rename_db(conn, new, old)
+            except Exception as restore:
+                logger.error("r18 import db name not restored", current=new, wanted=old, temp=temp_db)
+                if old == live:
+                    raise _LiveDbLost(f"换名失败且旧库改不回原名, 旧库在 {new}, 新库在 {temp_db}") from restore
+                task_issues.warn("r18 上一版库名没改回", old, f"现在叫 {new}: {self._scrub(str(restore))}")
 
     @property
     def previous_db_name(self) -> str:
@@ -335,21 +444,26 @@ class R18Importer:
     # -- (fork) 残留清理 --------------------------------------------------
 
     async def _clean_leftovers(self, admin_template) -> None:
-        """删掉本库名下残留的临时库 / 让位旧库与系统临时目录里的残留目录. 正式库不在时不删任何库 (旧库可能是仅有的一份);
-        还有别的连接在用的库 (另一个实例正在导入) 不动; 删不掉只告警."""
-        await asyncio.to_thread(_clean_temp_dirs, time.time())
+        """删掉本库名下残留的临时库 / 让位旧库 / 退回中间库与系统临时目录里的残留目录. 正式库不在时不删任何库 (旧库可能是仅有的一份);
+        开着保留上一版却没有 ``_prev`` 时, 让位旧库与中间库也不删 (强杀在换名中途, 它就是上一版). ``_old_`` 只认本程序的格式
+        (13 位毫秒), 手工起名的不碰. 还有别的连接在用的库 (另一个实例正在导入) 不动; 删不掉只告警."""
+        await asyncio.to_thread(_clean_temp_dirs, time.time(), self.config.stale_temp_hours * 3600)
         live = self.config.db_name
-        pattern = re.compile(rf"{re.escape(live)}_(?:import|old)_\d+")
+        pattern = re.compile(rf"{re.escape(live)}_(?:import_\d+|rb_\d+|old_\d{{13}})")
         try:
             async with admin_template.connect() as conn:
                 if not await _db_exists(conn, live):
                     return
                 names = [n for n in await _list_databases(conn) if pattern.fullmatch(n)]
+                only_copy = self.config.keep_previous and not await _db_exists(conn, self.previous_db_name)
                 busy = {n for n in names if await _connection_count(conn, n)}
         except Exception as exc:
             task_issues.warn("r18 清理残留临时库", live, self._scrub(str(exc)))
             return
         for name in names:
+            if only_copy and not name.startswith(f"{live}_import_"):
+                task_issues.warn("r18 清理残留临时库", name, f"没有 {self.previous_db_name}, 它可能是上一版, 不删")
+                continue
             if name in busy:
                 task_issues.warn("r18 清理残留临时库", name, "还有连接在用, 这次不删")
                 continue
@@ -466,9 +580,20 @@ class R18Importer:
     # -- (fork) 退回上一版 ------------------------------------------------
 
     async def rollback(self) -> RollbackOutcome:
-        """正式库 -> ``_rb_``, ``_prev`` -> 正式库, ``_rb_`` -> ``_prev`` (再退一次就换回来); 哪步失败都把已改的名改回."""
+        """正式库 -> ``_rb_``, ``_prev`` -> 正式库, ``_rb_`` -> ``_prev`` (再退一次就换回来); 哪步失败都把已改的名改回.
+        换名前先核 ``_prev`` 的结构; 与导入互斥."""
         if not self.config.dsn:
             return RollbackOutcome(False, "r18.dsn 未配置")
+        try:
+            async with self._exclusive() as locked:
+                if not locked:
+                    return RollbackOutcome(False, BUSY_MESSAGE)
+                return await self._rollback_locked()
+        except Exception as exc:
+            logger.exception("r18 rollback failed", db=self.config.db_name)
+            return RollbackOutcome(False, f"退回异常: {self._scrub(str(exc))}")
+
+    async def _rollback_locked(self) -> RollbackOutcome:
         live, prev = self.config.db_name, self.previous_db_name
         admin = create_async_engine(
             self.config.admin_url("template1"), isolation_level="AUTOCOMMIT", hide_parameters=True
@@ -477,6 +602,9 @@ class R18Importer:
             async with admin.connect() as conn:
                 if not await _db_exists(conn, prev):
                     return RollbackOutcome(False, f"没有上一版可退回 (库 {prev} 不存在)")
+            ok, verr = await self._validate(prev)
+            if not ok:
+                return RollbackOutcome(False, f"上一版库结构检查不过, 没有退回: {self._scrub(verr)}")
             current = await self.read_meta(live)
             rb = f"{live}_rb_{int(time.time() * 1000)}"
             async with admin.connect() as conn:
@@ -497,17 +625,9 @@ class R18Importer:
                             raise _LiveDbLost(f"退回失败且库名改不回: {new} 应为 {old}") from restore
                     raise exc
             # 名字已经换完: 补授权 / 索引没做成只记警告 (报失败会引人重跑, 重跑又换回去)
-            try:
-                await self._ensure_readonly_role(admin)
-            except Exception as exc:
-                message = self._scrub(str(exc))
-                task_issues.warn("r18 退回后补只读授权", live, message)
-                logger.warning("r18 rollback readonly grant failed", db=live, error=message)
+            await self._grant_readonly(admin)
             await self._ensure_indexes(live)
             return RollbackOutcome(True, replaced=current, restored=await self.read_meta(live))
-        except Exception as exc:
-            logger.exception("r18 rollback failed", db=live)
-            return RollbackOutcome(False, f"退回异常: {self._scrub(str(exc))}")
         finally:
             await admin.dispose()
 
@@ -702,11 +822,11 @@ def multipart_etag(path: Path, part_size: int) -> str:
     return f"{hashlib.md5(b''.join(parts), usedforsecurity=False).hexdigest()}-{len(parts)}"
 
 
-def _clean_temp_dirs(now: float) -> None:
-    """(fork) 删系统临时目录里本导入器留下的、12 小时没动过的目录 (进程被强杀时不会自己清)."""
+def _clean_temp_dirs(now: float, stale_s: float) -> None:
+    """(fork) 删系统临时目录里本导入器留下的、超过 ``stale_s`` 秒没动过的目录 (进程被强杀时不会自己清)."""
     for path in Path(tempfile.gettempdir()).glob(f"{_TEMP_PREFIX}*"):
         try:
-            stale = path.is_dir() and now - path.stat().st_mtime > _TEMP_STALE_S
+            stale = path.is_dir() and now - path.stat().st_mtime > stale_s
         except OSError:
             continue
         if stale:
