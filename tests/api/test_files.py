@@ -314,3 +314,14 @@ class TestFilesSourceCheck:
         )
         assert resp.status_code == 403
         assert calls == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_allow_all_unc_refused_for_navigation(allow_all_client: AsyncClient, monkeypatch: pytest.MonkeyPatch):
+    """(fork) 不设边界时, 在别的程序里点开的链接 (Sec-Fetch-Site: none) 指向 UNC 也拒, 不解析."""
+    calls = TestUncRejectedBeforeResolve._count_resolve(monkeypatch)
+    resp = await allow_all_client.get(
+        "files", params={"path": "//evil.example/share"}, headers={"Sec-Fetch-Site": "none"}
+    )
+    assert resp.status_code == 403
+    assert calls == []

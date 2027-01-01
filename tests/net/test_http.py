@@ -37,7 +37,7 @@ from amane.net.proxy_pool import ExitHealth, ExitRouter, ExitSpec, SitePlan
 from tests.helpers import stub_web_session
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Iterable
+    from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
 
     from curl_cffi.requests.session import HttpMethod
 
@@ -2094,7 +2094,7 @@ class TestLoggedUrlsRedacted:
     _URL = "https://tracker.example/rss?passkey=abc123def456&cat=4"
 
     @staticmethod
-    def _assert_clean(logs: list[dict[str, object]], *events: str) -> None:
+    def _assert_clean(logs: Sequence[Mapping[str, object]], *events: str) -> None:
         seen = {e["event"] for e in logs}
         assert set(events) <= seen, seen
         for entry in logs:
@@ -2115,3 +2115,21 @@ class TestLoggedUrlsRedacted:
         with structlog.testing.capture_logs() as logs, pytest.raises(RequestError):
             await client.request("GET", self._URL)
         self._assert_clean(logs, "request retry", "request failed")
+
+
+def test_log_scrubber_redacts_every_url_field() -> None:
+    """(fork) 日志处理器把 url / *_url 字段一律脱敏: 网络层其余记 url=url 的地方 (403 换完指纹、TLS 失败等) 一并盖住."""
+    from amane.secret_scrub import scrub_event_dict
+
+    out = scrub_event_dict(
+        None,
+        "info",
+        {
+            "event": "host rejected every fingerprint",
+            "url": "https://tracker.example/rss?passkey=abc123def456",
+            "final_url": "https://tracker.example/dl?rsskey=zyx987wvu654",
+            "note": "plain",
+        },
+    )
+    assert "abc123def456" not in out["url"] and "zyx987wvu654" not in out["final_url"]
+    assert out["note"] == "plain"

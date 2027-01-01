@@ -169,6 +169,7 @@ async def list_files(
         str, Query(description="Server path to list. Relative paths resolve against `base` or the first safe dir.")
     ],
     runtime: RuntimeDep,
+    request: Request,
     base: Annotated[
         str | None,
         Query(description="Base directory (absolute canonical) for relative `path`; defaults to the first safe dir."),
@@ -176,7 +177,9 @@ async def list_files(
     show_hidden: Annotated[bool, Query(description="Whether to include hidden files (dotfiles).")] = False,
 ) -> FileListResponse:
     """仅允许安全目录内的路径; ``safe_dirs is None`` 时不限制."""
-    return await _list_files_sync(path, base, show_hidden, runtime.safe_dirs)
+    # 地址栏 / 书签, 以及在别的程序里点开的链接, 都记作 Sec-Fetch-Site: none, 来源检查放行; 不设边界时 UNC 不给这一种
+    navigated = request.headers.get("sec-fetch-site", "").lower() == "none"
+    return await _list_files_sync(path, base, show_hidden, runtime.safe_dirs, navigated=navigated)
 
 
 def _unc_like(raw: str) -> bool:
@@ -184,26 +187,33 @@ def _unc_like(raw: str) -> bool:
     return raw.replace("/", "\\").startswith("\\\\")
 
 
-def _reject_unc_before_touching(raw: str | None, safe_dirs: list[Path] | None) -> None:
+def _reject_unc_before_touching(raw: str | None, safe_dirs: list[Path] | None, *, navigated: bool = False) -> None:
     """(fork) 碰文件系统之前按字面判 UNC: 只放行字面上就在安全目录里的 (映射盘解析出来的安全目录就是 UNC).
 
     ``Path.resolve()`` 遇到 UNC 会真的去连那台主机 (``CreateFileW``, 连不上还逐级往上试), 可能带上本机认证, 所以这一步不能放在解析之后.
-    不设边界 (``safe_dirs is None``, 桌面版默认) 时不拦: 外站网页发来的请求已由路由的来源检查挡下.
+    不设边界 (``safe_dirs is None``, 桌面版默认) 时, 外站网页发来的请求已由路由的来源检查挡下; 只剩「在别的程序里点开攻击者的链接」
+    这一种 (``navigated``, 来源检查当它是用户自己发起的), 对 UNC 照样拒.
     """
-    if not raw or not _unc_like(raw) or safe_dirs is None:
+    if not raw or not _unc_like(raw):
         return
+    if safe_dirs is None:
+        if not navigated:
+            return
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="不允许访问该路径")
     if any(path_is_under(raw, d) for d in safe_dirs):
         return
     raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="不允许访问该路径")
 
 
 @in_thread
-def _list_files_sync(path: str, base: str | None, show_hidden: bool, safe_dirs: list[Path] | None) -> FileListResponse:
+def _list_files_sync(
+    path: str, base: str | None, show_hidden: bool, safe_dirs: list[Path] | None, *, navigated: bool = False
+) -> FileListResponse:
     if safe_dirs is not None and not safe_dirs:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="尚未配置安全目录")
 
     for raw in (path, base):
-        _reject_unc_before_touching(raw, safe_dirs)
+        _reject_unc_before_touching(raw, safe_dirs, navigated=navigated)
 
     p = Path(path)
     try:
