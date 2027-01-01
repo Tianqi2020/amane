@@ -5107,7 +5107,7 @@ class Cloud115Config(SettingsModel):
 
     read_retry_waits: str = Field(
         default="5,15,45,90,180,300",
-        pattern=r"^\\s*\\d+(\\s*,\\s*\\d+)*\\s*$",
+        pattern=r"^\s*\d+(\s*,\s*\d+)*\s*$",
         max_length=100,
         description="后台任务读 115 连不上时, 每次重发前等待的秒数, 逗号分隔",
     )  # (fork, Q576)

@@ -224,3 +224,9 @@ def test_repack_parallel_follows_the_settings(parallel: int) -> None:
     stub: Any = MagicMock()
     repacker = Repacker(stub, stub, stub, stub, budget=stub, discard=stub, film_folders=stub, runtimes=stub)
     assert repacker._disk._value == parallel
+
+
+def test_defaults_pass_their_own_validation() -> None:
+    assert HotSettings.model_validate(HotSettings().model_dump()).cloud115.read_retry_waits == "5,15,45,90,180,300"
+    with pytest.raises(ValueError, match="read_retry_waits"):
+        HotSettings.model_validate({"cloud115": {"read_retry_waits": "a,b"}})
