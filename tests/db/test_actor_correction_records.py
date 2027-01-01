@@ -10,7 +10,6 @@ from sqlmodel import select
 
 from amane.db.models import Actor, ActorAlias, ActorCorrection
 from amane.db.repos import ActorCorrectionDraft
-from amane.handlers.actor_scrape import _record_reason
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -38,6 +37,8 @@ async def test_withdrawing_the_same_alias_twice_keeps_one_record(repo: Repositor
 
 
 def test_closed_source_record_does_not_ask_for_a_human() -> None:
+    from amane.handlers.actor_scrape import _record_reason  # 函数内导入: 别的用例在修前代码上也能跑
+
     closed = SimpleNamespace(
         closures={"javdb": ("auto_no_evidence", "没有证据能证明是她, 不采用. 没有作品对上, 请人核对", "d")},
         reasons={"javdb": "没有作品对上, 请人核对"},

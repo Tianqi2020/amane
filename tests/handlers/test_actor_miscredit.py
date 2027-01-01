@@ -576,3 +576,15 @@ async def test_borrowed_page_listing_both_names_is_proposed_not_merged(repo: Rep
     [verdict] = await FacetDedupRejudger(repo, HotSettings()).judge_rows([row])
     assert verdict.outcome is RejudgeOutcome.KEEP, verdict.reason
     assert await ACTOR_TARGETS["actor-same-page-pair"](repo, [hers.id, other.id]) == {hers.id, other.id}
+
+
+def test_an_adopted_page_without_work_evidence_is_not_rejudged_by_dmm_id() -> None:
+    """(fork, Q547) 带唯一 DMM 编号的已采用名字页只在编号表决里算支持, 不整页按编号重判 (生日等别的字段不放开)."""
+    results = {
+        "avbase": _page(_HERS, films=("ZZT-001",)),
+        "wikipedia": ActorMetadata(name=_HERS, provider_ids={"fanza": "11"}),
+    }
+    refs = FilmRefs(frozenset({"zzt001"}))
+    resolution = resolve_site_results(results, dict.fromkeys(results, refs), display_name=_HERS, order=[*results])
+    assert resolution.status["wikipedia"] is SiteStatus.ACCEPTED
+    assert _rescued_by_dmm_id(results, resolution, ("11",)) == []

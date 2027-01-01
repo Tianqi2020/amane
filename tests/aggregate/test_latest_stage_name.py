@@ -13,7 +13,6 @@ from amane.aggregate.latest_stage_name import (
     _is_role_name,
     decide_current_name,
     name_usage,
-    second_source_missing,
     settle_current_name,
 )
 from amane.aggregate.reissue_works import WorkIndex, WorkRecord
@@ -643,6 +642,8 @@ def test_a_new_name_needs_a_second_independent_source(
     numbers: list[str], main_new: list[str], main_old: list[str], backed: bool
 ) -> None:
     """(fork) 换主名要两个独立来源."""
+    from amane.aggregate.latest_stage_name import second_source_missing  # 函数内导入: 别的用例在修前代码上也能跑
+
     credits = {"架空新": [["2026-01-01", number] for number in numbers]}
     snapshots = {"avbase": ActorMetadata(name="架空旧", solo_credits=credits)}
     for site in main_new:
@@ -654,6 +655,8 @@ def test_a_new_name_needs_a_second_independent_source(
 
 
 def test_a_fill_only_page_does_not_back_a_new_name() -> None:
+    from amane.aggregate.latest_stage_name import second_source_missing  # 函数内导入: 别的用例在修前代码上也能跑
+
     credits = {"架空新": [["2026-01-01", "AAA-001"]]}
     snapshots = {
         "avbase": ActorMetadata(name="架空旧", solo_credits=credits),

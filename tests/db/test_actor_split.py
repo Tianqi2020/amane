@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
 
 import pytest
+from sqlalchemy import event
 from sqlmodel import col, select
 
 from amane.aggregate.actor_identity import fold_number, identity_key
@@ -553,6 +554,20 @@ async def test_two_people_page_cannot_swap_one_for_the_other_in_a_film(repo: Rep
     assert (
         await blocked("SS-3", javdb=cast("野々宮みさと", "小野寺舞"), javbus=cast("小野寺舞")) == {}
     )  # 本来就是两个人
+    statements: list[str] = []
+
+    def record(_conn: object, _cursor: object, statement: str, *_: object) -> None:
+        if "two_people" in statement or "actor_identity_records" in statement:
+            statements.append(statement)
+
+    event.listen(repo._engine.sync_engine, "before_cursor_execute", record)
+    try:
+        await blocked("SS-1", javdb=cast("野々宮みさと", "甲"), javbus=cast("小野寺舞", "甲"))
+    finally:
+        event.remove(repo._engine.sync_engine, "before_cursor_execute", record)
+    assert statements
+    assert all("actor_identity_records.actor_id IN" in s for s in statements)  # 只查相关的几位, 不扫整张表
+
     assert await repo.substituted_seat_films() == set()  # 片上没挂着乙
     await repo.upsert_metadata(number="SS-1", actors=["小野寺舞", "野々宮みさと"])
     assert len(await repo.substituted_seat_films()) == 1

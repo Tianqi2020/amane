@@ -269,13 +269,14 @@ async def test_maker_names_are_held(
 async def test_custom_folder_is_not_compared_and_films_follow_their_series(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path, folder: str, series: str | None
 ) -> None:
-    """(fork, 清单 R-95) 「(自定义)」文件夹不比不拦; 里面的片照自己的系列字段整理 (没有系列的落到模板的回退值)."""
+    """(fork, 清单 R-95) 「(自定义)」文件夹不比不拦; 里面的片照自己的系列字段整理, 没有系列的按单集片 (模板不带系列)."""
     lib_id, _, media_id, video = await _setup(repo, tmp_path, folder=folder, series=series)
-    await repo.update_library(lib_id, video_template="{series}/{number}/{number}.{ext}")
+    if series:
+        await repo.update_library(lib_id, video_template="{series}/{number}/{number}.{ext}")
     result = await _run(repo, resource_store, lib_id, media_id)
-    assert (result.organized, result.conflicted) == (1, 0)
+    assert (result.organized, result.conflicted, result.failed) == (1, 0, 0)
     moved = Path((await _media(repo, media_id)).path)
-    assert moved.parent.parent.name == (series or "Unknown")
+    root = tmp_path / "lib"
+    assert moved.parent == (root / series / NUMBER if series else root / NUMBER)
     assert not video.exists()
     assert await repo.get_series_folder_review_by_media(media_id) is None
-

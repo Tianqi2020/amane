@@ -1127,51 +1127,55 @@ async def test_a_single_source_rename_by_usage_is_withdrawn(repo: Repository) ->
 
 
 async def _renamed_by_usage(repo: Repository, new_credits: list[str], page_name: str) -> int:
-    """演员按单人作品时间从「花野旧子」改成了「月島新」; avbase 页署过这些单人作品."""
+    """演员按单人作品时间从「花野旧子」改成了「月島新子」; avbase 页署过这些单人作品."""
     actor_id = await _actor(repo, "花野旧子", ["CAWD-089"])
     draft = FacetGroupDraft(
         kind=FacetKind.ACTOR,
-        names=["花野旧子", "月島新"],
-        suggested_canonical="月島新",
-        reason="单人作品 (含素人) 上各名字的使用时间不重叠, 最新的是「月島新」",
+        names=["花野旧子", "月島新子"],
+        suggested_canonical="月島新子",
+        reason="单人作品 (含素人) 上各名字的使用时间不重叠, 最新的是「月島新子」",
         source=FacetDedupSource.SOUGOUWIKI,
     )
-    assert await repo.rename_actor_with_review(actor_id, "月島新", draft) is not None
+    assert await repo.rename_actor_with_review(actor_id, "月島新子", draft) is not None
     actor = await repo.get_actor(actor_id)
     assert actor is not None
     solo = {
         "花野旧子": [["2020-01-01", "DDD-004"]],
-        "月島新": [[day, f"{day[:4]}-{n}"] for n, day in enumerate(new_credits)],
+        "月島新子": [[day, f"{day[:4]}-{n}"] for n, day in enumerate(new_credits)],
     }
-    actor.raw = {"avbase": ActorMetadata(name=page_name, solo_credits=solo).model_dump(mode="json")}
+    actor.raw = {
+        "avbase": ActorMetadata(name=page_name, solo_credits=solo).model_dump(mode="json"),
+        "minnano": ActorMetadata(name="花野旧子", aliases=["月島新子"]).model_dump(mode="json"),
+    }
     await repo.save_actor(actor)
     await repo.replace_actor_identity_records(
-        actor_id, [ActorIdentityDraft("avbase", "films", "accepted", 1, 1, "", {}, None)]
+        actor_id,
+        [ActorIdentityDraft(site, "films", "accepted", 1, 1, "", {}, None) for site in ("avbase", "minnano")],
     )
     return actor_id
 
 
 @pytest.mark.asyncio
 async def test_a_rename_backed_by_one_maker_and_one_site_is_kept(repo: Repository) -> None:
-    actor_id = await _renamed_by_usage(repo, ["2026-01-01"], "月島新")
-    await StageNameUpdater(repo, _hot()).apply(actor_id, _meta(names=["月島新"], current=None, films=["CAWD-089"]))
-    assert await _name(repo, actor_id) == "月島新"
+    actor_id = await _renamed_by_usage(repo, ["2026-01-01"], "月島新子")
+    await StageNameUpdater(repo, _hot()).apply(actor_id, _meta(names=["月島新子"], current=None, films=["CAWD-089"]))
+    assert await _name(repo, actor_id) == "月島新子"
 
 
 @pytest.mark.asyncio
 async def test_a_rename_to_an_older_name_is_withdrawn_and_asked(repo: Repository) -> None:
-    actor_id = await _renamed_by_usage(repo, ["2018-01-01", "2026-01-01", "2026-02-01"], "月島新")
-    await StageNameUpdater(repo, _hot()).apply(actor_id, _meta(names=["月島新"], current=None, films=["CAWD-089"]))
+    actor_id = await _renamed_by_usage(repo, ["2018-01-01", "2026-01-01", "2026-02-01"], "月島新子")
+    await StageNameUpdater(repo, _hot()).apply(actor_id, _meta(names=["月島新子"], current=None, films=["CAWD-089"]))
     assert await _name(repo, actor_id) == "花野旧子"
     await record_name_overlap(repo, actor_id, None)
     [row] = await repo.list_actor_field_reviews(actor_id=actor_id)
-    assert set(row.candidates) == {"花野旧子", "月島新"} and row.kept_value == "花野旧子"
+    assert set(row.candidates) == {"花野旧子", "月島新子"} and row.kept_value == "花野旧子"
 
 
 @pytest.mark.asyncio
 async def test_an_undone_withdrawal_is_not_repeated(repo: Repository) -> None:
     actor_id = await _renamed_by_usage(repo, ["2026-01-01"], "花野旧子")
-    meta = _meta(names=["月島新"], current=None, films=["CAWD-089"], page_name="花野旧子")
+    meta = _meta(names=["月島新子"], current=None, films=["CAWD-089"], page_name="花野旧子")
     await StageNameUpdater(repo, _hot()).apply(actor_id, meta)
     assert await _name(repo, actor_id) == "花野旧子"
     rows, _ = await repo.list_facet_dedup_reviews()
@@ -1179,4 +1183,4 @@ async def test_an_undone_withdrawal_is_not_repeated(repo: Repository) -> None:
     assert withdrawal.id is not None
     assert await repo.undo_facet_group(withdrawal.id) is not None
     await StageNameUpdater(repo, _hot()).apply(actor_id, meta)
-    assert await _name(repo, actor_id) == "月島新"
+    assert await _name(repo, actor_id) == "月島新子"
