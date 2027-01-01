@@ -279,7 +279,7 @@ async def test_a_film_with_a_queued_adopt_scrape_is_not_queued_again(repo: Repos
 
     second = await repo.create_task(TaskType.RECOMPUTE, {})
     claimed = await repo.claim_next_task(only_types=[TaskType.RECOMPUTE])
-    assert claimed is not None and claimed.id == second.id
+    assert claimed is not None and claimed.id is not None and claimed.id == second.id
     children = await repo.complete_task_with_followups(
         claimed.id,
         {},

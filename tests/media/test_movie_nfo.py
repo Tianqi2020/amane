@@ -408,6 +408,7 @@ async def test_folder_is_read_once_so_traces_are_never_lost(tmp_path: Path, monk
     assert not (folder / "movie.nfo").exists()
 
 
+@pytest.mark.asyncio(loop_scope="function")
 async def test_copy_written_while_manifest_failed_is_still_ours_after_restart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

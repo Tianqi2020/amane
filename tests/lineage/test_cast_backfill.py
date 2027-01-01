@@ -293,6 +293,9 @@ async def test_reader_is_closed_before_run_returns(lineage: LineageStore, tmp_pa
             time.sleep(0.2)
             super().close()
 
+    meta = await repo.upsert_metadata("BBB-003", actors=[])
+    assert meta.id is not None
+    await _scrape(lineage, meta.id, "BBB-003", 1, ["甲子"])  # 建出第二层的表
     reader = SlowToClose()
     await backfill.CastBackfill(tmp_path, reader_factory=lambda _: reader, hooks=_hooks()).run(tmp_path / "lineage.db")
     assert reader.closed

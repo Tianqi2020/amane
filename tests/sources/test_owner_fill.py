@@ -141,7 +141,9 @@ async def test_revert_clears_only_what_the_last_listing_still_owns(tmp_path: Pat
     await store.record_observations(
         subject_kind="movie",
         subject_key="AAA-001",
-        observations=[SiteObservation(key="dmm", payload={"number": "AAA-001", "title": "甲"}, fetched_at=NOW)],
+        observations=[
+            SiteObservation(key="dmm", payload={"number": "AAA-001", "title": "甲"}, detail_url=None, fetched_at=NOW)
+        ],
     )
     archive = tmp_path / "archive"
     assert raw_archive.archive_rows([{"kind": FILL_KIND, "pairs": [[1, 99]]}])  # 提交失败留下的清单

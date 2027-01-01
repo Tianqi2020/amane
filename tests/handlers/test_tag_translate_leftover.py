@@ -197,7 +197,9 @@ async def test_unavailable_translator_or_disabled_tag_translation_fails(repo: Re
         TagTranslateLeftoverPayload()
     )
     assert not no_translator.success and no_translator.error is not None and "翻译器不可用" in no_translator.error
-    off = HotSettings.model_validate({"scraping": {"field_language": {"tags": "zh_cn"}}})
+    off = HotSettings.model_validate(
+        {"llm": {"translate_fields": ["plot"]}, "scraping": {"field_language": {"tags": "zh_cn"}}}
+    )
     disabled = await TagTranslateLeftoverHandler(repo, off, FakeTranslator({}), data_dir=Path("data")).handle(
         TagTranslateLeftoverPayload()
     )

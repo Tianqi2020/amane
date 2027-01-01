@@ -938,6 +938,7 @@ async def test_cancel_during_auto_cleanup(
         assert ("已清除旧文件" if cleaned else "任务取消") in first["说明"]
 
 
+@pytest.mark.asyncio(loop_scope="function")
 async def test_cleanup_submitted_twice_keeps_each_task_its_own_progress(
     env: _Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:

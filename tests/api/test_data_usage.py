@@ -435,7 +435,7 @@ async def test_clear_resources_goes_through_store(app: FastAPI, client: AsyncCli
         json={
             "keys": ["data_dir/trailer_cache", "data_dir/unreferenced_resources"],
             "confirm_lossy": True,
-            "snapshots": _seen(["data_dir/trailer_cache", "data_dir/unreferenced_resources"]),
+            "snapshots": _seen_now(["data_dir/trailer_cache", "data_dir/unreferenced_resources"]),
         },
     )
 
@@ -451,7 +451,11 @@ async def test_clear_resources_goes_through_store(app: FastAPI, client: AsyncCli
 
     images = await client.post(
         "data-usage/clear",
-        json={"keys": ["data_dir/image_cache"], "confirm_lossy": True, "snapshots": _seen(["data_dir/image_cache"])},
+        json={
+            "keys": ["data_dir/image_cache"],
+            "confirm_lossy": True,
+            "snapshots": _seen_now(["data_dir/image_cache"]),
+        },
     )
     assert images.json()["results"][0]["removed"] == 2
     assert await store.get_by_url(IMAGE_URL) is None and not image_file.exists()
@@ -519,7 +523,7 @@ async def test_clear_resource_file_locked_reports_failure_and_keeps_record(
         json={
             "keys": ["data_dir/trailer_cache"],
             "confirm_lossy": True,
-            "snapshots": _seen(["data_dir/trailer_cache"]),
+            "snapshots": _seen_now(["data_dir/trailer_cache"]),
         },
     )
 
@@ -537,7 +541,7 @@ async def test_clear_resources_refused_while_tasks_running(
 
     for keys in (["data_dir/image_cache"], ["data_dir/database_backup", "data_dir/sr_tools"]):
         resp = await client.post(
-            "data-usage/clear", json={"keys": keys, "confirm_lossy": True, "snapshots": _seen(keys)}
+            "data-usage/clear", json={"keys": keys, "confirm_lossy": True, "snapshots": _seen_now(keys)}
         )
         assert resp.status_code == 409
         assert "任务页" in resp.json()["detail"]
@@ -610,7 +614,7 @@ async def test_clear_agent_sessions_removes_rows_and_directories(
         json={
             "keys": ["data_dir/agent_sessions"],
             "confirm_lossy": True,
-            "snapshots": _seen(["data_dir/agent_sessions"]),
+            "snapshots": _seen_now(["data_dir/agent_sessions"]),
         },
     )
 
@@ -620,7 +624,7 @@ async def test_clear_agent_sessions_removes_rows_and_directories(
     assert not store.root.exists()
 
 
-def _seen(keys: list[str]) -> dict[str, dict[str, str]]:
+def _seen_now(keys: list[str]) -> dict[str, dict[str, str]]:
     """(Q510) 统计时看到的内容: 清资源与会话只清这个时刻之前就有的."""
     return {key: {"through": datetime.now(UTC).isoformat()} for key in keys}
 
@@ -1358,6 +1362,7 @@ async def test_parts_add_up_to_the_full_scan(client: AsyncClient, world: World) 
     for item in (*merged, *full["items"]):
         if item["type"] == "database":
             item["size_bytes"] = item["file_count"] = 0
+        item.get("snapshot", {}).pop("through", None)  # (Q510) 每次扫描各记开始时刻
     assert merged == full["items"]
 
 

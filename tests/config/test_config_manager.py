@@ -984,9 +984,9 @@ class TestLLMConfig:
         reloaded = ConfigManager.with_cold(mgr.cold)
         assert reloaded.hot.llm.translate_fields == [MetadataField.PLOT]
 
-        reloaded.update({"llm": {"translate_fields": ["plot", "tags"]}})
+        reloaded.update({"llm": {"translate_fields": ["title", "tags"]}})
         with open(mgr.cold.config_path, "rb") as f:
-            assert tomllib.load(f)["llm"]["translate_fields"] == ["plot", "tags"]
+            assert tomllib.load(f)["llm"]["translate_fields"] == ["title", "tags"]
 
     def test_api_type_default_and_round_trip(self, mgr: ConfigManager):
         """默认 chat 与原先固定走 Chat Completions 的语义一致; 未知协议拒绝."""

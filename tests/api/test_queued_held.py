@@ -41,6 +41,7 @@ def test_queued_held(
     assert queued_held(tasks, runtime, config) is expected
 
 
+@pytest.mark.asyncio(loop_scope="function")
 async def test_queued_undo_and_cleanup_scan_are_reported_as_held(
     client: AsyncClient, repo: Repository, tmp_path: Path
 ) -> None:

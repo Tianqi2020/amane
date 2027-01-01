@@ -388,13 +388,16 @@ async def test_sources_by_recognized_source_and_transcoded(client: AsyncClient, 
         "path",
         default,
         {
-            "recognized": (default, default),  # 都没认出版本: 空值保持默认顺序
+            "recognized": ([last, own, upper, lower], [last, own, upper, lower]),  # 只有一个认出版本, 空值保持默认顺序
             "source": ([last, own, upper, lower], [last, own, upper, lower]),
             "transcoded": ([own, upper, last, lower], [lower, own, upper, last]),
         },
         key="folders",
         params={"parent": "/片"},
     )
+
+
+_OLD_FILE = {"id": "1", "parent_id": "0", "name": "x.rar", "path": "/片/x.rar", "size": 1, "pick_code": None}
 
 
 async def test_originals_by_sha1_and_key(client: AsyncClient, repo: Repository) -> None:
@@ -416,7 +419,7 @@ async def test_originals_by_sha1_and_key(client: AsyncClient, repo: Repository) 
                     origin="/片/x.rar",
                     path="/片/x.rar",
                     packing="rar",
-                    sources=[{"sha1": old}] if old else [],
+                    sources=[{**_OLD_FILE, "sha1": old}] if old else [],
                     pack_sha1=pack,
                     key_id=key,
                 )
@@ -445,7 +448,13 @@ async def test_transfers_by_place(app: FastAPI, client: AsyncClient, repo: Repos
         for index, (what, plan) in enumerate(rows, start=1):
             session.add(
                 Cloud115Job(
-                    id=index, kind=what, status=status.DONE, match_key=f"k{index}", plan=plan, updated_at=_at(9 - index)
+                    id=index,
+                    kind=what,
+                    status=status.DONE,
+                    number=f"ABC-{index:03}",
+                    match_key=f"k{index}",
+                    plan=plan,
+                    updated_at=_at(9 - index),
                 )
             )
         await session.commit()
