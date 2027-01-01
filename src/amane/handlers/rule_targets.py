@@ -2657,3 +2657,26 @@ async def _q526_unbacked_birthday(repo: Repository, actor_ids: Sequence[int]) ->
 
 
 ACTOR_TARGETS["actor-q526-unbacked-birthday"] = _q526_unbacked_birthday
+
+
+async def _q547_unproven_page_with_dmm_id(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork, Q547) 采用了但没有作品证据的页带着她唯一的 DMM 署名编号的演员."""
+    unproven: dict[int, set[str]] = {}
+    for record in await repo.list_actor_identity_records():
+        if record.evidence == Evidence.NONE and record.status == SiteStatus.ACCEPTED:
+            unproven.setdefault(record.actor_id, set()).add(record.site)
+    signed = await repo.list_actor_dmm_ids()
+    found: set[int] = set()
+    for actor in await repo.get_actors(sorted(unproven.keys() & set(actor_ids))):
+        assert actor.id is not None
+        ids = signed.get(actor.id, set())
+        if len(ids) == 1 and any(
+            (page := _stored_snapshot((actor.raw or {}).get(site))) is not None
+            and str(page.provider_ids.get("fanza") or "").strip() in ids
+            for site in unproven[actor.id]
+        ):
+            found.add(actor.id)
+    return found
+
+
+ACTOR_TARGETS["actor-q547-dmm-id-page"] = _q547_unproven_page_with_dmm_id

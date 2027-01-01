@@ -576,3 +576,16 @@ async def test_borrowed_page_listing_both_names_is_proposed_not_merged(repo: Rep
     [verdict] = await FacetDedupRejudger(repo, HotSettings()).judge_rows([row])
     assert verdict.outcome is RejudgeOutcome.KEEP, verdict.reason
     assert await ACTOR_TARGETS["actor-same-page-pair"](repo, [hers.id, other.id]) == {hers.id, other.id}
+
+
+def test_dmm_id_upgrades_an_adopted_page_without_any_work_evidence() -> None:
+    """(fork, Q547) 页名对得上而采用、没有作品可对照的页, 带着她唯一的 DMM 编号: 按作品级证据重判."""
+    results = {
+        "avbase": _page(_HERS, films=("ZZT-001",)),
+        "wikipedia": ActorMetadata(name=_HERS, provider_ids={"fanza": "11"}),
+    }
+    refs = FilmRefs(frozenset({"zzt001"}))
+    resolution = resolve_site_results(results, dict.fromkeys(results, refs), display_name=_HERS, order=[*results])
+    assert resolution.status["wikipedia"] is SiteStatus.ACCEPTED
+    assert _rescued_by_dmm_id(results, resolution, ("11",)) == ["wikipedia"]
+    assert _rescued_by_dmm_id(results, resolution, ("12",)) == []
