@@ -369,3 +369,23 @@ async def test_a_step_that_keeps_failing_reaches_the_alert_board(desk: Desk, mon
     finally:
         await desk.service.aclose()
         failures.bind(None)
+
+
+async def test_missing_largest_file_falls_back_and_missing_all_keeps_the_request(desk: Desk) -> None:
+    """(Q611) 最大那份不在就换在的那份; 一份都不在时用户的核对不记做完, 原因看得到."""
+    await _selection(desk)
+    gone = desk.folder / "gone" / "ABF-001.mp4"
+    await desk.repo.create_media_file(
+        desk.library, path=str(gone), number="ABF-001", metadata_id=desk.ids["ABF-001"], duration=360.0, size=10**9
+    )
+    (desk.folder / "ABF-002.mp4").unlink()
+
+    assert await desk.service.recheck(desk.ids["BEST-100"])
+    await desk.run()
+    handler = CompilationSyncHandler(desk.repo, desk.hot, None, data_dir=desk.folder.parent)  # type: ignore[arg-type]
+    assert (await handler.handle(CompilationSyncPayload(online=False))).success
+    await desk.run()
+
+    assert "ABF-001" in desk.taken and "ABF-002" not in desk.taken
+    assert await desk.service.asked("BEST-100")
+    assert [(film, part) for film, part, _ in desk.service.waiting_for_files()] == [(number_key("ABF-002"), 0)]

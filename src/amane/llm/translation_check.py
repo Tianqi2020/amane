@@ -2,8 +2,8 @@
 
 分两档:
 
-- **必须重译** (``blocking``): 不采用这份译文. 占位符残片、网页代码与实体、拼坏的日期、原文没有的日期 / 年份 / 年龄、漏掉成片句子、整句没译.
-- **可以先用、但要再试**: 原文的年份 / 年龄在译文里没了、要保留的名字丢了或被改写、夹着没译的普通假名词. 先采用, 排队再试, 取毛病最少的一次.
+- **必须重译** (``blocking``): 不采用这份译文. 占位符残片、网页代码与实体、拼坏的日期、原文没有的日期 / 年份 / 年龄 / 两位以上的数字、漏掉成片句子、整句没译.
+- **可以先用、但要再试**: 原文的年份 / 年龄 / 数字在译文里没了、要保留的名字丢了或被改写、夹着没译的普通假名词. 先采用, 排队再试, 取毛病最少的一次.
 
 只看文字本身, 不带具体作品的词表. 纯函数, 不依赖数据库. 原文与译文相同 (中文来源不经模型) 时只有残留与整句没译两类能命中.
 """
@@ -15,6 +15,7 @@ import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass
 
+from ..aggregate import tunables
 from ..enums import Language
 from ..utils import zhconv
 from ..utils.language import is_chinese_target
@@ -28,6 +29,7 @@ __all__ = [
     "check_translation",
     "issue_summary",
     "japanese_sentences",
+    "named_readings",
     "opening_readings",
     "restore_reading",
     "severity",
@@ -159,7 +161,7 @@ _WRITTEN_YEAR = re.compile(r"(?<!\d)((?:19|20)\d\d)\s*年(?!代)")
 _AGE = re.compile(r"(?<![\d.])(\d{1,2})\s*(?:周岁|周歲|岁|歲|歳|才(?![能华華貌艺藝气氣女子]))")
 _EN_AGE = re.compile(r"(?<!\d)(\d{1,2})[- ]years?[- ]old|\baged?\s+(\d{1,2})(?!\d)", re.IGNORECASE)
 _BAD_DATE = re.compile(
-    r"(?<![\d.\-])\d-\d{3}\s*年|(?<![\d.\-])\d-\d\s*年\s*\d{1,2}\s*月|\d形\d{1,3}\s*年|(?<![\d.\-])\d形(?=⟦)"
+    r"(?<![\d.\-])\d-\d{2,3}\s*年|\d形似\d{2,4}\s*年|(?<![\d.\-])\d-\d\s*年\s*\d{1,2}\s*月|\d形\d{1,3}\s*年|(?<![\d.\-])\d形(?=⟦)"
 )
 
 
@@ -225,6 +227,85 @@ def _month_number(name: str) -> int:
     return next(i for i, full in enumerate(_MONTH_NAMES, 1) if full.startswith(name.lower()[:3]))
 
 
+# ---------- (fork) 年份、日期、年龄之外的一般数字 ----------
+
+_CN_RUN = re.compile("[零〇一二两兩三四五六七八九十百千万]+")
+_PLAIN_INT = re.compile(r"\d+")
+# 换个说法就没了或多出数字的惯用写法 (「24時間」全天候、「180度」彻底改变、「69」体位、「100点」满分、「半ば」、年号): 原文、译文两边都不算.
+_UNCOUNTED = re.compile(
+    rf"24\s*(?:時間|時|小时|小時|[hH])|(?:180|360)\s*度|69(?=\s*(?:式|体位|姿势|の|的))|100\s*(?:点|分|發|%)|[①-⑳]"
+    rf"|\d+\s*(?:歳|才|岁|代)?\s*(?:前半|半ば|中頃|後半)|(?:{'|'.join(_ERAS)})\s*\d{{1,2}}\s*年?"
+)
+_HALF_AGE = re.compile(r"(\d0)\s*(?:歳|才)\s*(前半|半ば|中頃|後半)")
+_CLOCK = re.compile(r"(1[3-9]|2[0-4])\s*(?:時|时|:00)")
+_DOT_GROUPED = re.compile(r"(?<=[￥¥]\d{2})\.(?=\d{3}(?!\d))|(?<=[￥¥]\d)\.(?=\d{3}(?!\d))")
+
+
+def _chinese_numbers(text: str) -> set[int]:
+    """中文数字写法的值: 整段按十百千万读, 再加每个单字 (「八九次」是 8 和 9)."""
+    out: set[int] = set()
+    for run in _CN_RUN.findall(text):
+        total = section = digit = 0
+        for char in run:
+            if char in _DIGITS:
+                digit = _DIGITS[char]
+                out.add(digit)
+            elif char == "万":
+                out.add(section + digit)  # 「5000万」原文与「五千万」对得上
+                total += (section + digit or 1) * 10000
+                section = digit = 0
+            else:
+                section += (digit or 1) * {"十": 10, "百": 100, "千": 1000}[char]
+                digit = 0
+        out.add(total + section + digit)
+    return out
+
+
+def _is_year(number: int) -> bool:
+    return 1900 <= number <= 2099
+
+
+def _folded(text: str) -> str:
+    """NFKC; 带圈序号先去掉 (归一后会和后面的数连成一个数)."""
+    return unicodedata.normalize("NFKC", re.sub("[①-⑳]", " ", text))
+
+
+def _plain(text: str) -> str:
+    """``_normalize`` 之前先去掉惯用写法与价格里的点分位."""
+    return _normalize(_UNCOUNTED.sub(" ", _DOT_GROUPED.sub("", _folded(text))))
+
+
+def _other_number_issues(translated: str, source: str) -> list[Issue]:
+    """原文的数字在译文里没了 (先用、再试), 或译文多出原文推不出的两位以上数字 (不采用). 年份由年份那几条查."""
+    src, dst = _plain(source), _plain(translated)
+    whole = _normalize(_DOT_GROUPED.sub("", _folded(source)))  # 原文有没有: 惯用写法里的数也算有
+    have = _numbers(whole) | _chinese_numbers(whole)
+    have |= {int(d) + {"前半": 2, "半ば": 5, "中頃": 5, "後半": 8}[p] for d, p in _HALF_AGE.findall(source)}
+    lowered = src.lower()
+    have |= {i for i, month in enumerate(_MONTH_NAMES, 1) if re.search(rf"\b{month[:3]}", lowered)}
+    shown = _numbers(dst) | _chinese_numbers(dst)
+    found: list[Issue] = []
+    counted = {int(n) for n in _PLAIN_INT.findall(src)}
+    counted -= {int(n) for n in _CLOCK.findall(src) if int(n) - 12 in shown}  # 「19時」译成「晚上7点」
+    short = {n % 100 for n in shown if _is_year(n)}
+    kept = _normalize(_DOT_GROUPED.sub("", _folded(translated)))  # 丢没丢: 与原文那边一样, 惯用写法里的数也算有
+    missing = counted - shown - _numbers(kept) - _chinese_numbers(kept)
+    settings = tunables.llm_settings()
+    min_lost = settings.check_min_lost_number
+    if lost := sorted(n for n in missing if n >= min_lost and not _is_year(n) and n not in short):
+        found.append(Issue("number_lost", False, str(lost[0])))
+    written = {int(n) for n in _PLAIN_INT.findall(dst)}
+    if invented := sorted(
+        n
+        for n in written - have
+        if n >= settings.check_min_invented_number
+        and not _is_year(n)
+        and not any(h % 100 == n for h in have if _is_year(h))
+    ):
+        found.append(Issue("number_invented", True, str(invented[0])))
+    return found
+
+
 def _number_issues(translated: str, source: str) -> list[Issue]:
     src, dst = _normalize(source), _normalize(translated)
     found: list[Issue] = []
@@ -253,6 +334,7 @@ def _number_issues(translated: str, source: str) -> list[Issue]:
     }  # 提到年号时它的起算年可能只是说明
     if lost := sorted(y for y in wanted - shown if y % 100 not in shown):
         found.append(Issue("year_lost", False, str(lost[0])))
+    found += _other_number_issues(translated, source)  # (fork)
     return found
 
 
@@ -302,8 +384,10 @@ def _bare(text: str, keep: Iterable[str]) -> str:
 
 def _untranslated_sentences(translated: str, keep: Iterable[str]) -> list[Issue]:
     """整句仍是日文: 以句号收尾、假名占比高、没有中文虚词. 作品名多半不以句号收尾 (以「デビュー。」「解禁。」收尾的按作品名)."""
-    for sentence in _sentences(_bare(translated, keep)):
-        if not sentence.endswith(("。", "．")) or _TITLE_END.search(sentence) or _CHINESE_WORDS.search(sentence):
+    for sentence, closed in _clauses(_bare(translated, keep)):
+        if not (closed or sentence.endswith(("。", "．"))):
+            continue
+        if _TITLE_END.search(sentence) or _CHINESE_WORDS.search(sentence):
             continue
         hira, han = len(_HIRA.findall(sentence)), len(_HAN.findall(sentence))
         if hira >= 6 and hira / (hira + han) >= 0.3:
@@ -311,9 +395,23 @@ def _untranslated_sentences(translated: str, keep: Iterable[str]) -> list[Issue]
     return []
 
 
+# (fork) 社交资料式的简介用图标分句, 句末没有句号: 图标 (Unicode 的 So 类) 之间的一段当一句
+_PICTURE = re.compile("[\U0001f000-\U0001faff\u2600-\u27bf][\ufe0f\u200d]*")
+
+
+def _clauses(text: str) -> list[tuple[str, bool]]:
+    """``(句子, 是否由图标隔出)``."""
+    found: list[tuple[str, bool]] = []
+    for sentence in _sentences(text):
+        parts = [p.strip() for p in _PICTURE.split(sentence)]
+        boxed = len(parts) > 1
+        found += [(p, boxed) for p in parts if p]
+    return found
+
+
 def japanese_sentences(text: str) -> list[str]:
     """中文文字里整句仍是日文的那些句子 (原样, 可直接在 ``text`` 里替换)."""
-    return [s for s in _sentences(text) if _untranslated_sentences(s, ())]
+    return [s for s, closed in _clauses(text) if _untranslated_sentences(f"🩵{s}" if closed else s, ())]
 
 
 # ---------- 简介开头的名字读音 ----------
@@ -383,10 +481,53 @@ def restore_reading(translated: str, source: str) -> str | None:
     return translated[:begin] + reading + translated[end:]
 
 
+# (fork) 引号或行首的「名字（读音）」: 旧艺名、别人的名字
+_NAMED_READING = re.compile(
+    r"(?:^|(?<=[「『“\n]))(?P<name>[^「」『』“”（）()\n、。，,]{2,12}?)\s*[（(](?P<reading>[ぁ-ゖー・ 　]{3,30})[）)、,]"
+)
+
+
+_LONG_TITLE = re.compile("[『《][^』》]{8,}[』》]")
+_NOT_NAME = re.compile(r"[0-9０-９：:－\-&＆]|[にはがをで]\s?[一-鿿ァ-ヺ]")
+"""(fork) 行首抓到的常带着前面的话 (「2003年に伊沢涼子」「旧芸名は前田 優希」): 含这些的不当名字."""
+
+
+def _is_read_name(name: str, reading: str) -> bool:
+    if not name or len(_KANA.findall(reading)) < 3 or _NOT_NAME.search(name):
+        return False
+    bare = re.sub("[ 　・]", "", name)
+    if not re.fullmatch("[ァ-ヺー]+", bare):
+        return True
+    # 片假名名字: 括号里得是它的读音, 否则是简称一类 (「…プラシーボ（あにぷら）」)
+    hiragana = "".join(chr(ord(c) - 0x60) if "ァ" <= c <= "ヶ" else c for c in bare)
+    return hiragana == re.sub("[ 　・]", "", reading)
+
+
+def named_readings(text: str) -> list[tuple[str, str]]:
+    """(fork) 引号里或行首写着的 ``(名字, 平假名读音)``: 片假名注音多是团体、厂牌名, 不算."""
+    found = [(m["name"].strip(), m["reading"].strip()) for m in _NAMED_READING.finditer(text)]
+    return [(name, reading) for name, reading in found if _is_read_name(name, reading)]
+
+
+def _swapped_reading(translated: str, source: str) -> str | None:
+    """(fork) 原文「名字（读音）」在译文里名字还在、括号里换成了原文没有的汉字 / 假名 / 拉丁字母."""
+    squashed = squash(source)
+    for name, _reading in named_readings(source):
+        if not _KANA.search(name) and not _HAN.search(name):
+            continue  # 罗马字的多是团体、厂牌名, 括号里译成中文不算改读音
+        for match in re.finditer(rf"{re.escape(name)}\s*[（(]([^（）()\n、，,]{{2,30}})[）)、，,]", translated):
+            inner = match[1].strip()
+            if squash(inner) not in squashed and not _DIGIT.search(inner):
+                return inner
+    return None
+
+
 def _bio_issues(translated: str, source: str) -> list[Issue]:
     found: list[Issue] = []
     if place := _rewritten_reading(translated, source):
         found.append(Issue("reading_rewritten", False, translated[place[0] : place[1]]))
+    elif swapped := _swapped_reading(translated, source):  # (fork)
+        found.append(Issue("reading_rewritten", False, swapped))
     for added, present in _ADDED_LABELS:
         if (match := added.search(translated)) and not present.search(source):
             found.append(Issue("label_added", False, match[0]))
@@ -457,7 +598,7 @@ def _name_issues(translated: str, source: str, keep: list[str]) -> list[Issue]:
     known = zhconv.convert(source, "zh-cn") + source
     if all(match in known for match in _ZH_NICKNAME.findall(translated)):
         return found  # 没有冒出原文没有的「某某小姐 / 酱」
-    for name in dict.fromkeys(_KANA_NAME.findall(source)):
+    for name in dict.fromkeys(_KANA_NAME.findall(_LONG_TITLE.sub(" ", source))):  # (fork) 作品名里的不算人名
         if (
             name.endswith("っ")
             or name in _NOT_NAMES

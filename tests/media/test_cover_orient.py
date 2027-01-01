@@ -629,3 +629,27 @@ async def test_pipeline_hd_comparison_missing_the_normal_reference_does_not_coun
         tmp_path, content_type=ContentType.CENSORED,
     )  # fmt: skip
     assert out.hd_compared is (not missing)
+
+
+@pytest.mark.parametrize(
+    ("new_size", "other", "kept"),
+    [
+        pytest.param((400, 565), False, True, id="同一画面明显更小-留用现用"),
+        pytest.param((400, 565), True, False, id="画面不同-照换"),
+        pytest.param((780, 1102), False, False, id="大小相当-照换"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_pipeline_does_not_downgrade_current_poster(
+    resource_store: ResourceStore, tmp_path: Path, new_size: tuple[int, int], other: bool, kept: bool
+) -> None:
+    current, new = "https://s/current.jpg", "https://s/new.jpg"
+    client = cast("WebClient", _PictureClient({current: (800, 1130), new: new_size}, frozenset({new} if other else ())))
+    assert await resource_store.acquire(current, client) is not None
+
+    out = await materialize_images(
+        [new], [], [], resource_store, client, HotSettings(), tmp_path,
+        content_type=ContentType.CENSORED, current_poster=current,
+    )  # fmt: skip
+
+    assert out.poster_urls == ([current, new] if kept else [new])

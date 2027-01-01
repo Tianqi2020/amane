@@ -19,7 +19,7 @@ from amane.crawlers.models import MediaMetadata, SearchQuery
 from amane.enums import DownloadableResource, MetadataField
 from amane.handlers import ScrapeHandler, ScrapePayload
 from amane.handlers.models import CacheKind, ScrapePart
-from amane.handlers.scrape_cover import run_cover_round, with_thumb_sources
+from amane.handlers.scrape_cover import CoverOutcome, run_cover_round, with_thumb_sources
 from amane.media import MaterializedImages, ResourceStore
 from amane.parsing import ContentType
 from tests.aggregate.test_engine import MockCrawler
@@ -365,3 +365,43 @@ async def test_large_portrait_wins_over_a_poster_that_never_downloaded(
     assert meta is not None
     assert meta.thumb_urls == []
     assert meta.poster_urls[:1] == [COVER]
+
+
+_POSTER_KINDS = (DownloadableResource.thumb, DownloadableResource.poster)
+
+
+@pytest.mark.parametrize(
+    ("listed", "kept"),
+    [
+        pytest.param(True, True, id="兜底回合没给出图-保留现有的"),
+        pytest.param(False, False, id="快照不再列它-照新结果写"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_rescued_images_survive_a_round_that_gets_nothing(
+    repo: Repository, resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch, listed: bool, kept: bool
+) -> None:
+    """CLO-292: 现用的图是兜底回合补来的; 之后重做图片时主来源的地址下不到、兜底回合又没给东西, 不能清掉."""
+    jptt = MockCrawler(_cover_only(["試験花子"]))
+    assert (await _scrape(repo, resource_store, jptt, _CoverWeb(), kinds=_POSTER_KINDS)).success
+    before = await repo.get_metadata_by_number(NUMBER, "")
+    assert before is not None and before.thumb_urls[0] == COVER and before.poster_urls
+
+    async def nothing(**_kw: Any) -> CoverOutcome:
+        return CoverOutcome()
+
+    monkeypatch.setattr("amane.handlers.scrape.run_cover_round", nothing)
+    if not listed:  # 规则改了、重新解析后快照不再给这个地址
+        await repo.upsert_metadata(number=NUMBER, raw={JPTT: _film().model_dump(mode="json")}, merge_raw=True)
+    outcome = await _scrape(
+        repo, resource_store, MockCrawler(None), _CoverWeb(), kinds=_POSTER_KINDS, parts={ScrapePart.images},
+        use_cache={CacheKind.metadata},
+    )  # fmt: skip
+
+    assert outcome.success
+    after = await repo.get_metadata_by_number(NUMBER, "")
+    assert after is not None
+    if kept:
+        assert (after.thumb_urls, after.poster_urls) == (before.thumb_urls, before.poster_urls)
+    else:
+        assert COVER not in after.thumb_urls[:1]

@@ -487,3 +487,23 @@ async def test_refresh_and_cleanup_removal_recheck_durations(repo: Repository, t
     assert result.success
     leftover2 = await _dur(repo, gone2)
     assert leftover2 is None or leftover2.status is IdentityReviewStatus.RESOLVED
+
+
+@pytest.mark.asyncio
+async def test_runtime_from_old_nfo_only_is_not_judged_and_old_review_is_withdrawn(
+    repo: Repository, tmp_path: Path
+) -> None:
+    """Q407: 标称片长只来自旧 NFO 时不判「片长不符」; 以前据此挂的待审撤掉."""
+    lib = await _lib(repo, tmp_path)
+    meta = await repo.upsert_metadata(number="KKK-007", runtime=999, field_sources={"runtime": "dmm"})
+    assert meta.id is not None
+    media_id = await _add(repo, lib, tmp_path / "KKK-007.mp4", 30, meta.id, status=MediaFileStatus.SCRAPED)
+    assert (await check_durations(repo, DEFAULT)).created == 1
+
+    await repo.upsert_metadata(number="KKK-007", field_sources={"runtime": "local_nfo"})
+    summary = await check_durations(repo, DEFAULT)
+
+    after = await _dur(repo, media_id)
+    assert after is not None and after.resolution is IdentityResolution.RECHECKED
+    assert summary.cleared_files == [media_id]
+    assert (await check_durations(repo, DEFAULT)).created == 0

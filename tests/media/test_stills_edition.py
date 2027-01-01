@@ -6,6 +6,7 @@ import random
 from io import BytesIO
 from pathlib import Path
 from typing import cast
+from unittest.mock import patch
 
 import pytest
 from PIL import Image, ImageDraw
@@ -423,6 +424,30 @@ async def test_fallback_sites_keep_their_order_across_editions(tmp_path: Path) -
         compare=EditionCompare(redrawn=()),
     )  # fmt: skip
     assert winner == "javbus"
+
+
+@pytest.mark.asyncio
+async def test_official_set_shorter_than_listed_takes_dmm_large_stills_from_a_fallback(tmp_path: Path) -> None:
+    """(fork, Q537) 官网只有几张、官方站另列着更多 (只有小样) 时, 改用别的站列的同一商品的 DMM 大图."""
+    dmm = "https://pics.dmm.co.jp/digital/video/24abc00001/24abc00001"
+    urls = {
+        "maker": [f"https://maker.example/{i}.jpg" for i in range(3)],
+        "r18dev": [f"{dmm}-{i}.jpg" for i in range(1, 9)],
+        "javbus": [f"{dmm}jp-{i}.jpg" for i in range(1, 9)],
+    }
+    pictures = {url: _scene(i, (600, 400)) for i, url in enumerate(urls["maker"])}
+    pictures |= {url: _scene(i, (120, 90)) for i, url in enumerate(urls["r18dev"])}
+    pictures |= {url: _scene(i) for i, url in enumerate(urls["javbus"])}
+    pool = _Stills(tmp_path, pictures)
+
+    async def pick(listed: dict[str, list[str]]) -> str | None:
+        got = await pick_still_set(listed, list(listed), pool.download, pool.known_path)
+        return got[0]
+
+    with patch("amane.media.still_choice.is_official", lambda key: key != "javbus"):
+        assert await pick(urls) == "javbus"
+        other = [url.replace("24abc00001", "24zzz00009") for url in urls["javbus"]]
+        assert await pick(urls | {"javbus": other}) == "maker"
 
 
 @pytest.mark.asyncio

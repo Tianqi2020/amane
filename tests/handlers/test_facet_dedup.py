@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
 import pytest
+from sqlalchemy import text
 
 from amane.config import FacetDedupConfig, HotSettings
 from amane.db.models import Actor, FacetDedupSource, FacetDedupStatus, FacetKind, Metadata, TaskType
@@ -3408,3 +3409,22 @@ async def test_scrape_write_aligns_names_only_when_each_character_matches(
     meta = await repo.get_metadata_by_number("AIAV-2")
     assert meta is not None
     assert getattr(meta, field) == stored
+
+
+@pytest.mark.asyncio
+async def test_rows_stored_with_an_old_match_key_are_refreshed_before_merging(repo: Repository) -> None:
+    """(fork, Q534) 归一规则补认 U+2500 之后, 库里还存着旧键的行先补算, 再按比对键合并 (新刮削也按存着的键查实体)."""
+    await _series(repo, {"再会─偶然": 2, "再会―偶然": 1})
+    async with repo._write_session() as session:
+        await session.execute(text("UPDATE series SET match_key = '再会─偶然' WHERE name = '再会─偶然'"))
+        await session.commit()
+
+    result = await FacetDedupHandler(repo, _hot()).handle(
+        FacetDedupPayload(kind=FacetKind.SERIES, deterministic_only=True)
+    )
+
+    assert result.success and result.result is not None
+    [entity] = await repo.list_facet_dedup_entities(FacetKind.SERIES)
+    assert (entity.name, entity.match_key, entity.count) == ("再会─偶然", "再会偶然", 3)
+    rows, _ = await repo.list_facet_dedup_reviews()
+    assert [r.reason for r in rows] == ["写法只差空格、全半角、大小写或标点"]

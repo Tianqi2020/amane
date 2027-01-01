@@ -33,6 +33,7 @@ from ..compilation.store import COMPILATION_DB_NAME, CompilationStore, now_iso
 from ..crawlers.base import Crawler
 from ..enums import SiteName, TaskType
 from ..parsing import ContentType
+from ..task_warnings import TaskWarning
 from .hot_source import HotSource
 from .models import CompilationSyncPayload, CompilationSyncResult, ScrapePart, ScrapePayload
 from .protocol import FollowupTask, TaskHandler, TaskResult
@@ -150,6 +151,10 @@ class CompilationSyncHandler(TaskHandler[CompilationSyncPayload, CompilationSync
                 covers=len(offers),
             ),
             followups=[_image_redo(film) for film, _ in offers],
+            # (fork, Q609) 任务列表要看得出这次没查完
+            warnings=[TaskWarning(step="合集补查中途停下, 之后自动接着查", reason=report.stopped)]
+            if report.stopped
+            else [],
         )
 
     async def _fill_titles(self, store: CompilationStore) -> list[str]:

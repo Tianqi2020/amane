@@ -356,6 +356,8 @@ async def test_offline_takes_the_nfo_fields_but_not_the_cast(
     assert actors_unknown(meta) is ActorsUnknown.NO_SITE_LIST
     assert result.result is not None and result.result.legacy_nfo is not None
     assert result.result.legacy_nfo.online_found is False
+    filled = result.result.legacy_nfo.filled_from_nfo  # (fork, Q580) 演员没写进去, 不列
+    assert "title" in filled and "actors" not in filled
 
 
 @pytest.mark.asyncio
@@ -592,3 +594,19 @@ def test_only_dropping_an_nfo_tag_is_adopted_automatically(
     detail = {name: {"stored": "旧", "candidate": None, **_nfo_dropped(stored, name, None)}}
     changed = [name, "title"] if title_changes else [name]
     assert (lost_fields(detail, changed) == [name]) is lost
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("manual", [True, False])
+async def test_broken_nfo_warns_only_when_the_import_was_asked_for(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, manual: bool
+) -> None:
+    """Q580: 点名导入而 NFO 解析不了, 网上刮到了: 任务警告写明; 自动读取只是顺带, 不提示."""
+    media_id = await _media(repo, tmp_path, with_nfo=False)
+    (tmp_path / "ABC-123" / "ABC-123.nfo").write_text("<movie><title>", encoding="utf-8")
+    handler = _handler(repo, resource_store, OnlineCrawler(), auto_on_scrape=True)
+
+    result = await handler.handle(_payload(media_id).model_copy(update={"legacy_nfo": manual}))
+
+    assert result.success is True and result.result is not None
+    assert any("旧 NFO 读不出, 已按普通刮削" in w for w in result.result.warnings) is manual

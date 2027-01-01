@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from dataclasses import field as _f
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+from urllib.parse import urlsplit
 
 import structlog
 from structlog.contextvars import bind_contextvars
@@ -36,6 +37,7 @@ from ..crawlers.editions import (  # (fork)
     image_cid,
     is_edition_label_series,
     is_remaster_series,
+    marker_kind,
     parse_cid,
     source_edition,
     strip_edition_markers,
@@ -81,6 +83,7 @@ from ..db.models import (
     FacetKind,
 )
 from ..enums import ActorGender, Language, MetadataField, SiteName
+from ..live_setting import live
 from ..media.cover_watermark import clean_first  # (fork)
 from ..media.still_choice import OTHER_EDITION_MARK, REDRAWN_EDITION  # (fork)
 from ..net.anon_wall import SKIP_DETAILS_ALL as SKIP_DETAILS
@@ -207,6 +210,7 @@ from .identity import (
     build_views,
     compare_views,
     decision_basis,
+    dispute_by_witness,
     duration_screen,
     exclude_by_witness,
     exclusions_by_key,
@@ -711,6 +715,7 @@ async def aggregate(
         evidence_fill_sites=_evidence_fill_sites(graph, state),
         rule_reviews=_rule_reviews(state),
         identity_disputes=[exclusion.to_dict() for exclusion in state.disputed.values()],
+        unverified_keys=sorted(state.unverified),  # (fork, Q579)
         demoted_sources=[exclusion.to_dict() for exclusion in _unique_exclusions(state.demoted)],
         duration_relations={site: str(rel) for site, rel in state.duration.items()},
         released_invalid=dict(state.released_invalid),
@@ -1145,6 +1150,9 @@ class ExecutionState:
     rescue_accepted: list[SourceKey] = _f(default_factory=list)
     """第三段里通过身份核对且确实补上了字段的节点."""
     rescue_candidates: list[RescueCandidate] = _f(default_factory=list)
+    unverified: dict[SourceKey, tuple[FetchNode, MediaMetadata]] = _f(default_factory=dict)
+    """(fork, Q579) 没有参照、也没凑够独立佐证的兜底结果: 任何字段都不取它 (``usable``), 只留快照等身份待审;
+    后一轮取到能与它互相印证的结果时重新一起核对."""
     """第三段里通过身份核对、等交叉验证后采用的兜底结果 (按请求顺序)."""
     rescue_reports: dict[SourceKey, RescueSiteReport] = _f(default_factory=dict)
     """每个兜底站这一次的结果 (采用 / 丢弃原因 / 没查到 / 跳过原因)."""
@@ -1209,7 +1217,8 @@ class ExecutionState:
     def usable(self) -> dict[SourceKey, MediaMetadata | None]:
         """取值用的结果视图: 被排除与 held 的节点记成空结果 (键仍在, 不会中断字段链)."""
         views = {
-            key: (None if key in self.excluded or key in self.held else data) for key, data in self.fetched.items()
+            key: (None if key in self.excluded or key in self.held or key in self.unverified else data)
+            for key, data in self.fetched.items()
         }
         return _without_mixed_credits(views, self.mixed_credits)
 
@@ -1496,6 +1505,8 @@ async def execute_graph(
     title_chain = graph.field_chains.get(MetadataField.TITLE, [])
     _complete_truncated_title(title_chain, state, snapshots)  # (fork) 各段都取完了才比
     _freeze_unrequested_on_demand(state, snapshots)
+    _add_archived_mgs_score(state, snapshots)  # (fork)
+    _add_dmm_trailers_from_rescue(state, snapshots)  # (fork)
     _keep_stored_refs(state, snapshots)  # (fork)
     _fill_actor_genders(state.result, _gender_sources(state))
     state.disagreements = find_field_disagreements(
@@ -2100,8 +2111,14 @@ def _check_identity_scoped(
         views = rest
     elif state.witness is not None and state.main_sites:
         # 第一段没有对立站 (证据没出过手): 第二段新站里用户本人的判断 / 文件时长足以排除的, 照排.
-        forced.update(witness_excludes_new_sites(views, state.witness, state.main_sites))
-        views = [v for v in views if v.site not in forced]
+        opposed = witness_excludes_new_sites(views, state.witness, state.main_sites)
+        if state.witness_report is not None and state.witness_report.decision is WitnessDecision.UNMATCHED:
+            # (fork, Q591) 第一段已定「手改值与所有来源都对不上」: 新站同样只记存疑
+            by_site = {v.site: v for v in views}
+            witness_disputed.update({s_: dispute_by_witness(by_site[s_], state.witness) for s_ in opposed})
+        else:
+            forced.update(opposed)
+            views = [v for v in views if v.site not in forced]
     found: dict[str, SiteExclusion] = {}
     disputed: dict[str, SiteExclusion] = {}
     reopened = False
@@ -3048,7 +3065,9 @@ def _complete_truncated_title(
         if actor.name
         for piece in (actor.name, *split_actor_aliases(actor.name)[1])
     }
-    found = complete_title(title, _title_candidates(chain, state, snapshots), names, cut=cut)
+    candidates = _title_candidates(chain, state, snapshots)
+    official = {key for key, _ in candidates if key.split(":", 1)[0] in STUDIO_OFFICIAL_SITES}  # (fork)
+    found = complete_title(title, candidates, names, cut=cut, whole=official)
     if found is None:
         return
     key, full = found
@@ -3129,7 +3148,9 @@ def _strip_foreign_edition(state: ExecutionState, field: MetadataField, key: Sou
     if field is not MetadataField.TITLE or state.edition is None:
         return
     # 版次与文件不同的快照, 或蓝光 / 租赁快照 (没有普通版可换时也不带格式标记): 去掉标题里的版次标记.
-    if key not in state.edition.demoted and state.edition.kinds.get(key) not in FORMAT_KINDS:
+    # (fork) 影片库站的标题带蓝光 / 租赁标记只是它的写法 (快照不算那个版次), 文件不是那种格式时照样去掉.
+    stray = state.edition.target not in FORMAT_KINDS and marker_kind(state.result.title) in FORMAT_KINDS
+    if not stray and key not in state.edition.demoted and state.edition.kinds.get(key) not in FORMAT_KINDS:
         return
     state.result.title = strip_edition_markers(state.result.title) or state.result.title
 
@@ -4801,7 +4822,10 @@ async def _fetch_one(
                 )
             )
 
+    request_failed = False  # (fork, Q594) 请求没做成 (不含「没有这部片」)
+
     async def _fetch() -> MediaMetadata | None:
+        nonlocal request_failed
         # (fork) 上次明确答复「没有」且还在有效期内: 直接沿用, 不发请求也不记尝试 (``sources.answered``)
         if (
             pin is None
@@ -4826,6 +4850,7 @@ async def _fetch_one(
                     notes.extend(collector.notes)  # (fork)
                     probe_errors.extend(collector.probe_errors)
         except SourceError as exc:
+            request_failed = exc.reason is not FailureReason.NOT_FOUND
             if failures is not None:
                 failures[node.cache_key] = exc.reason
             if exc.detail == BROWSER_PAUSED_DETAIL:
@@ -4854,6 +4879,7 @@ async def _fetch_one(
             )
             raise
         except Exception as exc:
+            request_failed = True
             _attempt("error", type(exc).__name__)
             raise
         if found is None:
@@ -4886,6 +4912,13 @@ async def _fetch_one(
             and (reused := _use_cached(hit=False)) is not None
         ):
             return reused
+        # (fork, Q594) 强制刷新 (这次没带缓存) 时站点请求失败: 退回库里它自己的旧快照 (同点名重刮), 不让它整票缺席、字段临时改取别的站.
+        if request_failed and raw_cached is None and pin is None and node.cache_key not in (clue_mismatch or ()):
+            old = _find_snapshot(_FROZEN_RAW.get(), site, lang)
+            if old and retry_decision(old) not in ("skip", "refetch"):
+                cached = dict(old)
+                if (reused := _use_cached(hit=False)) is not None:
+                    return reused
         return node, None
     normalized = _normalize_source_text(fetched, site)
     _keep_full_cast(normalized, raw_cached or _find_snapshot(_FROZEN_RAW.get(), site, lang))  # (fork)
@@ -5310,7 +5343,11 @@ async def _collect_rescue(
                 now = loop.time()
                 # 每个站各有自己的截止时刻: 起点 + 时限 + 它已排队的时间 (排队中的站截止时刻随时间后移).
                 deadlines = {
-                    task: started + RESCUE_TIMEOUT + min(clocks[key].waited(now), RESCUE_QUEUE_MAX)  # (fork) 顺延封顶
+                    task: started
+                    + live("scraping.rescue_timeout_seconds", RESCUE_TIMEOUT)
+                    + min(
+                        clocks[key].waited(now), live("scraping.rescue_queue_max_seconds", RESCUE_QUEUE_MAX)
+                    )  # (fork) 顺延封顶
                     for task, key in pending.items()
                 }
                 for task, deadline in deadlines.items():
@@ -5345,7 +5382,7 @@ async def _collect_rescue(
                 "rescue phase timed out, keeping what was fetched",
                 number=query.number,
                 sites=timed_out,
-                limit=RESCUE_TIMEOUT,
+                limit=live("scraping.rescue_timeout_seconds", RESCUE_TIMEOUT),
                 queued={key: round(clocks[key].waited(), 1) for key in timed_out},
             )
         # 身份核对按 rescue_routes 顺序依次做: 前面通过的结果当后面的参照 (语义同串行).
@@ -5359,7 +5396,11 @@ async def _collect_rescue(
             is_on_demand = node.site in on_demand
             if task.cancelled():
                 # (fork) 排队顺延已到上限算排队超限 (一次请求也没轮到), 否则是取回本身超时
-                reason = "queue_timeout" if clocks[key].waited() >= RESCUE_QUEUE_MAX else "fetch_timeout"
+                reason = (
+                    "queue_timeout"
+                    if clocks[key].waited() >= live("scraping.rescue_queue_max_seconds", RESCUE_QUEUE_MAX)
+                    else "fetch_timeout"
+                )
                 state.rescue_reports[key] = RescueSiteReport(node.site, key, RescueStatus.TIMEOUT, reason)
                 _retain_on_demand(state, key, is_on_demand)
                 continue
@@ -5567,9 +5608,11 @@ def _judge_without_reference(
 ) -> set[SourceKey]:
     """没有参照时的兜底身份核对 (``rescue.judge_without_reference``): 互相印证通过的进 ``rescue_candidates``, 其余记成身份待审.
 
-    没通过的不写入任何影片字段: 快照留在 ``state.fetched`` (落库时带 ``_identity`` 存疑标记, 见 ``aggregate`` 尾部), 站级存疑记进
-    ``state.disputed`` (维度 ``RESCUE_UNVERIFIED_DIMENSION``), 任务结果的 ``identity_disputes`` 与身份待审据此生成. 返回处理过的节点键.
+    没通过的不写入任何影片字段: 记进 ``state.unverified`` (按需站在字段链上, 靠它挡住取值); 快照留在 ``state.fetched`` (落库时带
+    ``_identity`` 存疑标记, 见 ``aggregate`` 尾部), 站级存疑记进 ``state.disputed`` (维度 ``RESCUE_UNVERIFIED_DIMENSION``), 任务结果的
+    ``identity_disputes`` 与身份待审据此生成. 前几轮没通过的和这一轮的一起核对, 这次凑够了就撤掉存疑. 返回处理过的节点键.
     """
+    pending = [*state.unverified.values(), *pending]
     male = known_male_keys(state.result.actors, *(data.actors for _, data in pending))
     verdicts = judge_without_reference(
         [(node.cache_key, node.site, data) for node, data in pending],
@@ -5581,6 +5624,9 @@ def _judge_without_reference(
         key = node.cache_key
         verdict = verdicts[key]
         if verdict.accepted:
+            earlier = state.disputed.get(node.site) if state.unverified.pop(key, None) is not None else None
+            if earlier is not None and earlier.cache_keys == [key]:  # (fork, Q579) 前一轮没通过, 这一轮有佐证了
+                del state.disputed[node.site]
             state.rescue_reports[key] = RescueSiteReport(node.site, key, RescueStatus.UNUSED)
             state.rescue_candidates.append(RescueCandidate(node, data, wanted_by_key[key], allowed_by_key[key]))
             current().info(
@@ -5592,6 +5638,7 @@ def _judge_without_reference(
                 agree=[str(d) for d in verdict.agree],
             )
             continue
+        state.unverified[key] = (node, data)
         state.rescue_reports[key] = RescueSiteReport(
             node.site, key, RescueStatus.DISCARDED, str(RescueReason.UNVERIFIED)
         )
@@ -5721,6 +5768,46 @@ def _merge_on_demand_scores(state: ExecutionState) -> None:
             # 旧快照的评分已随字段链进了评分表: 这次取回的新评分取代它.
             state.result.scores = [item for item in state.result.scores if item.site != cand.key]
             _add_score(state, cand.key, cand.data)
+
+
+def _add_archived_mgs_score(state: ExecutionState, snapshots: Mapping[SourceKey, dict]) -> None:
+    """(fork) MGStage 现页没给评分时用网页存档旧页的评分 (各站评分加权, 清单 A-27): 存档站只补片长与简介, 评分单独并入.
+    本次取回且身份核对通过的优先, 否则用库里没被排除的旧快照."""
+    if any(item.site.split(":", 1)[0] in ("mgstage", "wayback_mgstage") for item in state.result.scores):
+        return
+    for cand in state.rescue_candidates:
+        if cand.node.site == "wayback_mgstage":
+            _add_score(state, cand.key, cand.data)
+            return
+    snap = _find_snapshot(snapshots, "wayback_mgstage", None) or _find_snapshot(
+        _FROZEN_RAW.get(), "wayback_mgstage", None
+    )
+    if not isinstance(snap, Mapping) or retry_decision(snap) in ("skip", "refetch"):
+        return
+    try:
+        data = MediaMetadata(**snap)
+    except TypeError:
+        return
+    _add_score(state, "wayback_mgstage", data)
+
+
+def _add_dmm_trailers_from_rescue(state: ExecutionState, snapshots: Mapping[SourceKey, dict]) -> None:
+    """(fork) 别的来源都没给预告时, 用 javtrailers 快照里的 DMM 服务器地址 (缺预告不为此去请求它, 所以只看已有的快照)."""
+    if state.result.trailer_urls:
+        return
+    snap = _find_snapshot(snapshots, "javtrailers", None) or _find_snapshot(_FROZEN_RAW.get(), "javtrailers", None)
+    fresh = next((c.data for c in state.rescue_candidates if c.node.site == "javtrailers"), None)
+    if fresh is None:
+        if not isinstance(snap, Mapping) or retry_decision(snap) in ("skip", "refetch"):
+            return
+        try:
+            fresh = MediaMetadata(**snap)
+        except TypeError:
+            return
+    urls = [url for url in fresh.trailer_urls if (urlsplit(url).hostname or "").endswith(".dmm.co.jp")]
+    if urls:
+        state.result.trailer_urls = list(dict.fromkeys(urls))
+        state.result.item_sources["trailer_urls"] = dict.fromkeys(state.result.trailer_urls, "javtrailers")
 
 
 def _restore_ambiguous_year_names(state: ExecutionState) -> None:

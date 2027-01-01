@@ -1152,6 +1152,12 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
 }
 """个别站点的默认站点配置, 其余站点用 ``SiteConfig`` 的默认值."""
 
+
+def default_site_rate(site: SiteName) -> float:
+    """(fork) 这个站点的默认限速 (req/s)."""
+    return SiteConfig(**_SITE_CONFIG_DEFAULTS.get(site, {})).rate_limit or 0.0
+
+
 _SITE_DEFAULTS_FILL_MISSING: frozenset[SiteName] = frozenset(
     {SiteName.JAVDB, SiteName.JAVLIBRARY, SiteName.HMV, SiteName.XSLIST, SiteName.JAVTEN}
 )  # (fork) HMV 来源; xslist 只走过盾服务; javten 节奏同 javlibrary
@@ -1212,6 +1218,13 @@ DEFAULT_TITLE_NOISE_PATTERNS: tuple[str, ...] = (
 
 
 class ScrapingConfig(SettingsModel):
+    rescue_timeout_seconds: float = Field(
+        default=180.0, ge=10, le=3600, description="第三段 (缺字段才请求的来源) 取回阶段限时多少秒, 不含排队"
+    )  # (fork, Q576)
+
+    rescue_queue_max_seconds: float = Field(
+        default=1200.0, ge=0, le=86400, description="第三段排队时间最多顺延多少秒, 超过记为排队超时"
+    )  # (fork, Q576)
     download_resources: list[DownloadableResource] = Field(
         default_factory=lambda: [r for r in DownloadableResource if r != DownloadableResource.trailer],
         description="刮削时自动下载到 Resource 目录的资源类型",
@@ -2023,6 +2036,70 @@ class SurfsharkConfig(SettingsModel):
 
 
 class NetworkConfig(SettingsModel):
+    minnano_interval_seconds: float = Field(
+        default=6.0,
+        ge=1,
+        le=600,
+        description="みんなのAV 每个 IP 相邻两次请求至少相隔多少秒. 默认是实测没被拦的频率, 调快没核实, 可能被按 IP 拦",
+    )  # (fork, Q576)
+
+    minnano_total_multiple: float = Field(
+        default=4.0,
+        ge=1,
+        le=64,
+        description="みんなのAV 用节点时, 整站合计频率最多是单个 IP 的几倍. 4 倍是本项目取的值, 没核实",
+    )  # (fork, Q576)
+
+    seesaawiki_interval_seconds: float = Field(
+        default=5.0,
+        ge=1,
+        le=600,
+        description="seesaawiki.jp (三个 wiki 来源合计) 每个 IP 相邻两次请求至少相隔多少秒. 默认是实测没被拦的频率, 调快没核实, 可能被按 IP 拦",
+    )  # (fork, Q576)
+
+    archive_min_interval_seconds: float = Field(
+        default=4.0, ge=0.5, le=600, description="网页存档每个出口相邻两次请求至少相隔多少秒"
+    )  # (fork, Q576)
+
+    archive_429_wait_seconds: float = Field(
+        default=30.0, ge=1, le=600, description="网页存档 429 没带等待时间时, 等多少秒再试一次"
+    )  # (fork, Q576)
+
+    archive_429_wait_max_seconds: float = Field(
+        default=60.0, ge=1, le=600, description="网页存档为一次 429 最长等多少秒"
+    )  # (fork, Q576)
+
+    archive_queue_limit_seconds: float = Field(
+        default=600.0, ge=10, le=86400, description="网页存档请求排一次队最多等多少秒"
+    )  # (fork, Q576)
+
+    archive_queue_total_seconds: float = Field(
+        default=900.0, ge=10, le=86400, description="一个兜底站一部片累计最多排队多少秒"
+    )  # (fork, Q576)
+
+    archive_cooldown_seconds: float = Field(
+        default=60.0, ge=1, le=3600, description="网页存档两次 429 且没带等待时间时, 暂停多少秒"
+    )  # (fork, Q576)
+
+    archive_cooldown_max_seconds: float = Field(
+        default=3600.0, ge=1, le=86400, description="网页存档按对方要求暂停时最长多少秒"
+    )  # (fork, Q576)
+
+    archive_all_cooling_wait_seconds: float = Field(
+        default=60.0, ge=0, le=3600, description="网页存档的出口全在休息时, 等多少秒以内就等, 否则放弃"
+    )  # (fork, Q576)
+
+    archive_exit_cooldown_seconds: float = Field(
+        default=30.0, ge=1, le=600, description="网页存档某个出口被限速后第一次休息多少秒 (之后 2 倍、4 倍)"
+    )  # (fork, Q576)
+
+    archive_exit_cooldown_max_seconds: float = Field(
+        default=600.0, ge=1, le=86400, description="网页存档单个出口最长休息多少秒"
+    )  # (fork, Q576)
+
+    archive_max_exit_tries: int = Field(
+        default=3, ge=1, le=20, description="网页存档一次请求最多换几个出口"
+    )  # (fork, Q576)
     proxy: str | None = Field(
         default=None,
         json_schema_extra={"x-secret": "url", "x-secret-bound-to": _SOLVER_URL_PATH, "x-rebind-confirm": True},
@@ -2789,6 +2866,18 @@ def _normalize_fallback(value: str) -> str:
 class LLMConfig(SettingsModel):
     """凭据放 Hot, 可在 UI 修改并热生效. 与 agent section 隔离."""
 
+    retry_hold_streak: int = Field(
+        default=3, ge=1, le=100, description="简介译文连续几次不合格起, 队尾的重译任务开始等"
+    )  # (fork, Q576)
+
+    retry_hold_base_seconds: float = Field(
+        default=30.0, ge=0, le=3600, description="开始等时等多少秒, 之后每再不合格一次翻倍"
+    )  # (fork, Q576)
+
+    retry_hold_max_seconds: float = Field(
+        default=300.0, ge=0, le=86400, description="重译任务最长等多少秒"
+    )  # (fork, Q576)
+
     enabled: bool = False
     """关闭时刮削管线跳过翻译步骤. 须同时配置 ``api_key`` 才会翻译, 缺密钥与关闭等效."""
 
@@ -2840,6 +2929,16 @@ class LLMConfig(SettingsModel):
     """(fork) 开头像拒答的英文答复, 不超过这么多字符 (且不超过 4 句) 才认作拒答; 超过的当成译文写入, 包括真的长篇英文拒答."""
 
     local_service: LocalServiceConfig = Field(default_factory=LocalServiceConfig)
+
+    # (fork, E-21) 译后检查与人名保护的阈值
+    check_min_lost_number: int = Field(default=3, ge=1, le=100000)
+    """原文里不小于它的数 (年份除外) 在译文里没了就排重译."""
+
+    check_min_invented_number: int = Field(default=10, ge=1, le=100000)
+    """译文里不小于它、原文推不出的阿拉伯数字算凭空多出, 译文不采用."""
+
+    check_min_hiragana_alias: int = Field(default=4, ge=2, le=20)
+    """演员的全平假名别名至少这么长才要求译文原样保留 (短的多半和普通词同形); 来源署名用这个值减 1 (至少 2)."""
 
     @field_validator("translate_fields")
     @classmethod
@@ -3835,6 +3934,10 @@ _WARNED_TIER_SITES: set[str] = set()
 class ActorScrapingConfig(SettingsModel):
     """资料来源顺序填空, 头像来源优先."""
 
+    xslist_concurrent_actors: int = Field(
+        default=2, ge=1, le=16, description="同时用 xslist 查询的演员刮削任务数"
+    )  # (fork, Q576)
+
     profile_sites: list[SiteName] = Field(
         default_factory=lambda: default_profile_sites(ACTOR_PROFILE_SITES),  # (fork) 顺序见 profile_order.py
         json_schema_extra=site_list_schema(ACTOR_PROFILE_SITES, ordered=True),
@@ -4387,7 +4490,9 @@ class AccessConfig(SettingsModel):
 
 
 class SeriesShelfConfig(SettingsModel):
-    """(fork) 系列的显示: 片库「系列」页签海报模式 (每个系列一行, 放不下时左右翻) 与系列封面. 只由前端读取."""
+    """(fork) 系列的显示: 片库「系列」页签海报模式 (每个系列一行, 放不下时左右翻) 与系列封面, 由前端读取; ``min_films`` 由后端读取."""
+
+    min_films: int = Field(default=2, ge=1, le=5, description="系列至少有几部影片才算启用")  # (fork, Q576)
 
     mosaic_cover: bool = Field(
         default=True,
@@ -4641,6 +4746,10 @@ class JavlibrarySyncConfig(SettingsModel):
 class ForumConfig(SettingsModel):
     """(fork) 论坛下载 (x1080x / x999x): 按番号搜帖、下载附件、抽出链接清单. 登录态在专属的浏览器配置目录里, 不进设置."""
 
+    window_check_seconds: float = Field(
+        default=0.25, ge=0.08, le=10, description="论坛浏览器窗口移到屏幕外之后, 每隔多少秒检查一次"
+    )  # (fork, Q576)
+
     enabled: bool = Field(
         default=False,
         description="总开关. 关闭时不读也不请求论坛 (含每天北京时间 0:10 的定时任务); 登录窗口不受它限制",
@@ -4705,7 +4814,7 @@ class ForumConfig(SettingsModel):
     )
     post_order: ForumPostOrder = Field(
         default=ForumPostOrder.QUALITY_FIRST,
-        description="下载页里同一番号的几个帖子怎么排: quality_first = 清晰度高的在前 (按下面的清晰度优先级), 同清晰度有字幕的在前 (默认); subtitle_first = 有外挂字幕的帖子在前. 外挂字幕文件两种顺序下都保留",
+        description="下载页里同一番号的几个帖子怎么排, 论坛自动下载也按这个次序花次数: quality_first = 清晰度高的在前 (按下面的清晰度优先级), 同清晰度有字幕的在前 (默认); subtitle_first = 有外挂字幕的帖子在前. 外挂字幕文件两种顺序下都保留",
     )
     quality_priority: list[ForumQuality] = Field(
         default_factory=lambda: [
@@ -5003,6 +5112,17 @@ def _default_cloud115_sources() -> list[Cloud115Source]:
 class Cloud115Config(SettingsModel):
     """(fork) 115 网盘整理: 登录、盘点、清理垃圾与完全相同的副本、按番号归档. 登录得到的 cookie 存在数据目录的会话文件里, 不进设置.
     说明见 ``docs/dev/cloud115.md``."""
+
+    read_retry_waits: str = Field(
+        default="5,15,45,90,180,300",
+        pattern=r"^\s*\d+(\s*,\s*\d+)*\s*$",
+        max_length=100,
+        description="后台任务读 115 连不上时, 每次重发前等待的秒数, 逗号分隔",
+    )  # (fork, Q576)
+
+    repack_parallel: int = Field(
+        default=1, ge=1, le=8, description="解压、校验与打包同时做几份 (同一块硬盘上并着做更慢)"
+    )  # (fork, Q576)
 
     login_username: str | None = Field(
         default=None,

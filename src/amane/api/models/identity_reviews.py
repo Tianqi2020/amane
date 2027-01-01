@@ -8,10 +8,17 @@ from ...enums import MetadataField
 from ...parsing import DurationGapKind
 
 
+class IdentityNoteField(StrEnum):
+    """(fork) 站级身份核对里不对应元数据字段的差异行 (说明这个站为什么存疑)."""
+
+    FALLBACK_ROUTE = "fallback_route"
+    RESCUE_UNVERIFIED = "rescue_unverified"
+
+
 class IdentityDifference(BaseModel):
     """旧 NFO 与网上不一致的一项 (标题仅供参考); 带 ``site`` 的是站级身份核对的一项."""
 
-    field: MetadataField
+    field: MetadataField | IdentityNoteField
     nfo: str | int | list[str] | None
     online: str | int | list[str] | None
     site: str | None = None

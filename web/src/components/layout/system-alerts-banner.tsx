@@ -188,6 +188,7 @@ function alertTitle(t: CommonT, alert: SystemAlertResponse): string {
   if (alert.code === "database_backup_disk") return t("systemAlerts.backupDisk.title"); // (fork)
   if (alert.code === "database_backup_daily") return t("systemAlerts.backupDaily.title"); // (fork)
   if (alert.code === "manual_ops_recovered") return t("systemAlerts.manualOpsRecovered.title"); // (fork)
+  if (alert.code === "cloud115_apply_stale") return t("systemAlerts.cloud115ApplyStale.title"); // (fork)
   if (alert.code === "library_trash_clear_stuck") {
     return t("systemAlerts.trashClearStuck.title", { library: alert.params.library ?? "" }); // (fork)
   }
@@ -256,6 +257,9 @@ function alertBody(t: CommonT, alert: SystemAlertResponse, language?: string): s
     return t("systemAlerts.surfsharkUnavailable.body", { reason: alert.params.reason ?? "" });
   }
   if (alert.code === "library_trash_clear_stuck") return t("systemAlerts.trashClearStuck.body"); // (fork)
+  if (alert.code === "cloud115_apply_stale") {
+    return t("systemAlerts.cloud115ApplyStale.body", { value: alert.params.count ?? "" }); // (fork)
+  }
   if (alert.code === "manual_ops_recovered") {
     // (fork)
     return t("systemAlerts.manualOpsRecovered.body", {
@@ -395,6 +399,19 @@ function AlertActions({
         variant="outline"
         color="white"
         renderRoot={(props) => <Link to="/cloud115" search={{ tab }} {...props} />}
+      >
+        {t("systemAlerts.repackStopped.open")}
+      </Button>
+    );
+  }
+  if (alert.code === "cloud115_apply_stale") {
+    // (fork, R-94)
+    return (
+      <Button
+        size="xs"
+        variant="outline"
+        color="white"
+        renderRoot={(props) => <Link to="/cloud115" search={{ tab: "plan" }} {...props} />}
       >
         {t("systemAlerts.repackStopped.open")}
       </Button>

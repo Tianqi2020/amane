@@ -44,7 +44,7 @@ _PLOT_SOURCE = re.compile(r"\s*[（(]販売元資料より[）)]\s*$")
 _PLOT_BREAK = re.compile(r"＆lt;br\s*/?＆gt;", re.IGNORECASE)
 #: (fork) 「フォーマット」里算影碟的写法.
 _VIDEO_FORMAT = re.compile(r"(DVD|Blu-?ray|BD|ブルーレイ|UHD|4K)", re.IGNORECASE)
-#: (fork) 简介里写的片长.
+#: (fork) 简介或「追加情報」行里写的片长.
 _PLOT_RUNTIME = re.compile(r"収録時間\s*[:：]\s*(\d+)\s*分")
 #: 标题末尾的版式注记.
 _FORMAT_SUFFIX = re.compile(r"\s*[（(](?:ブルーレイディスク|Blu-ray Disc|DVD)[）)]\s*$")
@@ -246,7 +246,8 @@ class HmvCrawler(Crawler):
         release = _text(product, "releaseDate") or None
         cover = _text(product, "image")
         plot = _plot(html)
-        runtime = _PLOT_RUNTIME.search(plot or "")  # (fork)
+        # (fork) 片长写在简介里, 或只写在「追加情報」行
+        runtime = _PLOT_RUNTIME.search(plot or "") or _PLOT_RUNTIME.search(" ".join(rows.get("追加情報", [])))
         return MediaMetadata(
             number=_hmv_number(catalog),
             title=title,

@@ -51,10 +51,10 @@ NO_CAP = RetentionPolicy(max_total_gb=0, min_good=0)
 
 
 class _SummerTime(tzinfo):
-    """3 月 8 日到 11 月 1 日 UTC-3, 其余 UTC-4: 只为覆盖夏令时切换, 不依赖系统时区库."""
+    """3 月 8 日到 11 月 1 日 UTC-4, 其余 UTC-5: 只为覆盖夏令时切换, 不依赖系统时区库."""
 
     def utcoffset(self, dt: datetime | None) -> timedelta:
-        return timedelta(hours=-4) + self.dst(dt)
+        return timedelta(hours=-5) + self.dst(dt)
 
     def dst(self, dt: datetime | None) -> timedelta:
         if dt is not None and dt.year == 2026 and (3, 8) <= (dt.month, dt.day) < (11, 1):
@@ -65,7 +65,7 @@ class _SummerTime(tzinfo):
         return "test"
 
     def fromutc(self, dt: datetime) -> datetime:
-        standard = dt + timedelta(hours=-4)
+        standard = dt + timedelta(hours=-5)
         return standard + self.dst(standard)
 
 
@@ -141,13 +141,13 @@ def test_reasons_overlap_and_dbs_are_independent() -> None:
 
 
 def test_days_follow_local_time_across_dst() -> None:
-    # 夏令时开始前 UTC-4, 之后 UTC-3: 03:30Z 在前一段还是前一天, 在后一段已是当天
+    # 夏令时开始前 UTC-5, 之后 UTC-4: 04:30Z 在前一段还是前一天, 在后一段已是当天
     tz = _SummerTime()
     policy = RetentionPolicy(keep_last=1, keep_days=10, keep_weeks=0, max_total_gb=0, min_good=0)
-    before = _items("2026-03-05T12:00", "2026-03-06T03:30")
-    after = _items("2026-03-09T12:00", "2026-03-10T03:30")
+    before = _items("2026-03-05T12:00", "2026-03-06T04:30")
+    after = _items("2026-03-09T12:00", "2026-03-10T04:30")
     selection = select_keep(before + after, policy, tz)
-    # 03-06T03:30Z = 本地 03-05 23:30 (与 03-05 中午同一天); 03-10T03:30Z = 本地 03-10 00:30 (另一天)
+    # 03-06T04:30Z = 本地 03-05 23:30 (与 03-05 中午同一天); 03-10T04:30Z = 本地 03-10 00:30 (另一天)
     assert Path("amane.db.2026-03-05T12:00.bak") in selection.drop
     assert Path("amane.db.2026-03-09T12:00.bak") in selection.keep
 

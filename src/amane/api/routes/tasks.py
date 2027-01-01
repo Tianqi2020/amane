@@ -39,7 +39,6 @@ from ...utils.model import to_resp
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..human_only import (  # (fork)
     GUARDED_TASK_TYPES,
-    NFO_SYNC_TASK_TYPES,
     require_approval,
     require_nfo_approval,
     require_ui,
@@ -575,25 +574,19 @@ async def batch_tasks(
     config: ConfigDep,
 ) -> TaskBatchResponse:
     """``task_ids`` 与 status/type 互斥."""
+
     # (fork) 重试受限类型的任务就是再排一次; 界面请求本来放行, 不必查
-    if req.action == TaskBatchAction.RETRY and request_operator(request) != UI:
-        by_ids = req.task_ids is not None
+    def check_retry(tasks: Sequence[Task]) -> None:
+        # (fork, Q614) 查的就是要重排的那一批 (已取消的也在内), 不另按状态查一遍
         enabled = config.hot.facet_dedup.sync_nfo
-        watched = GUARDED_TASK_TYPES | (NFO_SYNC_TASK_TYPES if enabled else frozenset())
-        types = [t for t in watched if by_ids or not req.type or t in req.type]
-        found = (
-            await repo.find_tasks(
-                task_ids=req.task_ids,
-                statuses=[TaskStatus.FAILED],
-                task_types=types,
-                group_id=None if by_ids else req.group_id,
-            )
-            if types
-            else []
-        )
-        if any(t.type in GUARDED_TASK_TYPES or syncs_nfo(t.type, t.payload) for t in found):
-            require_approval(request, organize=any(t.type == TaskType.ORGANIZE for t in found))
-    if req.task_ids is None and req.group_id is None and req.seen_ids is None:  # (fork) 放在放行检查之后
+        if any(t.type in GUARDED_TASK_TYPES or (enabled and syncs_nfo(t.type, t.payload)) for t in tasks):
+            require_approval(request, organize=any(t.type == TaskType.ORGANIZE for t in tasks))
+
+    checked = req.action == TaskBatchAction.RETRY and request_operator(request) != UI
+    authorize = check_retry if checked else None
+    if req.task_ids is None and req.group_id is None and req.seen_ids is None:
+        if authorize is not None:  # (fork) 受限类型没带原话的仍回 403
+            authorize(await repo.find_tasks(task_ids=await task_batch_scope(repo, req.action, req.status, req.type)))
         raise HTTPException(status_code=422, detail="按筛选批量要带上看到的任务 (seen_ids)")
     by = req.by or (TaskCancelBy.USER if request_operator(request) == UI else TaskCancelBy.SYSTEM)  # (fork)
     result = await execute_task_batch(
@@ -608,6 +601,7 @@ async def batch_tasks(
         group_id=req.group_id,  # (fork)
         include_descendants=req.include_descendants,  # (fork)
         seen_ids=req.seen_ids,  # (fork)
+        authorize=authorize,  # (fork, Q614)
     )
     logger.info(
         "tasks batch",

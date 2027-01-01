@@ -4,6 +4,8 @@ from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime
 from pathlib import Path
 
+from fastapi import HTTPException
+
 from ...db.models import (
     RETAINED_TASK_NOTE,
     RETAINED_TASK_TYPES,
@@ -15,6 +17,7 @@ from ...db.models import (
 )
 from ...db.repos.tasks import scrape_retained
 from ...db.repository import Repository
+from ...handlers.cloud115_stale import STALE_APPLY_MESSAGE, is_unreviewed_apply
 from ...handlers.models import CacheKind
 from ...observability import remove_task_dir
 from ...scheduler.worker import CANCEL_ERROR
@@ -23,6 +26,8 @@ from ...utils.collections import unique_ids
 from ..models.tasks import TaskBatchAction, TaskBatchResponse, task_error_kind, task_retried_by  # (fork)
 
 CancelRunning = Callable[..., Awaitable[bool]]  # (fork) 第二参数为可选的取消文案
+#: (fork, Q614) 重试前的放行检查: 拿到的就是马上要重排的那些任务, 不放行时抛异常.
+Authorize = Callable[[Sequence[Task]], None]
 
 _CANCELABLE = frozenset({TaskStatus.QUEUED, TaskStatus.RUNNING})
 _DELETABLE = frozenset({TaskStatus.DONE, TaskStatus.FAILED})
@@ -123,6 +128,7 @@ async def execute_task_batch(
     group_id: int | None = None,  # (fork) 筛选时只动这个请求分组
     include_descendants: bool = False,  # (fork) 按 id 取消时连同排队 / 运行中的后续任务
     seen_ids: Sequence[int] | None = None,  # (fork) 筛选时只动这些 (用户看到的那一批)
+    authorize: Authorize | None = None,  # (fork, Q614) 只在 RETRY 时调
 ) -> TaskBatchResponse:
     """有 ``task_ids`` 则精确匹配, 否则按状态/类型筛选; CANCEL 区分 queued/running."""
     allowed = _ACTION_STATUSES[action]
@@ -143,6 +149,7 @@ async def execute_task_batch(
             missing=missing,
             cancel_error=cancel_error,
             retain_scrapes=False,  # 按 id 点名删除是用户手动指认的, 不拦 (界面的单条删除走这里)
+            authorize=authorize,
         )
 
     effective = _intersect_statuses(statuses, allowed)
@@ -176,6 +183,7 @@ async def execute_task_batch(
         missing=0,
         cancel_error=cancel_error,
         retain_scrapes=True,  # 按状态 / 类型筛选的批量清除: 刮削类任务记录暂时保留
+        authorize=authorize,
     )
 
 
@@ -189,6 +197,7 @@ async def _apply_found(
     missing: int,
     retain_scrapes: bool,
     cancel_error: str = CANCEL_ERROR,
+    authorize: Authorize | None = None,
 ) -> TaskBatchResponse:
     allowed = _ACTION_STATUSES[action]
     eligible = [
@@ -277,6 +286,14 @@ async def _apply_found(
     skipped_ids = {id(task) for task in (*permanent, *already)}
     eligible = [task for task in eligible if id(task) not in skipped_ids]
     skipped += len(already)
+    # (fork, R-94) 没记用户看过清单的 115 整理任务不许重试; 选中的全是它就回 409, 混在批量里就跳过并说明
+    stale = [task for task in eligible if is_unreviewed_apply(task.type, task.payload)]
+    if stale:
+        if len(stale) == len(eligible):
+            raise HTTPException(status_code=409, detail=STALE_APPLY_MESSAGE)
+        eligible = [task for task in eligible if not is_unreviewed_apply(task.type, task.payload)]
+    if authorize is not None:  # (fork, Q614) 建组、写任何东西之前
+        authorize(eligible)
     # (fork) 克隆放回原任务所在的请求组 (克隆仍是无根裸任务, 不复用原链); 原任务没有组时才新建一个 RETRY 组.
     by_group: dict[int | None, list[Task]] = {}
     for task in eligible:
@@ -291,10 +308,12 @@ async def _apply_found(
         new_ids.extend(task.id for task in created if task.id is not None)
     return TaskBatchResponse(
         affected=len(new_ids),
-        skipped=skipped + len(permanent),
+        skipped=skipped + len(permanent) + len(stale),
         skipped_status=skipped,
         skipped_permanent=len(permanent),
+        skipped_unreviewed=len(stale),
         missing=missing,
         submitted=len(new_ids),
         task_ids=new_ids,
+        note=STALE_APPLY_MESSAGE if stale else None,
     )

@@ -368,7 +368,7 @@ def test_flush_holds_handler_lock(monkeypatch):
     handler = _Handler(library_id=1, root="/lib")
     watcher._handlers = [handler]
     held: list[bool] = []
-    monkeypatch.setattr(handler, "get_ready_files", lambda: held.append(handler.lock.locked()) or [])
+    monkeypatch.setattr(handler, "get_ready_files", lambda *_: held.append(handler.lock.locked()) or [])
     watcher.check_debounced()
     assert held == [True]
 

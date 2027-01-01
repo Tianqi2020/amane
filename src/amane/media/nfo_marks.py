@@ -31,7 +31,7 @@ from ..utils.name_key import match_key
 from ..utils.settle import write_in_thread
 from ..utils.threads import in_thread
 from .movie_nfo import sync_after_write
-from .nfo_backup import NfoLookup, backup_nfo, find_nfo
+from .nfo_backup import NfoLookup, backup_nfo, find_nfo, read_only_refusal
 
 logger = structlog.get_logger()
 
@@ -445,6 +445,8 @@ def _discard_tmp(tmp: Path) -> None:
 
 def _write_atomic(nfo: Path, data: bytes, *, backup: bool, library_root: Path | None = None) -> bool:
     """写入 NFO (见 ``_write_nfo_bytes``), 成功后把弃置片文件夹里的 ``movie.nfo`` 副本同步到新内容 (没有副本时什么也不做)."""
+    if (refusal := read_only_refusal(nfo)) is not None:  # (fork, Q607)
+        raise PermissionError(refusal)
     backed_up = _write_nfo_bytes(nfo, data, backup=backup, library_root=library_root)
     sync_after_write(nfo, library_root=library_root)
     return backed_up

@@ -12,6 +12,8 @@
     "nothing": "No matching tasks",
     "retrySkippedPermanent_one": "Retried {{count}}, skipped {{skipped}} (target deleted, a retry would fail again)",
     "retrySkippedPermanent_other": "Retried {{count}}, skipped {{skipped}} (target deleted, a retry would fail again)",
+    "skippedUnreviewed_one": "{{count}} 115 organize task not retried: the list you reviewed was not recorded. Open 115 drive › To organize, review the current list, then run it again.",
+    "skippedUnreviewed_other": "{{count}} 115 organize tasks not retried: the list you reviewed was not recorded. Open 115 drive › To organize, review the current list, then run it again.",
     "cancel": "Cancelled {{count}}",
     "cancel_one": "Cancelled {{count}}",
     "cancel_other": "Cancelled {{count}}",
@@ -87,6 +89,10 @@
     "itemNoSubject": "{{step}}: {{reason}} × {{times}}",
     "redoFailed": "Retry failed items",
     "redoSubmitted": "Retry submitted",
+    "cancelTooLate": {
+      "step": "Cancelled too late",
+      "reason": "The cancellation arrived during the final step, which has been completed"
+    },
     "emptyRoot": {
       "step": "Not deleted",
       "reason": "The library folder is empty (the drive may not be mounted). First make sure the drive is mounted; only if the folder really was emptied, put any file in it, then use “Remove dead entries”"

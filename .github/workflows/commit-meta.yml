@@ -1,0 +1,31 @@
+name: Commit metadata
+
+# (fork, Q575) 公开仓库的提交不带个人名字和本地时区: 作者与提交者都是 amane-fork, 时间都是 +0000, 说明里没有会话链接行与 Claude 署名行.
+# 上游的提交不算.
+on:
+  pull_request:
+    branches: ["**"]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: author, committer and timezone
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Check new commits
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          git remote add upstream https://github.com/sqzw-x/amane.git
+          git fetch --quiet --no-tags upstream
+          python3 scripts/check_commit_meta.py "$HEAD_SHA" --not "$BASE_SHA" --remotes=upstream

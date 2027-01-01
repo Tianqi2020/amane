@@ -496,6 +496,29 @@ async def test_official_facts_override_runtime_and_fill_blanks(repo: Repository)
     assert (work.release, work.official_release, work.runtime_mins) == ("2024-02-20", None, 137)
 
 
+@pytest.mark.parametrize(
+    ("page_cid", "expected"),
+    [
+        pytest.param("1fct00002rejo01", 118, id="本编号有DMM页-取页上片长"),
+        pytest.param("1fct00002", 177, id="只有原片的页-保留存值"),
+        pytest.param(None, 177, id="没有证据-保留存值"),
+    ],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_reissue_runtime_follows_its_own_dmm_page(repo: Repository, page_cid: str | None, expected: int) -> None:
+    """(fork, Q534) 镜像里认不出的再贩条目: 只按同一商品编号的 DMM 页改存着的片长."""
+    catalog_id = await _catalog(repo, [SeriesWork(number="FCT-002", content_id="1fct00002rejo01", title="例の作品")])
+    source = _source({"1fct00002rejo01": R18WorkTraits(runtime_mins=177)})
+    source.work_facts.return_value = []
+    sources = AsyncMock()
+    url = f"https://video.dmm.co.jp/av/content/?id={page_cid}"
+    sources.movie_detail_payloads.return_value = [(url, {"runtime": 118})] if page_cid else []
+
+    await SeriesKindClassifier(repo, sources=sources).classify([catalog_id], source, use_llm=False)
+
+    assert (await _work(repo, catalog_id, "FCT-002")).runtime_mins == expected
+
+
 @pytest.mark.asyncio(loop_scope="function")
 async def test_failed_trait_query_leaves_the_catalog_untouched(repo: Repository) -> None:
     """(fork) 片长与分类查失败: 这个清单不按只有标题的规则落结论, 报出来下次再判."""

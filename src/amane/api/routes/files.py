@@ -1,3 +1,4 @@
+import contextlib
 import os
 import sys
 from datetime import UTC, datetime
@@ -9,7 +10,7 @@ from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
 from ...concurrency.detached import Stalled, within
-from ...utils.path import is_any_descendant, is_descendant
+from ...utils.path import is_any_descendant, is_literal_descendant
 from ...utils.threads import in_thread
 from ..deps import RuntimeDep
 
@@ -112,14 +113,18 @@ def _drive_roots() -> list[tuple[str, DriveKind, str | None]]:
     return out
 
 
-def _browse_allowed(path: Path, safe_dirs: list[Path] | None) -> bool:
+def _browse_allowed(root: Path, kind: DriveKind, remote: str | None, safe_dirs: list[Path] | None) -> bool:
+    """(fork, Q606) 盘符根在不在放行范围内. 只按字面比, 不解析放行目录 (启动时已解析过) 和网络盘根: 解析会去碰网络盘.
+
+    映射盘解析出来是 UNC, 所以网络盘另用注册信息里的目标比一次.
+    """
     if safe_dirs is None:
         return True
-    try:
-        resolved = path.resolve()
-    except OSError:
-        resolved = path
-    return is_any_descendant(resolved, *safe_dirs)
+    candidates = [root, Path(remote)] if remote else [root]
+    if kind in ("fixed", "ram"):  # 本地盘解析不出网络访问 (``subst`` 盘指向别处)
+        with contextlib.suppress(OSError):
+            candidates.append(root.resolve())
+    return any(is_literal_descendant(c, d) for c in candidates for d in safe_dirs)
 
 
 @router.get("/roots", summary="List drives and allowed folders for the path picker")
@@ -141,15 +146,18 @@ def _list_roots_sync(safe_dirs: list[Path] | None) -> RootsResponse:
                 label=label,
                 kind=kind,
                 remote=remote,
-                allowed=_browse_allowed(Path(root), safe_dirs),
+                allowed=_browse_allowed(Path(root), kind, remote, safe_dirs),
             )
         )
     allowed_dirs: list[RootEntry] | None = None
     if safe_dirs is not None:
         allowed_dirs = []
+        # 映射盘的两种写法 (盘符、UNC) 都算同一个根
+        anchors = [anchor for root, _, remote in roots for anchor in (root, remote) if anchor]
         for d in safe_dirs:
             # 盘符根已在左栏盘符里, 不重复列.
-            if any(is_descendant(Path(root), d) and is_descendant(d, Path(root)) for root, _, _ in roots):
+            # (fork, Q606) 按字面比: 不解析网络盘
+            if any(is_literal_descendant(a, d) and is_literal_descendant(d, a) for a in anchors):
                 continue
             allowed_dirs.append(
                 RootEntry(path=_canonical_response_path(d), label=d.name or str(d), kind="folder", allowed=True)

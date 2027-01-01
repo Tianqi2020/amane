@@ -13,14 +13,14 @@
 
 from collections import Counter
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
 import structlog
 
 from .. import task_issues  # (fork)
 from ..crawlers.series import SeriesLookupError  # (fork)
-from ..crawlers.series_facts import WorkFact, WorkKey
+from ..crawlers.series_facts import WorkFact, WorkKey, dmm_page_runtime, is_version_cid
 from ..crawlers.series_kinds import (
     BEST_CATEGORY_IDS,
     LONG_CATEGORY_IDS,
@@ -38,6 +38,7 @@ from ..llm.series_kind import KindQuestion, KindRuling, SeriesKindJudge, batch_q
 if TYPE_CHECKING:
     from ..crawlers.series import SeriesCatalogSource
     from ..db.repository import Repository
+    from ..sources import SourcesStore
 
 logger = structlog.get_logger()
 
@@ -117,9 +118,14 @@ def _moved(row: SeriesCatalogWork, update: WorkKindUpdate) -> bool:
 
 class SeriesKindClassifier:
     def __init__(
-        self, repo: Repository, judge: SeriesKindJudge | None = None, min_confidence: Callable[[], float] = lambda: 0.8
+        self,
+        repo: Repository,
+        judge: SeriesKindJudge | None = None,
+        min_confidence: Callable[[], float] = lambda: 0.8,
+        sources: SourcesStore | None = None,  # (fork, Q534)
     ) -> None:
         self._repo = repo
+        self._sources = sources
         self._judge = judge
         self._min_confidence = min_confidence
 
@@ -198,11 +204,19 @@ class SeriesKindClassifier:
             return
         by_id = {row.id: row for row in rows if row.id is not None}
         keys = [WorkKey(i, row.content_id, row.number, row.release) for i, row in by_id.items()]
+        found = {fact.work_id: fact for fact in await source.work_facts(keys)}
         changed: list[WorkFact] = []
-        for fact in await source.work_facts(keys):
-            row = by_id.get(fact.work_id)
-            if row is None:
+        unlisted: list[WorkTraitsUpdate] = []  # 镜像里认不出、只有 DMM 页片长的作品
+        for work_id, row in by_id.items():
+            fact = found.get(work_id)
+            page_mins = None if fact and fact.runtime_mins else await self._page_runtime(row)
+            if fact is None:
+                if page_mins and page_mins != row.runtime_mins:
+                    row.runtime_mins = page_mins
+                    unlisted.append(WorkTraitsUpdate(work_id, page_mins, row.category_ids))
                 continue
+            if page_mins:
+                fact = replace(fact, runtime_mins=page_mins)
             new = (
                 row.release or fact.release,
                 fact.official_release,
@@ -214,6 +228,15 @@ class SeriesKindClassifier:
                 changed.append(fact)
         if not dry_run:
             await self._repo.save_series_work_facts(changed)
+            await self._repo.save_series_work_traits(unlisted)
+
+    async def _page_runtime(self, row: SeriesCatalogWork) -> int | None:
+        """(fork, Q534, A-08) 版本 / 再贩条目在官方资料库里给不出片长时, 用来源库里同一商品编号的 DMM 页片长; 没有就不动存值."""
+        cid = row.content_id
+        if self._sources is None or not cid or not is_version_cid(cid):
+            return None
+        pages = await self._sources.movie_detail_payloads(subject_key=row.number.upper(), site_key="dmm")
+        return dmm_page_runtime(cid, pages or [])
 
     def _plan(
         self,

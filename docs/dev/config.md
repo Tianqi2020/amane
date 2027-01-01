@@ -214,6 +214,9 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 | `nfo_import.task_models` | 空 | 按任务覆盖, 键只许 `config/manager.py::LlmTask` (`fields` / `unmask` / `review_suggest` / `facet_dedup` / `genre` / `series_kind`), 未知键 PATCH 422、从磁盘读时剔除. 值为 `TaskModel`: `provider` (缺省 = 跟随统一)、`model` (空 = 跟随统一)、`fallback_model` (缺省 = 跟随统一, 空串 = 这项不用备用, 其余同上). API 地址与密钥只有统一那一份. PATCH 按任务键合并, 删掉一项给 `null` |
 | `llm.fallback_model` | `auto` | 翻译的备用型号, 与 `llm.model` 同一服务地址与密钥, `english_model` 出问题时也按它; 取值同 `nfo_import.fallback_model` |
 | `llm.refusal_english_max_chars` | 480 | 80 ~ 5000. 开头像拒答的英文答复, 不超过这么多字符且不超过 4 句才认作拒答; 超过它的真英文拒答会被当成译文写入; 调高会把更长的正常英文也当成拒答; 改值立刻影响已存译文的判定 |
+| `llm.check_min_lost_number` | 3 | (fork) 原文里不小于它的数 (年份除外) 在译文里没了: 译文照用, 排队重译 |
+| `llm.check_min_invented_number` | 10 | (fork) 译文里不小于它、原文推不出的阿拉伯数字: 译文不采用 |
+| `llm.check_min_hiragana_alias` | 4 | (fork) 演员的全平假名别名至少这么长才要求译文原样保留; 来源署名用这个值减 1 (至少 2) |
 
 这些字段都不进刮削来历的指纹 (`observability/provenance.py`), 改了不会让片子显示「设置已更改」. 旧配置文件没有这些键时取默认值; 默认值不写盘, 用户已存的值 (含固定型号) 不被默认值覆盖.
 
@@ -277,3 +280,24 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 **角落小窗过盾** (`network.browser.corner_window.*`, 默认对 javlibrary 与 javten 开, 只在 Windows 上生效; 已保存的名单里有 javlibrary 时升级并入 javten 一次, `sites_seen` 记见过的默认项, 删掉的不加回; 声明 `solver_only` 的来源, 如 xslist, 只走过盾服务, 列进 `sites` 也不开窗): JavLibrary 的验证在远程由人完成 (用户 12-25 23:31), 凭证与有界面浏览器的指纹绑定. `BrowserPool` 在后端链之前先走 `net/corner_window.py`: 该来源有凭证 (cf_clearance + 浏览器 UA + cookie) 就用 curl_cffi 同族 TLS 指纹直连取页; 没有或被拒 (403 / 503 / 挑战页) 时, 链里有 solver 且配了地址就先让 solver 过盾 (先由远端的人点, 没有及时点击或者连不上时才转回本机验证 (用户 12-25 23:46); solver 自己的 clearance 复用照旧), solver 过不了才开窗: solver 拿回的仍是质询/拦截页 (或失败原因是 Cloudflare 质询/拦截) 时记下该来源 `CORNER_SOLVER_SKIP_S` (30 分钟) 内不再先试 solver, 连不上、过载、超时等别的失败只隔 `CORNER_SOLVER_RETRY_S` (5 分钟); 同来源一次只让一个请求先试 solver, 其余排队 (记入排队时间), 轮到时先看小窗凭证与跳过期, 不白等 solver. 本机开不了窗 (非 Windows、没装 camoufox) 时不先试 solver, 照用户设的后端顺序走. 兜底阶段每站限时 180 秒, solver 预试 (`browser.timeout` + 10 秒) 与开窗 (`timeout_seconds`) 共用它, 两者之和宜小于约 170 秒.
 
 **开窗前先问** (`corner_window.confirm`, 默认开): 后台任务要开窗时不直接开, 记下该来源「等你确认」并在告警栏登记 `corner_window_required` (横幅, `params.site`), 这次按推迟返回 (`browser_paused`, 没发请求, 影片记进兜底站失败表稍后补抓, 没人点横幅时任务照常往下走; 在横幅上过了验证后, 这些行马上排补抓 (`rescue_auto_retry` 开着时); 日志 `corner window awaiting confirmation`, `code=corner_awaiting_confirm`, 每来源只记一次). 横幅上的「打开验证窗口」调 `POST /api/config/sites/{site}/corner-window/open`: 不看冷却和「在用电脑」马上开窗 (登录窗口开着时仍推迟), 开等确认时记下的网址, 过了或超时才返回 `{site, passed, code}`; 不归小窗管、没启用或本机开不了窗时 409 `corner_window_unavailable`. 用户主动发起的检查 (`pause_bypass`: 测试登录、连接测试) 照常直接开窗. 小窗过了验证或 solver 过了都清掉横幅. 关掉 `confirm` = 需要时直接开窗. 开窗是在主屏工作区角落 (`anchor`, `width` x `height`) 开一个有窗口的 camoufox (与「登录窗口」同一份 `browser-profiles/<站>`, 守护用 `SWP_NOACTIVATE` / `SW_SHOWNOACTIVATE` 不激活地放角落, 全程不挪屏外), 等验证完成 (用户 12-18 14:34: 「我手动点的，你可以重复使用那个登录的凭据」), 存凭证、关窗, 并把窗口位置记录恢复成登录窗口用的 1280x800. 每来源一把锁, 同一时刻最多一个窗; 失败后 2 分钟、上次开窗后 1 分钟内不再开窗. 错误码 (失败消息以 `<码>:` 开头, 日志 `code` 字段同值): `corner_timeout` / `corner_launch_failed` / `corner_cooldown` 计入上面的失败暂停 (Q229); `corner_profile_busy` (登录窗口开着) / `corner_deferred_user_active` / `corner_deferred_locked` (`idle_minutes` 没到、全屏、锁屏) / `corner_awaiting_confirm` (等你确认) 是推迟, 失败消息固定为 `browser_paused` (没发请求, 不计失败暂停、不算站点故障, 影片记进兜底站失败表稍后补抓); `corner_unavailable` (非 Windows、没装 camoufox) 交回后端链. 凭证只在内存里. 复用的直连取页与 WebClient 共用按 host 的限速.
+
+## 原来写死在模块里的数值 (Hot, fork, Q576)
+
+默认值与原常数相同; 模块经 `amane/live_setting.py` 现读设置 (单独调用纯函数、没挂设置时用模块常数).
+
+| 字段 | 默认 | 用途 |
+| --- | --- | --- |
+| `llm.retry_hold_streak` / `retry_hold_base_seconds` / `retry_hold_max_seconds` | 3 / 30 / 300 | 简介译文连续不合格时重译任务的退避 |
+| `scraping.rescue_timeout_seconds` / `rescue_queue_max_seconds` | 180 / 1200 | 第三段取回限时与排队顺延上限 |
+| `network.minnano_interval_seconds` / `minnano_total_multiple` | 6 / 4 | みんなのAV 每个 IP 间隔与整站倍数. 默认间隔是实测没被拦的频率 ([proxy-pool.md](proxy-pool.md)), 调快没核实; 4 倍是本项目取的值, 没核实 |
+| `network.seesaawiki_interval_seconds` | 5 | seesaawiki.jp 每个 IP 间隔. 默认是实测没被拦的频率 ([proxy-pool.md](proxy-pool.md)), 调快没核实 |
+| `network.archive_*` | 见设置页 | 网页存档的间隔、429 等待、排队、暂停、出口休息与换出口次数 |
+| `cloud115.read_retry_waits` | `5,15,45,90,180,300` | 后台任务读 115 连不上时的重发等待 |
+| `cloud115.repack_parallel` | 1 | 同时解压打包份数 |
+| `forum.window_check_seconds` | 0.25 | 论坛浏览器窗口稳定在屏外后的检查间隔 |
+| `actor_scraping.xslist_concurrent_actors` | 2 | 同时用 xslist 查询的演员任务数 |
+| `series_shelf.min_films` | 2 | 系列启用门槛 (已启用的不因调高而停用; 调低后下次启动才生效, 只升不降) |
+
+来源各自的主机门间隔 (avwiki、javdatabase、javtrailers、surugaya、av_league、dmm、wikidata) 不另设字段:
+站点的 `rate_limit` (或 `network.rate_limits` 里该主机) 比默认快几倍, 间隔就缩短几倍 (`host_gate.site_interval`, Q577).
+av_league、dmm (演员) 的门间隔与默认限速本来不是一个值, 同样跟着站点限速一起缩.

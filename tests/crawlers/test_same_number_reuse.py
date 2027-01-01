@@ -27,7 +27,7 @@ from amane.enums import SiteName
 from amane.net.errors import FailureKind, RequestFailure
 
 _FIXTURES = Path(__file__).parent / "fixtures"
-_LIB = "\\\\192.168.1.20\\Emby\\100_示例系列\\"
+_LIB = "\\\\192.0.2.20\\media\\示例系列100\\"
 
 
 def _file(minutes: float) -> FileDuration:

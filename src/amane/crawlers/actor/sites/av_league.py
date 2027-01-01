@@ -39,7 +39,7 @@ from amane.utils.dates import normalize_calendar_date
 
 from ...archive import COOLDOWN_DEFAULT, COOLDOWN_MAX
 from ...base import CrawlerProfile
-from ...host_gate import cool_host, gate_for, one_visit, paced, visits_waiting
+from ...host_gate import cool_host, gate_for, one_visit, paced, site_interval, visits_waiting
 from ...parsing import is_same_name, normalize_name
 from ..base import ActorCrawler
 from ..known_person import current_person
@@ -245,7 +245,10 @@ class AvLeagueActorCrawler(ActorCrawler):
             # 质询页同样按限速处理: 被质询的出口休息 (只有这一个 IP 时门冷却, 排队的和新来的请求直接失败), 失败带 rate_limited 原因, 由演员站点重排调度
             # 过一阵再试 (到时按出口选择可能换到没被质询的出口); 不当「站内没有」.
             # (fork, Q374) 限速在 IP 层: 还有别的 IP 时只让被质询的那个休息, 没有才冷却整门
-            seconds = min(COOLDOWN_DEFAULT, COOLDOWN_MAX)
+            seconds = min(
+                COOLDOWN_DEFAULT,
+                COOLDOWN_MAX,
+            )
             if not rest_challenged_exit(HOST, seconds):
                 gate_for(self.client, HOST).cool_down(seconds)
             raise SourceError(FailureReason.RATE_LIMITED, url=url, detail="challenge_page")
@@ -256,7 +259,12 @@ class AvLeagueActorCrawler(ActorCrawler):
 
     async def _get_once(self, url: str) -> str | None:
         try:
-            return await paced(self.client, HOST, MIN_INTERVAL, lambda: self.client.get_html(url, cookies=self.cookies))
+            return await paced(
+                self.client,
+                HOST,
+                site_interval(self.client, HOST, self.config, SiteName.AV_LEAGUE, MIN_INTERVAL),
+                lambda: self.client.get_html(url, cookies=self.cookies),
+            )
         except RequestError as exc:
             if exc.reason is FailureReason.NOT_FOUND or exc.http_status == _GONE:
                 return None
@@ -265,7 +273,12 @@ class AvLeagueActorCrawler(ActorCrawler):
                 # 请求直接以 rate_limited 失败, 不当「站内没有」、不马上重试 (出口层已把这个出口记入冷却并换了另一个出口).
                 retry_after = exc.failure.retry_after if exc.failure else None
                 cool_host(
-                    self.client, HOST, min(retry_after if retry_after is not None else COOLDOWN_DEFAULT, COOLDOWN_MAX)
+                    self.client,
+                    HOST,
+                    min(
+                        retry_after if retry_after is not None else COOLDOWN_DEFAULT,
+                        COOLDOWN_MAX,
+                    ),
                 )
             raise
 

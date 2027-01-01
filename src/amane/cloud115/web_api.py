@@ -19,6 +19,7 @@ import structlog
 from curl_cffi.requests import AsyncSession
 from curl_cffi.requests.exceptions import RequestException, Timeout
 
+from ..live_setting import live
 from ..net.remote_json import response_json  # (fork) 远程 JSON 不经 orjson
 from . import retry_notice  # (fork)
 from .api import (
@@ -68,6 +69,12 @@ _QR_STATES = {
     -1: Cloud115QrStatus.EXPIRED,
     -2: Cloud115QrStatus.CANCELED,
 }
+
+
+def _waits(value: str | tuple[float, ...]) -> tuple[float, ...]:
+    if isinstance(value, str):
+        return tuple(float(part) for part in value.split(",") if part.strip())
+    return value
 
 
 def _int(value: object) -> int | None:
@@ -374,12 +381,15 @@ class WebApi:
 
     async def again[T](self, read: Callable[[], Awaitable[T]]) -> T:
         """只读请求连不上时按 ``retry_waits`` 重发."""
-        for attempt, wait in enumerate(self._retry_waits, start=1):
+        waits = self._retry_waits
+        if waits:  # (fork, Q576) 要重发的请求按设置的等待
+            waits = _waits(live("cloud115.read_retry_waits", waits))
+        for attempt, wait in enumerate(waits, start=1):
             try:
                 return await read()
             except Unreachable as exc:
                 logger.warning("cloud115 request failed, retrying", error=str(exc), wait_s=wait)
-                await retry_notice.retrying(attempt, len(self._retry_waits), wait)  # (fork) 任务进度里写明
+                await retry_notice.retrying(attempt, len(waits), wait)  # (fork) 任务进度里写明
                 await self._sleep(wait)
         return await read()
 

@@ -305,7 +305,6 @@ class GenresRepoMixin(RepositoryMixinBase):
             TagFilmRaw(
                 metadata_id=meta_id,
                 tags=list(tags or []),
-                raw_tags=[],
                 number=number,
                 genre_codes=parse_genre_codes(codes),
                 makers=[m for m in (studio, publisher) if m],

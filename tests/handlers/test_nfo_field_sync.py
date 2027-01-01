@@ -70,6 +70,8 @@ async def test_patches_found_nfo_and_counts_the_rest(repo: Repository, tmp_path:
         0,
     )
     assert result.retry is None  # 没有 NFO 的重做也做不成
+    [problem] = result.result.problems  # (Q395) 没改成的逐项点名
+    assert problem.startswith("NFS-003 ") and problem.endswith(": 找不到 NFO")
     assert first_nfo.read_text(encoding="utf-8") == NFO.replace(OLD, NEW)
     assert second_nfo.read_text(encoding="utf-8") == "<movie>\n  <studio>Other</studio>\n</movie>\n"
     assert result.followups == []

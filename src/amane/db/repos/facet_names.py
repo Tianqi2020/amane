@@ -219,8 +219,10 @@ class FacetNamesRepoMixin(RepositoryMixinBase):
 
     # --- 逐片结论 (facet_film_rules) ---
 
-    async def film_raw_spellings(self, kind: FacetKind, metadata_ids: Collection[int]) -> dict[int, set[str]]:
-        """这些片各站原始快照 (``Metadata.raw``) 里这个字段写过的名字 (不含空值与带下划线的内部键)."""
+    async def film_raw_spellings(
+        self, kind: FacetKind, metadata_ids: Collection[int], *, site: str | None = None
+    ) -> dict[int, set[str]]:
+        """这些片各站原始快照 (``Metadata.raw``) 里这个字段写过的名字 (不含空值与带下划线的内部键); ``site`` 给出时只看这个站的."""
         _check_kind(kind)
         out: dict[int, set[str]] = {}
         ids = sorted(set(metadata_ids))
@@ -232,7 +234,9 @@ class FacetNamesRepoMixin(RepositoryMixinBase):
                 for metadata_id, raw in rows.all():
                     if metadata_id is None:
                         continue
-                    for snap in (raw or {}).values():
+                    for key, snap in (raw or {}).items():
+                        if site is not None and key.split(":", 1)[0] != site:
+                            continue
                         if not isinstance(snap, dict) or snap.get("_stale") is not None:
                             continue  # 过期的快照可能是别的片的
                         identity = snap.get("_identity")

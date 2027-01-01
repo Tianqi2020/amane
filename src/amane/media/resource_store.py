@@ -424,11 +424,25 @@ _REQUESTED: ContextVar[set[str] | None] = ContextVar("resource_requested", defau
 """(fork) 本任务里真发过请求的网址: 同一任务里再要同一张被退避挡住时, 保留真请求的失败原因 (它照常计一次自动重试)."""
 
 
+class _SizeSeen(NamedTuple):
+    sha256: str
+    size: int
+    dims: tuple[int, int] | None
+
+
+_SIZE_REJECTED: ContextVar[dict[tuple[str, str | None], _SizeSeen] | None] = ContextVar(
+    "resource_size_rejected", default=None
+)
+"""(fork, Q593) 本任务里按大小 / 尺寸 / 清单判成不采用的 (网址, 类别) → 内容哈希、大小、像素: 同一任务里再要这张图,
+不管带不带大小判据都先拿这笔重新判, 仍不采用的不再下第二遍. 不跨任务 (判据与内容都可能变)."""
+
+
 def track_local_failures() -> list[str]:
     """(fork) 从现在起把本上下文 (含它起的子任务) 里写盘 / 写库没写成的网址记进返回的列表."""
     failures: list[str] = []
     _LOCAL_FAILURES.set(failures)
     _REQUESTED.set(set())
+    _SIZE_REJECTED.set({})  # (fork, Q593)
     return failures
 
 
@@ -738,6 +752,17 @@ class ResourceStore:
         item = self._rejections.lookup(url)
         return item is not None and not (item.sha256 is not None and item.sha256 in self._ledger.confirmed_normal())
 
+    async def is_placeholder_address(self, url: str) -> bool:
+        """(fork, Q573) 这个网址给的是占位图: 看网址就认得出, 或本机下它时认出过 (库里存的行、拒收记录、占位记录)."""
+        if _is_placeholder_url(url):
+            return True
+        if (record := await self.get_by_url(url)) is not None:
+            flagged = META_PLACEHOLDER in (record.meta or {})
+            # 用户把这个哈希反判成正常图之后, 行上残留的标记不再作数
+            flagged = flagged and record.content_hash not in self._ledger.confirmed_normal()
+            return self._row_is_placeholder(record) or flagged
+        return url in self._upstream_placeholders or self._rejections.was_placeholder(url)
+
     def _note_problem(
         self,
         url: str,
@@ -847,6 +872,22 @@ class ResourceStore:
             return None
         # 重下失败时: 本地损坏的文件不能当作命中; 只是远端变了, 现有文件仍可用.
         fallback = cached if reason == REASON_REMOTE_CHANGED else None
+        # (fork, Q593) 下到过的图要拿来比的旧文件大小 (比例判据用)
+        old_size = (
+            record.size if record is not None and not placeholder_row and not self.has_legacy_marker(record) else None
+        )
+        if (
+            recheck_hours != 0
+            and not retry_requested()
+            and (seen := (_SIZE_REJECTED.get() or {}).get((url, kind))) is not None
+            and self._rejects_seen(url, kind, seen, size_policy, record, old_size)
+        ):
+            logger.debug("resource judged by size earlier in this task, not downloading again", url=url)
+            self._note_problem(url, "rejected")
+            if verdict_out is not None:
+                verdict_out.append(CHECK_CHANGED_UNFETCHED)
+            return fallback
+        seen_dims: tuple[int, int] | None = None  # (fork, Q593) 下到的图的像素, 下载后填
         # (fork) 上次答复没有 / 连不上 (预告片只看没有) 且还没到再试的时间: 不发请求, 结论与这次下载失败一样 (换来源 / 兜底照走).
         # 用户要求重新取图 (``retry_scope``) 或现在就核对 (``recheck_hours=0``) 不拦. 存档副本另有自己的负缓存.
         if (wait := await self._held_back(url, record, kind, recheck_hours)) is not None:
@@ -884,6 +925,10 @@ class ResourceStore:
                     verdict_out.append(VERDICT_TRANSIENT)
             if outcome == rc.OUTCOME_PLACEHOLDER_REJECTED:
                 self._note_upstream_placeholder(url)
+            # (fork, Q593) 按大小 / 尺寸 / 清单拒的: 本任务里记一下
+            by_size = info.get("suspect") not in (None, META_STAMP) and not info.get("download")
+            if by_size and sha256 is not None and size is not None and (memo := _SIZE_REJECTED.get()) is not None:
+                memo[(url, kind)] = _SizeSeen(sha256, size, seen_dims)
             cause, code, transient = _problem_of(check, info, status)  # (fork)
             self._note_problem(url, cause, code, transient=transient)
             # (fork) 只按大小怀疑的 (min_bytes / ratio) 随设置与下一份内容而变, 不记; 水印疑似记
@@ -1014,11 +1059,7 @@ class ResourceStore:
             # 大小兜底: 只对图片; 视频 (预告片) 不按大小判.
             uncalibrated: dict[str, object] | None = None
             if is_image_mime(mime) and kind != VIDEO_KIND:
-                old_size = (
-                    record.size
-                    if record is not None and not placeholder_row and not self.has_legacy_marker(record)
-                    else None
-                )
+                seen_dims = probe_size(tmp)  # (fork)
                 if (
                     is_watermarked_url(url) and (stamp := carries_stamp(tmp))[0]
                 ):  # (fork) javdb 水印: 带水印或判断不了都不采用
@@ -1034,7 +1075,7 @@ class ResourceStore:
                         size=new_size,
                         sha256=new_hash,
                     )
-                if (small := self._too_small_fanart(tmp, kind, size_policy)) is not None:  # (fork) 剧照小图过滤
+                if (small := self._too_small_fanart(seen_dims, kind, size_policy)) is not None:  # (fork) 剧照小图过滤
                     logger.warning("fanart too small, not adopted", url=url, dimensions=small)
                     return await rejected(
                         CHECK_CHANGED_UNFETCHED,
@@ -1045,20 +1086,9 @@ class ResourceStore:
                         size=new_size,
                         sha256=new_hash,
                     )
-                suspect = size_policy.suspect_reason(kind, new_size, old_size) if size_policy else None
-                if suspect is None and size_policy and old_size and record is not None:
-                    suspect = self._resolution_drop(tmp, record, size_policy)  # (fork)
-                if suspect == "min_bytes" and not size_calibrated(
-                    url, kind, self._ledger.calibrated_hosts()
-                ):  # (fork) 按数据校准
-                    # 默认下限只在实测校准过的主机上拒绝小图; 其他主机照常采用 (比例判据仍有效), 只请用户裁决.
-                    suspect = (
-                        size_policy.suspect_reason(kind, new_size, old_size, check_floor=False) if size_policy else None
-                    )
-                    if suspect is None and old_size and record is not None and size_policy:
-                        suspect = self._resolution_drop(tmp, record, size_policy)  # (fork)
-                    if suspect is None and new_hash not in self._ledger.confirmed_normal():
-                        uncalibrated = {"kind": kind, "size": new_size}
+                suspect, unsure = self._size_suspect(url, kind, new_size, seen_dims, size_policy, record, old_size)
+                if unsure and new_hash not in self._ledger.confirmed_normal():
+                    uncalibrated = {"kind": kind, "size": new_size}
                 if size_policy is None and self._ledger.is_suspect(url, new_hash):
                     # 没带大小判据的入口 (图片代理、``resolve_source`` 等) 遇到清单里同网址同哈希、还没判为正常的疑似项, 同样不采用.
                     # (带了判据的以判据为准: 用户把下限调低后, 同一张图就该能被采用.)
@@ -1178,24 +1208,65 @@ class ResourceStore:
             await self._patch_meta_locked(record.url, {META_STAMP: {"score": score, "checked_at": now}}, ())
         return stamped
 
-    def _resolution_drop(self, new: Path, record: Resource, size_policy: SizePolicy) -> str | None:
+    def _size_suspect(
+        self,
+        url: str,
+        kind: ResourceKind | None,
+        size: int,
+        dims: tuple[int, int] | None,
+        size_policy: SizePolicy | None,
+        record: Resource | None,
+        old_size: int | None,
+    ) -> tuple[str | None, bool]:
+        """(fork) 按大小判据判新下到的图: (疑似原因, 是不是未校准主机上的小图, 照常采用但请用户裁决)."""
+        if size_policy is None:
+            return None, False
+        suspect = size_policy.suspect_reason(kind, size, old_size)
+        if suspect is None and old_size and record is not None:
+            suspect = self._resolution_drop(dims, record, size_policy)  # (fork)
+        if suspect == "min_bytes" and not size_calibrated(
+            url, kind, self._ledger.calibrated_hosts()
+        ):  # (fork) 按数据校准
+            # 默认下限只在实测校准过的主机上拒绝小图; 其他主机照常采用 (比例判据仍有效), 只请用户裁决.
+            suspect = size_policy.suspect_reason(kind, size, old_size, check_floor=False)
+            if suspect is None and old_size and record is not None:
+                suspect = self._resolution_drop(dims, record, size_policy)  # (fork)
+            return suspect, suspect is None
+        return suspect, False
+
+    def _rejects_seen(
+        self,
+        url: str,
+        kind: ResourceKind | None,
+        seen: _SizeSeen,
+        size_policy: SizePolicy | None,
+        record: Resource | None,
+        old_size: int | None,
+    ) -> bool:
+        """(fork, Q593) 本任务里下到过的这张图, 按这次的判据还是不采用吗 (结论与重下一遍一样)."""
+        if self._too_small_fanart(seen.dims, kind, size_policy) is not None:
+            return True
+        if size_policy is None:
+            return self._ledger.is_suspect(url, seen.sha256)
+        suspect, _ = self._size_suspect(url, kind, seen.size, seen.dims, size_policy, record, old_size)
+        return suspect is not None and seen.sha256 not in self._ledger.confirmed_normal()
+
+    def _resolution_drop(self, got: tuple[int, int] | None, record: Resource, size_policy: SizePolicy) -> str | None:
         """(fork) 新下到的图长边比库里原图明显小: 返回 ``"ratio"``. 任一边读不出尺寸不判; 超分过的按超分前比."""
         if size_policy.min_ratio <= 0:
             return None
         old = unscaled_size(record, self.full_path(record))
-        got = probe_size(new)
         if old is None or got is None:
             return None
         return "ratio" if max(got) < max(old) * REDOWNLOAD_MIN_SIDE_RATIO else None
 
     @staticmethod
     def _too_small_fanart(
-        path: Path, kind: ResourceKind | None, size_policy: SizePolicy | None
+        size: tuple[int, int] | None, kind: ResourceKind | None, size_policy: SizePolicy | None
     ) -> tuple[int, int] | None:
         """(fork) 剧照 (``fanart`` 类) 长边不足 ``size_policy.fanart_min_long_side`` 时给出实际尺寸; 读不出尺寸或不用判返回 ``None``."""
         if size_policy is None or kind != "fanart" or size_policy.fanart_min_long_side <= 0:
             return None
-        size = probe_size(path)
         if size is None or max(size) >= size_policy.fanart_min_long_side:
             return None
         return size

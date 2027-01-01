@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 from .. import failures
 from ..db.models import TaskStatus, TaskType
 from ..db.repos.task_transient import announce_organize_dropped
+from ..handlers.cloud115_stale import STALE_APPLY_MESSAGE, is_unreviewed_apply
 from ..media.stale_tmp import STALE_AFTER_S, remove_stale_nfo_tmps
 
 if TYPE_CHECKING:
@@ -95,6 +96,15 @@ async def alert_interrupted(repo: Repository) -> int:
         error = task.error or ""
         name = TASK_NAMES[task.type]
         note = " (落盘只由你本人发起; 已挪过去的文件由整理记录对账接上)" if task.type is TaskType.ORGANIZE else ""
+        if is_unreviewed_apply(task.type, task.payload):  # (fork, R-94) 点「重试」会回 409
+            failures.item(
+                f"{ALERT_GROUP}_unreviewed",
+                task.id,
+                "有 {n} 个升级前的 115 整理任务被中断, 不能重试",
+                f"{name}任务 #{task.id}: {error}",
+                hint=STALE_APPLY_MESSAGE,
+            )
+            continue
         failures.item(
             ALERT_GROUP,
             task.id,

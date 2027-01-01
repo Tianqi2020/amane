@@ -47,10 +47,6 @@ async def test_hit_parses_all_fields() -> None:
         extrafanart=[f"https://deeps.net/item/sample/dveh/dveh-999-{i:04d}.jpg" for i in range(1, 4)],
         source_url=URL,
     )
-    # 出演栏是企划描述、监督栏是制作公司: 都不进 actors / directors.
-    assert result is not None
-    assert result.actors == []
-    assert result.directors == []
     web.get_text.assert_awaited_once()
     assert web.get_text.await_args.args == (URL,)
 
@@ -138,3 +134,25 @@ async def test_page_without_table_and_without_notice_is_a_failure_not_a_miss() -
     web.get_text.return_value = "<html><body><main><h1>Maintenance</h1></main></body></html>"
     crawler = DeepsCrawler(HttpClient(web=web))
     assert await crawler.fetch(SearchQuery(number="DVEH-999")) is None
+
+
+@pytest.mark.asyncio
+async def test_cast_and_director_names_are_taken() -> None:
+    """出演栏写真名时收人名, 写企划描述 / 素人称呼时不收; 监督栏的名字进 directors."""
+    text = (FIXTURES / "dveh-999.html").read_text(encoding="utf-8")
+    cast = "".join(
+        f'<a href="index.php?w_{name}">{name}</a>\u3000'
+        for name in ("架空花子", "フライト帰りの４名", "花子さん", "MIYABI")
+    )
+    text = text.replace('<a href="index.php?w_テスト企画">テスト企画</a>', cast)
+    text = text.replace(
+        "<th>監督</th>\n                <td>", '<th>監督</th>\n                <td><a href="x">架空太郎</a>'
+    )
+    web = AsyncMock()
+    web.get_text.return_value = text
+
+    result = await DeepsCrawler(HttpClient(web=web)).fetch(SearchQuery(number="DVEH-999"))
+
+    assert result is not None
+    assert [actor.name for actor in result.actors] == ["架空花子", "MIYABI"]
+    assert result.directors == ["架空太郎"]

@@ -1,14 +1,13 @@
 import { Button, Center, Group, Paper, Stack, Text, Title } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
-  cloud115AccountOptions,
+  cloud115CheckLoginMutation,
   cloud115LogoutMutation,
   cloud115QrcodeMutation,
 } from "@/client/@tanstack/react-query.gen";
-import { cloud115LoginStatus } from "@/client/sdk.gen";
+import { cloud115LoginStatus, cloud115QrConfirm } from "@/client/sdk.gen";
 import type {
   Cloud115Login,
   Cloud115LoginApp,
@@ -65,7 +64,14 @@ function QrPanel({
           setError(null);
           setStatus(data.status);
           if (data.status === "confirmed") {
-            done.current();
+            // 状态查询只读; 登录另发一个写请求, 失败了换一张码重扫
+            const login = await cloud115QrConfirm({
+              body: { uid: token.uid },
+              signal: abort.signal,
+            });
+            if (abort.signal.aborted) return;
+            if (login.data === undefined) setError(extractErrorMessage(login.error, ""));
+            else done.current();
             return;
           }
           if (data.status === "expired" || data.status === "canceled") return;
@@ -143,15 +149,15 @@ function QrPanel({
 function LoggedIn({ login, renewable }: { login: Cloud115Login; renewable: boolean }) {
   const { t } = useTranslation("cloud115");
   const refresh = useRefreshCloud115();
-  // 每次都会向 115 发请求, 只在点按钮时查
-  const account = useQuery({ ...cloud115AccountOptions(), enabled: false, retry: false });
+  // 每次都会向 115 发请求, 只在点按钮时查. 查到登录失效时后端会重新登录或清掉本机的登录信息, 所以是写请求
+  const account = useAppMutation({
+    mutationOptions: cloud115CheckLoginMutation(),
+    errorMessage: () => null, // 显示在卡片上
+  });
   const logout = useAppMutation({ mutationOptions: cloud115LogoutMutation(), onSuccess: refresh });
   const data = account.data;
-  const check = async () => {
-    const result = await account.refetch();
-    // 查询时发现登录失效, 后端会清掉本机的登录信息
-    if (result.isError) refresh();
-  };
+  // 失败多半是登录失效, 后端已清掉本机的登录信息
+  const check = () => account.mutate({}, { onError: () => refresh() });
   return (
     <Group justify="space-between" align="flex-start" gap="sm" wrap="wrap">
       <Stack gap={2} style={{ flex: "1 1 16rem", minWidth: 0 }}>
@@ -188,12 +194,7 @@ function LoggedIn({ login, renewable }: { login: Cloud115Login; renewable: boole
         )}
       </Stack>
       <Group gap="xs" style={{ flexShrink: 0 }}>
-        <Button
-          size="xs"
-          variant="default"
-          loading={account.isFetching}
-          onClick={() => void check()}
-        >
+        <Button size="xs" variant="default" loading={account.isPending} onClick={check}>
           {t("login.check")}
         </Button>
         <Button

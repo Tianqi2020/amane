@@ -89,6 +89,78 @@ _VIDEO_DURATION = "tests/handlers/test_video_duration.py"
 
 
 BEHAVIOR: dict[str, tuple[str, ...]] = {
+    "llm.retry_hold_streak": (
+        "tests/config/test_tunable_numbers.py::test_translation_hold_follows_the_settings",
+    ),  # (fork, Q576)
+    "llm.retry_hold_base_seconds": (
+        "tests/config/test_tunable_numbers.py::test_translation_hold_follows_the_settings",
+    ),  # (fork, Q576)
+    "llm.retry_hold_max_seconds": (
+        "tests/config/test_tunable_numbers.py::test_translation_hold_follows_the_settings",
+    ),  # (fork, Q576)
+    "scraping.rescue_timeout_seconds": (
+        "tests/aggregate/test_on_demand_gate.py::test_rescue_limits_follow_the_settings",
+    ),  # (fork, Q576)
+    "scraping.rescue_queue_max_seconds": (
+        "tests/aggregate/test_on_demand_gate.py::test_rescue_limits_follow_the_settings",
+    ),  # (fork, Q576)
+    "network.minnano_interval_seconds": (
+        "tests/config/test_tunable_numbers.py::test_host_limits_follow_the_settings",
+    ),  # (fork, Q576)
+    "network.minnano_total_multiple": (
+        "tests/config/test_tunable_numbers.py::test_host_limits_follow_the_settings",
+    ),  # (fork, Q576)
+    "network.seesaawiki_interval_seconds": (
+        "tests/config/test_tunable_numbers.py::test_host_limits_follow_the_settings",
+    ),  # (fork, Q576)
+    "network.archive_min_interval_seconds": (
+        "tests/config/test_tunable_numbers.py::test_archive_gate_interval_and_queue_limits_follow_the_settings",
+    ),  # (fork, Q576)
+    "network.archive_queue_limit_seconds": (
+        "tests/config/test_tunable_numbers.py::test_archive_gate_interval_and_queue_limits_follow_the_settings",
+    ),  # (fork, Q576)
+    "network.archive_queue_total_seconds": (
+        "tests/config/test_tunable_numbers.py::test_archive_gate_interval_and_queue_limits_follow_the_settings",
+    ),  # (fork, Q576)
+    "network.archive_429_wait_seconds": (
+        "tests/config/test_tunable_numbers.py::test_archive_429_wait_follows_the_settings",
+    ),  # (fork, Q576)
+    "network.archive_429_wait_max_seconds": (
+        "tests/config/test_tunable_numbers.py::test_archive_429_wait_follows_the_settings",
+    ),  # (fork, Q576)
+    "network.archive_cooldown_seconds": (
+        "tests/config/test_tunable_numbers.py::test_archive_cooldown_follows_the_settings",
+    ),  # (fork, Q576)
+    "network.archive_cooldown_max_seconds": (
+        "tests/config/test_tunable_numbers.py::test_archive_cooldown_follows_the_settings",
+    ),  # (fork, Q576)
+    "network.archive_exit_cooldown_seconds": (
+        "tests/config/test_tunable_numbers.py::test_archive_exit_cooldown_follows_the_settings",
+    ),  # (fork, Q576)
+    "network.archive_exit_cooldown_max_seconds": (
+        "tests/config/test_tunable_numbers.py::test_archive_exit_cooldown_follows_the_settings",
+    ),  # (fork, Q576)
+    "network.archive_max_exit_tries": (
+        "tests/config/test_tunable_numbers.py::test_archive_max_exit_tries_follows_the_settings",
+    ),  # (fork, Q576)
+    "network.archive_all_cooling_wait_seconds": (
+        "tests/config/test_tunable_numbers.py::test_archive_wait_for_resting_exits_follows_the_settings",
+    ),  # (fork, Q576)
+    "cloud115.read_retry_waits": (
+        "tests/cloud115/test_rules.py::test_web_api_retry_waits_follow_the_settings",
+    ),  # (fork, Q576)
+    "cloud115.repack_parallel": (
+        "tests/config/test_tunable_numbers.py::test_repack_parallel_follows_the_settings",
+    ),  # (fork, Q576)
+    "forum.window_check_seconds": (
+        "tests/config/test_tunable_numbers.py::test_offscreen_slow_interval_follows_the_settings",
+    ),  # (fork, Q576)
+    "actor_scraping.xslist_concurrent_actors": (
+        "tests/config/test_tunable_numbers.py::test_xslist_actor_limit_follows_the_settings",
+    ),  # (fork, Q576)
+    "series_shelf.min_films": (
+        "tests/db/test_series_activation.py::test_series_threshold_follows_the_settings",
+    ),  # (fork, Q576)
     "network.browser.challenge_reprobe_minutes": (
         "tests/net/test_challenge_reprobe.py::test_probe_clears_memory_when_direct_works",
         "tests/net/test_challenge_reprobe.py::test_reprobe_zero_disables",
@@ -886,6 +958,15 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/api/test_file_marks.py::test_targets_remove_thumb_watermark",
     ),
     # --- 大模型翻译 ---
+    "llm.check_min_lost_number": (
+        "tests/handlers/test_translation_names_numbers.py::test_check_thresholds_follow_settings",
+    ),
+    "llm.check_min_invented_number": (
+        "tests/handlers/test_translation_names_numbers.py::test_check_thresholds_follow_settings",
+    ),
+    "llm.check_min_hiragana_alias": (
+        "tests/handlers/test_translation_names_numbers.py::test_check_thresholds_follow_settings",
+    ),
     "llm.enabled": (f"{_TRANSLATOR}::test_build_translator_gating",),
     "llm.api_key": (f"{_TRANSLATOR}::test_build_translator_gating",),
     "llm.translate_fields": (f"{_BEHAVIOR_NEW}::test_translate_fields_selects_translated_fields",),

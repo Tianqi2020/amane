@@ -460,6 +460,25 @@ async def _merged_away(session: AsyncSession, review: FacetDedupReview, name: st
 
 
 class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
+    async def refresh_facet_match_keys(self, kind: FacetKind) -> int:
+        """(fork, Q534) 比对键只在写名字时算: 归一规则改过后, 把存着旧键的行补算过来 (查重与新刮削查实体都按存着的键). 返回改了几行."""
+        models: list[Any] = [_entity_model(kind)]
+        if kind == FacetKind.ACTOR:
+            models.append(ActorAlias)
+        changed = 0
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            for model in models:
+                rows = (await session.exec(select(col(model.id), col(model.name), col(model.match_key)))).all()
+                stale = [{"row": i, "key": new} for i, name, old in rows if (new := match_key(name)) != old]
+                if stale:
+                    table = model.__table__
+                    stmt = table.update().where(table.c.id == bindparam("row")).values(match_key=bindparam("key"))
+                    await (await session.connection()).execute(stmt, stale)
+                    changed += len(stale)
+            await session.commit()
+        return changed
+
     async def list_facet_dedup_entities(self, kind: FacetKind) -> list[FacetDedupEntity]:
         """该分类全部实体: 影片数与常见番号前缀 (演员与标签不取前缀)."""
         model = _entity_model(kind)

@@ -144,7 +144,7 @@ RULES: dict[TaskType, Rule] = {
         _simple(("unreadable",), ("probed",), "视频读不出 (盘没挂上或文件坏了)"), "视频信息一个也没读出来"
     ),
     TaskType.NFO_FIELD_SYNC: Rule(
-        _simple(("failed", "not_found"), ("patched", "unchanged"), "NFO 找不到或写不进"), "NFO 一个也没改成"
+        _simple(("failed", "not_found"), ("patched", "unchanged"), "NFO 找不到或写不进", "problems"), "NFO 一个也没改成"
     ),
     TaskType.SERIES_REFRESH: Rule(
         _simple(
@@ -282,7 +282,9 @@ def apply(
             plan = RetryPlan(reason, {**payload, "only_sites": sites}, counts.failed, network=False)
         else:
             plan = RetryPlan(reason, payload, counts.failed, network=by_network)
-    result.warnings.append(TaskWarning(step="部分没做成", subject=f"{counts.failed} 项", reason=reason))
+    result.warnings.append(
+        TaskWarning(step="部分没做成", subject=f"{counts.failed} 项", reason=reason, count=counts.failed)
+    )
     result.retry = plan
     return result
 
