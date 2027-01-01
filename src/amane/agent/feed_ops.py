@@ -102,6 +102,15 @@ class FeedItemListResult(BaseModel):
     total: int
 
 
+_REDACTED_URL_ERROR = "订阅地址里有脱敏占位 ***, 原来的令牌看不到; 要改地址请让用户给出完整的新地址"
+
+
+def _has_redaction_mark(url: str) -> bool:
+    """(fork) 地址里带脱敏占位 (``***``, 含百分号编码): 是大模型从脱敏后的地址改出来的, 不能写进库."""
+    lowered = url.lower()
+    return "***" in lowered or "%2a%2a%2a" in lowered
+
+
 def _cache_kinds(raw: list[str]) -> list[CacheKind]:
     return [kind for kind in _CACHE_KIND_ORDER if kind in raw]
 
@@ -263,6 +272,8 @@ def build_feed_ops_capability() -> Capability[AgentDeps]:
         """
         try:
             name, url, group, number_pattern, use_cache, ignore_keywords = _feed_create_values(request)
+            if _has_redaction_mark(url):
+                return {"error": _REDACTED_URL_ERROR}
             if await ctx.deps.repo.get_feed_by_url(url) is not None:
                 return {"error": "该订阅源 URL 已存在"}
             feed = await ctx.deps.repo.create_feed(
@@ -313,6 +324,8 @@ def build_feed_ops_capability() -> Capability[AgentDeps]:
                 url = None
                 if not updates:
                     return TOOL_OK
+            if isinstance(url, str) and _has_redaction_mark(url):
+                return {"error": _REDACTED_URL_ERROR}
             if isinstance(url, str):
                 existing = await ctx.deps.repo.get_feed_by_url(url)
                 if existing is not None and existing.id != feed_id:

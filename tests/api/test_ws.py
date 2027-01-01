@@ -203,16 +203,14 @@ def test_ws_refuses_cross_site_origin_with_token_off() -> None:
     client = TestClient(app)
     with (
         pytest.raises(WebSocketDisconnect),
-        client.websocket_connect(
-            "/ws", headers={"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"}
-        ) as ws,
+        client.websocket_connect("/ws", headers={"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"}),
     ):
-        ws.receive_text()
+        pass  # 修前会接受握手: 这里不读消息, 否则一直等下去
     with (
         pytest.raises(WebSocketDisconnect),
-        client.websocket_connect("/ws", headers={"Origin": "https://evil.example"}) as ws,
+        client.websocket_connect("/ws", headers={"Origin": "https://evil.example"}),
     ):
-        ws.receive_text()
+        pass
     with client.websocket_connect("/ws", headers={"Sec-Fetch-Site": "same-origin"}):
         assert bus.connection_count == 1
     with client.websocket_connect("/ws"):
