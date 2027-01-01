@@ -7,7 +7,7 @@ import subprocess
 import sys
 import threading
 import time
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import Any
 
@@ -273,19 +273,44 @@ async def test_429_without_limit_text_does_not_cool_down(fake_run: Any, tmp_path
     assert len(fake.calls) == 2
 
 
+@pytest.mark.parametrize(
+    ("now", "text", "expected"),
+    [  # (fork, Q613) 只有月日的重置时刻取离现在最近的一年
+        (datetime(2027, 1, 1, 0, 30, tzinfo=UTC), "resets Dec 31, 12am (UTC)", datetime(2026, 12, 31, tzinfo=UTC)),
+        (datetime(2026, 12, 31, 23, 0, tzinfo=UTC), "resets Jan 2, 11am (UTC)", datetime(2027, 1, 2, 11, tzinfo=UTC)),
+        (datetime(2026, 12, 31, 23, 0, tzinfo=UTC), "resets Dec 30, 12am (UTC)", datetime(2026, 12, 30, tzinfo=UTC)),
+        (datetime(2027, 1, 1, 0, 30, tzinfo=UTC), "resets Jan 3, 12am (UTC)", datetime(2027, 1, 3, tzinfo=UTC)),
+    ],
+)
+def test_dated_reset_across_the_new_year(now: datetime, text: str, expected: datetime) -> None:
+    assert parse_reset_time(text, now) == expected
+
+
+@pytest.mark.parametrize(
+    "fixed",
+    [datetime(2027, 1, 1, 12, tzinfo=UTC), datetime(2026, 12, 31, 12, tzinfo=UTC)],
+    ids=["jan-1", "dec-31"],
+)
 @pytest.mark.asyncio(loop_scope="function")
-async def test_just_passed_dated_reset_gets_minimum_cooldown(fake_run: Any, tmp_path: Any) -> None:
-    yesterday = datetime.now(UTC) - timedelta(days=1)
+async def test_just_passed_dated_reset_gets_minimum_cooldown(
+    fake_run: Any, tmp_path: Any, monkeypatch: pytest.MonkeyPatch, fixed: datetime
+) -> None:
+    class Frozen(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> Frozen:
+            at = fixed.astimezone(tz) if tz is not None else fixed.astimezone().replace(tzinfo=None)
+            return cls.combine(at.date(), at.timetz())
+
+    monkeypatch.setattr(claude_cli, "datetime", Frozen)
+    yesterday = fixed - timedelta(days=1)
     text = f"You've hit your weekly limit \u00b7 resets {yesterday:%b} {yesterday.day}, 12am (UTC)"
     body = json.dumps({"type": "result", "is_error": True, "api_error_status": 429, "result": text}).encode()
     fake_run(_done(body, 1))
     client = _client(tmp_path)
-    now = datetime.now().astimezone()
     assert await client.ask("A-1", "s", "u") is None
     assert client._cooldown_until is not None
-    assert (
-        timedelta(seconds=30) < client._cooldown_until - now <= timedelta(minutes=2)
-    )  # 最小冷却, 不是 30 分钟也不是一年后
+    # 最小冷却, 不是 30 分钟也不是一年后
+    assert timedelta(seconds=30) < client._cooldown_until - fixed <= timedelta(minutes=2)
 
 
 @pytest.mark.asyncio(loop_scope="function")
