@@ -1163,8 +1163,8 @@ class EchoTranslator(FakeTranslator):
 @pytest.mark.parametrize(
     ("overview", "accepted"),
     [
-        ("広瀬えりか(L-Promotion)→広瀬えりか(GIRFY)", True),
-        ("広瀬えりか(L-Promotion)→さくらもも(GIRFY)", False),
+        ("広瀬えりか(L-Promotion)、広瀬えりか(GIRFY)", True),
+        ("広瀬えりか(L-Promotion)、さくらもも(GIRFY)", False),
     ],
 )
 async def test_unchanged_text_with_only_own_names_in_kana_is_not_a_failure(
@@ -1178,6 +1178,18 @@ async def test_unchanged_text_with_only_own_names_in_kana_is_not_a_failure(
 
     assert translator.calls
     assert res.result is not None and (res.result.translated, res.result.failed) == (int(accepted), int(not accepted))
+
+
+@pytest.mark.asyncio
+async def test_rename_chain_is_left_as_is_without_asking(repo: Repository) -> None:
+    """(fork, Q330) 只有改名记录的简介不问模型、不记失败."""
+    actor_id = await _actor(repo, "志摩ことり", "新垣ことり(Prime Agency)→志摩ことり(フリー)")
+    translator = EchoTranslator()
+
+    res = await _run(repo, translator, ActorOverviewTranslatePayload(actor_ids=[actor_id], force_lang="ja"))
+
+    assert not translator.calls
+    assert res.result is not None and (res.result.failed, res.result.skipped) == (0, 1)
 
 
 @pytest.mark.asyncio

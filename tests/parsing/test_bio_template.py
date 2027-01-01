@@ -3,7 +3,7 @@
 import pytest
 
 from amane.crawlers.actor import ActorMetadata
-from amane.parsing.bio_template import drop_empty_bio
+from amane.parsing.bio_template import drop_empty_bio, rename_chain_only
 
 
 @pytest.mark.parametrize(
@@ -54,3 +54,17 @@ def test_drop_empty_bio(text: str | None, kept: bool) -> None:
 )
 def test_drop_figures_only(text: str, kept: bool) -> None:
     assert drop_empty_bio(text) == (text if kept else None)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("「秋元千早」[LIGHT]→「卯月ちはや」[AttractiveLLC]", True),
+        ("本庄ありさ(Bambi Promotion)→玉乃愛彩(フリー)", True),
+        ("新垣ことり(Prime Agency)→志摩ことり(フリー)", True),
+        ("本庄ありさ(Bambi Promotion)→玉乃愛彩(フリー)。2019年にデビューした。", False),
+        ("身長167cm→168cm", False),
+    ],
+)
+def test_rename_chain_only(text: str, expected: bool) -> None:
+    assert rename_chain_only(text) is expected
