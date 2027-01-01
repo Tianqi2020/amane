@@ -2780,12 +2780,10 @@ async def merge_link_facets(
         after = keep_locked(before, after, mine)  # (fork)
         if after != before:
             rewrites.append((metadata_id, before, after))
-        if before.names(spec.kind) != after.names(spec.kind):
-            change.changes.append(
-                MetadataFacetChange(
-                    metadata_id=metadata_id, before=before.names(spec.kind), after=after.names(spec.kind)
-                )
-            )
+        moved = MetadataFacetChange(  # (fork) 文字没变的片关联行一样改挂了, 撤销要照样重建
+            metadata_id=metadata_id, before=before.names(spec.kind), after=after.names(spec.kind)
+        )
+        (change.changes if moved.before != moved.after else change.relinked).append(moved)
         for kind in LINK_KINDS:
             if kind == spec.kind:
                 continue  # 本 kind 由批量 UPDATE OR IGNORE 去重后再校正 position

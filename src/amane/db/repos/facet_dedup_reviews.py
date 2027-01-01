@@ -918,6 +918,38 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
         """(fork) ``list_actor_dmm_ids`` 的单人版."""
         return (await self.list_actor_dmm_ids([actor_id])).get(actor_id, frozenset())
 
+    async def get_actor_recorded_dmm_ids(self, actor_id: int) -> frozenset[str]:
+        """(fork, Q529) ``dmm`` / ``r18dev`` 记在她名下的全部女优编号, 不问署名与影片还在不在库."""
+        async with self._session() as session:
+            stmt = select(col(ActorSiteId.site_person_id)).where(
+                col(ActorSiteId.actor_id) == actor_id, col(ActorSiteId.site).in_(("dmm", "r18dev"))
+            )
+            rows = (await session.exec(stmt)).all()
+        return frozenset(value for pid in rows if (value := normalize_id("dmm", str(pid))))
+
+    async def get_actor_credit_ids(self, actor_id: int, names: Collection[str]) -> frozenset[str]:
+        """(fork, Q529) 她的影片里 ``dmm`` / ``r18dev`` 以 ``names`` 任一写法署名给过的女优编号."""
+        return frozenset(await self.get_actor_credit_id_sites(actor_id, names))
+
+    async def get_actor_credit_id_sites(self, actor_id: int, names: Collection[str]) -> dict[str, frozenset[str]]:
+        """(fork, Q529) 同 ``get_actor_credit_ids``, 每个编号带上署名给它的站 (``dmm`` / ``r18dev``)."""
+        keys = ("dmm", "r18dev", "r18dev:jp", "r18dev:en", "r18dev:zh_cn")
+        stmt = (
+            select(*(func.json_extract(col(Metadata.raw), f'$."{key}"') for key in keys))
+            .join(MetadataActor, col(MetadataActor.metadata_id) == col(Metadata.id))
+            .where(col(MetadataActor.actor_id) == actor_id, col(Metadata.discarded_at).is_(None))
+        )
+        found: dict[str, set[str]] = {}
+        async with self._session() as session:
+            for snapshots in (await session.exec(stmt)).all():
+                raw = {k: d for k, v in zip(keys, snapshots, strict=True) if (d := _json_dict(v)) is not None}
+                for name in names:
+                    for site in ("dmm", "r18dev"):
+                        for pid in signed_person_ids(raw, name, site=site):
+                            if value := normalize_id("dmm", pid):
+                                found.setdefault(value, set()).add(site)
+        return {pid: frozenset(sites) for pid, sites in found.items()}
+
     async def list_actor_dmm_ids(self, actor_ids: Collection[int] | None = None) -> dict[int, frozenset[str]]:
         """(fork) 演员 id -> 能当身份证据的 DMM 女优编号 (``actor_ids`` 为 ``None`` = 全库).
 
@@ -1568,6 +1600,7 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
         rejudge_log: dict[str, Any] | None = None,  # (fork) 给出时同事务写重审日志, 并把同类待审行改记撤回而不是删掉
         rename_single: bool = False,  # 组里只有一个现存实体、``canonical`` 是新名字时改名 (去掉「(自定义)」标记用), 不当作「合并不了」
         record: bool = False,  # (fork) 用户点的合并: 同一事务里记一条修改记录
+        record_batch: str | None = None,  # (fork) 批量确认的几组记在同一批次, 可整批撤销
         follow_translations: bool = False,  # (fork) 自动查重: 标签译名表同一事务里跟着改名 (提交后再改, 中间被杀就补不回)
     ) -> FacetGroupMerge | None:
         """把一组重名并成 ``canonical``, 在同一个事务里记下审核行 (已有行改状态, 或按草稿新建).
@@ -1648,6 +1681,7 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                 item=merged.item,
                 renames=[*change.renames, *merged.renames],
                 changes=_combine_changes(change.changes, merged.changes),
+                relinked=merged.relinked,
                 aliased=sorted(
                     {*merged.aliased, *([renamed_from] if renamed_from and kind != FacetKind.ACTOR else [])}
                 ),
@@ -1661,6 +1695,9 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                 sources=[e.name for e in sources] + ([renamed_from] if renamed_from else []),
                 renamed_from=renamed_from,
                 changes=combined.changes,
+                relinked=[  # (fork)
+                    c for c in combined.relinked if c.metadata_id not in {d.metadata_id for d in combined.changes}
+                ],
                 rule_changes=combined.rule_changes,
                 added_aliases=combined.added_aliases,
                 source_aliases=combined.source_aliases,
@@ -1731,6 +1768,7 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                     entity=str(_entity_model(kind).__tablename__),
                     entity_id=target.id,
                     payload={"review_id": row.id, "reopen": existing is not None},
+                    batch=record_batch,
                 ) as entry:
                     await entry.commit()
             else:
@@ -1822,8 +1860,12 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                     target_restore = await restore_target_fields(session, record.actor_archive, canonical_entity)
                     await take_back_tags(session, record.actor_archive, canonical_entity.id or 0)  # (fork)
             if record.entity_rows is not None:  # (fork) 先按原行建回实体, 改回影片时才不会另建一个
-                await restore_source_rows(session, kind, record.entity_rows, record.changes)
-            restored = await restore_facet_values(session, kind, record.changes, adopt_aliases=kind == FacetKind.ACTOR)
+                await restore_source_rows(session, kind, record.entity_rows, [*record.changes, *record.relinked])
+            restored = await restore_facet_values(
+                session, kind, [*record.changes, *record.relinked], adopt_aliases=kind == FacetKind.ACTOR
+            )
+            relinked = {c.metadata_id for c in record.relinked}  # (fork) 只重建关联行, 不算改回的片
+            restored = [c for c in restored if c.metadata_id not in relinked]
             # (fork) 撤销后标准名已不存在 (改名撤回): 涉及它的待审行作废, 免得和撤回后重新提出的同组待审重复
             if record.canonical not in await _entities_by_name(session, kind, [record.canonical]):
                 await _void_sougouwiki_pending(session, kind, [record.canonical], keep_id=review.id)

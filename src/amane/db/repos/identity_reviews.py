@@ -47,6 +47,12 @@ from ..review_sort import IdentityReviewSortField, order_clauses
 from ..task_group_context import stamp_group
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 
+
+def runtime_from_old_nfo(field_sources: dict[str, str] | None) -> bool:
+    """(fork) 标称片长是不是只取自旧 NFO."""
+    return str((field_sources or {}).get("runtime") or "").split(":", 1)[0] == SiteName.LOCAL_NFO
+
+
 logger = structlog.get_logger()
 
 
@@ -428,6 +434,7 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
             col(MediaFile.duration),
             col(MediaFile.metadata_id),
             col(Metadata.runtime),
+            col(Metadata.field_sources),
         ).join(Metadata, col(Metadata.id) == col(MediaFile.metadata_id))
         rows: list[Any] = []
         async with self._session() as session:
@@ -438,11 +445,18 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
                 for chunk in chunks(list(metadata_ids)):
                     rows.extend((await conn.execute(stmt.where(col(MediaFile.metadata_id).in_(chunk)))).all())
         grouped: dict[int, tuple[int | None, list[CopyFile]]] = {}
-        for media_id, library_id, path, duration, metadata_id, runtime in rows:
+        old_nfo: set[int] = set()
+        for media_id, library_id, path, duration, metadata_id, runtime, sources in rows:
             if media_id is None or metadata_id is None:
                 continue
+            if runtime_from_old_nfo(sources):  # (fork, Q407) 旧 NFO 的片长当没有
+                old_nfo.add(metadata_id)
+                runtime = None
             grouped.setdefault(metadata_id, (runtime, []))[1].append(CopyFile(media_id, library_id, path, duration))
-        return {key: DurationFacts(runtime=runtime, files=files) for key, (runtime, files) in grouped.items()}
+        return {
+            key: DurationFacts(runtime=runtime, files=files, old_nfo_runtime=key in old_nfo)
+            for key, (runtime, files) in grouped.items()
+        }
 
     async def pending_duration_metadata_ids(self) -> set[int]:
         """要重判的影片: 有待确认的片长不符审核的 (审核行记的影片 ∪ 审核所挂文件当前挂的影片).
@@ -647,7 +661,9 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
         async with self._write_session() as session:
             await acquire_write_lock(session)
             metadata = await session.get(Metadata, metadata_id)
-            runtime = metadata.runtime if metadata is not None else None
+            # (fork, Q407) 旧 NFO 不能当判定依据: 片长只来自它时当没有, 以前据此挂的待审撤掉.
+            old_nfo = metadata is not None and runtime_from_old_nfo(metadata.field_sources)
+            runtime = metadata.runtime if metadata is not None and not old_nfo else None
             site_map = self._site_runtime_map(metadata.raw) if metadata is not None else {}
             site_runtimes = list(site_map.values())
             stmt = select(MediaFile).where(col(MediaFile.metadata_id) == metadata_id)
@@ -690,6 +706,11 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
                 primary = group[0].id
                 review = reviews.get(primary)
                 durations = [f.duration for f in group]
+                if old_nfo:
+                    if review is not None and review.status is IdentityReviewStatus.PENDING:
+                        withdraw(review)
+                        result.cleared_files.extend(f.id for f in group)
+                    continue
                 if (
                     group.ambiguous
                     or not duration_judgeable(runtime, durations)

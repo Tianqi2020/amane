@@ -103,6 +103,8 @@ class RestoreResult:
     """这次放回自己的记录号 (用它可以再撤回去)."""
     inserted: list[tuple[str, dict[str, Any], bool]] = field(default_factory=list)
     """写回的行 ``(表, 行, 是否根行)``, 供调用方做收尾 (不进应答)."""
+    reverted: list[tuple[str, dict[str, Any], dict[str, Any]]] = field(default_factory=list)
+    """(fork) 改回的审核结论行 ``(表, 放回前, 放回后)``, 调用方照界面处理那样接着重算 (不进应答)."""
 
 
 type Handler = Callable[[AsyncSession, UndoRecord, dict[str, Any], RestoreResult], Awaitable[None]]
@@ -546,6 +548,11 @@ class _Restorer:
         if current is None:
             self.miss(table, before, "这一行已经不在库里")
             return
+        if table == "duplicate_reviews" and any(  # (fork) 文件没放回来的, 不退回成一条没有文件的待审
+            self.ids.get(("media_files", before.get(c))) is _GONE for c in ("media_file_id", "other_media_file_id")
+        ):
+            self.miss(table, before, "它的文件没有放回来, 审核项保持已处理")
+            return
         if "id" in before:
             self.ids[(table, before["id"])] = current["id"]
         changed = [c for c in before if c in current and (is_hidden(before[c]) or not _same(before[c], after.get(c)))]
@@ -614,6 +621,8 @@ class _Restorer:
         key = {c: current[c] for c in pk_of(table)}
         await update_row(self.session, table, key, values)
         self.result.restored += 1
+        if table in ("costar_records", "actor_identity_records"):  # (fork)
+            self.result.reverted.append((table, dict(current), {**current, **values}))
         if table == "metadata":
             self.note_renames(current, values)
         if "name" in values and (table in _SCALARS or table in ("actors", "directors", "tags")):

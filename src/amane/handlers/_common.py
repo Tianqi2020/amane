@@ -4,12 +4,13 @@ import asyncio
 import contextlib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import structlog
 
 from .. import failures
 from ..build_info import code_version
+from ..concurrency import stall  # (fork, Q425)
 from ..db import Library, MediaFileStatus
 from ..db.repos import StageEntry
 from ..library import (
@@ -19,6 +20,7 @@ from ..library import (
     judge_subtitle_files,
     list_companion_subtitles,
 )
+from ..library.presence import confirm_missing
 from ..library.rules import media_file_size
 from ..media.video_probe import VideoSize, probe_video_size
 from ..observability import current, get_task_id
@@ -26,8 +28,10 @@ from ..observability.provenance import ProvenanceStage, snapshots
 from ..parsing import StereoFormat, effective_definition, effective_stereo_format, file_phase_from_path, parse_file_info
 from ..parsing.subtitle_language import SubtitleVerdict
 from ..utils.oshash import compute_oshash
-from ..utils.threads import existing_disk_path, in_thread
+from ..utils.path import nfc_path
+from ..utils.threads import existing_disk_path, walk_in_thread
 from .duration_review import check_durations
+from .protocol import TaskResult  # (fork, Q425)
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterable, Mapping, Sequence
@@ -109,18 +113,43 @@ class LibraryTaskLocks:
             return lock
 
 
+async def stalled_library(repo: Repository, library_ids: Iterable[int], *, extra: Iterable[str] = ()) -> str | None:
+    """(fork, Q425) 这些库 (或 ``extra`` 目录) 有读写卡住时返回库名 (或目录)."""
+    if not stall.stuck():
+        return None
+    for folder in extra:
+        if folder and stall.held_up([folder]):
+            return folder
+    for library_id in sorted(set(library_ids)):
+        library = await repo.get_library(library_id)
+        if library is not None and stall.held_up(library.roots):
+            return library.name
+    return None
+
+
+async def stalled_postpone(
+    repo: Repository, library_ids: Iterable[int], *, extra: Iterable[str] = ()
+) -> TaskResult[Any] | None:
+    """(fork, Q425) 写任务起跑前调: 卡住的库不再起新的写, 任务原样放回队列, 过一阵再来."""
+    name = await stalled_library(repo, library_ids, extra=extra)
+    if name is None:
+        return None
+    return TaskResult(success=False, postpone=f"片库「{name}」读写卡住, 恢复后再做")
+
+
 def _maybe_file(f: Path) -> bool:
     """常规文件或符号链接 (含断链) 视为文件入口; 目录不产出."""
     return f.is_file() or f.is_symlink()
 
 
-@in_thread
+@walk_in_thread
 def scan_library(scan_dir: Path, *, recursive: bool, scan: LibraryScan) -> list[LibraryHit]:
     """目录本身与回收目录不产出."""
     glob_pattern = "**/*" if recursive else "*"
     hits: list[LibraryHit] = []
     # 跳过目录与回收目录; 其余按规则分类.
     for file_path in scan_dir.glob(glob_pattern):
+        stall.beat()  # (fork, Q425)
         if not _maybe_file(file_path):
             continue
         kind = scan.classify(file_path)
@@ -170,6 +199,35 @@ async def register_media_file(
         chinese_subtitle=state.chinese_subtitle if state is not None else None,
         subtitle_judgement=state.judgement if state is not None else None,
     )
+
+
+async def find_moved_row(repo: Repository, library: Library, path: Path, size: int | None) -> MediaFile | None:
+    """(fork, Q506) ``path`` 上这个还没登记的文件是不是库里某一行的文件移过来的 (换了目录): 是就返回那一行, 调用方只改它的路径,
+    行上的影片关联、手改番号、立体排布、整理记录等照旧.
+
+    监视、扫描、启动补登记都可能把一次移动看成「删一个、多一个」. 认定要求: 同库、大小相同、文件名相同 (不分大小写)、按两个路径解析出的
+    番号相同、原路径确认不在了、行上记过指纹的指纹也相同, 且只有一行符合. 换目录同时改了名的不认.
+    """
+    if library.id is None or not size:
+        return None
+    name, number = path.name.casefold(), path_number(path)
+    found: list[MediaFile] = []
+    for row in await repo.list_media_files_by_size(library.id, size):
+        old = Path(row.path)
+        if (
+            row.id is None
+            or nfc_path(row.path) == nfc_path(str(path))
+            or old.name.casefold() != name
+            or path_number(old) != number
+            or await repo.has_unfinished_move(row.id)
+        ):
+            continue
+        if not (await confirm_missing({0: row.path}, library.root_for(row.path))).absent:
+            continue
+        if row.oshash is not None and row.oshash != await compute_oshash(path):
+            continue
+        found.append(row)
+    return found[0] if len(found) == 1 else None
 
 
 def effective_stereo(media: MediaFile, *, is_vr: bool) -> StereoFormat | None:

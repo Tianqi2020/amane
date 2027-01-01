@@ -175,6 +175,10 @@ class RetentionPolicy:
     """全部库的备份合计上限; 0 表示不限."""
     min_good: int = 3
     """一个库判为完整的备份不足这么多时, 这个库一份都不删."""
+    over_keep_days: int = 2
+    """(Q618) 超总量要减主库时, 最近这么多份每日备份不删."""
+    over_keep_weeks: int = 1
+    """(Q618) 同上, 每日那几份之外最近这么多份每周备份不删."""
 
 
 @dataclass(frozen=True)
@@ -218,6 +222,8 @@ class DropReason(StrEnum):
 
 
 class WarningCode(StrEnum):
+    DIR_UNREADABLE = "dir_unreadable"
+    """(fork, Q619) ``backups`` 不是文件夹或读不了; ``target`` 是它的路径."""
     NO_VERIFIED = "no_verified"
     FAILED_CHECK = "failed_check"
     OVER_LIMIT = "over_limit"
@@ -277,6 +283,8 @@ class Selection:
     """超总量, 这次还没动主库 (先提醒)."""
     over_limit: bool = False
     """减到只剩各库最近几份仍超过总量上限."""
+    floor_bytes: int = 0
+    """(Q618) 超总量时怎么减也减不掉的合计 (含不参与分层的)."""
 
 
 def select_keep(
@@ -350,15 +358,22 @@ def select_keep(
         limit = policy.max_total_gb * _GIB
         kept = [i for i in items if i.path in selection.keep]
         total = sum(i.size for i in kept)
+        # (Q618) 主库留最近几份每日备份和这之外最近几份每周备份
+        main = sorted((i for i in kept if i.db == _MAIN_DB), key=lambda i: (i.when, str(i.path)), reverse=True)
+        daily = [i.path for i in main if KeepReason.DAILY in selection.keep[i.path]][: policy.over_keep_days]
+        weekly = [i.path for i in main if KeepReason.WEEKLY in selection.keep[i.path] and i.path not in daily]
+        spared = {*daily, *weekly[: policy.over_keep_weeks]}
+        fixed = {i.path for i in kept if i.held or KeepReason.LATEST in selection.keep[i.path]} | spared
+        selection.floor_bytes = sum(i.size for i in kept if i.path in fixed) + other_bytes
         # 先减其它库的, 还超才动主库的每天 / 每周那几份
         for item in sorted(kept, key=lambda i: (i.db == _MAIN_DB, i.when, str(i.path))):
             if total <= limit:
                 break
+            if item.path in fixed:
+                continue
             if item.db == _MAIN_DB and not trim_main:
                 selection.main_over = True
                 break
-            if item.held or KeepReason.LATEST in selection.keep[item.path]:
-                continue
             del selection.keep[item.path]
             selection.drop[item.path] = DropReason.OVER_LIMIT
             total -= item.size
@@ -1196,9 +1211,10 @@ def _plan(
     warnings.extend(RetentionWarning(WarningCode.TOO_FEW_GOOD, db) for db in sorted(blocked_dbs))
     cap = f"{policy.max_total_gb:g} GB"
     if selection.over_limit:
-        warnings.append(RetentionWarning(WarningCode.OVER_LIMIT, cap))
+        warnings.append(RetentionWarning(WarningCode.OVER_LIMIT, cap, after=selection.floor_bytes))
     if selection.main_over:
-        warnings.append(RetentionWarning(WarningCode.MAIN_OVER, cap, at=(records.over_since or now) + OVER_NOTICE))
+        notice = (records.over_since or now) + OVER_NOTICE
+        warnings.append(RetentionWarning(WarningCode.MAIN_OVER, cap, after=selection.floor_bytes, at=notice))
     return RetentionPlan(
         entries=entries,
         warnings=warnings,

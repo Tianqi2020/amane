@@ -122,7 +122,9 @@ OpenAPI 列出参数, 不表达组合语义:
 
 `TokenAuthMiddleware` 与 `LoggingMiddleware` 都是 `BaseHTTPMiddleware`: 它交给下游的是包装过的 `receive`, 必须真正挂起等待才会收到 `http.disconnect`, 因此 `Request.is_disconnected()` (立刻取消式探测) 在本栈内恒为 `False`; 需要感知客户端离开的长响应改用 `DisconnectSignal` (见 [plugins.md](plugins.md)).
 
-**浏览器来源**: cookie 认证的非安全方法要求 `Sec-Fetch-Site` 为 `same-origin` / `none`, `same-site` / `cross-site` 一律 403; 缺该头时退回 `Origin` — 无 `Origin` (脚本) 放行, 否则须与 `Host` 同 host:port 或命中 `AMANE_TRUSTED_ORIGINS` (未配置时信任开发默认 `http://localhost:5173` / `http://127.0.0.1:5173`, 因为 Vite 代理改写了 `Host`; (fork) 本 fork 的代理不改写, 见下段). Bearer 请求与只读方法不检查, `/ws` 握手同规则. CORS 只在 token 开启时全开 (`*`, 无凭据); token 关闭时只允许 `AMANE_CORS_ORIGINS` (默认空 = 同源可用, 预检不通过). 该检查按页面同源判定, 不防 DNS rebinding. 相关实现: `middleware.py::browser_source_allowed` / `::CORSPolicyMiddleware`.
+**浏览器来源**: cookie 认证的非安全方法要求 `Sec-Fetch-Site` 为 `same-origin` / `none`, `same-site` / `cross-site` 一律 403; 缺该头时退回 `Origin` — 无 `Origin` (脚本) 放行, 否则须与 `Host` 同 host:port 或命中 `AMANE_TRUSTED_ORIGINS` (未配置时信任开发默认 `http://localhost:5173` / `http://127.0.0.1:5173`, 因为 Vite 代理改写了 `Host`; (fork) 本 fork 的代理不改写, 见下段). Bearer 请求与只读方法不检查, `/ws` 握手同规则. CORS 只在 token 开启时全开 (`*`, 无凭据); token 关闭时只允许 `AMANE_CORS_ORIGINS` (默认空 = 同源可用, 预检不通过). 该检查按页面同源判定, 不防 DNS rebinding (那一层见下段主机名白名单). (fork, Q501) token 关闭时, `/api/` 下的写请求与 `/ws` 握手同样按此检查. 相关实现: `middleware.py::browser_source_allowed` / `::CORSPolicyMiddleware`.
+
+(fork, Q501) **主机名白名单** (`api/host_check.py`, 防 DNS 重绑定): 在允许访问的网段之后判, 只管 `/api/*` (含 `/api/ws` 握手): `Host` 为 IP、localhost、本机电脑名、`access.allowed_hosts`、`AMANE_ALLOWED_HOSTS`、信任来源与 CORS 来源的主机名时放行, 否则 403 (WebSocket 关闭 1008). 页面本身不拦.
 
 (fork) **允许访问的网段**: `api/client_access.py::ClientAccessMiddleware` 紧贴 LoggingMiddleware 之内, 对全部路径 (含 SPA、免鉴权的两条与 `/ws`) 按 `scope["client"]` 判定: 回环放行, 其余须在 `access.allowed_networks` 内, 否则 403. 它与 token 相互独立, 不替代鉴权. uvicorn 只采信回环发来的 `X-Forwarded-For`, 因此同机的代理 (含 dev server) 必须追加该头, 否则局域网请求全部被当成本机; `FORWARDED_ALLOW_IPS` 设为 `*` 会使该头可伪造. 「本机」只用于放行, 不得据此给予更高权限. dev server 监听所有地址, `web/vite-lan-access.ts` 负责另一半: `lanAccessGuard` 以同一判定 (询问 `/api/health`) 拦页面、模块与 HMR 的 WebSocket, `apiProxy` 固定转发选项 (追加真实地址、不改写 `Host`: 局域网地址打开时浏览器不发 `Sec-Fetch-Site`, 来源检查依赖 `Origin` 与 `Host` 一致).
 
@@ -150,9 +152,8 @@ OpenAPI 列出参数, 不表达组合语义:
 - 配对过的浏览器持有会话 cookie (HttpOnly) 与请求头令牌 `X-Amane-UI-Token` (由会话密钥算出, 只在页面内存), 两样都对且同源才算界面 (`api/ui_session.py`). 库里只存密钥哈希; 撤销即时生效; 会话有效期与个数上限见设置 `access.*`.
 - 签发两条路: `POST /ui-session/launch` 让后端打开本机默认浏览器, 一次性码只在网址 `#` 之后, 响应不含 (限回环来源、`X-Amane-Launch: 1`; `AMANE_UI_LAUNCH=off` 关闭); 或新设备申请 6 位码, 由已配对的界面输入批准 (有个数、次数与时限限制).
 - 写请求 403 且带 `X-Amane-UI-Session` 头时, 页面续取令牌重试一次, 仍不行则提示配对.
-- 主机名白名单 (`api/host_check.py`, 防 DNS 重绑定): `/api/*` 的 `Host` 为 IP、localhost、本机电脑名、`access.allowed_hosts`、`AMANE_ALLOWED_HOSTS`、信任来源与 CORS 来源的主机名时放行.
 - token 关闭 (`AMANE_TOKEN=off`) 时浏览器来源检查照常.
-- 配对链接被第二次使用: 作废那个会话和它 (递归) 批准出来的会话与申请, 关掉它们开的无人模式, 它们放行的整理重新挡上 (在跑的整理不停). 改过的设置、人工判定、删除不自动收回, 按 `operation_log.ui_session_id` 查. 一次性码过期或程序重启后的第二次使用认不出.
+- 配对链接被第二次使用: 作废那个会话和它 (递归) 批准出来的会话与申请, 关掉它们开的无人模式, 它们放行的整理重新挡上 (在跑的整理不停). 改过的设置、人工判定、删除不自动收回, 它们排进队列还没开跑的整理任务 (整理本来就放行着时) 照常会跑, 它们恢复过的暂停 (worker resume) 也不退回, 按 `operation_log.ui_session_id` 查. 一次性码过期或程序重启后的第二次使用认不出.
 - 换回旧库 (`api/access_generation.py`): 撤销会话、开关无人模式时换代次, 库与数据目录的 `access-state.json` 各记一份; 启动时对不上就关掉无人模式、作废全部会话并进告警栏. 整个数据目录一起退回查不出.
 
 ## 无人模式

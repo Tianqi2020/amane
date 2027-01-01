@@ -18,6 +18,8 @@ from amane.enums import LibraryAutomation, LibraryIngest
 from amane.events import EventBus
 from amane.handlers import scrape
 from amane.handlers.missing_files import judge_missing
+from amane.handlers.models import RefreshPayload, ScanMode
+from amane.handlers.refresh import RefreshHandler
 from amane.library.watch_suspension import get_watch_suspension
 from amane.scheduler import removals
 from amane.scheduler import service as service_module
@@ -868,3 +870,53 @@ class TestCloudDrive:
 
         await asyncio.gather(service.ingest_clouddrive(renamed(1)), service.ingest_clouddrive(renamed(0)))
         assert {media.path: media.id for media in await repo.list_media_files(limit=None)} == ids
+
+
+class TestMovesReportedAsDeleteAndCreate:
+    """(Q506) 换目录的移动被看成「删一个、多一个」: 认出是同一个文件, 原来那一行改路径."""
+
+    @staticmethod
+    async def _marked(repo: Repository, root: Path) -> tuple[int, Path, Path, int]:
+        lib = await repo.create_library(name="lib", path=str(root), automation=LibraryAutomation.SCRAPE)
+        assert lib.id is not None
+        old, new = root / "a" / "ABC-001.mp4", root / "b" / "ABC-001.mp4"
+        old.parent.mkdir()
+        new.parent.mkdir()
+        old.write_bytes(b"x" * 16)
+        row = await repo.create_media_file(library_id=lib.id, path=str(old), number="MOVIE-A", size=16)
+        meta = await repo.upsert_metadata("MOVIE-A", title="t")
+        assert row.id is not None and meta.id is not None
+        await repo.update_media_file(row.id, metadata_id=meta.id, status=MediaFileStatus.SCRAPED)
+        old.rename(new)
+        return lib.id, old, new, row.id
+
+    async def test_watch_create_follows_the_row(self, service, repo, root):
+        lib_id, _, new, row_id = await self._marked(repo, root)
+
+        await service._on_file_found(new, lib_id)
+
+        [row] = await repo.list_media_files(limit=None)
+        assert (row.id, row.path, row.number, row.status) == (row_id, str(new), "MOVIE-A", MediaFileStatus.SCRAPED)
+        assert row.metadata_id is not None
+        assert await repo.list_tasks() == []
+
+    async def test_scan_follows_the_row(self, repo, root):
+        lib_id, _, new, row_id = await self._marked(repo, root)
+        payload = RefreshPayload(
+            library_id=lib_id, path=str(root), patterns=[], scan={ScanMode.add, ScanMode.remove}, scrape=set()
+        )
+
+        result = await RefreshHandler(repo).handle(payload)
+
+        assert result.result is not None and (result.result.added, result.result.removed) == (0, 0)
+        [row] = await repo.list_media_files(limit=None)
+        assert (row.id, row.path, row.number) == (row_id, str(new), "MOVIE-A")
+
+    async def test_copy_is_a_new_file(self, service, repo, root):
+        lib_id, old, new, row_id = await self._marked(repo, root)
+        old.write_bytes(b"x" * 16)  # 原文件还在: 是复制
+
+        await service._on_file_found(new, lib_id)
+
+        rows = {row.path: row.id for row in await repo.list_media_files(limit=None)}
+        assert rows[str(old)] == row_id and rows[str(new)] != row_id

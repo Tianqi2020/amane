@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING
 import pytest
 from sqlmodel import col, select
 
+from amane.aggregate import tunables
+from amane.config.manager import HotSettings
 from amane.db.discard import DiscardRecord
 from amane.db.models import Series, TaskStatus, TaskType
 
@@ -249,3 +251,18 @@ async def test_undoing_a_merge_gives_the_source_its_activation_back(repo: Reposi
     assert merged is not None and merged.review.id is not None
     await repo.undo_facet_group(merged.review.id)
     assert (await _series(repo, "旧名")).activated_at == stamp
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_series_threshold_follows_the_settings(repo: Repository) -> None:  # (fork, Q576 / G181)
+    hot = HotSettings()
+    hot.series_shelf.min_films = 3
+    tunables.bind(lambda: hot)
+    try:
+        await repo.upsert_metadata(number="AAA-001", series="系列甲")
+        await repo.upsert_metadata(number="AAA-002", series="系列甲")
+        assert (await _series(repo, "系列甲")).activated_at is None
+        await repo.upsert_metadata(number="AAA-003", series="系列甲")
+        assert (await _series(repo, "系列甲")).activated_at is not None
+    finally:
+        tunables.bind(None)

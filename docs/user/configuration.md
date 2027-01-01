@@ -54,6 +54,7 @@
     | `AMANE_SHOW_BROWSER` | 设置任意值时, 本机无头浏览器以有界面模式运行, 用于观察站点验证过程 |
     | `AMANE_TEST_LOG` | 为 `1` 时随机产生日志, 供开发日志页使用 |
     | `AMANE_RESTART_DELAY` | 桌面外壳在服务异常退出后等待的秒数, 默认 2. 只读取真实环境变量, 不能写入 `desktop.env` |
+    | `AMANE_START_RETRIES` | 服务连续启动失败时桌面外壳最多试几次, 默认 5; 每次间隔翻倍 (最长 60 秒), 到次数后停下并弹框, 菜单「重启服务器」可再试. 只读取真实环境变量 |
 
 ### `.env` 文件 {#env-files}
 
@@ -110,6 +111,7 @@ Docker 中填写容器内路径, 并覆盖所有挂载的媒体目录, 如 `/med
 <AMANE_DATA_DIR>/
 ├── amane.db                     数据库
 ├── amane.db.pre-migrate-*.bak   升级迁移前的数据库备份, 保留规则见下文
+├── amane.db.upgrade-pending.json  上次升级失败的记录: 库没变过就复用那次的备份, 升级成功后删除
 ├── config.toml                  应用配置 (「设置」页的内容)
 ├── token                        API Token
 ├── image_token                  图片 Token

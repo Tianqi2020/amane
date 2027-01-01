@@ -77,7 +77,12 @@ NO_SCOPE_TEXT = "还没选要整理的文件夹: 先在「115 网盘」页选好
 
 
 def build_web_api(
-    session: Session, cfg: Cloud115Config, data_dir: Path, *, retry_waits: tuple[float, ...] = RETRY_WAITS
+    session: Session,
+    cfg: Cloud115Config,
+    data_dir: Path,
+    *,
+    retry_waits: tuple[float, ...] = RETRY_WAITS,
+    auto_relogin: bool = True,  # (fork, Q606) 读请求里不自动重新登录: 那会写 session.json
 ) -> Cloud115Api:
     async def again() -> Session:
         return await relogin(cfg, data_dir, session)
@@ -87,7 +92,7 @@ def build_web_api(
         list_api=cfg.list_api,
         gap=(cfg.request_gap_min_s, cfg.request_gap_max_s),
         proxy=cfg.proxy,
-        relogin=again if has_credentials(cfg) else None,
+        relogin=again if auto_relogin and has_credentials(cfg) else None,
         retry_waits=retry_waits,
     )
 

@@ -28,7 +28,7 @@ from ...parsing.actor_name import split_outside_brackets
 from ...parsing.file_info import ContentType
 from ...plugins.models import SourceTrait
 from ..base import Crawler, CrawlerProfile
-from ..host_gate import paced
+from ..host_gate import paced, site_interval
 from ..http import capture_detail
 from ..models import FetchOptions, MediaMetadata, SearchQuery, film_actors
 from .avbase import work_key
@@ -202,7 +202,12 @@ class AvWikiCrawler(Crawler):
     async def _load(self, url: str, number: str | None) -> MediaMetadata:
         """取页并解析; 404、解析不出概要表、页面品番与查询番号 (规范化后) 不等都是「站内查无此片」."""
         try:
-            text = await paced(self.client, HOST, MIN_INTERVAL, lambda: self.client.get_html(url, cookies=self.cookies))
+            text = await paced(
+                self.client,
+                HOST,
+                site_interval(self.client, HOST, self.config, SiteName.AVWIKI, MIN_INTERVAL),
+                lambda: self.client.get_html(url, cookies=self.cookies),
+            )
         except RequestError as exc:
             if exc.reason is FailureReason.NOT_FOUND:
                 raise SourceError(FailureReason.NOT_FOUND, detail=url) from exc

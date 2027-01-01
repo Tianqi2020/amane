@@ -1,6 +1,7 @@
 """(fork) 整理时 NFO 写失败: 记失败、原 NFO 放回、不留半份."""
 
 import errno
+import stat
 from pathlib import Path
 
 import pytest
@@ -116,6 +117,28 @@ async def test_unreadable_old_nfo_is_not_overwritten(
     assert result.outcome is PlaceOutcome.FAILED
     monkeypatch.undo()
     assert paths.nfo.read_bytes() == b"<movie>old</movie>"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backup", [True, False], ids=["backup", "overwrite"])
+async def test_read_only_nfo_is_neither_renamed_nor_overwritten(
+    resource_store: ResourceStore, tmp_path: Path, backup: bool
+) -> None:
+    """(Q607) 整理写 NFO 也守只读: 记失败并说明原因, 原 NFO 不改名、内容不变, 视频留在原处."""
+    paths = _paths(tmp_path / "out")
+    paths.video.parent.mkdir(parents=True)
+    paths.video.write_bytes(b"movie")
+    paths.nfo.write_bytes(b"<movie>old</movie>")
+    paths.nfo.chmod(stat.S_IREAD)
+    try:
+        result = await _organize(resource_store, paths, backup=backup)
+
+        assert result.outcome is PlaceOutcome.FAILED
+        assert result.error is not None and "只读" in result.error
+        assert paths.nfo.read_bytes() == b"<movie>old</movie>"
+        assert sorted(p.name for p in paths.nfo.parent.iterdir()) == ["TEST-001.mp4", "TEST-001.nfo"]
+    finally:
+        paths.nfo.chmod(stat.S_IWRITE | stat.S_IREAD)
 
 
 @pytest.mark.asyncio

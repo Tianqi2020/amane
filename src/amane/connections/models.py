@@ -6,7 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from .rules import Level
+from .rules import BUDGET_WARN_RATIO, EXPIRING_DAYS, Level
 
 ConnectionGroup = Literal["login", "key", "local"]
 
@@ -39,6 +39,8 @@ class ConnectionItem(BaseModel):
     cookie_expires_at: float | None = None
     requests_day: int | None = Field(default=None, description="最近 24 小时已发出的请求数")
     requests_day_limit: int | None = None
+    expiring_days: int = Field(default=EXPIRING_DAYS, description="Cookie 剩这么多天内算快到期")
+    budget_warn_ratio: float = Field(default=BUDGET_WARN_RATIO, description="今日额度用到这个比例算快用完")
     checks: list[ConnectionCheck] = Field(default_factory=list, description="最近几次检查, 新的在前")
     actions: list[str] = Field(
         default_factory=list,

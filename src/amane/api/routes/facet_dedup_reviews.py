@@ -5,7 +5,7 @@ from typing import Annotated, Any
 from weakref import WeakKeyDictionary
 
 import structlog
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Response
 
 from ... import failures  # (fork)
 from ...db.models import FacetDedupReview, FacetDedupSource, FacetDedupStatus, FacetKind, SortOrder
@@ -16,6 +16,7 @@ from ...handlers.nfo_field_sync import reverse_sync_payloads
 from ...handlers.tag_translation import follow_tag_translations
 from ...operator_context import refuse_unattended_organize  # (fork)
 from ...parsing import is_vr_tag
+from ...undo import new_batch  # (fork)
 from ...utils.glyphs import to_target_glyphs
 from ...utils.language import has_kana
 from ...utils.script_lang import guess_name_script
@@ -36,6 +37,7 @@ from ..models.facet_dedup_reviews import (
     FacetNameSourcesItem,
 )
 from ..support.facet_sync import submit_change_sync, submit_nfo_sync
+from ..support.undo_header import offer_undo  # (fork)
 
 logger = structlog.get_logger()
 
@@ -217,12 +219,13 @@ async def get_batch_suggestions(
 
 @router.post("/batch-confirm")
 async def batch_confirm(
-    req: FacetDedupBatchConfirmRequest, repo: RepoDep, config: ConfigDep
+    req: FacetDedupBatchConfirmRequest, repo: RepoDep, config: ConfigDep, response: Response
 ) -> FacetDedupBatchConfirmResponse:
     """把「建议批量确认」里的组按各自的建议名一次合并 (逐组走与 ``/merge`` 相同的路径, 同样排 NFO 同步、每组可单独撤销).
 
     只处理 ``items`` 里写法与建议名都没变、仍是建议批量确认项的组 (合并时写锁内再核对仍是待审), 其余记进 ``skipped``;
-    某一组失败 (名字已变等) 不影响别的组, 记进 ``failed``."""
+    某一组失败 (名字已变等) 不影响别的组, 记进 ``failed``. 合并的几组记在同一个修改记录批次 (应答头 ``X-Undo-Batch``), 可整批撤销."""
+    batch = new_batch()  # (fork)
     if req.reorganize:  # (fork, Q505)
         refuse_unattended_organize()
     wanted = {item.id: item for item in req.items}
@@ -242,7 +245,7 @@ async def batch_confirm(
     for row in rows:
         assert row.id is not None and row.suggested_canonical is not None
         try:
-            result = await merge_facet_dedup_review(
+            result = await _merge_review(
                 row.id,
                 # (fork) 带 names: 这期间行被重新查重换掉的话对不上, 不合并.
                 FacetDedupMergeRequest(
@@ -250,6 +253,7 @@ async def batch_confirm(
                 ),
                 repo,
                 config,
+                batch=batch,
             )
         except HTTPException as exc:
             failed[row.id] = str(exc.detail)
@@ -271,6 +275,7 @@ async def batch_confirm(
         sync_ids.extend(result.sync_task_ids)
     if merged and not broken:
         failures.ok(_BATCH_FAILURE_KEY)
+    offer_undo(response, batch, len(merged) + broken)  # (fork) 出错那组可能已经合并
     logger.info("facet dedup batch confirmed", merged=len(merged), failed=len(failed), skipped=len(skipped))
     return FacetDedupBatchConfirmResponse(merged=merged, failed=failed, skipped=skipped, sync_task_ids=sync_ids)
 
@@ -312,6 +317,13 @@ async def merge_facet_dedup_review(
     标签翻译开着且目标是中文时, 标签的标准名会转成目标字形 (合并写下的别名不会是「中文 → 日文」).
     已处理的项返回 409; 组里的实体已被别处合并掉、不够合并时也返回 409, 请重新查重.
     """
+    return await _merge_review(review_id, req, repo, config)
+
+
+async def _merge_review(
+    review_id: int, req: FacetDedupMergeRequest, repo: RepoDep, config: ConfigDep, *, batch: str | None = None
+) -> FacetDedupActionResponse:
+    """(fork) ``batch``: 批量确认时这一批合并的修改记录批次号."""
     if req.reorganize:  # (fork, Q505)
         refuse_unattended_organize()
     review = await repo.get_facet_dedup_review(review_id)
@@ -342,7 +354,13 @@ async def merge_facet_dedup_review(
     try:
         # 演员的合并一律存档, 撤销时才能按存档还原双方.
         merged = await repo.merge_facet_group(
-            review.kind, names, canonical, review=review_id, archive_actors=review.kind == FacetKind.ACTOR, record=True
+            review.kind,
+            names,
+            canonical,
+            review=review_id,
+            archive_actors=review.kind == FacetKind.ACTOR,
+            record=True,
+            record_batch=batch,
         )
     except ValueError as e:
         raise HTTPException(status_code=409, detail=str(e)) from e

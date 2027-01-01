@@ -313,6 +313,8 @@ WAITING = [
     "costar-own-rows",
     "page-entry-films",
     "actor-split-films",
+    "cast-q517-strangers",
+    "cast-q567-counter",
 ]
 """等演员做完才重算的影片登记 (``RuleChange.after``), 按登记顺序."""
 
@@ -330,6 +332,8 @@ async def test_chain_runs_each_step_once(tmp_path: Path, monkeypatch: pytest.Mon
     first, second = [t for t in tasks if t.type is TaskType.RECOMPUTE]
     waiting = [c.id for c in RULE_CHANGES if c.after]
     assert waiting == WAITING
+    # (fork, Q522 → Q517 / Q567) 读演员页条目共演者的两条, 排在演员页重读之后的那一遍
+    assert {"cast-q517-strangers", "cast-q567-counter"} <= set(second.payload["rule_change_ids"])
     assert not set(waiting) & set(first.payload["rule_change_ids"])
     assert second.payload["rule_change_ids"] == waiting
     # (审查第 3 轮) 用到演员结果的影片登记在每位演员都做完之后才重算, 分类又在它之后

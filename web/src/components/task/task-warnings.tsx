@@ -44,6 +44,8 @@ export function TaskWarnings({ detail }: { detail: object }) {
   const textOf = (item: TaskWarningItem) => {
     if (item.code === "empty_root")
       return { step: t("warnings.emptyRoot.step"), reason: t("warnings.emptyRoot.reason") };
+    if (item.code === "cancel_too_late")
+      return { step: t("warnings.cancelTooLate.step"), reason: t("warnings.cancelTooLate.reason") };
     if (item.code !== "image_missing") return { step: item.step, reason: item.reason };
     const { kind, cause, site, status, count } = item.params ?? {};
     const why = t(`warnings.imageCause.${cause as ImageCause}`, { site, status });

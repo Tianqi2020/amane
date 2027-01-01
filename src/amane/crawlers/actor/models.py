@@ -12,6 +12,12 @@ from ...utils.dates import normalize_partial_date
 from .film_numbers import expand_listed_numbers  # (fork)
 
 
+def clean_overview(value: str | None) -> str | None:
+    """(fork) 简介入库前的清洗, 与 ``ActorMetadata`` 的两道简介校验同一套 (先去页面样式, 再把空白模板 / 只有资料的文字当没有简介、去掉
+    「现在多少岁」): 不经模型校验另填简介的路径 (``model_copy``) 要自己调它 (Q527 复审必修 3)."""
+    return strip_current_age(drop_empty_bio(strip_page_markup(value)))
+
+
 class ActorMetadata(BaseModel):
     """演员档案. ``name`` 与 ``aliases`` 写入时收成落库取值, 与影片出演者同一口径."""
 

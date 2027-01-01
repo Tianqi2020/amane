@@ -9,6 +9,7 @@ from contextlib import AsyncExitStack, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypedDict
 
@@ -21,6 +22,9 @@ from .. import (
 )
 from ..aggregate.stills_rescue import round_added_keys  # (fork) 下架片剧照兜底
 from ..compilation.placement import ApartLibraries, apart_libraries  # (fork) 总集编单独放
+from ..concurrency import stall  # (fork, Q425)
+from ..concurrency.detached import Stalled  # (fork, Q425)
+from ..concurrency.stall import look  # (fork, Q425)
 from ..config import HotSettings, NfoConfig, VideoInfoConfig
 from ..db.models import INTENT_SIDECARS_PENDING, Library, MediaFile, OrganizeIntent, TaskErrorKind
 from ..db.repo_types import RemovedMediaFiles
@@ -57,7 +61,7 @@ from ..media import (
 )
 from ..media import write_nfo as write_nfo_file
 from ..media.archive_still import archive_refs  # (fork) 下架片剧照存档兜底
-from ..media.nfo_backup import NfoBackup, NfoBackupOutcome, backup_nfo
+from ..media.nfo_backup import NfoBackup, NfoBackupOutcome, backup_nfo, nfo_read_only
 from ..media.nfo_failure import nfo_backup_failed, undo_failed_nfo
 from ..media.pipeline import TRAILER_MAX_BYTES
 from ..media.placeholders import size_policy_from_config
@@ -119,20 +123,21 @@ from ..parsing.version_folders import folder_version
 from ..sources.resource_context import resource_context, sites_from_raw
 from ..utils.path import is_descendant, nfc_path, path_is_under, path_key
 from ..utils.settle import settle_before_cancel, write_in_thread
-from ..utils.threads import existing_disk_path, in_thread, path_is_dir
+from ..utils.threads import existing_disk_path, in_thread, path_is_dir, read_in_thread
 from ._common import (
     LibraryTaskLocks,
     effective_format3d,
     inherit_scrape,
     record_provenance,
     refresh_external_subtitle,
+    stalled_postpone,  # (fork, Q425)
     sync_effective_definition,
 )
 from .duplicates import duplicate_gate
 from .duration_review import recheck_after_removal
 from .hot_source import HotSource, log_hot_change
 from .identity import identity_gate
-from .legacy_cleanup import clean_after_organize
+from .legacy_cleanup import RunSummary, clean_after_organize
 from .missing_files import HoldReason, RemovalBasis, judge_missing
 from .models import (
     ORGANIZE_CONFLICT_LIMIT,
@@ -324,6 +329,7 @@ def _report_subtitles(
             failures.item_ok("organize_subtitle", source)
 
 
+@stall.writes  # (fork, Q425)
 async def _note_intent_problem(
     intent: OrganizeIntent,
     safe_dirs: Sequence[Path] | None,
@@ -356,6 +362,7 @@ async def _note_intent_problem(
     await worklog.record(WorkResult.FAILED, number=number, source=intent.source_path, dest=intent.dest_path, note=note)
 
 
+@stall.writes  # (fork, Q425)
 async def _carry_over_subtitles(
     repo: Repository,
     media: MediaFile,
@@ -591,7 +598,11 @@ async def reconcile_organize_intent(
     source, dest = Path(intent.source_path), Path(intent.dest_path)
     source_library = await repo.get_library(media.library_id) if media is not None else None
     for root in (Path(intent.library_root), *([Path(source_library.path)] if source_library is not None else [])):
-        if not await path_is_dir(root):
+        try:
+            reachable = await path_is_dir(root)
+        except Stalled:  # (fork, Q425)
+            reachable = False
+        if not reachable:
             logger.warning(
                 "organize intent kept, library root not reachable",
                 media_file_id=media_id,
@@ -914,10 +925,10 @@ async def _place_nfo(
 ) -> tuple[bool, str | None]:
     """按设置备份旧 NFO 再写; 返回 (是不是另存了一份备份, 没写成的原因)."""
     nfo_options = config.nfo if config is not None else NfoConfig()
-    nfo_error: str | None = None
+    nfo_error: str | None = await nfo_read_only(paths.nfo)  # (fork, Q607) 只读的不改名顶替、不覆盖
     nfo_extra_backup = False
     nfo_backup = NfoBackup(NfoBackupOutcome.NONE)
-    if nfo_options.backup_existing:
+    if nfo_error is None and nfo_options.backup_existing:
         try:
             nfo_backup = await backup_nfo(
                 paths.nfo, library_root=library_root, is_amane_output=outputs.is_recorded_file
@@ -997,6 +1008,7 @@ async def companion_targets(
     return CompanionTargets(paths, file_info, second is not None, shares)
 
 
+@stall.writes  # (fork, Q425)
 async def write_companions(
     repo: Repository,
     media_file_id: int,
@@ -1112,6 +1124,7 @@ async def _renew_mediainfo(video: Path, library_root: Path) -> None:
         library_id=library.id if library is not None else media_file.library_id,
     )
 )
+@stall.writes  # (fork, Q425)
 async def execute_file_operations(
     media_file: MediaFile,
     metadata: Metadata,
@@ -1364,6 +1377,7 @@ async def _paths_avoiding_sibling(
     return retried
 
 
+@stall.writes  # (fork, Q425)
 async def apply_file_operations(
     repo: Repository,
     media_file_id: int | None,
@@ -1681,7 +1695,7 @@ def _write_into_library(
     """
     try:
         fsops.remove(target, library_root=library_root, missing_ok=True, kind=kind)
-        fsops.create(target, lambda: shutil.copyfile(source, target), library_root=library_root, kind=kind)
+        fsops.create(target, lambda: fsops.copy_content(source, target), library_root=library_root, kind=kind)
     except OSError as exc:
         logger.error("library write failed", source=str(source), target=str(target), error=str(exc))
         raise
@@ -2350,11 +2364,15 @@ def _present_targets(paths: ResolvedPaths) -> set[str]:
     return {name for name, path in named.items() if _is_nonempty_file_sync(path)}
 
 
-@in_thread
-def _snapshot_source_titles(
+async def _snapshot_source_titles(
     directories: set[Path], media_extensions: Iterable[str], subtitle_extensions: Iterable[str]
 ) -> dict[str, frozenset[str]]:
-    return snapshot_titles(directories, media_extensions, subtitle_extensions)
+    # (fork, Q425) 逐个目录放下不等: 目录多时整批查的总时长不定
+    snapshot: dict[str, frozenset[str]] = {}
+    for directory in directories:
+        read = partial(snapshot_titles, (directory,), media_extensions, subtitle_extensions)
+        snapshot.update(await look(read, path=directory))
+    return snapshot
 
 
 @in_thread
@@ -2388,7 +2406,7 @@ def _find_legacy_assets(
     return assets
 
 
-@in_thread
+@read_in_thread
 def _classify_indexed(path: Path, scan: LibraryScan) -> LibraryFileKind | None:
     return scan.classify(path)
 
@@ -2460,6 +2478,10 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
             )
         assert library.id is not None
         library_root = Path(library.path)
+        # (fork, Q425) 任何磁盘查询之前: 卡住时推迟, 不是失败
+        related = [i for i in (library.id, library.organize_target_id, library.misfit_target_id) if i is not None]
+        if waiting := await stalled_postpone(self._repo, related):
+            return waiting
         if not await path_is_dir(library_root):
             return TaskResult(success=False, error=f"不是目录: {library.path}")
         if payload.media_file_ids is None:
@@ -2481,6 +2503,8 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
         # 本库与各去向库的锁按 id 升序依次取: 去向库自己的整理 / 删除不会与这次并发, 也不会死锁.
         targets = (organize_target, misfit_target, *apart.others)
         lock_ids = sorted({library.id, *(t.id for t in targets if t and t.id is not None)})
+        if waiting := await stalled_postpone(self._repo, lock_ids):  # (fork, Q425)
+            return waiting
         async with AsyncExitStack() as stack:
             for lock_id in lock_ids:
                 await stack.enter_async_context(await self._library_locks.get(lock_id))
@@ -2998,6 +3022,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                                 fop_result.subtitle_failures,
                             )
                             if file_hot.legacy_cleanup.enabled and file_hot.legacy_cleanup.after_organize:
+                                ran = RunSummary()  # (fork, Q610) 清到哪了, 取消时读得到
                                 try:
                                     cleanup = await self._auto_clean(
                                         media_file,
@@ -3006,22 +3031,39 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                                         file_hot,
                                         legacy_batch,
                                         legacy_ctx,
+                                        ran,
                                     )
                                 except asyncio.CancelledError:
-                                    # 整理已提交: 取消不能让这一行从整理记录里消失, 补写后再抛.
-                                    if worklog is not None:
-                                        await worklog.record(
-                                            WorkResult.MISFIT if is_misplaced else WorkResult.ORGANIZED,
-                                            number=metadata.number,
-                                            source=path_str,
-                                            dest=fop_result.dest,
-                                            note="; ".join(
-                                                part
-                                                for part in (organized_note, "任务取消, 旧文件清除可能没做完")
-                                                if part
-                                            ),
+                                    current = asyncio.current_task()
+                                    if i == total and current is not None and current.cancelling():
+                                        # (fork, Q610) 最后一个文件已整理提交: 同 Q100 按完成记; 还没动手的清除不再做
+                                        while current.cancelling():
+                                            current.uncancel()
+                                        cancel_after_finish = True
+                                        logger.info(
+                                            "organize cancel arrived after the last file settled", path=path_str
                                         )
-                                    raise
+                                        done = bool(ran.moved or ran.skips or ran.failed)
+                                        cleanup = (
+                                            ran.note() if done else "任务取消, 旧文件清除没有做",
+                                            ran.moved,
+                                            not done or bool(ran.skips or ran.failed),
+                                        )
+                                    else:
+                                        # 整理已提交: 取消不能让这一行从整理记录里消失, 补写后再抛.
+                                        if worklog is not None:
+                                            await worklog.record(
+                                                WorkResult.MISFIT if is_misplaced else WorkResult.ORGANIZED,
+                                                number=metadata.number,
+                                                source=path_str,
+                                                dest=fop_result.dest,
+                                                note="; ".join(
+                                                    part
+                                                    for part in (organized_note, "任务取消, 旧文件清除可能没做完")
+                                                    if part
+                                                ),
+                                            )
+                                        raise
                                 cleanup_note, cleaned, problem = cleanup
                                 legacy_cleaned += cleaned
                                 legacy_problems += int(problem)
@@ -3187,6 +3229,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                     logger.warning("organize worklog write after cancel failed", error=str(exc))
             raise
 
+    @stall.writes  # (fork, Q425)
     async def _place_and_commit_inner(
         self,
         media_file: MediaFile,
@@ -3299,6 +3342,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
         hot: HotSettings,
         batch: TrashBatch,
         context: LegacyContext,
+        ran: RunSummary,
     ) -> tuple[str, int, bool]:
         """整理成功的这部片: 清除源目录里的旧文件. 返回 (工作记录说明, 挪走的文件数, 是否有没做完的).
 
@@ -3317,6 +3361,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                 data_dir=self._data_dir,
                 known_titles=context.known_titles,
                 video_extensions=context.video_extensions,
+                ran=ran,
             )
         except Exception as exc:
             logger.error(

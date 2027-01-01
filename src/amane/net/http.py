@@ -30,6 +30,7 @@ from .. import (
 )
 from ..concurrency.net_activity import current_activity, net_waiting  # (fork) 任务层让位
 from ..concurrency.priority import PrioritySemaphore  # (fork) 限速门前按任务优先级排队
+from ..secret_scrub import redact_url
 from ..utils.replace import write_via_unique_tmp  # (fork)
 from .egress import EgressPolicy, ensure_http_scheme
 from .errors import FailureKind, FailureReason, RequestError, RequestFailure, SourceError, classify_block
@@ -74,6 +75,23 @@ _IMPERSONATE_OPTIONS: tuple[BrowserTypeLiteral, ...] = (
 # (fork)
 _SENT_VIA_PROXY: ContextVar[bool] = ContextVar("sent_via_proxy", default=False)  # (fork) 最近一次发出是否经代理
 _PAID_PERMIT: ContextVar[list[bool] | None] = ContextVar("amane_paid_permit", default=None)
+_RENDER_EXIT: ContextVar[tuple[str | None] | None] = ContextVar("amane_render_exit", default=None)  # (fork, Q485)
+
+
+@contextmanager
+def render_exit(proxy: str | None) -> Generator[None]:
+    """(fork, Q485) 块内经 ``WebClient.acquire`` 取许可的请求 (浏览器 / solver / 小窗) 实际经 ``proxy`` 发出 (``None`` = 直连)."""
+    token = _RENDER_EXIT.set((proxy,))
+    try:
+        yield
+    finally:
+        _RENDER_EXIT.reset(token)
+
+
+def current_render_exit() -> tuple[str | None] | None:
+    """(fork, Q485) 当前 ``render_exit`` 块记的出口 (一元组, 内层 ``None`` = 直连); 不在块内为 ``None``."""
+    return _RENDER_EXIT.get()
+
 
 _RETRYABLE_STATUS_CODES = frozenset({408, 429, 503, 504})
 
@@ -456,6 +474,7 @@ class RateLimiters:
         self._book = book
         self._generation = book.next_generation() if book is not None else 0
         self._max_concurrency: dict[str, int] = {}
+        self.network_rates: Mapping[str, float] = {}  # (fork) 设置里按主机指定的限速 (network.rate_limits)
         self._semaphores: dict[str, PrioritySemaphore] = {}  # (fork) 按任务优先级放行
         self._limiters: dict[str, SpacedLimiter] = {
             "127.0.0.1": _make_limiter(self._LOCALHOST_RATE),
@@ -518,6 +537,7 @@ class RateLimiters:
                     instance._limiters[host] = instance._new(host, rate)
 
         # network.rate_limits (高优先级, 覆盖上一层)
+        instance.network_rates = dict(network_rate_limits)
         for host, rate in network_rate_limits.items():
             # (fork)
             instance._limiters[host] = instance._new(host, rate)
@@ -730,6 +750,10 @@ class WebClient:
         # 日志给出进程默认指纹, 便于判断某站点是否按 TLS 指纹放行.
         logger.info("web client created", impersonate=self._fingerprints.default)
 
+    def network_rate(self, host: str) -> float | None:
+        """(fork) 设置里按主机指定的限速 (req/s); 没指定是 ``None``."""
+        return self._limiters.network_rates.get(host) if self._limiters is not None else None
+
     def slot(self, url: str) -> AbstractAsyncContextManager[Any]:
         """该 host 的并发名额 (``SiteConfig.max_concurrency``); 不经 ``request`` 的通道 (浏览器渲染) 用它让并发上限同样生效."""
         return self._limiters.slot(httpx.URL(url).host)
@@ -775,11 +799,14 @@ class WebClient:
             clock.begin()  # 等限速许可的时间不计入调用方的总时限 (第三段取回时限)
         try:
             with net_waiting():  # (fork) 任务层让位
-                await self._limiters.get(host).acquire()
-                # (fork) 浏览器与按出口限速的直连经同一地址时共用那个出口的桶 (``ExitRouter.shared_limiter``)
+                # (fork, Q485) 站点限速按 IP 算 (用户 12-26: 分清站点 / 账号 / IP, 叠加的照叠加): 主机按出口限速时,
+                # 桶按实际出口定, 与直连是同一个桶; 不按出口限速的主机整站一个桶
                 router = self.exit_router
-                if router is not None and host and (extra := router.shared_limiter(host, self._proxy_for(host))):
-                    await extra.acquire()
+                limiter = None
+                if router is not None and host:
+                    via = _RENDER_EXIT.get()
+                    limiter = router.rendered_limiter(host, via[0] if via is not None else self._proxy_for(host))
+                await (limiter or self._limiters.get(host)).acquire()
         finally:
             if clock is not None:
                 clock.end()
@@ -1083,7 +1110,13 @@ class WebClient:
                     self._buckets.enter_wait(*bucket)
                 async with lease.slot() if lease is not None else self._limiters.slot(host):  # (fork)
                     if need_permit:
-                        await (lease.permit() if lease is not None else self._limiters.get(host).acquire())  # (fork)
+                        if lease is not None:  # (fork)
+                            await lease.permit()
+                        else:  # (fork, Q485) 过盾记录直连不经出口路由: 限速按它实际走的出口归桶
+                            routed = None
+                            if access is not None and self.exit_router is not None and host:
+                                routed = self.exit_router.rendered_limiter(host, access.proxy)
+                            await (routed or self._limiters.get(host)).acquire()
                         need_permit = False
                     if self._rate_headers is not None and host:  # (fork) 站点响应头说额度快用完 / 被叫停: 发出前按它等
                         await self._rate_headers.pause(host, exit_name or "direct")
@@ -1272,7 +1305,7 @@ class WebClient:
                     # (fork)
                     (logger.info if challenged else logger.warning)(
                         "impersonate rotated",
-                        url=url,
+                        url=redact_url(url),
                         status=resp.status_code,
                         rejected=impersonate,
                         impersonate=rotated,
@@ -1290,7 +1323,7 @@ class WebClient:
             logger.info(
                 "request retry",
                 method=method,
-                url=url,
+                url=redact_url(url),
                 attempt=retries,
                 max_attempts=attempts,
                 error=failure.message if failure else None,
@@ -1314,7 +1347,7 @@ class WebClient:
         log_failed(
             "request failed",
             method=method,
-            url=url,
+            url=redact_url(url),
             error=failure.message if failure else None,
             attempts=sent,
             duration_s=round(time.monotonic() - t0 - queue_s, 2),

@@ -218,6 +218,15 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
         "",
         "来源把图片地址换成占位图时保留原图, 已经被换掉的换回来 (Q573)",
     ),
+    ("unmask-keep-exit", "2026-12-31T19:00:00Z", "", "打码还原 (Q568, 清单 A-32): 没有可用候选的待审处 (没有任何候选、词表只给出盖不住紧挨汉字的一个候选、模型已把候选都否掉) 也交大模型, 只问是不是审查打码; 判出是专有名词、人名、地名、品牌伏字的原样保留, 是被盖住的字仍进待审"),
+    ("unmask-unequal-source", "2026-12-31T19:30:00Z", "", "打码还原 (Q524, 清单 A-32): 同片别的来源在 ● 处写了字数不同的明文 (DMM「●●は、僕達の性処理ペット。」, 官网写「女子マネージャーは、…」) 不再当片商的泛指占位保留, 进审核并列出来源写法; 片商自己写的 ○○ 空位照旧保留"),
+    ("unmask-pending-reask", "2026-12-31T20:00:00Z", "", "打码还原 (Q406 追加, 清单 A-32): 停在待审、没有候选也没有来源写法、模型从没看过的打码处 (如 TUE-151「女●生」、VDD-195「美人●師」) 装后交大模型重算, 问是不是审查打码; 备选词 (教師、淫汁、剛毛、陰毛, Q596) 盖得住的处同时给候选"),
+    ("unmask-official-series", "2026-12-31T20:30:00Z", "", "打码还原 (Q524, 清单 A-32, 用户 12-31): 系列名被 ● 打码、同片官方站 (prestige、mgstage) 给了字数不同的明文时直接取官方写法, 不再停在审核里; 同片没有官方明文、而同一 DMM 系列号的系列目录记了 mgstage 系列名时取它 (A-32, 12-31); 两样都没有的仍按 unmask-unequal-source 进审核, ○○ 空位照旧保留"),
+    ("cast-q535-stand-in", "2026-12-31T23:00:00Z", "", "出演名单: 官方署名是占位 / 只写名 / 角色名而别的站写着真人时记待审; 判只在旧 NFO 的人先拆开连写名"),
+    ("film-q566-editions", "2026-12-31T23:00:00Z", "", "同号条目只差版次附注的, 取片长最接近的"),
+    ("cast-q517-strangers", "2026-12-31T23:00:00Z", "", "出演名单: 名单上已有的人, 资料页条目的共演者与现名单零交集或认不出是本片时撤下记待审"),
+    ("cast-q567-counter", "2026-12-31T23:00:00Z", "", "出演名单: 程序查到说得死的反证 (条目共演者对不上、位置上另有其人、年代对不上、同番号另一部片、发行早于出道) 的新人直接不补、留依据, 判成另一部片的条目带出的共演一并不补; 可能是名单里某人的、名单上原有的 (撤下记 page_unmatched_listed) 仍进待审"),
+    ("sample-picture-jacket", "2027-01-01T10:00:00Z", "", "没有横版封套候选时, DMM 剧照首张是本片封套扫描图 (DVD 封套比例, 正面与竖版封面是同一幅画) 就当封套; 封套空着、缓存里有这样剧照的片重做图片"),
 )
 # fmt: on
 
@@ -279,6 +288,7 @@ MOVIE_RULES_REFETCH: dict[str, tuple[str, ...]] = {
     "dmm-catalog-dvd-cid": ("dmm",),
     "dmm-catalog-cover-cid": ("dmm",),
     "portrait-cover-rescue": ("dmm",),
+    "film-q566-editions": ("javdb",),
 }
 """影片登记 -> 重算与采用做完后联网补取一次的来源 (``handlers/facet_rule_rerun.py``): 默认只给因「没取到它的名单」进了共演待审的片各排一次,
 存档站只给取到过网页却记成「没有」的片排; 列在 ``MOVIE_RULES_REFETCH_DATED`` 里的按日期挑, 列在 ``MOVIE_RULES_REFETCH_TARGETED`` 里的只取 ``handlers/rule_targets.py`` 挑中的片."""
@@ -294,7 +304,7 @@ MOVIE_RULES_REFETCH_WEAK: frozenset[str] = frozenset({"weak-cast"})
 """补取对象是名单支持不足、还没问过完整演员表来源的片 (``aggregate/costar_gate.weakly_supported``); 不强制重取, 两站一致就停."""
 
 MOVIE_RULES_REFETCH_TARGETED: frozenset[str] = frozenset(
-    {"dmm-catalog-dvd-cid", "dmm-catalog-cover-cid", "portrait-cover-rescue"}
+    {"dmm-catalog-dvd-cid", "dmm-catalog-cover-cid", "portrait-cover-rescue", "film-q566-editions"}
 )
 """(fork) 补取对象就是 ``handlers/rule_targets.py`` 为这条登记挑中的片 (``RuleChange.refetch_targeted``)."""
 
@@ -309,6 +319,8 @@ MOVIE_RULES_AFTER: dict[str, tuple[str, ...]] = {
     "costar-own-rows": ("actor-page-own-rows",),
     "actor-split-films": ("actor-split-rules",),  # 要等拆完
     "page-entry-films": ("actor-page-film-entries",),  # 要读演员页补上的条目日期与片名
+    "cast-q517-strangers": ("actor-q522-sougou-add-links",),  # 要读演员页重读出的条目共演者
+    "cast-q567-counter": ("actor-q522-sougou-add-links",),  # 同上
 }
 """影片登记 -> 要先重跑完的登记: 规则读演员重算的结果 (身份判定、别名), 自动重跑排在它们之后 (``handlers/facet_rule_rerun.py``)."""
 
@@ -347,6 +359,7 @@ MOVIE_RULES_AFFECTED_ONLY: frozenset[str] = frozenset(
         "cover-hd-first",
         "cover-hd-first-download",
         "portrait-cover-rescue",
+        "sample-picture-jacket",
         "costar-given-full",
         "costar-cast-notes",
         "cast-wiki-listed-verified",
@@ -366,6 +379,14 @@ MOVIE_RULES_AFFECTED_ONLY: frozenset[str] = frozenset(
         "part7a-aggregate",
         "part7a-reparse-gaps",
         "part7a-placeholder-cover",
+        "unmask-keep-exit",
+        "unmask-unequal-source",
+        "unmask-official-series",
+        "unmask-pending-reask",
+        "cast-q535-stand-in",
+        "film-q566-editions",
+        "cast-q517-strangers",
+        "cast-q567-counter",
     }
 )
 """只算受影响的片的影片登记 (用户 12-25 定), 各自的范围见 ``handlers/rule_targets.py``. 这一轮待跑的登记全带它才缩小, 有一条不带照旧整库.

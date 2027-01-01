@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 from ..enums import ActorField
-from ..parsing.bio_text import drop_conflicting_date, drop_other_birthday
+from ..parsing.bio_text import drop_conflicting_date, drop_other_birth_year, drop_other_birthday
 from ..utils.language import has_han, has_kana, has_letter, is_cp932_encodable
 from ..utils.refusal import is_translation_refusal
 from ..utils.text import normalize_long_text, overview_source_hash
@@ -185,7 +185,8 @@ def display_tagline(actor: Actor, row: ActorTaglineTranslation | None) -> str | 
     site = (actor.field_sources or {}).get(str(ActorField.TAGLINE))
     snapshot = (actor.raw or {}).get(site) if isinstance(site, str) else None
     written = snapshot.get("birthday") if isinstance(snapshot, dict) else None
-    return drop_conflicting_date(shown, written if isinstance(written, str) else None, actor.birthday)
+    shown = drop_conflicting_date(shown, written if isinstance(written, str) else None, actor.birthday)
+    return drop_other_birth_year(shown, actor.birthday)  # (fork, Q527)
 
 
 def display_overview(actor: Actor, row: ActorOverviewTranslation | None) -> str | None:

@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import MutableMapping
 from functools import lru_cache
@@ -26,6 +27,10 @@ SECRET_KEY_PARTS = (
     "secret",
     "password",
     "passphrase",
+    # (fork) PT 站订阅地址里的凭据参数 (``?passkey=`` 等), 不带分隔符, 上面的独立词规则认不出
+    "passkey",
+    "authkey",
+    "rsskey",
     "cookie",
     "credential",
     "dsn",
@@ -55,6 +60,17 @@ _NOT_SECRET_KEYS = frozenset(
 )
 
 _pattern: re.Pattern[str] | None = None
+# (fork, Q490) 账号名单独一份, 只用在任务记录 (http 正文、地址) 与导出包: 常常是常用词, 进全局密钥表会把普通日志也改花.
+_ACCOUNT_NAME_KEYS = frozenset({"login_username", "api_user"})
+_configured_names: frozenset[str] = frozenset()
+# (fork, Q490) 登录后页面指向「我的账号」的链接 (相对 / 绝对地址), 链接文字是账号名; 站点固定的栏目名不算.
+_ACCOUNT_LINK = re.compile(
+    r"""<a\b[^>]*\bhref=["'](?:[^"']*/)?(?:users/profile|myaccount\.php)(?:[?#][^"']*)?["'][^>]*>(.*?)</a>""",
+    re.IGNORECASE | re.DOTALL,
+)
+_ACCOUNT_LABELS = frozenset({"我的帐号", "我的账号", "我的帳號", "我的賬號", "マイアカウント", "my account"})
+_TAG = re.compile(r"<[^>]*>")
+_MIN_ACCOUNT_NAME = 3
 # (fork) 预签名下载地址的签名参数: 每次现发, 没法按值登记, 按参数名遮蔽.
 _URL_SIGNATURE = re.compile(r"(?i)([?&](?:x-amz-signature|x-goog-signature|signature|sig)=)[^&#\s'\"]+")
 
@@ -147,7 +163,8 @@ def collect_secret_values(dump: dict[str, Any]) -> set[str]:
 
 def register_secrets(dump: dict[str, Any]) -> None:
     """用配置 dump (``model_dump(mode='json')``) 重建已知密钥集合; 整体替换, 线程安全."""
-    global _pattern
+    global _pattern, _configured_names
+    _configured_names = frozenset(_configured_account_names(dump))
     values = sorted(collect_secret_values(dump), key=len, reverse=True)
     _pattern = re.compile("|".join(re.escape(v) for v in values)) if values else None
 
@@ -157,6 +174,64 @@ def scrub_text(text: str) -> str:
     if pattern is None or not text:
         return text
     return pattern.sub(PLACEHOLDER, text)
+
+
+def account_names(data: bytes) -> set[str]:
+    """(fork, Q490) 页面里「我的账号」链接上写的账号名."""
+    text = data.decode("utf-8", "surrogateescape")
+    return {
+        name
+        for link in _ACCOUNT_LINK.findall(text)
+        for part in _TAG.split(link)
+        if len(name := part.strip()) >= _MIN_ACCOUNT_NAME and name.lower() not in _ACCOUNT_LABELS
+    }
+
+
+def _configured_account_names(value: Any) -> set[str]:
+    if isinstance(value, list | tuple):
+        return set().union(*map(_configured_account_names, value))
+    if not isinstance(value, dict):
+        return set()
+    found: set[str] = set()
+    for key, item in value.items():
+        if key in _ACCOUNT_NAME_KEYS and isinstance(item, str) and len(name := item.strip()) >= _MIN_ACCOUNT_NAME:
+            found.add(name)
+        else:
+            found |= _configured_account_names(item)
+    return found
+
+
+def _char_forms(char: str) -> str:
+    """一个字符在页面和地址里的几种写法: 原样、百分号编码、JSON ``\\u``、HTML 实体 (十六进制 / 十进制; 可带前导零, 可省分号).
+    ASCII 字母不分大小写: 站点显示的账号名大小写可能和填的不同."""
+    forms: list[str] = []
+    for variant in sorted({char.lower(), char.upper()} if char.isascii() and char.isalpha() else {char}):
+        code = ord(variant)
+        encoded = [
+            "".join(f"%{byte:02x}" for byte in variant.encode("utf-8", "surrogateescape")),
+            json.dumps(variant)[1:-1] if code > 127 else f"\\u{code:04x}",
+        ]
+        forms += [re.escape(variant), *(f"(?i:{re.escape(form)})" for form in encoded)]
+        forms += [f"&#[xX]0*(?i:{code:x})(?:;|(?![0-9a-fA-F]))", f"&#0*{code}(?:;|(?![0-9]))"]
+    if char == " ":
+        forms.append(re.escape("+"))
+    return "(?:" + "|".join(forms) + ")"
+
+
+def scrub_names(text: str, names: set[str]) -> str:
+    """(fork, Q490) ``names`` (页面上认出的) 与设置里填的账号名换成占位."""
+    for name in sorted(names | _configured_names, key=len, reverse=True):
+        text = re.sub("".join(map(_char_forms, name)), PLACEHOLDER, text)
+    return text
+
+
+def scrub_body(data: bytes, names: set[str]) -> bytes:
+    """(fork, Q490) 应答正文写盘 / 导出前: 已知密钥值与 ``names`` (账号名) 换成占位. 二进制原样返回."""
+    if b"\x00" in data[:4096]:
+        return data
+    text = data.decode("utf-8", "surrogateescape")
+    scrubbed = scrub_names(scrub_text(text), names)
+    return data if scrubbed == text else scrubbed.encode("utf-8", "surrogateescape")
 
 
 def _mask_signatures(text: str) -> str:
@@ -200,9 +275,16 @@ def scrub_event_dict(_logger: Any, _method: str, event_dict: MutableMapping[str,
         value = event_dict[key]
         if key != "event" and is_secret_key(key) and isinstance(value, str):
             event_dict[key] = PLACEHOLDER if value else value  # 只遮蔽字符串值; list / dict 只按值替换
+        elif isinstance(value, str) and _is_url_key(key):
+            # (fork) 地址字段一律脱敏: 订阅地址的 passkey 之类不是登记过的密钥值, 按值替换盖不住
+            event_dict[key] = _scrub_nested(redact_url(value), pattern)
         elif isinstance(value, dict | list | str):
             event_dict[key] = _scrub_nested(value, pattern)
     return event_dict
+
+
+def _is_url_key(key: str) -> bool:
+    return key == "url" or key.endswith("_url")
 
 
 def redact_proxy(proxy: str) -> str:

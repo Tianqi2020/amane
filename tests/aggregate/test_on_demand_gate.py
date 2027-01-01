@@ -182,3 +182,34 @@ async def test_queue_extension_of_the_deadline_is_capped(monkeypatch: pytest.Mon
             {DB},
         )
     assert _report(result, DB)["status"] == "timeout" and _report(result, DB)["reason"] == "queue_timeout"
+
+
+@pytest.mark.asyncio
+async def test_rescue_limits_follow_the_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """(fork, Q576) 取回限时与排队顺延上限按设置."""
+    import asyncio
+
+    from amane.config.manager import HotSettings
+    from amane.crawlers.queue_clock import current_queue_clock
+
+    hot = HotSettings()
+    object.__setattr__(hot.scraping, "rescue_timeout_seconds", 0.2)
+    object.__setattr__(hot.scraping, "rescue_queue_max_seconds", 0.3)
+    monkeypatch.setattr("amane.live_setting._source", lambda: hot)
+
+    class Stuck:
+        async def fetch(self, query, options=None):
+            clock = current_queue_clock()
+            assert clock is not None
+            clock.begin()
+            await asyncio.sleep(30)
+
+    main = _complete(actors=[])
+    async with asyncio.timeout(10):
+        result = await _run(
+            {DMM: MockCrawler(main), BUS: MockCrawler(main), DB: Stuck()},
+            {DB: DB_FIELDS},
+            {DB},
+            {DB},
+        )
+    assert _report(result, DB)["status"] == "timeout" and _report(result, DB)["reason"] == "queue_timeout"

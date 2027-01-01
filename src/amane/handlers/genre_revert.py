@@ -25,7 +25,7 @@ from ..db.raw_archive import read_field_changes_of
 from ..db.repo_types import FacetRename, MetadataFacetChange, TagFilmRaw
 from ..db.repository import Repository
 from ..enums import Language
-from ..parsing.generated_tags import NfoTagRules
+from ..parsing.generated_tags import NfoTagRules, clean_imported_tags
 from ..parsing.genre_canon import genre_key
 from .genre_canon import GenreCanonService, tag_target
 
@@ -109,6 +109,16 @@ async def _judge(
     return {name: tuple(service.apply([name])) for name in ordered}
 
 
+def _spellings(films: Sequence[TagFilmRaw], wanted: frozenset[str], rule_sets: Sequence[NfoTagRules]) -> set[str]:
+    """影片上现有的、快照原文里的 (含清洗拆出的, 如「X·4P」拆开的两个) 写法里, 键在 ``wanted`` 里的."""
+    return {
+        n
+        for film in films
+        for n in [*film.online_raw_tags, *clean_imported_tags(film.online_raw_tags, rule_sets, film.number), *film.tags]
+        if genre_key(n) in wanted
+    }
+
+
 async def prepare_revert(repo: Repository, hot: HotSettings, keys: Collection[str]) -> MappingRevert:
     """改映射行之前调. 判定口径与收敛任务一致."""
     wanted = frozenset(keys)
@@ -130,7 +140,7 @@ async def prepare_revert(repo: Repository, hot: HotSettings, keys: Collection[st
         for film in films
         if (valid := _still_valid(history.get(film.metadata_id, ()), film.tags, wanted))
     }
-    spellings = {n for film in films for n in [*film.online_raw_tags, *film.tags] if genre_key(n) in wanted}
+    spellings = _spellings(films, wanted, rule_sets)
     spellings.update(r.original for valid in records.values() for r in valid)
     old.update(await _judge(repo, target, rule_sets, spellings - old.keys()))
     return MappingRevert(wanted, target, rule_sets, raw_names, records, films, old)

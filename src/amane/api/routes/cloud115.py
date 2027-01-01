@@ -72,6 +72,7 @@ from ..models.cloud115 import (
     Cloud115PlanPreview,
     Cloud115PlanReason,
     Cloud115PlanView,
+    Cloud115QrConfirm,
     Cloud115QrState,
     Cloud115QrToken,
     Cloud115ScanInfo,
@@ -85,11 +86,13 @@ from ..models.cloud115 import (
     Cloud115VersionChoice,
 )
 from ..models.tasks import TaskBatchAction
+from ..support.queued_held import queued_held
 from ..support.task_batch import execute_task_batch
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
+    from ...app.runtime import AppRuntime
     from ...cloud115.api import Cloud115Api
     from ...config import ConfigManager
     from ...db import Repository
@@ -99,6 +102,8 @@ logger = structlog.get_logger()
 router = APIRouter(prefix="/cloud115", tags=["cloud115"])
 
 _ACTIVE = (TaskStatus.QUEUED, TaskStatus.RUNNING)
+
+
 _STOP_WAIT_S = 20.0
 """停盘点时等正在列的那个文件夹收尾的上限; 一次请求的间隔加应答通常几秒."""
 _STOP_POLL_S = 0.1
@@ -183,10 +188,10 @@ def _trust(item: Cloud115FileItem) -> int:
 
 @router.get("/status")
 async def cloud115_status(repo: RepoDep, config: ConfigDep, runtime: RuntimeDep) -> Cloud115Status:
-    return await runtime.cloud115_status.run(lambda: _status(repo, config))
+    return await runtime.cloud115_status.run(lambda: _status(repo, config, runtime))
 
 
-async def _status(repo: Repository, config: ConfigManager) -> Cloud115Status:
+async def _status(repo: Repository, config: ConfigManager, runtime: AppRuntime) -> Cloud115Status:
     cfg = config.hot.cloud115
     latest = await repo.cloud115_latest_scan()
     finished = await repo.cloud115_latest_scan(finished=True)
@@ -224,6 +229,8 @@ async def _status(repo: Repository, config: ConfigManager) -> Cloud115Status:
         last_finished_scan_at=finished.finished_at if finished is not None else None,
         scanning=any(task.type == TaskType.CLOUD115_SCAN for task in active),
         applying=any(task.type == TaskType.CLOUD115_APPLY for task in active),
+        apply_held=queued_held([t for t in active if t.type == TaskType.CLOUD115_APPLY], runtime, config),
+        scan_held=queued_held([t for t in active if t.type == TaskType.CLOUD115_SCAN], runtime, config),
         last_scan=Cloud115LastScan(
             task_id=scan_task.id,
             status=scan_task.status,
@@ -340,20 +347,30 @@ async def cloud115_login_status(
     time: Annotated[int, Query(ge=0)],
     sign: Annotated[str, Query(max_length=128)],
 ) -> Cloud115QrState:
-    """二维码的状态 (115 会挂起到状态变化或约 30 秒); 手机上确认后在这里取登录信息并保存, 之后的任务都用它."""
+    """二维码的状态 (115 会挂起到状态变化或约 30 秒). (fork, Q606) 只读: 确认后由页面另发 ``POST /login/qrcode/confirm`` 登录."""
     token = QrToken(uid=uid, time=time, sign=sign, content="")
     cfg = config.hot.cloud115
     http = new_http(cfg.proxy)
     try:
-        status = await qr_status(http, token)
-        if status is not Cloud115QrStatus.CONFIRMED:
-            return Cloud115QrState(status=status)
-        session = await qr_login(http, uid, cfg.login_app)
+        return Cloud115QrState(status=await qr_status(http, token))
     except Cloud115Error as exc:
         raise HTTPException(status_code=502, detail=f"查询扫码状态失败: {exc}") from None
     finally:
         await http.close()
-    return Cloud115QrState(status=status, login=_logged_in(config, session, by="qrcode"))
+
+
+@router.post("/login/qrcode/confirm")
+async def cloud115_qr_confirm(req: Cloud115QrConfirm, config: ConfigDep) -> Cloud115QrState:
+    """(fork, Q606) 手机上确认后取登录信息并保存, 之后的任务都用它. 写请求: 过来源检查, 记进修改记录."""
+    cfg = config.hot.cloud115
+    http = new_http(cfg.proxy)
+    try:
+        session = await qr_login(http, req.uid, cfg.login_app)
+    except Cloud115Error as exc:
+        raise HTTPException(status_code=502, detail=f"扫码登录失败: {exc}") from None
+    finally:
+        await http.close()
+    return Cloud115QrState(status=Cloud115QrStatus.CONFIRMED, login=_logged_in(config, session, by="qrcode"))
 
 
 @router.delete("/login", status_code=204)
@@ -363,14 +380,22 @@ async def cloud115_logout(config: ConfigDep) -> None:
     logger.info("cloud115 logged out")
 
 
-async def _ask[T](config: ConfigDep, session: Session, label: str, call: Callable[[Cloud115Api], Awaitable[T]]) -> T:
-    """在请求里直接问一次 115 (连不上时不重发, 由用户再点); 发现登录失效时清掉本机的登录信息."""
-    api = build_web_api(session, config.hot.cloud115, config.cold.data_dir, retry_waits=())
+async def _ask[T](
+    config: ConfigDep, session: Session, label: str, call: Callable[[Cloud115Api], Awaitable[T]], *, write: bool = False
+) -> T:
+    """在请求里直接问一次 115 (连不上时不重发, 由用户再点).
+
+    (fork, Q606) ``write`` 只给写请求: 登录失效时用保存的账号密码重新登录, 不成就清掉本机的登录信息. 读请求只报失效, 两样都不做.
+    """
+    api = build_web_api(session, config.hot.cloud115, config.cold.data_dir, retry_waits=(), auto_relogin=write)
     try:
         return await call(api)
     except LoginLost as exc:
-        clear_session(config.cold.data_dir)
-        raise HTTPException(status_code=409, detail=f"115 登录已失效, 请重新登录 ({exc})") from None
+        if write:
+            clear_session(config.cold.data_dir)
+            raise HTTPException(status_code=409, detail=f"115 登录已失效, 请重新登录 ({exc})") from None
+        detail = f"115 登录已失效: 到 115 登录卡点「查看空间」或重新登录 ({exc})"
+        raise HTTPException(status_code=409, detail=detail) from None
     except Cloud115Error as exc:
         raise HTTPException(status_code=502, detail=f"{label}失败: {exc}") from None
     finally:
@@ -398,11 +423,21 @@ async def cloud115_folders(
 
 @router.get("/account")
 async def cloud115_account(config: ConfigDep) -> Cloud115Account:
-    """向 115 查一次账号与空间 (顺带检查登录是否还有效)."""
+    """向 115 查一次账号与空间. (fork, Q606) 只读: 登录失效时只报, 不动本机的登录信息."""
+    return await _account(config, write=False)
+
+
+@router.post("/login/check")
+async def cloud115_check_login(config: ConfigDep) -> Cloud115Account:
+    """(fork, Q606) 检查登录还有没有效: 失效时用保存的账号密码重新登录, 不成就清掉本机的登录信息."""
+    return await _account(config, write=True)
+
+
+async def _account(config: ConfigDep, *, write: bool) -> Cloud115Account:
     session = load_session(config.cold.data_dir)
     if session is None:
         raise HTTPException(status_code=409, detail="还没登录 115")
-    account = await _ask(config, session, "查询 115 账号", lambda api: api.account())
+    account = await _ask(config, session, "查询 115 账号", lambda api: api.account(), write=write)
     return Cloud115Account(
         user_id=account.user_id,
         user_name=account.user_name,

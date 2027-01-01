@@ -4,8 +4,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
+from sqlmodel import col, select
 
 from amane.db.models import SeriesFolderResolution, SeriesFolderReviewStatus, TaskType
+from amane.db.undo_models import UndoRecord
 
 if TYPE_CHECKING:
     from httpx2 import AsyncClient
@@ -241,3 +243,29 @@ async def test_metadata_id_changed(
     updated = await repo.get_metadata(other.id)
     assert updated is not None and updated.series == "别的系列" and "series" not in updated.locked_fields
     await _no_organize(repo)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("action", ["keep_folder", "accept_new"])
+async def test_resolution_can_be_undone(
+    client: AsyncClient, repo: Repository, tmp_path: Path, stop_worker: None, action: str
+) -> None:
+    """(Q592) 处理结果记进修改记录: 放回后系列、锁和待审状态一起还原."""
+    review_id, meta_id, _ = await _seed(repo, tmp_path, auto_organize=False)
+    before = await repo.get_metadata(meta_id)
+    assert before is not None
+    resp = await client.post(f"series-folder-reviews/{review_id}/resolve", json={"action": action})
+    assert resp.status_code == 200
+
+    async with repo._session() as session:
+        records = (await session.exec(select(UndoRecord).where(col(UndoRecord.kind) == "review_series_folder"))).all()
+    [record] = records
+    assert record.id is not None
+    restored = await repo.restore_undo(record.id)
+
+    assert restored is not None and restored.restored
+    after = await repo.get_metadata(meta_id)
+    review = await repo.get_series_folder_review(review_id)
+    assert after is not None and review is not None
+    assert (after.series, after.locked_fields) == (before.series, before.locked_fields)
+    assert (review.status, review.resolution, review.approved_series) == (SeriesFolderReviewStatus.PENDING, None, None)

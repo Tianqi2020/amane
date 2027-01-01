@@ -53,6 +53,7 @@ from ..aggregate.engine import (
     void_rule_marks,
 )
 from ..aggregate.identity import (
+    RESCUE_UNVERIFIED_DIMENSION,
     WitnessDecision,
     build_views,
     is_legacy_mark,
@@ -104,6 +105,7 @@ from ..aggregate.unmask import (
     UnmaskOptions,
     UnmaskSpan,
     UnmaskStatus,
+    dmm_series_id_of,
     has_word_mask,
     load_lexicon,
     set_field_value,
@@ -213,7 +215,7 @@ from ..llm.translator import (
 )
 from ..media import MaterializedImages, RatioGate, materialize_images
 from ..media.cover_hash import CoverFacts
-from ..media.cover_orient import has_real_poster, poster_crop_origin, settled_hd_covers
+from ..media.cover_orient import has_real_poster, poster_crop_origin, sample_jacket, settled_hd_covers
 from ..media.dmm_dvd_cover import (
     PROBED_SOURCE,
     DvdCoverMemory,
@@ -231,6 +233,7 @@ from ..media.duga_cover import (  # (fork) DUGA / 版次官网大封面
     duga_covers,
     is_duga,
 )
+from ..media.pipeline import first_samples
 from ..media.placeholders import size_policy_from_config
 from ..media.rejections import release_scope, retry_scope  # (fork)
 from ..media.resource_store import (
@@ -319,7 +322,7 @@ from .models import (
     TranslationFailure,
     WitnessOutcome,
 )
-from .online_check import askable_sites, note_online_scrape, remembered_misses  # (fork)
+from .online_check import askable_sites, note_online_scrape, reference_query, remembered_misses  # (fork)
 from .performer_flag_sync import queue_performer_flag_recompute  # (fork)
 from .pinned_urls import pinned_for_scrape  # (fork)
 from .preferred_content_id import library_preferred_ids  # (fork)
@@ -641,6 +644,11 @@ def _edition_review(review: NfoFieldReview) -> bool:
 
 
 _ANGLE_WORD = re.compile(r"<[A-Za-z][^<>]{0,30}>")  # (fork, Q528)
+
+
+NFO_UNREADABLE = "旧 NFO 读不出"
+"""(fork) ``_import_legacy_nfo`` 返回的失败原因开头: 读文件出错 / 解析不了."""
+NFO_UNPARSABLE = "旧 NFO 无法解析"
 
 
 class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
@@ -1207,6 +1215,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 if isinstance(imported, str):
                     # 自动读取只是顺带: 没有 / 读不了旧 NFO 时按普通刮削处理, 失败原因不进错误信息.
                     legacy_failure = imported if payload.legacy_nfo else None
+                    # (fork, Q580) 用户点名要导入而 NFO 读不出: 刮削成功时任务上也要说出来.
+                    if legacy_failure is not None and imported.startswith((NFO_UNREADABLE, NFO_UNPARSABLE)):
+                        result.warnings.append(f"旧 NFO 读不出, 已按普通刮削 ({imported})")
                 else:
                     legacy = imported
             if legacy is None and not ambiguous and result.raw and NFO_SOURCE not in result.raw and scope.reads_text:
@@ -1233,7 +1244,15 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         )
 
         # 标量可以全空: 只要有来源返回结果, 海报 / 评分 / external_id 仍可入库.
-        if not result.raw and not result.identity_raw:
+        # (fork, Q594) 强制刷新时拿到的全是退回的旧快照 = 这次一个站也没取到: 与没有快照时一样记失败, 库里原值不动.
+        nothing_new = (
+            db_data is None
+            and stored is not None
+            and sb is None
+            and bool(result.stale_fallback_keys)
+            and {*result.raw, *result.identity_raw} <= set(result.stale_fallback_keys)
+        )
+        if nothing_new or (not result.raw and not result.identity_raw):
             current().warning("no data found from any source", failed_sites=result.failed_sites)
             # 全部失败也不能让库里的旧快照没有交代: 条目已存在时给它们标 _stale (只写 raw 一列).
             if sb is None:
@@ -1315,7 +1334,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         unmasked: list[FieldUnmask] = []
         restored_tags: TagRestore | None = None
         if scope.reads_text:  # (fork) 只重做图片时文本字段不动, 还原打码字词与它的记录都不碰
-            unmasked = self._unmask(result, start_hot, text_decisions)
+            unmasked = self._unmask(result, start_hot, text_decisions, await self._series_catalog_name(result.raw))
             unmasked = await self._word_unmask(result, unmasked)  # (fork) 全库同一打码的人工判定
             fresh_unmask = unmasked  # (fork) 沿用库里填字之前的判定
             unmasked = await self._keep_filled(result, unmasked, prior.id if prior is not None else None)
@@ -1824,6 +1843,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     covers_checked = covers_input  # (fork) 首选候选本来就是 DUGA 图, 无从比: 记下, 免得一直算没比过
                 if materialized.hd_compared:
                     hd_checked_input = hd_input  # (fork)
+                if materialized.borrowed_thumbs:  # (fork, Q625)
+                    result.metadata.item_sources.setdefault("thumb_urls", {}).update(materialized.borrowed_thumbs)
                 self._note_materialized_origins(result.metadata, materialized.origins)
                 images_materialized = True
                 cover_missing = materialized.cover_missing
@@ -2377,7 +2398,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 translation_ran=translator is not None and bool(translate_hot.llm.translate_fields),
                 translation_failures=translation_failures,
                 plot_outcome=plot_result,
-                warnings=[*result.warnings, *(cast_record.warnings() if cast_record is not None else [])],
+                warnings=[
+                    *result.warnings,
+                    *_unmatched_user_warnings(result),  # (fork, Q591)
+                    *(cast_record.warnings() if cast_record is not None else []),
+                ],
                 actor_sources={name: list(keys) for name, keys in result.actor_sources.items()},
                 duration_check_failed=not duration_checked,
                 excluded_sources=[ExcludedSource.model_validate(item) for item in result.excluded_sources],
@@ -3002,7 +3027,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             return unmasked
         if not isinstance(asker, UnmaskAsker):
             # 没配大模型: 离线里记下仍要模型 (采用时不写打码值, 自动补算等模型配好), 库里已填的旧字保留
-            if count_askable(reopen_held(unmasked, fresh)):  # 沿用着旧字、待模型复核的处也算
+            min_fill = hot.unmask.min_fill_confidence
+            if count_askable(reopen_held(unmasked, fresh, min_fill), min_fill):  # 沿用着旧字、待模型复核的处也算
                 _note_unmask_needed()
             return unmasked
         try:
@@ -3080,12 +3106,21 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 continue
         return out
 
+    async def _series_catalog_name(self, raw: Mapping[str, Mapping[str, object]]) -> str:
+        """(fork) 这部片的 DMM 系列号在系列目录里记的 mgstage 系列名 (打码的系列名没有同片官方明文时用); 没有为空."""
+        dmm_series_id = dmm_series_id_of(raw)
+        return await self._repo.series_catalog_mgstage_name(dmm_series_id) if dmm_series_id else ""
+
     @staticmethod
-    def _unmask(result: AggregateResult, hot: HotSettings, decisions: Decisions | None = None) -> list[FieldUnmask]:
+    def _unmask(
+        result: AggregateResult, hot: HotSettings, decisions: Decisions | None = None, catalog_name: str = ""
+    ) -> list[FieldUnmask]:
         """按设置就地还原标题、系列、简介原文里的打码, 返回每个字段的判定 (关闭时为空, 写库时清掉旧记录)."""
         if not hot.unmask.enabled:
             return []
-        unmasked = unmask_metadata(result.metadata, result.raw, _unmask_options(hot), decisions=decisions)
+        unmasked = unmask_metadata(
+            result.metadata, result.raw, _unmask_options(hot), decisions=decisions, catalog_name=catalog_name
+        )
         if unmasked:
             spans = [span for item in unmasked for span in item.spans]
             current().info(
@@ -3541,7 +3576,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
     @staticmethod
     def _drop_listed_costars(result: AggregateResult) -> None:
         """待审的共演里名字 (规范化后) 已在最终名单里的, 不记 (用户采纳 / 撤回过的行由记录表保留, 不受影响). 同名异人的指认待审
-        (``identity_ambiguous``: 人已在名单里, 问的是挂哪个实体) 与资料页补进、没自动撤下的 (``page_unmatched_listed``) 照记."""
+        (``identity_ambiguous``: 人已在名单里, 问的是挂哪个实体) 与当初凭资料页补进、这次撤下待定的 (``page_unmatched_listed``) 照记."""
         listed = [key for actor in result.metadata.actors for key in name_keys(actor.name)]
         if not listed or not result.costars:
             return
@@ -3627,7 +3662,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     FetchAttempt(key=NFO_SOURCE, outcome="error", fetched_at=read_at, reason="nfo_unreadable")
                 )
             failures.note("legacy_nfo_read", "旧 NFO 读不出, 相关影片这次没导入", exc, hint="重刮时会再读")
-            return f"旧 NFO 读不出: {failures.reason_of(exc)}"
+            return f"{NFO_UNREADABLE}: {failures.reason_of(exc)}"
         failures.ok("legacy_nfo_read")
         if found is None:
             rec.info("legacy nfo not found", video=video_path)
@@ -3657,7 +3692,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         pages=[nfo_source_page(found, fetched_at=read_at)],
                     )
                 )
-            return f"旧 NFO 无法解析: {nfo_path}"
+            return f"{NFO_UNPARSABLE}: {nfo_path}"
         nfo_payload = nfo.model_dump()
         if collector is not None:
             collector.add_observation(
@@ -3671,7 +3706,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             )
 
         online_found = bool(result.raw)
-        comparisons, outcome = await self._fallback_from_nfo(
+        _, outcome = await self._fallback_from_nfo(
             nfo,
             result.metadata,
             self._evidence(result),
@@ -3686,7 +3721,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         summary = LegacyNfoSummary(
             nfo_path=str(nfo_path),
             online_found=online_found,
-            filled_from_nfo=[str(c.field) for c in comparisons if c.verdict is Verdict.NFO_ONLY],
+            filled_from_nfo=[str(f) for f in outcome.filled],  # (fork, Q580) 只列真写进去的
         )
         rec.info(
             "legacy nfo imported",
@@ -4102,7 +4137,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 self._hot(), sources_runtime.get_store(), meta.number, content_type, meta.release, sites
             )
             crawlers = await self._factory.get_crawlers(sites)
-            query = SearchQuery(number=meta.number, content_type=content_type)
+            query = reference_query(meta)  # (fork) 带库里的演员名: 不带时按演员检索的站一律不收
             sites = [
                 site
                 for site in sites
@@ -4523,7 +4558,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     [g.text.strip() for g in fewer_term_guards(plot, required, aliases)], target, MetadataField.PLOT
                 )
             )
-            return translated_before and not check_translation(existing_plot, plot, target, required)
+            return translated_before and not check_translation(existing_plot, plot, target, required, stored=True)
         existing_rank = _existing_plot_rank(plot_records, existing_plot, input_hash, guarded.restore)
         # 同级时缓存里的不覆盖库里的; 第二层记着同一份原文译过 (系统自己的记录) 同级时照旧采用它.
         # (fork) 同级的缓存译文比库里译文的记录新 (这份原文在库里译文之后又译过, 如调模型的离线重算写回的那份) 也照旧采用:
@@ -4556,8 +4591,25 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
     async def restorable_images(
         self, prior: Metadata, raw: Mapping[str, Any], candidate: AggregatedMetadata
     ) -> dict[str, list[str]]:
-        """(fork, Q573) 现用网址是占位图、能换回记过的那张的图片字段 (``scrape_keep.restored_images``); 出错当没有."""
+        """(fork, Q573) 现用网址是占位图、能换回记过的那张的图片字段 (``scrape_keep.restored_images``); 出错当没有.
+
+        (fork, Q625) 封套空着而缓存里 DMM 剧照首张就是本片封套的 (``cover_orient.sample_jacket``) 也算: 重算据此排重做图片."""
+        jacket: dict[str, list[str]] = {}
         try:
+            if (
+                not prior.thumb_urls
+                and str(MetadataField.THUMB_URLS) not in (prior.locked_fields or [])
+                and DownloadableResource.thumb in self._hot().scraping.download_resources
+                and (
+                    picked := await sample_jacket(
+                        self._resource_store,
+                        first_samples(candidate.extrafanart_urls or prior.extrafanart_urls),
+                        [*(prior.poster_urls or []), *candidate.thumb_urls],
+                        front_ratio=self._hot().scraping.poster_ratio,
+                    )
+                )
+            ):
+                jacket[str(MetadataField.THUMB_URLS)] = [picked[0]]
             found = await restored_images(
                 self._resource_store,
                 lineage_runtime.get_store(),
@@ -4568,8 +4620,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             )
         except Exception:
             current().warning("placeholder cover lookup failed", number=prior.number, exc_info=True)
-            return {}
-        return {str(field): urls for field, urls in found.items() if str(field) not in (prior.locked_fields or [])}
+            return jacket
+        return jacket | {
+            str(field): urls for field, urls in found.items() if str(field) not in (prior.locked_fields or [])
+        }
 
     async def settled_covers(self, prior: Metadata, candidate: AggregatedMetadata) -> set[str]:
         """(fork) 缓存里就能断定不会换掉现用封面的候选 (``cover_orient.settled_hd_covers``); 出错当没有."""
@@ -4959,7 +5013,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             return translated
         issues = check_translation(translated, plot, target, terms[0])
         if retried and existing and existing != translated:
-            old = check_translation(existing, plot, target, terms[0])
+            old = check_translation(existing, plot, target, terms[0], stored=True)
             if severity(old) <= severity(issues) and not needs_llm_translation(existing, target):
                 guarded = protect(plot, terms[0], terms[1])
                 await self._recache_first(
@@ -5252,6 +5306,23 @@ UNSUPPLIED_KEEP_FIELDS: tuple[MetadataField, ...] = (
 系列 (网上没有就留空, 用户 12-16 定) 有自己的口径, 不在其内."""
 
 
+def _written_unverified(result: AggregateResult, source: str, snapshot: Any) -> bool:
+    """(fork, Q579) 库里的值是不是以前把没核实的兜底结果写进去的: 这次它仍没核实, 库里的快照也带着「兜底结果没印证」的存疑标记
+    (以前通过过核对的值不算: 主链一时取不到时它也会落到没参照, 不能因此清掉)."""
+    if source.split(",")[0] not in result.unverified_keys or not isinstance(snapshot, Mapping):
+        return False
+    mark = snapshot.get(IDENTITY_MARK)
+    return isinstance(mark, Mapping) and RESCUE_UNVERIFIED_DIMENSION in (mark.get("dimensions") or ())
+
+
+def _unmatched_user_warnings(result: AggregateResult) -> list[str]:
+    """(fork, Q591) 手改锁定的值与所有来源都对不上: 任务上说出来."""
+    if result.witness is None or result.witness.get("decision") != str(WitnessDecision.UNMATCHED):
+        return []
+    sites = "、".join(result.witness.get("opposing") or [])
+    return [f"你手改锁定的值与所有来源都对不上 ({sites}), 已记身份待审: 是同一部就选「是网上那部」, 不是就改番号"]
+
+
 def _unsupplied_kept_fields(
     result: AggregateResult,
     prior: Metadata | None,
@@ -5271,6 +5342,7 @@ def _unsupplied_kept_fields(
         (key.split(":", 1)[0], snapshot)
         for key, snapshot in result.raw.items()
         if key.split(":", 1)[0] != NFO_SOURCE
+        and key not in result.unverified_keys  # (fork, Q579) 没核实的兜底结果不算「给了值」
         and key.split(":", 1)[0] not in barred
         and key not in barred
         and site_state(snapshot) not in BARRED_STATES
@@ -5295,6 +5367,8 @@ def _unsupplied_kept_fields(
             snapshot = (prior.raw or {}).get(source) or (prior.raw or {}).get(site)
             if site in barred or source in barred or site_state(snapshot) in BARRED_STATES or conflict_barred(snapshot):
                 continue  # 库里的值取自这次判为另一部片的站: 不保持
+            if _written_unverified(result, source, snapshot):  # (fork, Q579)
+                continue
             result.field_sources[name] = source
         setattr(result.metadata, name, list(stored) if isinstance(stored, list) else stored)
         if field is MetadataField.RELEASE:  # 实体日 / 配信日跟着发售日一起保持 (它们没有单独的锁, 写库照写这里的值)
@@ -5318,7 +5392,7 @@ def _keep_stored_series(result: AggregateResult, prior: Metadata | None, skip: C
         site = source.split(",")[0].split(":", 1)[0]
         barred = {str(item["site"]) for item in (*result.excluded_sources, *result.held_sources)}
         snapshot = (prior.raw or {}).get(source) or (prior.raw or {}).get(site)
-        if site == NFO_SOURCE or site in barred or source in barred:
+        if site == NFO_SOURCE or site in barred or source in barred or _written_unverified(result, source, snapshot):
             return False
         if site_state(snapshot) in BARRED_STATES or conflict_barred(snapshot):
             return False

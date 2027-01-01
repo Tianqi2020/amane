@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import itertools
+from types import SimpleNamespace
 from typing import Any, ClassVar
 from unittest.mock import AsyncMock, MagicMock, Mock
 
@@ -19,9 +20,10 @@ from amane.crawlers.http import HttpClient
 from amane.crawlers.registry import registry as crawler_registry
 from amane.enums import CLEARANCE_SITES, BrowserBackendName, SiteName
 from amane.net import proxy_pool
+from amane.net.clearance_gate import DirectAccess
 from amane.net.egress import EgressPolicy
 from amane.net.errors import RequestError
-from amane.net.http import RateLimiters, SpacedLimiter, WebClient
+from amane.net.http import RateLimiters, SpacedLimiter, WebClient, render_exit
 from amane.net.proxy_pool import (
     ALL_COOLING_WAIT_MAX,
     BLOCK_LADDER,
@@ -1454,6 +1456,110 @@ async def test_browser_and_direct_on_one_address_keep_the_site_interval(monkeypa
     assert all(b - a >= 2 for a, b in itertools.pairwise(sent)), sent
 
 
+class _RenderBrowser:
+    """(fork, Q485) 只记发出时刻的浏览器."""
+
+    def __init__(self, sent: list[float], clock: FakeClock, default_proxy: str | None) -> None:
+        self.sent, self.clock, self.default_proxy = sent, clock, default_proxy
+
+    async def get_page(self, url: str, **_kwargs: object) -> tuple[str, None]:
+        self.sent.append(self.clock.now)
+        return "<html><body>ok</body></html>", None
+
+
+def _direct_and_rendered(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    exits: dict[str, dict[str, Any]],
+    use: str,
+    global_proxy: str | None = JP1,
+    site_proxy: str | None = None,
+) -> tuple[list[float], Any, Any]:
+    clock = _clock_limiters(monkeypatch)
+    hot = _hot(exits, {"proxy_exits": [use], "rate_limit": 0.5}, {"proxy": global_proxy})
+    limiters = RateLimiters.from_config({}, hot.scraping.site_config, SITE_URLS)
+    router = ExitRouter.from_config(hot, SITE_URLS, {}, ExitHealth(FakeClock()), limiters)
+    assert router is not None
+    web = WebClient(proxy=global_proxy, limiters=limiters, exit_router=router)
+    sent: list[float] = []
+    browser: Any = _RenderBrowser(sent, clock, global_proxy)
+    client = HttpClient(web, browser, source="wayback_dmm", browser_proxy=site_proxy)
+
+    async def direct() -> None:
+        lease = await router.begin(HOST)
+        assert lease is not None
+        async with lease.slot():
+            await lease.permit()
+            sent.append(clock.now)
+        lease.release()
+
+    async def rendered() -> None:
+        await client._render(f"https://{HOST}/web", headers=None, cookies=None)
+
+    return sent, direct, rendered
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("exits", "global_proxy", "site_proxy"),
+    [
+        ({"jp1": {"url": JP1}}, JP1, None),  # 渲染走全局代理, 与出口同一地址
+        ({"jp1": {"url": JP1}}, None, None),  # 没有任何代理: 渲染和出口都是直连
+        ({"jp1": {"url": JP1, "egress_group": "x"}, "jp2": {"url": JP2, "egress_group": "x"}}, JP2, None),  # 同一分组
+        ({"jp1": {"url": JP1}}, JP2, JP1),  # 站点代理
+    ],
+    ids=["global", "direct", "group", "site"],
+)
+async def test_rendered_and_direct_on_one_ip_share_one_bucket(
+    monkeypatch: pytest.MonkeyPatch,
+    exits: dict[str, dict[str, Any]],
+    global_proxy: str | None,
+    site_proxy: str | None,
+) -> None:
+    """(fork, Q485) 假时钟: 同一出口, 渲染与直连交替, 相邻间隔落在设定内."""
+    use = "direct" if global_proxy is None and site_proxy is None else "jp1"
+    sent, direct, rendered = _direct_and_rendered(
+        monkeypatch, exits=exits, use=use, global_proxy=global_proxy, site_proxy=site_proxy
+    )
+    for send in (direct, rendered, direct, rendered):
+        await send()
+    assert [b - a for a, b in itertools.pairwise(sent)] == [2, 2, 2]
+
+
+@pytest.mark.asyncio
+async def test_rendered_on_another_ip_does_not_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    """(fork, Q485) 出口不同互不影响: 渲染走 jp2, 直连走 jp1."""
+    sent, direct, rendered = _direct_and_rendered(monkeypatch, exits=_JP, use="jp1", global_proxy=JP2)
+    await direct()
+    await rendered()
+    assert sent[1] == sent[0]
+
+
+@pytest.mark.asyncio
+async def test_rendered_follows_the_account_layer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """(fork, Q485) 账号站: 非主账号的渲染与它自己出口的直连同一个桶, 主账号仍是整站那一份, 两者互不占用."""
+    clock = _clock_limiters(monkeypatch)
+    named, _direct, _global = _known_exits(NetworkConfig.model_validate({"proxy_exits": _JP}))
+    plan = SitePlan(
+        sites=("javdb",), exits=(named["jp1"], named["jp2"]), scope="exit", sticky=True, rate=0.5, accounts=True
+    )
+    limiters = RateLimiters(default_rate=0.5)
+    router = ExitRouter({HOST: plan}, ExitHealth(FakeClock()), limiters)
+    web = WebClient(limiters=limiters, exit_router=router)
+
+    async def render(proxy: str) -> float:
+        with render_exit(proxy):
+            await web.acquire(f"https://{HOST}/web")
+        return clock.now
+
+    main = await render(JP1)
+    other = await render(JP2)
+    assert other == main  # 另一个账号的出口, 不等主账号
+    await router._exit_limiter(plan, HOST, named["jp2"]).acquire()  # 同一账号的直连
+    assert clock.now - other == 2
+    assert router.rendered_limiter(HOST, JP1) is None  # 主账号: 整站那一份
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("proxy", [None, JP1])
 async def test_connected_address_is_checked_only_for_direct_requests(
@@ -1503,3 +1609,27 @@ async def test_javten_clearance_pages_keep_five_seconds_apart(monkeypatch: pytes
     await asyncio.gather(*(view.get_html(f"https://{host}/ja/jav/search?kw={n}") for n in ("a", "b")))
     assert len(started) == 2
     assert started[1] - started[0] >= 5
+
+
+@pytest.mark.asyncio
+async def test_clearance_download_is_paced_on_the_exit_it_leaves_from(monkeypatch: pytest.MonkeyPatch) -> None:
+    """(fork, Q485) 带过盾记录的直连走过盾记录的出口: 与从那个出口直连的请求同一个桶, 不占整站主机桶."""
+    clock = _clock_limiters(monkeypatch)
+    hot = _hot(_JP, {"proxy_exits": ["jp1"], "rate_limit": 0.5}, {"proxy": JP1})
+    limiters = RateLimiters.from_config({}, hot.scraping.site_config, SITE_URLS)
+    router = ExitRouter.from_config(hot, SITE_URLS, {}, ExitHealth(FakeClock()), limiters)
+    assert router is not None
+    web = WebClient(proxy=JP1, limiters=limiters, exit_router=router)
+    sent: list[float] = []
+
+    async def send(*_args: object, **_kwargs: object) -> object:
+        sent.append(clock.now)
+        return SimpleNamespace(status_code=200, headers={}, content=b"ok", url=f"https://{HOST}/i", cookies={})
+
+    monkeypatch.setattr(web._session, "request", send)
+    access = DirectAccess({"cf_clearance": "FAKE"}, "Mozilla/5.0 Chrome/142.0.0.0", "chrome", JP1)
+    with render_exit(JP1):
+        await web.acquire(f"https://{HOST}/page")
+    rendered_at = clock.now
+    await web._send("GET", f"https://{HOST}/i", access=access, use_proxy=False)
+    assert sent[0] - rendered_at == 2

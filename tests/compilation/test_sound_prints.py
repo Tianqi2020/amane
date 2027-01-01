@@ -12,7 +12,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from amane.compilation.sound.extract import ReadStalled, take_print, video_there
+from amane.compilation.sound.extract import ReadStalled, _why, take_print, video_there  # pyright: ignore[reportPrivateUsage]
 from amane.compilation.sound.match import MIN_SECONDS, compare
 from amane.compilation.sound.prints import RATE, NoSound, PrintBuilder, SoundPrint, joined
 from amane.transcode.process import ToolFailed
@@ -82,6 +82,20 @@ def test_empty_print_matches_nothing() -> None:
 
 
 FFMPEG = shutil.which("ffmpeg")
+
+
+@pytest.mark.parametrize(
+    ("complaint", "reason"),
+    [
+        ("[mov] moov atom not found\nx.mp4: Invalid data found when processing input", "视频文件不完整"),
+        ("x.mp4: Invalid data found when processing input", "文件内容损坏"),
+        ("x.mp4: Input/output error", "读盘出错"),
+        ("something new", "ffmpeg 读不出声音 (返回错误 1): something new"),
+        ("", "ffmpeg 读不出声音 (返回错误 1)"),
+    ],
+)
+def test_ffmpeg_complaints_are_reported_in_chinese(complaint: str, reason: str) -> None:
+    assert _why(complaint, 1).startswith(reason)
 
 
 @pytest.mark.skipif(FFMPEG is None, reason="本机没有 ffmpeg")

@@ -24,8 +24,14 @@ from ..library.subtitle_judgement import SubtitleOutcome, is_read_error
 from ..media.video_probe import probe_video_size
 from ..parsing import effective_definition, parse_file_info
 from ..utils.path import nfc_path, path_is_under, path_key
-from ..utils.threads import in_thread, path_is_dir
-from ._common import ExternalSubtitleState, judge_external_subtitle, path_number, register_media_file
+from ..utils.threads import path_is_dir, read_in_thread
+from ._common import (
+    ExternalSubtitleState,
+    find_moved_row,
+    judge_external_subtitle,
+    path_number,
+    register_media_file,
+)
 from .duration_review import check_durations
 from .file_marks import auto_marks_ineligible_reason
 from .missing_files import RemovalBasis, judge_missing
@@ -121,7 +127,7 @@ def subtitle_rules_changed(previous: Mapping[str, Any] | None, current: Mapping[
     return "extensions" in previous and previous["extensions"] != current.get("extensions")
 
 
-@in_thread
+@read_in_thread
 def _is_ruled_out(path: Path, scope: Path, scan: LibraryScan) -> bool:
     """文件还在、扫描 ``scope`` 却没命中: 是不是被库规则, 或遍历不进入的目录排除的."""
     if scan.classify(path) is not LibraryFileKind.MEDIA:
@@ -258,6 +264,20 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
                         write = await self._repo.update_media_file_path(old.id, str(file_path))
                         if write.updated is not None:
                             existing_by_path[file_key] = write.updated
+                    if file_key not in existing_by_path:
+                        # (fork, Q506) 换了目录的同一个文件: 改原来那一行的路径, 不删一行建一行.
+                        old = await find_moved_row(self._repo, library, file_path, hit.size)
+                        if old is not None:
+                            assert old.id is not None
+                            write = await self._repo.update_media_file_path(old.id, str(file_path))
+                            if write.updated is not None:
+                                existing_by_path[file_key] = write.updated
+                                existing = [f for f in existing if f.id != old.id]  # 已不在原路径, 不参与下面的移除
+                                if old.metadata_id is not None:
+                                    duration_changed.add(old.metadata_id)  # 副本分组看目录: 换目录后重判片长
+                                logger.info(
+                                    "moved file followed", src=old.path, dest=str(file_path), media_file_id=old.id
+                                )
                     if file_key not in existing_by_path:
                         media = await register_media_file(
                             self._repo, payload.library_id, file_path, library=library, scan_hit=hit

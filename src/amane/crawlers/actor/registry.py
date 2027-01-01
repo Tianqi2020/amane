@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from ...live_setting import live
+
 if TYPE_CHECKING:
     from .base import ActorCrawler
 
@@ -26,6 +28,8 @@ class ActorCrawlerRegistry:
     def running_task_limits(self) -> dict[str, int]:
         """(fork) 声明了 ``max_running_actor_tasks`` 的来源 -> 上限."""
         limits = {name: cls.profile().max_running_actor_tasks for name, cls in self._classes.items()}
+        if limits.get("xslist") is not None:  # (fork, Q576) 按设置
+            limits["xslist"] = live("actor_scraping.xslist_concurrent_actors", limits["xslist"])
         return {name: limit for name, limit in limits.items() if limit is not None}
 
 

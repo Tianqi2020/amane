@@ -222,9 +222,10 @@ class ExcludedSource(BaseModel):
 class WitnessOutcome(BaseModel):
     """用户文件的证据参与身份核对的结果 (``aggregate.identity.WitnessReport``)."""
 
-    decision: Literal["none", "discredited", "user", "file", "vote", "duration", "held"]
+    decision: Literal["none", "discredited", "user", "file", "vote", "duration", "held", "unmatched"]
     """``user`` 用户本人定的 / ``file`` 文件时长印证 / ``vote`` 旧 NFO 加多个独立站点组 (无文件印证, 留待审) /
-    ``held`` 定不下 (对立站不供值, 留待审) / ``discredited`` 旧 NFO 失信, 照站与站之间的规则."""
+    ``held`` 定不下 (对立站不供值, 留待审) / ``discredited`` 旧 NFO 失信, 照站与站之间的规则 /
+    ``unmatched`` (fork) 手改值与所有来源都对不上 (不排除, 记存疑待审)."""
     strength: Literal["user", "file", "nfo"]
     supporting: list[str] = Field(default_factory=list)
     """与用户文件判为同一片的站."""
@@ -1876,6 +1877,9 @@ class ActorScrapePayload(BaseModel):
     """(fork) 排任务的调度器自己管退避: 执行器不再叠一层网络重试."""
     refetch_sites: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     """(fork) ``reparse_sites`` 里没存原文时允许联网补抓的站 (``RuleChange.refetch``); 默认空 = 不联网, 等缓存到期."""
+    fetch_absent_sites: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """(fork, Q529) 她还没有这几个站的快照时另排一次只取它们的联网刮削 (同一代码版本只排一次): 登记的 ``refetch`` 里不在它自己 ``reparse``
+    里的站 (``handlers/facet_rule_rerun._queue_actors``); 有快照的不动."""
     backfill: bool = Field(default=False, exclude_if=lambda v: not v)
     """(fork) 缺项补问 (``handlers/actor_site_backfill.py``): 开关 ``scraping.online_backfill`` 关掉后排着的直接跳过."""
     daily_share: dict[str, int] = Field(default_factory=dict, exclude_if=lambda v: not v)
@@ -2144,6 +2148,8 @@ class NfoFieldSyncResult(BaseModel):
     not_found: int = 0
     """找不到 NFO (含目录里有多个视频无法确定、库设置了链接模板)."""
     failed: int = 0
+    problems: list[str] = Field(default_factory=list)
+    """(fork, Q395) 没改成的逐项 (番号、路径、原因), 最多记 200 条; 全部记在任务日志里."""
     skipped_unorganized: int = 0
     """跳过: 影片所在库设了整理去向 (源库, 尚未整理); 不改源库的 NFO, 整理时会写新的."""
     reorganize_tasks: int = 0

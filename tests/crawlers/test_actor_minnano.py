@@ -386,3 +386,17 @@ def test_overview(sections: dict[str, str], expected: str | None) -> None:
     assert meta is not None
     assert meta.overview == expected
     assert normalize_long_text(meta.overview) == expected  # 落库归一不再改一次
+
+
+def test_q529_alias_that_is_also_a_tag_keeps_its_name() -> None:
+    """(fork, Q529) 別名行的名字同时出现在タグ里: 正文照收, 不能只留下读音."""
+    html = (
+        '<div class="act-profile"><h2>柚月あい （ゆづきあい / Yuzuki Ai）</h2><table>'
+        f"{_alias_row('中山こころ （なかやまこころ / Nakayama Kokoro）')}</table></div>"
+        "</div>"
+    ).replace(
+        "</table></div>",
+        '<tr><td><span>タグ</span><div class="tagarea"><a>中山こころ</a></div></td></tr></table></div>',
+    )
+    meta = parse_minnano_detail(html, page_url="https://x.invalid/actress1.html", base_url="https://x.invalid")
+    assert meta is not None and "中山こころ" in meta.aliases

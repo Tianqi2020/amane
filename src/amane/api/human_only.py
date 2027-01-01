@@ -363,7 +363,19 @@ SCRIPT_TOOLS: Final[frozenset[str]] = READ_ONLY_TOOLS | frozenset(
     }
 )
 
+READ_ONLY_POSTS: Final[tuple[str, ...]] = (  # (fork, Q620) 不进修改记录 (``api/middleware.py``)
+    "/transcode/originals",
+    "/cloud115/originals",
+    "/libraries/{library_id}/cleanup/selection",
+    "/media/batch/nfo-backups",
+    "/sources/duplicate-pages/preview",
+    "/data-usage/backups/sealed/contents",
+    "/data-usage/backups/confirm-preview",
+    "/localized-names/lookup",
+)
+"""用 POST 传参数的只读查询: 不改任何东西."""
 SCRIPT_ALLOWED: Final[tuple[tuple[str, tuple[tuple[str, str], ...]], ...]] = (
+    ("只读查询: 用 POST 传参数, 不改任何东西", tuple(_routes("POST", *READ_ONLY_POSTS))),
     ("工具派发: 本身按工具名判定, 受限任务类型与媒体库字段另查", (TOOL_ROUTE,)),
     (
         "界面配对的发起与领取; 本身不给脚本任何权限. 无人模式只给关 (收紧)",
@@ -391,6 +403,8 @@ SCRIPT_ALLOWED: Final[tuple[tuple[str, tuple[tuple[str, str], ...]], ...]] = (
                 "/cloud115/login/password",
                 "/cloud115/login/sms",
                 "/cloud115/login/qrcode",
+                "/cloud115/login/qrcode/confirm",  # (fork, Q606) 登录与检查登录从 GET 改成写请求
+                "/cloud115/login/check",
                 "/forum/login",
             ),
             *_routes("DELETE", "/config/sites/{site}/login", "/cloud115/login", "/forum/login"),
@@ -449,7 +463,6 @@ SCRIPT_ALLOWED: Final[tuple[tuple[str, tuple[tuple[str, str], ...]], ...]] = (
                 "/performer-flag/sync",
                 "/outputs/check",
                 "/outputs/stale-check",
-                "/localized-names/lookup",
                 "/localized-names/generate",
                 "/localized-names/refresh-wiki",
             ),
@@ -483,7 +496,6 @@ SCRIPT_ALLOWED: Final[tuple[tuple[str, tuple[tuple[str, str], ...]], ...]] = (
                 "POST",
                 "/cloud115/scan",
                 "/cloud115/scan/stop",
-                "/cloud115/originals",
                 "/cloud115/jobs/pause",
                 "/cloud115/jobs/resume",
                 "/cloud115/jobs/cancel",
@@ -500,7 +512,6 @@ SCRIPT_ALLOWED: Final[tuple[tuple[str, tuple[tuple[str, str], ...]], ...]] = (
                 "/cloud115/repack/check",
                 "/transcode/pause",
                 "/transcode/resume",
-                "/transcode/originals",
                 "/transcode/originals/move",
                 "/transcode",
                 "/transcode/retry",
@@ -516,10 +527,8 @@ SCRIPT_ALLOWED: Final[tuple[tuple[str, tuple[tuple[str, str], ...]], ...]] = (
         (
             *_routes(
                 "POST",
-                "/libraries/{library_id}/cleanup/selection",
                 "/libraries/{library_id}/image-trash/restore",
                 "/libraries/{library_id}/legacy-cleanup/preview",
-                "/media/batch/nfo-backups",
                 "/webhooks/clouddrive",
             ),
             *_routes("PATCH", "/libraries/{library_id}"),
@@ -531,7 +540,6 @@ SCRIPT_ALLOWED: Final[tuple[tuple[str, tuple[tuple[str, str], ...]], ...]] = (
             *_routes(
                 "POST",
                 "/sources/purge",
-                "/sources/duplicate-pages/preview",
                 "/sources/duplicate-pages/remove",
                 "/sources/purges/{purge_id}/restore",
                 "/sources/backfill",
@@ -541,10 +549,8 @@ SCRIPT_ALLOWED: Final[tuple[tuple[str, tuple[tuple[str, str], ...]], ...]] = (
                 "/maintenance/rescue-filled/revert",
                 "/placeholders/scan",
                 "/placeholders/auto-undo",
-                "/data-usage/backups/sealed/contents",
                 "/data-usage/backups/dismiss",
                 "/data-usage/backups/dismiss-missing",
-                "/data-usage/backups/confirm-preview",
             ),
         ),
     ),

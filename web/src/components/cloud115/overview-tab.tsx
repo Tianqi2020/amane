@@ -46,19 +46,21 @@ function ScanCard({ status }: { status: Cloud115Status }) {
   const chosen = status.include_paths.length > 0;
   const pending = submit.isPending || stopScan.isPending;
   const counts = { dirs: scan?.dirs_listed ?? 0, entries: scan?.entries_seen ?? 0 };
-  const line = status.scanning
-    ? status.last_scan?.status === "queued"
-      ? t("scan.queued")
-      : t("scan.running", counts)
-    : scan === null
-      ? t("scan.never")
-      : abandoned
-        ? t("scan.abandoned")
-        : paused
-          ? t("scan.paused", counts)
-          : unfinished
-            ? t("scan.unfinished", counts)
-            : t("scan.finished", { ...counts, time: formatTime(scan.finished_at) });
+  const line = status.scan_held
+    ? t("scan.held")
+    : status.scanning
+      ? status.last_scan?.status === "queued"
+        ? t("scan.queued")
+        : t("scan.running", counts)
+      : scan === null
+        ? t("scan.never")
+        : abandoned
+          ? t("scan.abandoned")
+          : paused
+            ? t("scan.paused", counts)
+            : unfinished
+              ? t("scan.unfinished", counts)
+              : t("scan.finished", { ...counts, time: formatTime(scan.finished_at) });
   const ask = (key: "restart" | "abandon", run: () => void) => {
     void confirm({
       title: t(`scan.${key}`),

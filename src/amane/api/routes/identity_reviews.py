@@ -62,11 +62,24 @@ def _item(review: IdentityReview, *, number: str, title: str | None, path: str) 
         reason=_reason(review),
         file_duration=review.file_duration,
         difference_reasons=list(review.difference_reasons),
-        differences=[IdentityDifference.model_validate(d) for d in review.differences if not d.get("context")],
+        differences=_differences(review),
         duration_gap=_duration_gap(review),
         mgs_edition=_mgs_edition(review),
         updated_at=review.updated_at,
     )
+
+
+def _differences(review: IdentityReview) -> list[IdentityDifference]:
+    """(fork) 认不出的差异行只跳过这一行并记日志, 不让整页列表读不出."""
+    out: list[IdentityDifference] = []
+    for item in review.differences:
+        if item.get("context"):
+            continue
+        try:
+            out.append(IdentityDifference.model_validate(item))
+        except ValidationError:
+            logger.warning("bad difference row ignored", review_id=review.id, field=item.get("field"))
+    return out
 
 
 def _reason(review: IdentityReview) -> str:

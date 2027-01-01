@@ -32,6 +32,7 @@ from ...db.cloud115_models import (
 from ...db.repos.cloud115 import ROOT_ID, FileRow, child_path
 from ...library.pack_io import MEDIA_NAME
 from ...library.rar import RarError
+from ...live_setting import live
 from ...media.packs import PackJob, in_thread, pack_files
 from ...parsing import frame_rate_label
 from ..api import Rejected
@@ -162,8 +163,8 @@ class Repacker:
         self._intake = intake
         self._read_headers = read_headers
         self._sleep = sleep
-        self._disk = asyncio.Semaphore(1)
-        """解压、算校验值、打包一次只做一份: 同一块硬盘上并着做更慢."""
+        self._disk = asyncio.Semaphore(live("cloud115.repack_parallel", 1))
+        """解压、算校验值、打包默认一次只做一份: 同一块硬盘上并着做更慢."""
         self._remote = remote or asyncio.Lock()
         """列目录、建文件夹、移动、删除一次一份: 两份同时建同名文件夹会撞."""
         self._staging = Staging(api, courier, setup.scope, setup.page_size, remote=self._remote, sleep=sleep)
@@ -192,7 +193,7 @@ class Repacker:
                 problem=trouble.problem,
                 detail=trouble.detail or None,
             )
-            logger.info("cloud115 original has a problem", original=original_id, problem=trouble.problem.value)
+            logger.warning("cloud115 original has a problem", original=original_id, problem=trouble.problem.value)
         await self._clear(original_id)
         return row
 

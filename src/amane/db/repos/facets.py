@@ -2,6 +2,7 @@ import contextlib
 import json
 import unicodedata
 from collections.abc import AsyncGenerator, Callable, Collection, Mapping, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, NamedTuple, Unpack, cast
@@ -152,6 +153,7 @@ from .facet_helpers import (
     replace_actor_aliases,
     set_facets_favorite,
 )
+from .facet_link_check import FacetLinkMismatch, find_facet_link_mismatches
 from .facet_rename_record import (  # (fork)
     FACET_TABLES,
     RENAME_KIND,
@@ -165,6 +167,7 @@ from .facet_rename_record import (  # (fork)
 from .facet_rename_record import (
     snapshot as rename_snapshot,
 )
+from .review_record import ALIASES_ACTION, REVIEW_ACTOR, open_adoption, reviewing  # (fork)
 from .undoable import capture_links, in_recorded_batches, note_new_links
 
 
@@ -378,6 +381,24 @@ def _clear_record(actors: Sequence[Actor], batch: str | None) -> dict[str, Any]:
         "entity_id": actors[0].id if len(actors) == 1 else None,
         "batch": batch,
     }
+
+
+@asynccontextmanager
+async def _recording_aliases(session: AsyncSession, actor_id: int, record: bool) -> AsyncGenerator[None]:
+    """(fork) 正常走完才提交. ``record`` 且这位演员还有没放回的「是同一人」确认 (``open_adoption``) 时, 别名行的变化记进修改记录
+    (批次同那次确认); 撤销确认时, 确认之后各次记下的别名变化按时间倒序一起退回 (``UndoRepoMixin._restore_adoption``).
+
+    要不要记按演员在修改记录里查, 不靠任务载荷带批次号: 哪条任务 (确认排的、并进去的、派生的) 来写都一样记,
+    确认放回之后就查不到, 不用去清排着的任务. 调用方须已取得写锁: 查询与放回都在写锁下, 放回提交之后写的一定查不到."""
+    adoption = await open_adoption(session, actor_id) if record else None
+    if adoption is None:
+        yield
+        await session.commit()
+        return
+    async with reviewing(session, REVIEW_ACTOR, batch=adoption.batch, action=ALIASES_ACTION) as keep:
+        await keep.watch_aliases(actor_id)
+        yield
+        await keep.commit(f"确认同一人之后并进的别名: 演员 {actor_id}", "actors", actor_id)
 
 
 async def _write_actor_person(session: AsyncSession, actor: Actor) -> Actor | None:
@@ -837,6 +858,11 @@ class FacetsRepoMixin(RepositoryMixinBase):
             changed = await relink_unlinked_actor_films(session, await film_ids_with_unlinked_actor_names(session))
             await session.commit()
         return len(changed)
+
+    async def check_facet_links(self) -> list[FacetLinkMismatch]:
+        """(fork) 只读: 名单 / 标签文字与关联行对不上的影片 (``facet_link_check.py``)."""
+        async with self._session() as session:
+            return await find_facet_link_mismatches(session)
 
     async def get_actor_film_numbers(self, actor_id: int) -> list[str]:
         """该演员出演的影片番号 (按番号升序); 演员不存在或没有影片为空."""
@@ -1492,27 +1518,29 @@ class FacetsRepoMixin(RepositoryMixinBase):
         rebase: Callable[[list[str]], tuple[list[str], Sequence[ActorCorrectionDraft]]],
         batch_id: str,
         applied_by: str,
+        record_aliases: bool = False,
     ) -> tuple[Actor | None, ActorCorrectionResult]:
         """(fork) 同 ``save_actor(aliases=...)``, 但既有别名行在同一个写事务里 (持写锁) 重读: ``rebase(当前行)`` 给出写回的既有行与
         要移进 ``actor_corrections`` 的纠正; 纠正、演员字段与别名行一起提交.
 
         刮削期间别的任务加的别名 (年份同名写法、手动加的、合并带来的) 不会被刮削开始时读的旧行冲掉; 中途出错整体回滚,
         不会出现「脏行已删、改写的写法还没写」. 别名已锁时不动别名行、不记纠正.
+        (fork) ``record_aliases``: 见 ``_recording_aliases`` (演员刮削传真).
         """
         result = ActorCorrectionResult()
         if actor.id is None:
             return None, result
         async with self._write_session() as session:
             await acquire_write_lock(session)
-            db = await _write_actor_person(session, actor)
-            if db is None:
-                return None, result
-            if ActorField.ALIASES not in locked_fields_of(db):
-                kept, drafts = rebase(await list_actor_aliases(session, actor.id))
-                if drafts:
-                    result = await apply_corrections_in_session(session, batch_id, drafts, applied_by=applied_by)
-                await replace_actor_aliases(session, db, [*kept, *site_aliases])
-            await session.commit()
+            async with _recording_aliases(session, actor.id, record_aliases):
+                db = await _write_actor_person(session, actor)
+                if db is None:
+                    return None, result
+                if ActorField.ALIASES not in locked_fields_of(db):
+                    kept, drafts = rebase(await list_actor_aliases(session, actor.id))
+                    if drafts:
+                        result = await apply_corrections_in_session(session, batch_id, drafts, applied_by=applied_by)
+                    await replace_actor_aliases(session, db, [*kept, *site_aliases])
             await session.refresh(db)
             return db, result
 

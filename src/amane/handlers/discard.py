@@ -13,6 +13,7 @@ import threading
 from contextlib import AsyncExitStack
 from dataclasses import replace
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -21,6 +22,7 @@ from pydantic import ValidationError
 
 from .. import task_issues  # (fork)
 from ..cloud115.parts import special_of
+from ..concurrency import stall  # (fork, Q425)
 from ..config import DiscardConfig, HotSettings
 from ..config.manager import DiscardPackKind
 from ..db.discard import DiscardedArchive, DiscardedMember, DiscardRecord, PackFile
@@ -43,9 +45,14 @@ from ..media.video_probe import media_report, probe_video_size
 from ..organize.subtitles import discover_subtitles
 from ..parsing.file_info import parse_file_info
 from ..utils.path import path_key
-from ..utils.settle import settle_before_cancel  # (fork)
+from ..utils.settle import finish_despite_cancel  # (fork)
 from ..utils.threads import existing_disk_path
-from ._common import LibraryTaskLocks, finalize_media_file, register_media_file
+from ._common import (
+    LibraryTaskLocks,
+    finalize_media_file,
+    register_media_file,
+    stalled_postpone,  # (fork, Q425)
+)
 from .discard_data_pack import build_pack_material, data_job
 from .discard_leftovers import find_leftovers
 from .discard_movie_nfo import combine_mirror, ensure_movie_nfos, mirror_notes, remove_movie_nfos
@@ -92,6 +99,11 @@ def _restore_tools(base: RarTool, config: DiscardConfig, archive: DiscardedArchi
             )
         return replace(base, password=password), []
     return base, [replace(base, password=password) for password in [*config.known_passwords(), ""]]
+
+
+async def _remove_restore_dirs(temps: Sequence[Path]) -> None:
+    for temp in temps:
+        await asyncio.to_thread(files.remove_restore_dir, temp)
 
 
 async def _lock_libraries(stack: AsyncExitStack, locks: LibraryTaskLocks, library_ids: Sequence[int]) -> None:
@@ -218,6 +230,9 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
         config = self._hot.discard
         await asyncio.to_thread(locate_rar, config.rar_path)
         all_libraries = await self._repo.list_libraries()
+        involved = [m.library_id for m in await self._repo.get_media_by_metadata_id(payload.metadata_id)]
+        if waiting := await stalled_postpone(self._repo, involved, extra=[config.archive_root]):  # (fork, Q425)
+            return waiting
         archive_root = await asyncio.to_thread(
             files.check_archive_root, config.archive_root, [Path(r) for lib in all_libraries for r in lib.roots]
         )
@@ -263,6 +278,7 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
         ]
         return pack_stems(metadata.number, metadata.variant, cds, taken)
 
+    @stall.writes  # (fork, Q425)
     async def _execute(
         self,
         payload: DiscardPayload,
@@ -310,8 +326,9 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
                 raise files.DiscardError(f"打包失败, 已撤掉写出的包, 原文件未动: {exc}") from exc
             raise
         # 从这里起动原文件: 整段不可被取消打断, 否则会停在「原文件已改名、数据库未记」的中间态.
-        return await settle_before_cancel(
-            self._commit(payload, media_files, libraries, plans, discarded_at, packed, pictures, token, reused)
+        return await finish_despite_cancel(
+            self._commit(payload, media_files, libraries, plans, discarded_at, packed, pictures, token, reused),
+            on_dropped=partial(task_issues.warn_late_cancel, metadata.number),
         )
 
     async def _pack_videos(
@@ -534,6 +551,10 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
             raise files.DiscardError("该影片不是弃置状态")
         record = _load_record(metadata, strict=not payload.clear_only)
         libraries = {lib.id: lib for lib in await self._repo.list_libraries() if lib.id is not None}
+        involved = [a.library_id for a in record.archives if a.library_id in libraries]
+        folders = [self._hot.discard.archive_root]
+        if waiting := await stalled_postpone(self._repo, involved, extra=folders):  # (fork, Q425)
+            return waiting
         async with AsyncExitStack() as stack:
             await _lock_libraries(
                 stack, self._locks, [a.library_id for a in record.archives if a.library_id in libraries]
@@ -550,6 +571,7 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
         info = (await self._repo.download_library_info([meta.number])).get(number_key(meta.number))
         return info is not None and info.has_video
 
+    @stall.writes  # (fork, Q425)
     async def _clear_only(
         self, payload: DiscardRestorePayload, record: DiscardRecord, libraries: dict[int, Library]
     ) -> TaskResult[DiscardRestoreResult]:
@@ -609,6 +631,7 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
             ),
         )
 
+    @stall.writes  # (fork, Q425)
     async def _extract_and_place(
         self, payload: DiscardRestorePayload, record: DiscardRecord, libraries: dict[int, Library], metadata: Metadata
     ) -> TaskResult[DiscardRestoreResult]:
@@ -645,6 +668,8 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
         # (fork) .internal 先解开 (密码找不到就在动任何文件之前停下)
         prepared, notes, pending = await self._prepare_internal(payload.metadata_id, record)
         token: str | None = None
+        placed = False
+        late = partial(task_issues.warn_late_cancel, metadata.number)
         try:
             # (fork) 动手前记下 (原位置上现在都没有文件才记: 恢复时只会收走这次放回去的)
             targets = [m for a in record.archives for m in a.members]
@@ -684,16 +709,21 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
                     logger.info("discard restore step", archive=str(pack), detail=line)
                 moves.extend((temp / Path(m.path).name, Path(m.path)) for m in archive.members)
             # 放回、登记与清状态不可被取消打断, 否则会停在「文件已放回、状态还是弃置」.
-            return await settle_before_cancel(
-                self._place_and_finish(payload, record, libraries, moves, prepared, notes, pending)
+            result = await finish_despite_cancel(
+                self._place_and_finish(payload, record, libraries, moves, prepared, notes, pending), on_dropped=late
             )
+            placed = True
+            return result
         finally:
             # (fork) 走到这里进程没被杀: 放回失败时 place_back 自己退回, 记录不再需要
             op_intents.done(token)
             if prepared is not None:
                 prepared.close()
-            for temp in temps:
-                await asyncio.shield(asyncio.to_thread(files.remove_restore_dir, temp))
+            cleanup = _remove_restore_dirs(temps)
+            if placed:  # (fork, Q610) 已放回: 清临时目录时再来的取消同样作罢
+                await finish_despite_cancel(cleanup, on_dropped=late)
+            else:
+                await asyncio.shield(cleanup)
 
     async def _place_and_finish(
         self,

@@ -2,12 +2,13 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Response
 
 from ...db.models import CostarStatus, SortOrder, TaskType
 from ...db.repository import Repository  # (fork)
 from ...db.review_sort import CostarSortField
 from ...handlers.rule_rerun import adopt_payload  # (fork)
+from ...undo import new_batch  # (fork)
 from ..deps import RepoDep, RuntimeDep
 from ..models.costars import (
     CostarDecisionResponse,
@@ -19,6 +20,7 @@ from ..models.costars import (
     CostarListResponse,
 )
 from ..support.costars import costar_item, lineage_changes
+from ..support.undo_header import offer_undo  # (fork)
 
 router = APIRouter(prefix="/costars", tags=["costars"])
 
@@ -91,17 +93,21 @@ async def _recompute_films(repo: Repository, metadata_ids: set[int]) -> None:
 
 
 @router.post("/groups/decide")
-async def decide_costar_group(req: CostarGroupDecisionRequest, repo: RepoDep) -> CostarGroupDecisionResponse:
+async def decide_costar_group(
+    req: CostarGroupDecisionRequest, repo: RepoDep, response: Response
+) -> CostarGroupDecisionResponse:
     """整组采纳 / 驳回: 处理请求点名的记录 (与逐条 adopt / revoke 同一路径; 采纳的片各排一次缓存重算).
 
     只处理写入那一刻仍是待审、且仍在这个名字下的记录; 其余记进 ``skipped``. 一条都处理不了时 404.
+    整组的决定记在同一个修改记录批次 (应答头 ``X-Undo-Batch``), 可整批撤销.
     """
+    batch = new_batch()  # (fork)
     status = CostarStatus.ADOPTED if req.action == "adopt" else CostarStatus.REVOKED
     done = 0
     skipped: list[int] = []
     adopted: set[int] = set()
     for record_id in dict.fromkeys(req.record_ids):
-        row = await repo.set_costar_decision(record_id, status, pending_name=req.name)
+        row = await repo.set_costar_decision(record_id, status, pending_name=req.name, batch=batch)
         if row is None:
             skipped.append(record_id)
             continue
@@ -111,6 +117,7 @@ async def decide_costar_group(req: CostarGroupDecisionRequest, repo: RepoDep) ->
     if not done:
         raise HTTPException(status_code=404, detail="这些共演记录已经不是待审了, 请刷新")
     await _recompute_films(repo, adopted)  # (fork)
+    offer_undo(response, batch, done)
     return CostarGroupDecisionResponse(action=req.action, records=done, skipped=skipped)
 
 

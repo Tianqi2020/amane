@@ -1,5 +1,6 @@
 """任务可观测会话 / 导出 表测试."""
 
+import io
 import json
 import zipfile
 from io import BytesIO
@@ -24,6 +25,7 @@ from amane.observability.models import (
     SiteOutcomeRecord,
 )
 from amane.observability.recorder import Recorder, _LogOnly, task_dir_for
+from amane.secret_scrub import account_names, register_secrets, scrub_body, scrub_text
 
 
 @pytest.fixture
@@ -464,3 +466,112 @@ def test_http_exchange_not_found_logs_info_not_warning(tmp_path: Path, task: Tas
         rec.record_http(url="https://e.com/ok", status=200, error=None, **base)
     levels = [e["log_level"] for e in logs if e["event"] == "http exchange"]
     assert levels == ["info", "info", "warning", "debug"]
+
+
+def test_account_name_stays_out_of_the_record_and_the_export(tmp_path: Path, task: Task):
+    """(fork, Q490) 登录后页面回显的账号名: 任务记录正文与导出包里都没有 (链接上认出来的, 和设置里填的)."""
+    nav = '<a class="navbar-link" href="/users/profile"><span></span> FAKEacct-9 </a>'
+    pages = [f"<html>{nav}</html>", "<html>hi FAKEacct-9</html>", "<html>user FAKEconfigured_1</html>"]
+    register_secrets({"scraping": {"site_config": {"javdb": {"login_username": "FAKEconfigured_1"}}}})
+    try:
+        rec = Recorder.begin(tmp_path, task, HotSettings())
+        for number, page in enumerate(pages):
+            rec.record_http(
+                method="GET",
+                url=f"https://example.test/{number}",
+                status=200,
+                error=None,
+                content_type="text/html",
+                body=page.encode(),
+                elapsed_ms=1,
+            )
+        rec.finalize(task, success=False, error="boom", debug_capture=False)
+        root = task_dir_for(tmp_path, 42)
+        stored = b"".join(path.read_bytes() for path in sorted((root / "http" / "bodies").iterdir()))
+        (root / "http" / "bodies" / "old.html").write_bytes(pages[0].encode())  # 旧版本原样写下的
+        with zipfile.ZipFile(io.BytesIO(build_record_zip(tmp_path, 42))) as zf:
+            packed = b"".join(zf.read(name) for name in zf.namelist())
+    finally:
+        register_secrets({})
+    assert b"<html>" in stored
+    for blob in (stored, packed):
+        assert b"FAKEacct-9" not in blob and b"FAKEconfigured_1" not in blob
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        "甲乙丙",
+        "%E7%94%B2%E4%B9%99%E4%B8%99",
+        "%e7%94%b2%e4%b9%99%e4%b8%99",
+        "\\u7532\\u4e59\\u4e19",
+        "\\u7532\\u4E59\\u4E19",
+        "&#x7532;&#x4e59;&#x4e19;",
+        "&#30002;&#20057;&#19993;",
+    ],
+    ids=["plain", "url", "url-lower", "json", "json-upper", "entity-hex", "entity-dec"],
+)
+def test_account_name_is_masked_in_every_spelling(written: str):
+    page = '<a href="/users/profile">甲乙丙</a>'.encode()
+    names = account_names(page)
+    assert scrub_body(f"<p>{written}</p>".encode(), names) == b"<p>***</p>"
+
+
+@pytest.mark.parametrize(
+    ("name", "written", "masked"),
+    [
+        ("abcd", "ABCD", True),
+        ("abcd", "aBcD", True),
+        ("abcd", "%41%62%43%64", True),
+        ("abcd", "&#x0061;&#X0062;&#x43;&#100;", True),
+        ("abcd", "&#0097;&#00098;&#0099;&#000100;", True),
+        ("abcd", "&#97&#98&#99&#100", True),  # 浏览器也认省掉分号的实体
+        ("abcd", "\\u0041\\u0062\\u0063\\u0044", True),
+        ("甲乙丙", "&#x07532;&#x4e59;&#019993;", True),
+        ("abcd", "&#971;bcd", False),  # 是另一个字
+        ("abcd", "&#x61a;bcd", False),
+        ("甲乙丙", "甲乙", False),
+    ],
+)
+def test_account_name_case_and_entity_spellings(name: str, written: str, masked: bool):
+    """(fork, Q490) ASCII 账号名不分大小写; HTML 数字实体带前导零、省分号的也算同一个字."""
+    text = f"<p>{written}</p>"
+    assert (scrub_body(text.encode(), {name}) == b"<p>***</p>") is masked
+
+
+def test_short_configured_account_name_and_url_are_masked(tmp_path: Path, task: Task):
+    register_secrets({"scraping": {"site_config": {"javdb": {"login_username": "abq"}}}})
+    try:
+        rec = Recorder.begin(tmp_path, task, HotSettings())
+        link = '<a href="/users/profile">Zq用户9</a>'
+        for url, body in [("https://example.test/a", link), ("https://example.test/u?n=Zq%E7%94%A8%E6%88%B79", "abq")]:
+            rec.record_http(
+                method="GET",
+                url=url,
+                status=200,
+                error=None,
+                content_type="text/html",
+                body=body.encode(),
+                elapsed_ms=1,
+            )
+        rec.finalize(task, success=False, error="boom", debug_capture=False)
+        root = task_dir_for(tmp_path, 42) / "http"
+        stored = b"".join(path.read_bytes() for path in [root / "index.jsonl", *(root / "bodies").iterdir()])
+    finally:
+        register_secrets({})
+    assert b"abq" not in stored and b"%E7%94%A8" not in stored
+
+
+def test_account_names_do_not_touch_ordinary_logs():
+    register_secrets({"scraping": {"site_config": {"javdb": {"api_user": "sakura"}}}})
+    try:
+        assert scrub_text("actor sakura found") == "actor sakura found"
+        assert scrub_body(b"<p>sakura</p>", set()) == b"<p>***</p>"
+    finally:
+        register_secrets({})
+
+
+@pytest.mark.parametrize("href", ["myaccount.php", "/cn/myaccount.php", "./myaccount.php?x=1"])
+def test_account_link_may_be_relative_and_a_fixed_label_is_not_a_name(href: str):
+    assert account_names(f'<a href="{href}">Zq9name</a>'.encode()) == {"Zq9name"}
+    assert account_names(f'<a href="{href}">我的帐号</a>'.encode()) == set()

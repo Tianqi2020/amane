@@ -147,6 +147,8 @@ class IdentityRejudger(RowRejudger):
             return RejudgeOutcome.WITHDRAW, "副本的组成变了, 这个文件已不是某份副本的第一个文件", {}
         durations = [f.duration for f in group]
         cfg = self._hot.video_info
+        if facts.old_nfo_runtime:  # (fork, Q407)
+            return RejudgeOutcome.WITHDRAW, "标称片长只来自旧 NFO, 旧 NFO 不能当判定依据, 不算片长不符", {}
         if group.ambiguous or not duration_judgeable(facts.runtime, durations):
             return RejudgeOutcome.KEEP, "标称片长或文件时长缺失 / 分集号对不上, 现在判不了, 不动", {}
         if await self._repo.duration_segments_pending(row.media_file_id):

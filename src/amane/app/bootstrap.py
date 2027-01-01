@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+from collections import Counter
 from contextlib import suppress  # (fork)
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -25,7 +26,8 @@ from ..cloud115.jobs.service import JobService  # (fork)
 from ..cloud115.repack.service import RepackService  # (fork)
 from ..compilation.auto import CompilationAuto  # (fork)
 from ..compilation.sound.service import SoundService  # (fork)
-from ..config import SAFE_DIRS_ALLOW_ALL, ColdSettings, ConfigManager
+from ..concurrency import stall  # (fork, Q425)
+from ..config import SAFE_DIRS_ALLOW_ALL, ColdSettings, ConfigManager, HotSettings
 from ..config.access import log_access_policy  # (fork) 允许访问的网段
 from ..config.token import API_TOKEN_FILE, IMAGE_TOKEN_FILE, resolve_api_token, resolve_image_token
 from ..connections.log import connection_log
@@ -39,6 +41,7 @@ from ..db.repository import Repository
 from ..db.task_group_context import as_system_origin
 from ..dependencies.registry import build_dependency_service  # (fork)
 from ..downloads.auto import DownloadsAuto  # (fork)
+from ..enums import MetadataField
 from ..events import EventBus
 from ..forum.auto import ForumAuto  # (fork)
 from ..forum.hub import ForumHub  # (fork)
@@ -69,6 +72,7 @@ from ..handlers.rescue_failures import resolve_filled_elsewhere, resolve_never_a
 from ..handlers.scan_duplicates import cancel_scan_alert_rebuilds, request_scan_alert_rebuild
 from ..handlers.scrape import set_alert_sink
 from ..handlers.translation_rejudge import rejudge_translations  # (fork)
+from ..handlers.translation_rekey import rekey_translation_cache  # (fork)
 from ..handlers.video_info_backfill import queue_subtitle_rejudge  # (fork)
 from ..javlibrary_sync.auto import JavlibrarySyncAuto  # (fork)
 from ..library import InventoryStore, op_intents
@@ -175,11 +179,14 @@ from .runtime import (
     unavailable_sites_of,
 )
 from .series_backfill import backfill_series_state  # (fork)
+from .stall_monitor import watch_library_io  # (fork, Q425)
 from .startup_steps import StartupSteps  # (fork)
 from .task_log_usage import TaskLogUsageCache  # (fork)
 from .trash_janitor import TrashJanitor
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from sqlalchemy.ext.asyncio import AsyncEngine
 
     from .data_usage.models import DataUsagePart  # (fork)
@@ -232,6 +239,19 @@ async def label_legacy_translations(repo: Repository, cache: TranslationCache) -
         logger.info("legacy translations labelled", rows=labelled, models=sorted(models))
 
 
+async def rekey_translations(repo: Repository, cache: TranslationCache, hot: HotSettings) -> None:
+    """(fork, Q570) 译文缓存的旧行按原文补一份键, 只跑一次; 失败只记日志, 不挡启动 (旧行照旧按送翻译写法认)."""
+    try:
+        with failures.startup("translation_rekey", "启动时旧译文缓存没按原文补键"):
+            target = hot.scraping.field_language.get(MetadataField.PLOT)
+            result = await rekey_translation_cache(repo, cache, target)
+    except Exception:
+        logger.error("rekeying translation cache failed", exc_info=True)
+        return
+    if result is not None:
+        logger.info("translation cache rekeyed", **result)
+
+
 async def _fill_output_numbers(store: OutputsStore, db_path: Path) -> None:
     """(fork) 成果清单以前记的行里影片番号是空的, 启动后在后台补上 (不拖启动); 读写失败只记日志."""
     try:
@@ -279,6 +299,7 @@ class AppSession:
     _janitor_task: asyncio.Task[None] | None = field(default=None, repr=False)
     _scan_alert_task: asyncio.Task[None] | None = field(default=None, repr=False)
     _reparse_backfill_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
+    _facet_check_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _outputs_fill_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _performer_flag_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _compilation_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
@@ -292,6 +313,7 @@ class AppSession:
     _orphan_sweep_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _name_localize_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _loop_watch_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
+    _library_io_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork, Q425)
     _image_upkeep_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _backup_cleanup_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
 
@@ -326,6 +348,9 @@ class AppSession:
             await _finish(self._name_localize_task)
         if self._loop_watch_task is not None:  # (fork)
             await _finish(self._loop_watch_task)
+        if self._library_io_task is not None:  # (fork, Q425)
+            await _finish(self._library_io_task)
+            stall.use_limit(None)
         if self._image_upkeep_task is not None:  # (fork)
             await _finish(self._image_upkeep_task)
         if self._backup_cleanup_task is not None:  # (fork)
@@ -335,6 +360,8 @@ class AppSession:
             await _finish(self._janitor_task)
         if self._reparse_backfill_task is not None:  # (fork) 进度按批记着, 下次接着做
             await _finish(self._reparse_backfill_task)
+        if self._facet_check_task is not None:  # (fork) 只读
+            await _finish(self._facet_check_task)
         if self._scan_alert_task is not None:
             await _finish(self._scan_alert_task)
         if self._outputs_fill_task is not None:  # (fork)
@@ -402,13 +429,33 @@ async def _backfill_reparsed_raw(repo: Repository) -> None:
         failures.note("startup:reparsed_backfill", "重新解析的结果没补进库", exc, threshold=1, hint=failures.NEXT_START)
 
 
+async def _check_facet_links(repo: Repository) -> None:
+    """(fork) 启动时只读核对名单 / 标签文字与关联行, 对不上只记 WARNING (不改)."""
+    try:
+        found = await repo.check_facet_links()
+        if found:
+            logger.warning(
+                "facet links disagree with film fields",
+                films=len({item.metadata_id for item in found}),
+                by_kind=dict(Counter(str(item.kind) for item in found)),
+                numbers=sorted({item.number for item in found})[:20],
+            )
+    except Exception:
+        logger.warning("facet link check failed", exc_info=True)
+
+
 async def _rebuild_scan_alerts(repo: Repository, alerts: AlertBoard) -> None:
     # 与删库、改库触发的重算共用同一个单飞任务, 不并行写告警栏.
     await request_scan_alert_rebuild(repo, alerts)
 
 
-async def start_app(config: ConfigManager | None = None) -> AppSession:
-    """按约定顺序组装并启动完整进程, 返回可 ``aclose`` 的会话."""
+async def start_app(
+    config: ConfigManager | None = None, *, on_serving: Callable[[AppRuntime], None] | None = None
+) -> AppSession:
+    """按约定顺序组装并启动完整进程, 返回可 ``aclose`` 的会话.
+
+    (fork, Q605) ``on_serving`` 在运行时对象建好、启动补做开始之前调用一次.
+    """
     reset_sweep_throttle()  # 同一进程内重启: 清掉上一轮的「正在关闭」标志与节流记录
     config = config if config is not None else ConfigManager.with_cold()
     # (fork) 弃置压缩包的钥匙表: 当前与历史密码各补一把钥匙 (可重复跑)
@@ -432,7 +479,8 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     log_inventory(cold.log_dir)  # (fork) Q489: 现有日志文件记一次
 
     # (fork) 上一次启动的时刻: 启动补做写账号的任务只认那之后失败的
-    previous_boot = await asyncio.to_thread(swap_start_stamp, cold.data_dir, datetime.now(UTC))
+    this_boot = datetime.now(UTC)
+    previous_boot = await asyncio.to_thread(swap_start_stamp, cold.data_dir, this_boot)
     if swept := await asyncio.to_thread(sweep_stale_tmp, cold.data_dir):  # (fork) 上次崩溃留下的临时文件
         logger.info("stale temp files removed", count=swept)
 
@@ -654,6 +702,110 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         rehold_data_pack=data_pack_rehold(config),  # (fork)
     )
 
+    facet_rule_rerun = FacetRuleRerun(
+        repo, lambda: lineage_store, get_sources=lambda: sources_store, get_hot=lambda: config.hot
+    )  # (fork) 规则登记的自动重跑
+    post_batch_dedup = PostBatchDedup(repo, lambda: config.hot, facet_rule_rerun.underway)  # (fork)
+    outputs_stale_auto = OutputsStaleAuto(repo, facet_rule_rerun.underway)  # (fork) 自动重跑做完后的 NFO 过期检查
+    worker = AsyncWorker(
+        repo=repo,
+        handlers=handlers,
+        concurrency=hot.worker.concurrency,
+        poll_interval=hot.worker.poll_interval,
+        start_interval=hot.worker.start_interval,
+        shutdown_timeout=hot.worker.shutdown_timeout,
+        event_bus=event_bus,
+        log_dir=cold.log_dir,
+        get_hot=lambda: config.hot,
+        max_parked=hot.worker.effective_max_parked,  # (fork) 工作位软让位
+        on_groups_settled=settled_hooks(
+            ("规则重跑", facet_rule_rerun.on_groups),
+            ("自动查重", post_batch_dedup.on_groups),
+            ("NFO 过期检查", outputs_stale_auto.on_groups),
+            ("空条目清理", request_on_groups),
+        ),  # (fork) 规则重跑往下走 (先于批量查重: 它刚排上的同类查重就不再排)、批量刮削后自动查重、过期检查
+        on_groups_closing=post_batch_dedup.defer,  # (fork) 关闭时不再排任务, 只记下待查重的分组
+        extra_held_types=translation_gate().held_task_types,  # (fork) 翻译后端在等条件时纯翻译任务留队
+        unavailable_sites=lambda: unavailable_sites_of(
+            sessions, stack.browser, exit_health
+        ),  # (fork) 与重建 worker 时同一个构造
+    )
+    feed_service = FeedService(repo, web_client)
+
+    # (fork, Q501 / Q505) 界面会话与无人模式: 启动时从库里载入
+    access = AccessGeneration(repo, cold.data_dir)
+    ui_sessions = UiSessionService(repo, lambda: config.hot.access, cold.data_dir, generation=access)
+    unattended = UnattendedService(repo, event_bus, access)
+    ui_sessions.retract = partial(retract_after_reuse, ui_sessions, unattended, config)
+    await load_access(access, ui_sessions, unattended)
+
+    playback_state = PlaybackState()
+    runtime = AppRuntime(
+        ui_sessions=ui_sessions,  # (fork)
+        unattended=unattended,  # (fork)
+        data_usage_scans=data_usage_scans,  # (fork)
+        task_log_usage=task_log_usage,  # (fork)
+        repo=repo,
+        config=config,
+        worker=worker,
+        web_client=web_client,
+        http_client=http_client,
+        factory=factory,
+        event_bus=event_bus,
+        release_checker=ReleaseChecker(),
+        resource_store=resource_store,
+        proxy_failure_cache=ProxyFailureCache(),
+        feed_service=feed_service,
+        safe_dirs=safe_dirs,
+        api_token=api_token,
+        image_token=image_token,
+        translation_cache=translation_cache,
+        translation_coalescer=translation_coalescer,
+        ruling_store=ruling_store,
+        raw_page_store=raw_page_store,
+        sources_store=sources_store,
+        sources_purger=sources_purger,
+        lineage_store=lineage_store,
+        hot_source=hot_source,
+        r18_db=r18_db,
+        agent_service=agent_service,
+        plugin_manager=plugin_manager,
+        playback_state=playback_state,
+        library_locks=library_locks,
+        inventory_store=inventory_store,
+        legacy_cleanup_store=legacy_cleanup_store,
+        semantic=semantic_service,
+        playback_factory=PlaybackFactory(
+            plugin_manager=plugin_manager,
+            plugin_configs=hot.plugins,
+            http_client=http_client,
+            web_client=web_client,
+            data_dir=cold.data_dir,
+            proxy=hot.network.proxy,
+            state=playback_state,
+        ),
+        browser=stack.browser,
+        sessions=sessions,
+        exit_health=exit_health,  # (fork) 代理池
+        alerts=alerts,
+        forum=forum_hub,
+        recompute_worker=worker_main,  # (fork) 离线重算的多进程分片
+        cloud115_repack=cloud115_repack,  # (fork)
+        cloud115_jobs=cloud115_jobs,  # (fork)
+        transcode=transcode,  # (fork)
+        sound=sound,  # (fork)
+        dependencies=dependencies,  # (fork)
+        started_at=facet_rule_rerun.started_at,  # (fork)
+        llm_service=llm_service,
+    )
+    live: list[AppRuntime] = []
+    live.append(runtime)  # (fork)
+    # (fork, Q605) 到这里接口要用的东西都建好了: 可以开始接请求 (写请求仍等补做完, api/startup_gate.py).
+    # 下面的启动补做顺序不变.
+    if on_serving is not None:
+        on_serving(runtime)
+        await asyncio.sleep(0)
+
     # 上次若被强杀 (开发版重启脚本), 会留下永远 RUNNING 的行; 须在 worker 认领前清扫.
     # 先放回被中断的整理任务, 再对账整理意图 (被打断在「文件已挪、路径未提交」的补提交路径并补排整理):
     # 补排经 enqueue_organize 去重: 只有带 media_file_ids、选项相同的排队整理算覆盖; 放回的原任务按目录 / 整库时
@@ -676,8 +828,6 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         if requeued or failed:
             logger.warning("interrupted tasks from previous run", requeued=requeued, marked_failed=failed)
         await alert_interrupted(repo)  # (fork) 不自动续做的任务进告警栏
-
-    live: list[AppRuntime] = []
 
     def worker_running() -> bool:  # 改过设置后执行器会换新的, 要看现在的 (含退役中的)
         return any(r.running_task_count for r in live)
@@ -796,34 +946,6 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         if waiting:
             logger.info("files passed review, organize left to user", files=waiting)
 
-    facet_rule_rerun = FacetRuleRerun(
-        repo, lambda: lineage_store, get_sources=lambda: sources_store, get_hot=lambda: config.hot
-    )  # (fork) 规则登记的自动重跑
-    post_batch_dedup = PostBatchDedup(repo, lambda: config.hot, facet_rule_rerun.underway)  # (fork)
-    outputs_stale_auto = OutputsStaleAuto(repo, facet_rule_rerun.underway)  # (fork) 自动重跑做完后的 NFO 过期检查
-    worker = AsyncWorker(
-        repo=repo,
-        handlers=handlers,
-        concurrency=hot.worker.concurrency,
-        poll_interval=hot.worker.poll_interval,
-        start_interval=hot.worker.start_interval,
-        shutdown_timeout=hot.worker.shutdown_timeout,
-        event_bus=event_bus,
-        log_dir=cold.log_dir,
-        get_hot=lambda: config.hot,
-        max_parked=hot.worker.effective_max_parked,  # (fork) 工作位软让位
-        on_groups_settled=settled_hooks(
-            ("规则重跑", facet_rule_rerun.on_groups),
-            ("自动查重", post_batch_dedup.on_groups),
-            ("NFO 过期检查", outputs_stale_auto.on_groups),
-            ("空条目清理", request_on_groups),
-        ),  # (fork) 规则重跑往下走 (先于批量查重: 它刚排上的同类查重就不再排)、批量刮削后自动查重、过期检查
-        on_groups_closing=post_batch_dedup.defer,  # (fork) 关闭时不再排任务, 只记下待查重的分组
-        extra_held_types=translation_gate().held_task_types,  # (fork) 翻译后端在等条件时纯翻译任务留队
-        unavailable_sites=lambda: unavailable_sites_of(
-            sessions, stack.browser, exit_health
-        ),  # (fork) 与重建 worker 时同一个构造
-    )
     repo.set_group_notifier(worker.notify_groups)
     if paused := pause_state.load(cold.data_dir):  # (fork) 重启前按下的暂停还在
         worker.set_paused(True)
@@ -836,7 +958,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         try:  # (fork) 读不出上次没做完的任务: 照常启动, 自动任务先暂停, 由用户决定
             with failures.startup("unfinished_tasks", "启动时上次没做完的任务没读出来, 自动任务已暂停"):
                 resume_scope = await snapshot_unfinished(repo)
-                unfinished = await summarize_unfinished(repo, resume_scope)
+                unfinished = await summarize_unfinished(repo, resume_scope, hot.worker.held_types)
         except Exception:
             logger.warning("unfinished task snapshot failed", exc_info=True)
             worker.set_paused(True)
@@ -862,7 +984,9 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
                 logger.warning("unfinished tasks wait for decision", **unfinished.model_dump(exclude={"root_task_ids"}))
     try:  # (fork) 以前因连接池超时 / 数据库被锁直接记了失败的任务, 放回队列补做一次 (须在上面的恢复询问之后, 不算「上次没做完」)
         with failures.startup("revive_transient", "启动时以前因一时故障失败的任务没能放回队列"):
-            if revived := await revive_transient_failed(repo, REQUEUE_ON_SHUTDOWN, config.hot, previous_boot):
+            if revived := await revive_transient_failed(
+                repo, REQUEUE_ON_SHUTDOWN, config.hot, previous_boot, this_boot
+            ):
                 logger.info("tasks failed on temporary resource shortage requeued", count=revived)
     except Exception:
         logger.warning("requeue of transient failures failed", exc_info=True)
@@ -927,13 +1051,14 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     # 告警栏在进程内, 重启后补算只扫描库的同番号提醒. 候选组要读盘, NAS 离线时会卡住, 所以放后台并限时, 不拖启动.
     scan_alert_task = asyncio.create_task(_rebuild_scan_alerts(repo, alerts))
     reparse_backfill_task = asyncio.create_task(_backfill_reparsed_raw(repo))  # (fork) 只做一次, 后台, 不挡启动
+    facet_check_task = asyncio.create_task(_check_facet_links(repo))  # (fork) 每次启动只读核对一遍, 后台, 不挡启动
 
     cron_scheduler = CronScheduler(repo, r18=lambda: config.hot.r18, data_dir=cold.data_dir)  # (fork)
+    cron_scheduler.r18_record = lambda: db_import_record(runtime.r18_db)  # (fork) 热重载会换库实例, 每次现取
     cron_task = asyncio.create_task(cron_scheduler.start())
 
     outputs_fill_task = asyncio.create_task(_fill_output_numbers(outputs_store, cold.db_path))  # (fork)
 
-    feed_service = FeedService(repo, web_client)
     feed_task = asyncio.create_task(feed_service.start())
 
     emitter_task: asyncio.Task[None] | None = None
@@ -960,6 +1085,8 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     downloads_task = asyncio.create_task(DownloadsAuto(repo, config).run_forever())  # (fork)
     name_localize_task = asyncio.create_task(NameLocalizeAuto(repo, config).run_forever())  # (fork)
     loop_watch_task = asyncio.create_task(watch_event_loop())  # (fork) 事件循环停住时记下停在哪
+    stall.use_limit(lambda: config.hot.worker.library_io_timeout_seconds)  # (fork, Q425)
+    library_io_task = asyncio.create_task(watch_library_io(alerts, repo.list_libraries))  # (fork, Q425)
     image_upkeep_task = asyncio.create_task(  # (fork) 图片存量体检与补齐 (后台分批)
         run_image_upkeep(repo, resource_store, web_client, lambda: config.hot, cold.data_dir)
     )
@@ -997,77 +1124,9 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
             hint=failures.NEXT_START,
         )
 
-    # (fork, Q501 / Q505) 界面会话与无人模式: 启动时从库里载入
-    access = AccessGeneration(repo, cold.data_dir)
-    ui_sessions = UiSessionService(repo, lambda: config.hot.access, cold.data_dir, generation=access)
-    unattended = UnattendedService(repo, event_bus, access)
-    ui_sessions.retract = partial(retract_after_reuse, ui_sessions, unattended, config)
-    await load_access(access, ui_sessions, unattended)
-
-    playback_state = PlaybackState()
-    runtime = AppRuntime(
-        ui_sessions=ui_sessions,  # (fork)
-        unattended=unattended,  # (fork)
-        data_usage_scans=data_usage_scans,  # (fork)
-        task_log_usage=task_log_usage,  # (fork)
-        repo=repo,
-        config=config,
-        worker=worker,
-        web_client=web_client,
-        http_client=http_client,
-        factory=factory,
-        event_bus=event_bus,
-        release_checker=ReleaseChecker(),
-        resource_store=resource_store,
-        proxy_failure_cache=ProxyFailureCache(),
-        watcher_service=watcher_service,
-        feed_service=feed_service,
-        resume_pending=resume_pending,
-        resume_scope=resume_scope,
-        safe_dirs=safe_dirs,
-        api_token=api_token,
-        image_token=image_token,
-        translation_cache=translation_cache,
-        translation_coalescer=translation_coalescer,
-        ruling_store=ruling_store,
-        raw_page_store=raw_page_store,
-        sources_store=sources_store,
-        sources_purger=sources_purger,
-        lineage_store=lineage_store,
-        hot_source=hot_source,
-        r18_db=r18_db,
-        agent_service=agent_service,
-        plugin_manager=plugin_manager,
-        playback_state=playback_state,
-        library_locks=library_locks,
-        inventory_store=inventory_store,
-        legacy_cleanup_store=legacy_cleanup_store,
-        semantic=semantic_service,
-        playback_factory=PlaybackFactory(
-            plugin_manager=plugin_manager,
-            plugin_configs=hot.plugins,
-            http_client=http_client,
-            web_client=web_client,
-            data_dir=cold.data_dir,
-            proxy=hot.network.proxy,
-            state=playback_state,
-        ),
-        browser=stack.browser,
-        sessions=sessions,
-        exit_health=exit_health,  # (fork) 代理池
-        alerts=alerts,
-        forum=forum_hub,
-        recompute_worker=worker_main,  # (fork) 离线重算的多进程分片
-        cloud115_repack=cloud115_repack,  # (fork)
-        cloud115_jobs=cloud115_jobs,  # (fork)
-        transcode=transcode,  # (fork)
-        sound=sound,  # (fork)
-        dependencies=dependencies,  # (fork)
-        started_at=facet_rule_rerun.started_at,  # (fork)
-        llm_service=llm_service,
-    )
-    live.append(runtime)  # (fork)
-    cron_scheduler.r18_record = lambda: db_import_record(runtime.r18_db)  # (fork) 热重载会换库实例, 每次现取
+    runtime.watcher_service = watcher_service
+    runtime.resume_pending = resume_pending
+    runtime.resume_scope = resume_scope
     agent_service.bridge.safe_dirs = None if safe_dirs is None else list(safe_dirs)
     agent_service.bridge.watcher = watcher_service
     agent_service.bridge.cancel_running_task = runtime.cancel_task
@@ -1102,9 +1161,13 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     model_rerun_task = asyncio.create_task(
         AutoModelRerun(repo, lambda: config.hot, lambda: runtime.lineage_store, counts=retry_counts).run()
     )  # (fork) 自动重跑里「要模型」的片, 模型可用时补一次带模型的重算
-    rejudge_task = asyncio.create_task(  # (fork) 存量译文按译后检查重判一次, 不合格的排队重译
-        rejudge_translations(repo, lineage_store, config.hot, facet_rule_rerun.settled)
-    )
+
+    async def rekey_then_rejudge() -> None:  # (fork)
+        # (Q570) 补键要几分钟, 放后台; 没补完的旧行照旧按送翻译写法认. 重判排的重译在补键之后
+        await rekey_translations(repo, translation_cache, config.hot)
+        await rejudge_translations(repo, lineage_store, config.hot, facet_rule_rerun.settled)
+
+    rejudge_task = asyncio.create_task(rekey_then_rejudge())  # (fork) 存量译文按译后检查重判一次, 不合格的排队重译
     orphan_sweep_task = asyncio.create_task(  # (fork) 没有影片用的空条目: 有请求时与每天各清一次
         OrphanSweep(
             repo,
@@ -1127,6 +1190,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         _janitor_task=janitor_task,
         _scan_alert_task=scan_alert_task,
         _reparse_backfill_task=reparse_backfill_task,
+        _facet_check_task=facet_check_task,  # (fork)
         _outputs_fill_task=outputs_fill_task,  # (fork)
         _performer_flag_task=performer_flag_task,  # (fork)
         _compilation_task=compilation_task,  # (fork)
@@ -1141,6 +1205,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         _name_localize_task=name_localize_task,  # (fork)
         _backup_cleanup_task=backup_cleanup_task,  # (fork)
         _loop_watch_task=loop_watch_task,  # (fork)
+        _library_io_task=library_io_task,  # (fork, Q425)
         _image_upkeep_task=image_upkeep_task,  # (fork)
     )
     for value in vars(session).values():  # (fork) 各后台任务中途崩掉时进告警栏

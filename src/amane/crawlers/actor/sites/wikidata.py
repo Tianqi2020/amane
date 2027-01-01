@@ -27,7 +27,7 @@ from amane.net.errors import FailureReason, RequestError
 from amane.plugins.models import SourceCapability
 
 from ...base import CrawlerProfile
-from ...host_gate import paced
+from ...host_gate import paced, site_interval
 from ..base import ActorCrawler, known_site_ids
 from ..models import ActorMetadata
 from .wikipedia import (
@@ -171,7 +171,7 @@ class WikidataActorCrawler(ActorCrawler):
             return await paced(
                 self.client,
                 HOST,
-                MIN_INTERVAL,
+                site_interval(self.client, HOST, self.config, SiteName.WIKIDATA, MIN_INTERVAL),
                 lambda: self.client.get_json(url, cookies=self.cookies, headers=self.headers),
             )
         except RequestError as exc:

@@ -33,6 +33,7 @@ from ..account_keys import SITES_WITH_ACCOUNTS, account_key, split_account_key
 from ..concurrency.priority import PrioritySemaphore
 from ..crawlers.queue_clock import queue_wait, queued_semaphore
 from ..enums import CLEARANCE_SITES, SITES_WITHOUT_EXIT_SCOPE
+from ..live_setting import live
 from .errors import FailureKind, FailureReason, RequestFailure
 from .exit_errors import ExitsUnavailable
 from .http import _DOMAIN_KEY_PREFIX, HostPace
@@ -523,6 +524,31 @@ def missing_image(host: str | None, url: str, status: int | None, challenged: bo
 EXIT_PACED_HOSTS: Mapping[str, float] = {host: limits.interval for host, limits in HOST_LIMITS.items()}
 """(fork) 主机门 (``crawlers/host_gate.py``) 按出口各算间隔的主机 → 同一个 IP 相邻两次发出请求的最小间隔 (秒). 站点按出口限速且有几个出口能用时,
 各个出口的请求可以同时进行, 每个 IP 仍不快过这个间隔; 其余主机整站一个一个来."""
+# (fork, Q576) 设置里能改的那几项: 主机 -> (间隔字段, 整站倍数字段)
+_LIMIT_SETTINGS = {
+    "www.minnano-av.com": ("network.minnano_interval_seconds", "network.minnano_total_multiple"),
+    "seesaawiki.jp": ("network.seesaawiki_interval_seconds", None),
+}
+
+
+def host_interval(host: str, constant: float) -> float:
+    """(fork, Q576) ``host`` 的每 IP 间隔: 有设置项的按设置, 否则是调用方给的 ``constant``."""
+    fields = _LIMIT_SETTINGS.get(host)
+    return live(fields[0], constant) if fields else constant
+
+
+def host_limits(host: str) -> HostLimits | None:
+    """(fork, Q576) ``HOST_LIMITS`` 里这个主机现在生效的限速层次 (按设置)."""
+    limits = HOST_LIMITS.get(host)
+    if limits is None or host not in _LIMIT_SETTINGS:
+        return limits
+    interval_field, multiple_field = _LIMIT_SETTINGS[host]
+    multiple = limits.total_multiple
+    if multiple_field is not None:
+        multiple = live(multiple_field, multiple)
+    return replace(limits, interval=live(interval_field, limits.interval), total_multiple=multiple)
+
+
 EXIT_SINGLE_FLIGHT_HOSTS = frozenset(host for host, limits in HOST_LIMITS.items() if limits.single_flight)
 """(fork) 按出口各算时, 每个 IP 同时在途最多一个请求的主机."""
 DIRECT_AND_DEFAULT_SITES: Mapping[str, tuple[str, ...]] = {
@@ -823,8 +849,10 @@ class ExitRouter:
         network_rates: Mapping[str, float] | None = None,
         account_exits: Mapping[str, ExitSpec] | None = None,
         account_hosts: Mapping[str, str] | None = None,
+        shared_groups: Mapping[str, str] | None = None,  # (fork, Q485) 代理地址 → 显式填的出口分组
     ) -> None:
         self._plans = dict(plans)
+        self._shared_groups = dict(shared_groups or {})
         self._account_exits = dict(account_exits or {})
         """(fork) 多账号: 会话键 (``javdb`` / ``javdb@<名>``) → 该账号固定的出口."""
         self._current_exits = health.extra(ACCOUNT_EXITS_KEY, dict[str, str])
@@ -892,7 +920,7 @@ class ExitRouter:
     def note_limited(self, lease: ExitLease, retry_after: float | None) -> bool:
         """(fork) ``lease`` 收到 429 或人机验证. 标了 ``pause_all`` 的主机上几个 IP 接连如此就整站暂停; 返回整站是否在暂停."""
         host = lease.host
-        limits = HOST_LIMITS.get(host)
+        limits = host_limits(host)
         if limits is None or not limits.pause_all:
             return False
         if self.health.paused_in(host) > 0:
@@ -916,7 +944,7 @@ class ExitRouter:
 
     def halted_for(self, host: str | None) -> float:
         """(fork) ``pause_all`` 的主机还要整站暂停多少秒; 别的主机与没有暂停时为 0."""
-        limits = HOST_LIMITS.get(host) if host else None
+        limits = host_limits(host) if host else None
         return self.health.paused_in(host) if host and limits is not None and limits.pause_all else 0.0
 
     def halted(self, source: str) -> bool:
@@ -1112,15 +1140,20 @@ class ExitRouter:
             return self.limiters.get(host)
         return self._exit_limiter(plan, host, lease.spec)
 
-    def shared_limiter(self, host: str, proxy: str | None) -> SpacedLimiter | None:
-        """(fork, G-14) 不走出口路由的请求 (浏览器 / solver) 经 ``proxy`` 发出时, 若按出口限速的计划里有同一地址的出口,
-        返回那个出口的限速桶: 它同时占这个桶, 同一个 IP 不会有两份节奏. 没有这样的出口返回 ``None``."""
+    def rendered_limiter(self, host: str, proxy: str | None) -> SpacedLimiter | None:
+        """(fork, G-14 / Q485) 不走出口路由的请求 (浏览器 / solver) 经 ``proxy`` (``None`` = 直连) 发出时该占哪个桶:
+        与从同一个出口组直连的请求同一个. ``None`` = 整站那一个 (不按出口限速的计划、主账号的出口、计划里没有这个 IP).
+
+        层次与依据: 站点层按 IP 还是整站由计划的 ``scope`` 定 (用户 12-30, 见 ``_whole_site``); 账号层另算 (非主账号
+        按它的出口组一份, 会话的请求预算照旧另计). ``proxy`` 是按设置推的: 过盾请求和复用直连没指定代理时按直连算."""
         plan = self.plan_for(host)
-        if plan is None or plan.scope != "exit" or plan.accounts:
+        if plan is None or plan.scope != "exit":
             return None
-        address = None if not proxy else _proxy_address(proxy)
+        group = _address_group(proxy, self._shared_groups)
         for spec in plan.exits:
-            if (None if not spec.proxy else _proxy_address(spec.proxy)) == address:
+            if spec.group == group:
+                if plan.accounts and plan.is_primary(spec):
+                    return None
                 return self._exit_limiter(plan, host, spec)
         return None
 
@@ -1130,7 +1163,8 @@ class ExitRouter:
         if found is None:
             rate = self._network_rates.get(host, plan.rate)
             if host in EXIT_PACED_HOSTS:
-                rate = min(rate, 1 / EXIT_PACED_HOSTS[host])
+                limits = host_limits(host)
+                rate = min(rate, 1 / (limits.interval if limits is not None else EXIT_PACED_HOSTS[host]))
             found = self._limiters[key] = self._book.limiter(
                 key, rate, 0.0 if host in self._network_rates else plan.jitter, generation=self._generation
             )
@@ -1259,6 +1293,7 @@ class ExitRouter:
             network_rates=network.rate_limits,
             account_exits=account_exits,
             account_hosts=account_hosts,
+            shared_groups=_shared_groups(network),
         )
 
 

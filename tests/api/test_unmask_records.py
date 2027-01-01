@@ -78,6 +78,15 @@ async def test_list_shows_spans_tags_and_pending_filter(client: AsyncClient, rep
     pending = (await client.get("unmask-records", params={"pending_only": True})).json()
     assert [item["field"] for item in pending["items"]] == ["title"]
 
+    # (fork) 主模型没作答 (minor 类) 的待审单独筛
+    assert (await client.get("unmask-records", params={"unanswered": True})).json()["total"] == 0
+    marked = _title()
+    marked.spans[0] = marked.spans[0].model_copy(update={"model_unanswered": True})
+    await repo.record_unmask(metadata_id, [marked], tags=_tags())
+    only = (await client.get("unmask-records", params={"unanswered": True})).json()
+    assert [item["field"] for item in only["items"]] == ["title"] and only["total"] == 1
+    assert only["items"][0]["spans"][0]["model_unanswered"] is True
+
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_resolve_writes_decisions_and_queues_cached_rescrape(
@@ -263,6 +272,27 @@ async def test_groups_collect_the_same_masked_word_across_films_and_resolve_in_o
     for metadata_id in (first, second.id):
         decisions = await repo.list_unmask_decisions(metadata_id)
         assert [(d.masked, d.fill, d.action) for d in decisions] == [("●", "校", UnmaskDecisionAction.FILL)]
+
+    # (Q592) 整组定完: 默认不列, 「显示已定的组」里还在, 那一块可以整块撤销.
+    listed = (await client.get("unmask-records/groups")).json()["items"]
+    assert school["key"] not in {g["key"] for g in listed}
+    everything = (await client.get("unmask-records/groups", params={"include_decided": True})).json()["items"]
+    done_group = next(g for g in everything if g["key"] == school["key"])
+    assert {f["state"] for f in done_group["films"]} == {"film_manual"}
+    undo = await client.post(
+        "unmask-records/groups/resolve",
+        json={
+            "key": school["key"],
+            "action": None,
+            "scope": "state",
+            "state": "film_manual",
+            "rescrape": False,
+            "spans": [span for film in done_group["films"] for span in film["spans"]],
+        },
+    )
+    assert undo.json()["spans"] == 2, undo.text
+    again = (await client.get("unmask-records/groups")).json()["items"]
+    assert next(g for g in again if g["key"] == school["key"])["pending"] == 2
 
 
 def _word_title(state: UnmaskStatus = UnmaskStatus.REVIEW, **detail: object) -> FieldUnmask:

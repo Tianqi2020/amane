@@ -16,6 +16,7 @@ from amane.cloud115.api import (
     Cloud115Error,
     Cloud115LoginApp,
     Cloud115QrStatus,
+    LoginLost,
     QrToken,
     Rejected,
     Session,
@@ -25,9 +26,11 @@ from amane.cloud115.api import (
 from amane.cloud115.classify import Classifier
 from amane.cloud115.scan import Scanner
 from amane.cloud115.scope import Scope
+from amane.cloud115.session_store import session_path
 from amane.config.manager import Cloud115Config
 from amane.db.cloud115_models import Cloud115Op, Cloud115OpKind, Cloud115OpReason
 from amane.db.models import TaskStatus, TaskType
+from amane.handlers.cloud115_stale import STALE_APPLY_ALERT
 
 from ..cloud115.fake import FakeCloud115
 
@@ -80,7 +83,10 @@ async def test_qr_login_status_and_logout(client: AsyncClient, monkeypatch: pyte
     first = (await client.get("cloud115/login/status", params=query)).json()
     assert first == {"status": "scanned", "login": None}
     second = (await client.get("cloud115/login/status", params=query)).json()
-    assert second["status"] == "confirmed" and second["login"]["user_name"] == "tester"
+    assert second == {"status": "confirmed", "login": None}  # (Q606) 读请求不登录
+    assert logins == [] and (await client.get("cloud115/status")).json()["login"] is None
+    confirmed = (await client.post("cloud115/login/qrcode/confirm", json={"uid": "u1"})).json()
+    assert confirmed["status"] == "confirmed" and confirmed["login"]["user_name"] == "tester"
     assert logins == ["u1:tv"]
     assert (await client.get("cloud115/status")).json()["login"]["app"] == "tv"
 
@@ -91,8 +97,8 @@ async def test_qr_login_status_and_logout(client: AsyncClient, monkeypatch: pyte
     # 登录位跟着设置走: 改成微信小程序端后再扫码, 绑定到新登录位.
     resp = await client.patch("config", json={"cloud115": {"login_app": "wechatmini"}})
     assert resp.status_code == 200, resp.text
-    logins_states = _fake_qr(monkeypatch, [Cloud115QrStatus.CONFIRMED])
-    again = (await client.get("cloud115/login/status", params=query)).json()
+    logins_states = _fake_qr(monkeypatch, [])
+    again = (await client.post("cloud115/login/qrcode/confirm", json={"uid": "u1"})).json()
     assert again["login"]["app"] == "wechatmini" and logins_states == ["u1:wechatmini"]
 
 
@@ -173,7 +179,7 @@ async def test_submit_requires_login_and_finished_scan(
     ).status_code == 200
     assert (await client.post("cloud115/scan", json={})).status_code == 409
     _fake_qr(monkeypatch, [Cloud115QrStatus.CONFIRMED])
-    await client.get("cloud115/login/status", params={"uid": "u1", "time": 1, "sign": "s"})
+    await client.post("cloud115/login/qrcode/confirm", json={"uid": "u1"})
 
     assert (await client.post("cloud115/apply", json={"kinds": ["junk"], "seen": {"junk": ""}})).status_code == 409
     assert (await client.post("cloud115/apply", json={"kinds": []})).status_code == 422
@@ -200,7 +206,7 @@ async def test_scan_can_be_paused_abandoned_and_restarted(
     ).status_code == 200
     await app.state.runtime.stop_workers(closing=False)  # 改设置会重建并启动 worker: 改完再停, 免得它先认领了任务
     _fake_qr(monkeypatch, [Cloud115QrStatus.CONFIRMED])
-    await client.get("cloud115/login/status", params={"uid": "u1", "time": 1, "sign": "s"})
+    await client.post("cloud115/login/qrcode/confirm", json={"uid": "u1"})
     # 什么都没有时暂停、中止都不出错, 也不留下记录.
     for abandon in (False, True):
         assert (await client.post("cloud115/scan/stop", json={"abandon": abandon})).status_code == 204
@@ -368,7 +374,7 @@ async def test_partial_scan_needs_a_finished_one(
     ).status_code == 200
     assert (await client.post("cloud115/scan", json={"only_new": True})).status_code == 409
     _fake_qr(monkeypatch, [Cloud115QrStatus.CONFIRMED])
-    await client.get("cloud115/login/status", params={"uid": "u1", "time": 1, "sign": "s"})
+    await client.post("cloud115/login/qrcode/confirm", json={"uid": "u1"})
     for body, status, text in (
         ({"only_new": True}, 409, "还没做完"),
         ({"path": "/下载/甲"}, 409, "还没做完"),
@@ -392,7 +398,7 @@ async def test_folders_lists_subfolders_live(client: AsyncClient, monkeypatch: p
     fake.add("/说明.txt", size=1)
     assert (await client.get("cloud115/folders")).status_code == 409
     _fake_qr(monkeypatch, [Cloud115QrStatus.CONFIRMED])
-    await client.get("cloud115/login/status", params={"uid": "u1", "time": 1, "sign": "s"})
+    await client.post("cloud115/login/qrcode/confirm", json={"uid": "u1"})
     monkeypatch.setattr(routes, "build_web_api", lambda *_, **__: fake)
 
     top = (await client.get("cloud115/folders")).json()
@@ -409,13 +415,13 @@ async def test_status_requests_are_computed_one_at_a_time(client: AsyncClient, m
     """整机变慢时页面定时重取的状态请求会同时来好几个: 不各算一遍."""
     original, active, runs = routes._status, 0, []
 
-    async def counted(repo: Repository, config: Any) -> Any:
+    async def counted(repo: Repository, config: Any, runtime: Any) -> Any:
         nonlocal active
         active += 1
         runs.append(active)
         await asyncio.sleep(0.05)
         try:
-            return await original(repo, config)
+            return await original(repo, config, runtime)
         finally:
             active -= 1
 
@@ -466,7 +472,7 @@ async def test_apply_takes_only_the_list_the_user_saw(
     assert (await client.patch("config", json={"cloud115": chosen})).status_code == 200
     await app.state.runtime.stop_workers(closing=False)
     _fake_qr(monkeypatch, [Cloud115QrStatus.CONFIRMED])
-    await client.get("cloud115/login/status", params={"uid": "u1", "time": 1, "sign": "s"})
+    await client.post("cloud115/login/qrcode/confirm", json={"uid": "u1"})
     cfg = Cloud115Config.model_validate(chosen)
 
     async def scan() -> None:
@@ -490,7 +496,68 @@ async def test_apply_takes_only_the_list_the_user_saw(
     fake.add("/下载/SSIS-002/SSIS-002.mp4", size=11, sha1="B" * 40)
     await scan()
     assert (await client.get("cloud115/plan")).json()["digests"] != fresh
+    app.state.runtime.alerts.raise_alert(STALE_APPLY_ALERT, STALE_APPLY_ALERT, "warning", count="1")
     submitted = await client.post("cloud115/apply", json={"kinds": ["junk"], "seen": fresh})
     assert submitted.status_code == 202
+    assert STALE_APPLY_ALERT not in {alert.key for alert in app.state.runtime.alerts.items()}  # R-94: 提交后撤掉
     task = await repo.get_task(submitted.json()["task_id"])
     assert task is not None and len(task.payload["seen"]) == 2
+
+
+async def test_confirmed_qr_code_does_not_log_in_by_reading(
+    client: AsyncClient, app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(Q606) GET 不写 session.json; 跨站的登录请求被来源检查拒绝; 本页发的进修改记录."""
+    logins = _fake_qr(monkeypatch, [Cloud115QrStatus.CONFIRMED])
+    saved = session_path(app.state.runtime.config.cold.data_dir)
+    query = {"uid": "u1", "time": 1, "sign": "s"}
+    assert (await client.get("cloud115/login/status", params=query)).json()["status"] == "confirmed"
+    assert logins == [] and not saved.exists()
+
+    for path in ("cloud115/login/qrcode/confirm", "cloud115/login/check"):
+        cross = await client.post(path, json={"uid": "u1"}, headers={"sec-fetch-site": "cross-site"})
+        assert cross.status_code == 403, (path, cross.text)
+    assert logins == [] and not saved.exists()
+
+    own = await client.post("cloud115/login/qrcode/confirm", json={"uid": "u1"})
+    assert own.status_code == 200 and saved.exists()
+    logged = [item["path"] for item in (await client.get("operation-log")).json()["items"]]
+    assert "/api/cloud115/login/qrcode/confirm" in logged
+
+
+async def test_reading_a_lost_login_keeps_the_session(
+    client: AsyncClient, app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(Q606) 读请求遇到登录失效: 只报 409, 不删会话、不自动重新登录; 检查登录 (写请求) 才处理."""
+    _fake_qr(monkeypatch, [])
+    await client.post("cloud115/login/qrcode/confirm", json={"uid": "u1"})
+    saved = session_path(app.state.runtime.config.cold.data_dir)
+    before = saved.read_bytes()
+    relogins: list[bool] = []
+
+    class Lost:
+        async def account(self) -> object:
+            raise LoginLost("登录超时")
+
+        async def list_page(self, *_: Any, **__: Any) -> object:
+            raise LoginLost("登录超时")
+
+        async def close(self) -> None:
+            pass
+
+    def build(*_: object, auto_relogin: bool = True, **__: object) -> Lost:
+        relogins.append(auto_relogin)
+        return Lost()
+
+    monkeypatch.setattr(routes, "build_web_api", build)
+    for path in ("cloud115/account", "cloud115/folders"):
+        answer = await client.get(path)
+        assert answer.status_code == 409 and "登录已失效" in answer.json()["detail"], answer.text
+        assert saved.read_bytes() == before
+    assert relogins == [False, False]
+
+    cross = await client.post("cloud115/login/check", headers={"sec-fetch-site": "cross-site"})
+    assert cross.status_code == 403 and saved.read_bytes() == before
+    checked = await client.post("cloud115/login/check")
+    assert checked.status_code == 409 and not saved.exists()
+    assert relogins == [False, False, True]

@@ -89,6 +89,10 @@
     "itemNoSubject": "{{step}}: {{reason}} × {{times}}",
     "redoFailed": "Retry failed items",
     "redoSubmitted": "Retry submitted",
+    "cancelTooLate": {
+      "step": "Cancelled too late",
+      "reason": "The cancellation arrived during the final step, which has been completed"
+    },
     "emptyRoot": {
       "step": "Not deleted",
       "reason": "The library folder is empty (the drive may not be mounted). First make sure the drive is mounted; only if the folder really was emptied, put any file in it, then use “Remove dead entries”"
@@ -1623,6 +1627,8 @@
     "title": "Unfinished tasks from last time",
     "summary": "Last time left {{scrape}} scrape, {{organize}} organize and {{actor}} actor scrape tasks unfinished",
     "refreshExtra": " (plus {{n}} refresh)",
+    "othersExtra": " (also held: {{list}})",
+    "listSeparator": ", ",
     "sentenceEnd": ". ",
     "paused": "The task queue is paused until you decide.",
     "continue": "Continue",

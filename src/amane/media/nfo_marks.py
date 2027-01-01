@@ -18,6 +18,7 @@ from xml.sax.saxutils import escape, unescape
 import structlog
 from pydantic import BaseModel, ConfigDict
 
+from ..concurrency import stall  # (fork, Q425)
 from ..config import NfoConfig, NfoTagRule
 from ..db.models import FacetKind
 from ..db.repo_types import FacetRename
@@ -29,9 +30,9 @@ from ..parsing import NFO_DEFINITION_LABELS, is_protected_vr_spelling
 from ..parsing.nfo_files import NFO_SUFFIX, nfo_backup_path
 from ..utils.name_key import match_key
 from ..utils.settle import write_in_thread
-from ..utils.threads import in_thread
+from ..utils.threads import in_thread, read_in_thread
 from .movie_nfo import sync_after_write
-from .nfo_backup import NfoLookup, backup_nfo, find_nfo
+from .nfo_backup import NfoLookup, backup_nfo, find_nfo, read_only_refusal
 
 logger = structlog.get_logger()
 
@@ -398,6 +399,7 @@ def _failed(path: Path | None, reason: str) -> FileMarksNfoResult:
     return FileMarksNfoResult(outcome=FileMarksNfoOutcome.FAILED, path=path, reason=reason)
 
 
+@stall.watching
 def _locate_nfo(video_path: Path, nfo_path: Path | None, trailer_pattern: str | None) -> Path | NfoLookup:
     """已绑定条目优先用整理模板算出的 NFO 路径; 该文件不存在 (或未绑定) 时按视频旁的口径找, 兼容 MDCx 时代的命名.
 
@@ -416,7 +418,7 @@ def _locate_nfo(video_path: Path, nfo_path: Path | None, trailer_pattern: str | 
     return found
 
 
-@in_thread
+@read_in_thread
 def nfo_exists(video_path: Path, *, nfo_path: Path | None = None, trailer_pattern: str | None = None) -> bool:
     """更新文件标记会不会找到这个视频的 NFO (定位口径同 ``patch_nfo_file_marks``); 只读, 不写盘."""
     return isinstance(_locate_nfo(video_path, nfo_path, trailer_pattern), Path)
@@ -445,11 +447,14 @@ def _discard_tmp(tmp: Path) -> None:
 
 def _write_atomic(nfo: Path, data: bytes, *, backup: bool, library_root: Path | None = None) -> bool:
     """写入 NFO (见 ``_write_nfo_bytes``), 成功后把弃置片文件夹里的 ``movie.nfo`` 副本同步到新内容 (没有副本时什么也不做)."""
+    if (refusal := read_only_refusal(nfo)) is not None:  # (fork, Q607)
+        raise PermissionError(refusal)
     backed_up = _write_nfo_bytes(nfo, data, backup=backup, library_root=library_root)
     sync_after_write(nfo, library_root=library_root)
     return backed_up
 
 
+@stall.watching
 def _write_nfo_bytes(nfo: Path, data: bytes, *, backup: bool, library_root: Path | None = None) -> bool:
     """先写同目录临时文件, 再改名顶替原文件; 失败时先还原已做过的备份, 再尽力删临时文件, 抛出原始错误. 返回是否做了备份.
 

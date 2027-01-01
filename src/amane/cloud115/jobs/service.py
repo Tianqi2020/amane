@@ -626,7 +626,7 @@ class JobService:
             await self._repo.cloud115_change_job(
                 job.id, status=Cloud115JobStatus.PROBLEM, problem=exc.problem, detail=exc.detail
             )
-            logger.info("cloud115 transfer has a problem", job=job.id, problem=exc.problem.value)
+            logger.warning("cloud115 transfer has a problem", job=job.id, problem=exc.problem.value)
         except JobDropped as exc:
             await self._tell_turns(job, f"传到 115 没成: {exc.detail or '这件传输取消了'}")
             await self._repo.cloud115_change_job(

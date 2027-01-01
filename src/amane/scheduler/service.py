@@ -18,6 +18,7 @@ from ..db.raw_archive import ArchiveWriteError, record_field_change  # (fork)
 from ..enums import LibraryAutomation, LibraryIngest
 from ..events import EventBus, EventType
 from ..handlers._common import (
+    find_moved_row,
     inherit_scrape,
     path_number,  # (fork)
     refresh_external_subtitle,
@@ -789,13 +790,23 @@ class WatcherService:
             logger.debug("file event ignored while watch suspended", path=path_str)
             return
 
+        library = await self._repo.get_library(library_id)
+        moved: MediaFile | None = None
         async with self._move_lock:  # 等先到的移动改完: 原来占着这个路径的行可能正要移走
             existing = await self._repo.get_media_file_by_path(path_str)
+            if existing is None and library is not None:  # (fork, Q506) 换目录的移动报成「删 + 建」
+                moved = await find_moved_row(self._repo, library, path, await media_file_size(path))
+                if moved is not None:
+                    await self._follow_move(moved, path, library)
         if existing is not None:
             logger.debug("file already tracked", path=path_str)
             return
+        if moved is not None:
+            await recheck_after_removal(
+                self._repo, self._video_info() if self._video_info is not None else None, [moved.metadata_id]
+            )
+            return
 
-        library = await self._repo.get_library(library_id)
         media = await register_media_file(self._repo, library_id, path, library=library)
         assert media.id is not None
         logger.info("file discovered", path=path_str, media_file_id=media.id, library_id=library_id)
@@ -813,6 +824,14 @@ class WatcherService:
             request_scan_alert_rebuild_soon(self._repo, alert_sink())  # (fork) 只扫描库的同番号提醒
 
         await self._event_bus.emit(EventType.FILE_DISCOVERED, {"path": path_str, "media_file_id": media.id})
+
+    async def _follow_move(self, media: MediaFile, dest: Path, library: Library) -> None:
+        """(fork, Q506) 认出是移动: 原来那一行改到新路径, 别的不动 (番号不重认, 见 ``find_moved_row``)."""
+        assert media.id is not None
+        write = await self._repo.update_media_file_path(media.id, str(dest))
+        if write.updated is not None:
+            await refresh_external_subtitle(self._repo, write.updated, library)
+            logger.info("moved file followed", src=media.path, dest=str(dest), media_file_id=media.id)
 
     async def _on_file_deleted(self, path: Path) -> bool:
         """删除该路径的行, 返回是否删了. 不核对磁盘: 调用方须已确认文件不在, 或收到了明确的删除事件."""

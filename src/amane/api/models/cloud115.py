@@ -72,6 +72,10 @@ class Cloud115Status(BaseModel):
     last_finished_scan_at: datetime | None = None
     scanning: bool
     applying: bool
+    apply_held: bool = False
+    """(Q620) 整理任务在排队、没有一个在跑, 而且被挡着认领不了 (队列暂停或类型挡住)."""
+    scan_held: bool = False
+    """(Q620) 盘点任务同上."""
     last_scan: Cloud115LastScan | None = None
     last_apply: Cloud115LastApply | None = None
     categories: dict[str, Cloud115CategoryTotal] = Field(
@@ -117,7 +121,13 @@ class Cloud115QrToken(BaseModel):
 
 class Cloud115QrState(BaseModel):
     status: Cloud115QrStatus
-    login: Cloud115Login | None = Field(default=None, description="确认登录后才有")
+    login: Cloud115Login | None = Field(default=None, description="只有确认登录的 POST 返回")
+
+
+class Cloud115QrConfirm(BaseModel):
+    """(fork, Q606)"""
+
+    uid: str = Field(min_length=1, max_length=128, description="手机上已确认的那张二维码")
 
 
 class Cloud115ScanRequest(BaseModel):

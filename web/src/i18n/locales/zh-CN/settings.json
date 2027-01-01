@@ -1847,6 +1847,14 @@
       "placeholder_auto": {
         "label": "占位图自动规则",
         "description": "自动按数据校准图源大小、小图先和同片别站封面比对、同一网址被多个番号共用判占位; 裁决留痕并可按规则撤销。关闭后只留待审清单"
+      },
+      "rescue_timeout_seconds": {
+        "label": "补缺来源取回限时 (秒)",
+        "description": "缺字段才请求的来源, 取回阶段最长多少秒 (不含排队). 范围 10~3600 秒, 默认 180"
+      },
+      "rescue_queue_max_seconds": {
+        "label": "补缺来源排队顺延上限 (秒)",
+        "description": "排队时间最多顺延多少秒, 超过记为排队超时. 范围 0~86400 秒, 默认 1200"
       }
     },
     "media_server": {
@@ -2311,6 +2319,62 @@
       "challenge_rotations": {
         "label": "质询时先换指纹重发的次数",
         "description": "收到 Cloudflare 质询 (403 + cf-mitigated) 时, 转交浏览器 / 过盾服务之前先换几个没试过的 TLS 指纹重发; 0 = 不换. 只是指纹被拒时换了就能过, 也不会暂停代理出口"
+      },
+      "minnano_interval_seconds": {
+        "label": "みんなのAV 每个 IP 间隔 (秒)",
+        "description": "同一个 IP 相邻两次请求至少相隔多少秒. 范围 1~600 秒, 默认 6. 默认是实测没被拦的频率, 调快没核实, 可能被按 IP 拦"
+      },
+      "minnano_total_multiple": {
+        "label": "みんなのAV 整站合计倍数",
+        "description": "使用节点时整站合计频率最多是单个 IP 的几倍. 范围 1~64 倍, 默认 4 (本项目取的值, 没核实)"
+      },
+      "seesaawiki_interval_seconds": {
+        "label": "seesaawiki.jp 每个 IP 间隔 (秒)",
+        "description": "三个 wiki 来源合计, 同一个 IP 相邻两次请求至少相隔多少秒. 范围 1~600 秒, 默认 5. 默认是实测没被拦的频率, 调快没核实, 可能被按 IP 拦"
+      },
+      "archive_min_interval_seconds": {
+        "label": "网页存档请求间隔 (秒)",
+        "description": "每个出口相邻两次请求至少相隔多少秒. 范围 0.5~600 秒, 默认 4"
+      },
+      "archive_429_wait_seconds": {
+        "label": "网页存档 429 默认等待 (秒)",
+        "description": "429 没带等待时间时, 等多少秒再试一次. 范围 1~600 秒, 默认 30"
+      },
+      "archive_429_wait_max_seconds": {
+        "label": "网页存档 429 最长等待 (秒)",
+        "description": "为一次 429 最长等多少秒. 范围 1~600 秒, 默认 60"
+      },
+      "archive_queue_limit_seconds": {
+        "label": "网页存档单次排队上限 (秒)",
+        "description": "一个请求排一次队最多等多少秒. 范围 10~86400 秒, 默认 600"
+      },
+      "archive_queue_total_seconds": {
+        "label": "网页存档累计排队上限 (秒)",
+        "description": "一个兜底站一部片累计最多排队多少秒. 范围 10~86400 秒, 默认 900"
+      },
+      "archive_cooldown_seconds": {
+        "label": "网页存档默认暂停 (秒)",
+        "description": "两次 429 且没带等待时间时暂停多少秒. 范围 1~3600 秒, 默认 60"
+      },
+      "archive_cooldown_max_seconds": {
+        "label": "网页存档最长暂停 (秒)",
+        "description": "按对方要求暂停时最长多少秒. 范围 1~86400 秒, 默认 3600"
+      },
+      "archive_all_cooling_wait_seconds": {
+        "label": "网页存档出口全休息时的等待上限 (秒)",
+        "description": "这么多秒以内能恢复就等, 否则放弃. 范围 0~3600 秒, 默认 60"
+      },
+      "archive_exit_cooldown_seconds": {
+        "label": "网页存档出口首次休息 (秒)",
+        "description": "某个出口被限速后第一次休息多少秒, 之后是它的 2 倍、4 倍. 范围 1~600 秒, 默认 30"
+      },
+      "archive_exit_cooldown_max_seconds": {
+        "label": "网页存档出口最长休息 (秒)",
+        "description": "单个出口最长休息多少秒. 范围 1~86400 秒, 默认 600"
+      },
+      "archive_max_exit_tries": {
+        "label": "网页存档最多换几个出口",
+        "description": "一次请求最多换几个出口. 范围 1~20 个, 默认 3"
       }
     },
     "worker": {
@@ -2328,7 +2392,7 @@
       },
       "resume_on_start": {
         "label": "启动时的未完成任务",
-        "description": "启动时队列里还有上次没做完的刮削 / 整理任务怎么办",
+        "description": "启动时队列里还有上次没做完的任务怎么办",
         "options": {
           "ask": "先问我（worker 暂停, 在任务页决定）",
           "continue": "直接继续",
@@ -2451,13 +2515,17 @@
           }
         }
       },
+      "library_io_timeout_seconds": {
+        "label": "片库读写卡住的时限（秒）",
+        "description": "片库读写这么久没有任何进展就当网络盘卡住。只读的查询不再等, 任务按「盘没有响应」处理; 写盘会一直等, 告警栏提示, 期间这个库不起新的写任务。即时生效"
+      },
       "offline_scrape_concurrency": {
         "label": "离线刮削的并发上限",
         "description": "离线刮削（整库重算写回等, 不联网）同时运行的上限, 仍不超过「并发数」与刮削的类型上限。它们不等「启动间隔」, 也不推迟联网任务。即时生效"
       },
       "type_concurrency": {
         "label": "按类型的并发上限",
-        "description": "给个别任务类型另设同时运行的上限（仍不超过「并发数」）, 没列出的类型只受「并发数」限制, 默认空。例如整理免了启动间隔后设整理 4：免得几十部同时往 NAS 写图片。即时生效内置默认另限演员简介翻译为 1（本机模型一次翻一段）；这里列出同一类型则以这里为准。",
+        "description": "给个别任务类型另设同时运行的上限（仍不超过「并发数」）, 没列出的类型只受「并发数」限制, 默认空。例如整理免了启动间隔后设整理 4：免得几十部同时往 NAS 写图片。改动即时生效。内置默认另外限为 1 的类型：翻译演员简介、同步片商 / 厂牌名、从站点 id 合并重复演员、收敛标签、同步变性/伪娘类演员名单、重算变性/伪娘类演员标记、同步 JavLibrary 账号、识别合集、把下载列表的加进与撤掉写到 JavLibrary「我想要」、论坛搜索与下载、盘点 115 网盘、整理 115 网盘、把转好的换进片库、重审待审行、补记第二层、盘点暂时找不到的资料、核对页面原文、检查 NFO 是否过期、离线重算、生成名称中文版、更新文件标记；演员资料限为 4。这里列出同一类型则以这里为准。",
         "options": {
           "scrape": "刮削",
           "organize": "整理",
@@ -2921,6 +2989,18 @@
           "label": "启动等待 (秒)",
           "description": "启动后等它响应 /api/version 的最长时间; 超时不会强行结束进程"
         }
+      },
+      "retry_hold_streak": {
+        "label": "重译退避: 连续不合格几次起",
+        "description": "简介译文连续这么多次不合格起, 队尾的重译任务开始等. 范围 1~100, 默认 2"
+      },
+      "retry_hold_base_seconds": {
+        "label": "重译退避: 首次等待 (秒)",
+        "description": "开始等时等这么久, 之后每再不合格一次翻倍. 范围 0~3600 秒, 默认 30"
+      },
+      "retry_hold_max_seconds": {
+        "label": "重译退避: 最长等待 (秒)",
+        "description": "翻倍后的上限. 范围 0~86400 秒, 默认 300"
       }
     },
     "agent": {
@@ -3464,6 +3544,10 @@
       "height_review_gap_cm": {
         "label": "身高进待审的差距 (厘米)",
         "description": "各站身高相差不到这么多厘米不进待审 (身高常被官方改、也会长高 / 有误差): 先按来源可信度分档 (官方 > 高可信 > 低可信), 同档按独立来源多数, 再同票按资料来源顺序取; 相差达到这么多厘米仍进待审"
+      },
+      "xslist_concurrent_actors": {
+        "label": "xslist 同时查询演员数",
+        "description": "同时用 xslist 查询的演员刮削任务数. 范围 1~16 个, 默认 2"
       }
     },
     "plugins": {
@@ -4168,6 +4252,14 @@
         "label": "按周保留",
         "description": "每个库最近这么多个有备份的星期 (周一起算), 每周保留最后一份"
       },
+      "over_keep_days": {
+        "label": "超限时主库保留的每日备份份数",
+        "description": "超过总量上限要减主库备份时, 最近这么多份每日备份不删"
+      },
+      "over_keep_weeks": {
+        "label": "超限时主库保留的每周备份份数",
+        "description": "超过总量上限要减主库备份时, 每日备份之外最近这么多份每周备份不删"
+      },
       "max_total_gb": {
         "label": "总量上限 (GB)",
         "description": "全部库的备份合计上限 (不含回收文件夹). 超过时先清其它库的旧备份, 还超才清主库的, 各库最近几份不动. 0 表示不限"
@@ -4260,7 +4352,7 @@
         }
       },
       "post_order": {
-        "label": "下载页链接的帖子顺序",
+        "label": "帖子顺序 (下载页链接与自动下载次序)",
         "description": "quality_first: 清晰度高的在前 (按下面的清晰度优先级), 同清晰度有字幕的在前 (默认); subtitle_first: 有外挂字幕的帖子在前. 「只显示第一个有结果的源」时字幕文件一律保留",
         "options": {
           "subtitle_first": "字幕优先",
@@ -4327,6 +4419,10 @@
       "stop_require_subtitle": {
         "label": "停止追踪还要中文字幕",
         "description": "开 = 清晰度够了还要有中文字幕 (论坛有外挂字幕文件、帖子标题标明中字, 或片库视频带中字) 才停; 关 = 只看清晰度"
+      },
+      "window_check_seconds": {
+        "label": "屏幕外窗口检查间隔 (秒)",
+        "description": "论坛浏览器窗口稳定在屏幕外之后多久检查一次. 范围 0.08~10 秒, 默认 0.25"
       }
     },
     "cloud115": {
@@ -4596,6 +4692,14 @@
       "upload_discards": {
         "label": "弃置后自动上传包",
         "description": "弃置影片后, 把打好的包排队传到 115; 关着时在影片页或「115 网盘 › 传输」里手动传"
+      },
+      "read_retry_waits": {
+        "label": "读取重发的等待 (秒)",
+        "description": "后台任务读 115 连不上时每次重发前等待的秒数, 逗号分隔, 个数就是重发次数. 默认 5,15,45,90,180,300"
+      },
+      "repack_parallel": {
+        "label": "同时解压打包份数",
+        "description": "解压、校验与打包同时做几份, 同一块硬盘上并着做更慢. 范围 1~8 份, 默认 1"
       }
     },
     "access": {
@@ -5019,6 +5123,10 @@
       "edge_hover_seconds": {
         "label": "自动翻的等待时间 (秒)",
         "description": "要停这么久才开始自动翻"
+      },
+      "min_films": {
+        "label": "系列最少影片数",
+        "description": "片库里至少有这么多部影片的系列才算启用; 已启用的不会因调高而停用; 调低后下次启动才生效, 只升不降. 范围 1~5 部, 默认 2"
       }
     },
     "dependencies": {
@@ -5378,6 +5486,7 @@
     "failed": "任务失败"
   },
   "javlibrarySync": {
+    "held": "排队中, 被挡住",
     "enabled": {
       "label": "启用 JavLibrary 同步",
       "description": "关闭时不读也不写 JavLibrary, 定时同步也不跑"

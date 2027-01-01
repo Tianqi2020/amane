@@ -35,6 +35,7 @@ USER_ENTRIES = {
     "api/routes/actor_trust.py": "用户撤销拆开演员, 把拆分时改过的 NFO 名字改回; 普通撤回批次不排",
     "api/models/tasks.py": "任务页提交的查重 / 站点 id 合并, 可在提交时关掉",
     "api/routes/actors.py": "演员页重刮、按当前规则重算",
+    "api/routes/undo.py": "用户在修改记录里撤销「是同一人」, 退回演员资料后 NFO 跟着改回",
     "api/routes/localized_names.py": "名称页的「刷新维基名字」",
     "api/routes/tasks.py": "批量提交",
     "api/routes/unresolved_reviews.py": "审核页确认「就是这个演员」",

@@ -29,6 +29,7 @@ from amane.db.repository import Repository
 from amane.enums import SiteName, TaskType
 from amane.handlers.compilation_sync import LAST_FULL, CompilationSyncHandler, CompilationSyncPayload
 from amane.media.resource_store import ResourceStore
+from amane.net.errors import FailureReason, SourceError
 from tests.helpers import LOAD_TOLERANT_TIMEOUT
 
 from .fakes import FakeClient, page
@@ -186,6 +187,16 @@ async def test_handler_recomputes_even_when_the_site_is_unavailable(repo: Reposi
     assert (outcome.result.kinds, outcome.result.links, outcome.result.tags_changed) == ({"clips": 1}, 2, 1)
     assert outcome.result.stopped == "avbase 来源不可用"
     assert await tags_of(repo, clips) == ["短片合并"]
+
+
+async def test_handler_warns_in_chinese_when_the_lookup_stops(repo: Repository, tmp_path: Path) -> None:
+    """(Q609) 补查回 500: 任务照常完成, 但带一条警告, 原因是中文."""
+    await add(repo, "SSIS-001")
+    client = FakeClient({"SSIS-001": SourceError(FailureReason.SERVER_ERROR, http_status=500)})
+    outcome = await handler(repo, tmp_path, client).handle(CompilationSyncPayload())
+    assert outcome.success and outcome.result is not None
+    assert len(outcome.warnings) == 1
+    assert outcome.warnings[0].reason == outcome.result.stopped == "站点服务器出错: SSIS-001"
 
 
 async def test_handler_when_disabled_or_without_data_dir(repo: Repository, tmp_path: Path) -> None:

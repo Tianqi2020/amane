@@ -101,6 +101,7 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 `content_routes`、`field_priority` 与 `field_blacklist` 的值允许第三方 `namespace.local` 来源 ID, 实际可用性由 `PluginManager` 校验; 已禁用或未安装的来源可以留在路由里, 刮削时跳过, 不阻断启动或配置写入. 插件自己的配置放入 `plugins.<source_id>`, 由插件提供的 Pydantic model 校验, 不放入 `site_config`.
 
+
 `AMANE_SUPERVISED=1` 声明进程外监督者在场 (compose 与桌面壳设置). 不允许在无监督循环的 `amane.server` 内设置该变量, 否则 `exit 3` 会使进程退出且无人再次启动. 为真时 `POST /api/system/restart` 可用. 不探测 cgroup, 以免在 K8s 里误开应用内重启.
 
 `AMANE_UPDATE_URL` 覆盖版本检查的 GitHub 地址 (空 = 官方 API 的发布列表; 指向镜像的 `/releases/latest` 也可以, 单条发布的响应同样接受).
@@ -201,7 +202,7 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 ## `backup` (Hot, fork)
 
-数据库备份: (fork) 现在只增不删 (`auto_cleanup` 默认关且不在界面上, 手动清理也不做; 打开它之后下面的保留项才起作用, 它们同样不在界面上). `enabled` (每日备份的开关, 默认开; 关着时自动清理也跳过)、`keep_last` (默认 3)、`keep_days` (4)、`keep_weeks` (3)、`max_total_gb` (20, 0 = 不限; 不含回收文件夹). 主库以外的库另有两项 (界面可改): `daily_other_max_gb` (默认 0 = 关; 大于 0 时主库以外不超过这么大的库也每天备份, 每天新增约等于这些库大小之和, 设 2 时大约 1~4 GB)、`daily_other_keep` (默认 0 = 不删; 设 N 时每个库只留最近 N 份每日备份, 更早的直接删, 不碰主库与升级前备份; 自动清理开着时不由它删). 升级结构前的备份不受这两项影响, 一直做. 各项含义与取值范围见 `config/manager.py::BackupConfig`, 规则见 [database.md](database.md). 执行时现读, 改设置不需要 rebuild.
+数据库备份: (fork) 现在只增不删 (`auto_cleanup` 默认关且不在界面上, 手动清理也不做; 打开它之后下面的保留项才起作用, 它们同样不在界面上). `enabled` (每日备份的开关, 默认开; 关着时自动清理也跳过)、`keep_last` (默认 3)、`keep_days` (4)、`keep_weeks` (3)、`max_total_gb` (20, 0 = 不限; 不含回收文件夹)、`over_keep_days` (2) 与 `over_keep_weeks` (1): 超上限要减主库时不删的每日、每周备份份数. 主库以外的库另有两项 (界面可改): `daily_other_max_gb` (默认 0 = 关; 大于 0 时主库以外不超过这么大的库也每天备份, 每天新增约等于这些库大小之和, 设 2 时大约 1~4 GB)、`daily_other_keep` (默认 0 = 不删; 设 N 时每个库只留最近 N 份每日备份, 更早的直接删, 不碰主库与升级前备份; 自动清理开着时不由它删). 升级结构前的备份不受这两项影响, 一直做. 各项含义与取值范围见 `config/manager.py::BackupConfig`, 规则见 [database.md](database.md). 执行时现读, 改设置不需要 rebuild.
 
 ## 大模型备用型号与按任务覆盖 (Hot, fork)
 
@@ -256,6 +257,7 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 | `scraping.poster_prefer_hires` | 开 | 当选的来源海报 (不是裁切出的) 高度不到 1000 时, 多试一张没试过的 DMM aws ps; 它的高度 >= 当选者 1.5 倍、是竖版正面、过得了宽高比取舍才换; 与 `poster_min_height` 无关 (`media/poster_pick.py::hires_upgrade`) |
 | `scraping.placeholder_auto` | 开 | 占位图自动规则 (按数据校准图源、同片别站比封面、同一网址多个番号共用); 裁决留 `by`, `POST /api/placeholders/auto-undo` 按规则撤销 (`media/placeholder_auto.py`) |
 | `worker.fair_share` / `worker.fair_share_slots` | 开 / 2 | 工作位公平分配 (`scheduler/worker.py::_claim`): 优先级高于 0 的排队任务 (交互 / 管理任务) 照旧最先; 其余每种有排队任务的类型在跑个数不足 `fair_share_slots` 时先取它 (类型之间仍按优先级、创建时间), 再回到全局按优先级. 类型上限、`held_types`、互斥组、暂停照常生效; 关闭 = 严格按优先级 |
+| `worker.library_io_timeout_seconds` | 30 | (fork) 片库读写多久没有进展算盘没有响应 (秒, 1 ~ 600; `concurrency/stall.py`): 只读查询超时放下, 任务失败或推迟; 写盘不放下, 接着等并发 `library_io_stuck` 告警, 同一个库不起新的写任务. 现读, 改动即时生效 |
 | `worker.interactive_priority` | 10 | 用户手动提交的交互任务 (一次不超过 3 个) 入队优先级; 0 = 关闭; 只在路由入队处生效, 认领逻辑不变 (`scheduler/interactive.py`) |
 | `performer_flag.av_somurie_min_kept_ratio` | 0.5 | av-somurie 同步的缩水门槛 (0 ~ 1): 这次解析出的演员分类数少于库里现有的这个比例时整个来源不做; 全量对账重新见到的已登记出处少于这个比例时不标移除. 0 = 只挡一个都没拿到 (`performer_flag/sync.py`). 同步任务开跑时现读 |
 | `reviews.rejudge_frozen_scope` | 开 | 重审预估时冻结判过的行 (`review_rejudge_previews`, 保留 24 小时), 执行按行核对, 变动的行只跳过 (`reviews/rejudge/frozen.py`) |
@@ -280,3 +282,24 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 **角落小窗过盾** (`network.browser.corner_window.*`, 默认对 javlibrary 与 javten 开, 只在 Windows 上生效; 已保存的名单里有 javlibrary 时升级并入 javten 一次, `sites_seen` 记见过的默认项, 删掉的不加回; 声明 `solver_only` 的来源, 如 xslist, 只走过盾服务, 列进 `sites` 也不开窗): JavLibrary 的验证在远程由人完成 (用户 12-25 23:31), 凭证与有界面浏览器的指纹绑定. `BrowserPool` 在后端链之前先走 `net/corner_window.py`: 该来源有凭证 (cf_clearance + 浏览器 UA + cookie) 就用 curl_cffi 同族 TLS 指纹直连取页; 没有或被拒 (403 / 503 / 挑战页) 时, 链里有 solver 且配了地址就先让 solver 过盾 (先由远端的人点, 没有及时点击或者连不上时才转回本机验证 (用户 12-25 23:46); solver 自己的 clearance 复用照旧), solver 过不了才开窗: solver 拿回的仍是质询/拦截页 (或失败原因是 Cloudflare 质询/拦截) 时记下该来源 `CORNER_SOLVER_SKIP_S` (30 分钟) 内不再先试 solver, 连不上、过载、超时等别的失败只隔 `CORNER_SOLVER_RETRY_S` (5 分钟); 同来源一次只让一个请求先试 solver, 其余排队 (记入排队时间), 轮到时先看小窗凭证与跳过期, 不白等 solver. 本机开不了窗 (非 Windows、没装 camoufox) 时不先试 solver, 照用户设的后端顺序走. 兜底阶段每站限时 180 秒, solver 预试 (`browser.timeout` + 10 秒) 与开窗 (`timeout_seconds`) 共用它, 两者之和宜小于约 170 秒.
 
 **开窗前先问** (`corner_window.confirm`, 默认开): 后台任务要开窗时不直接开, 记下该来源「等你确认」并在告警栏登记 `corner_window_required` (横幅, `params.site`), 这次按推迟返回 (`browser_paused`, 没发请求, 影片记进兜底站失败表稍后补抓, 没人点横幅时任务照常往下走; 在横幅上过了验证后, 这些行马上排补抓 (`rescue_auto_retry` 开着时); 日志 `corner window awaiting confirmation`, `code=corner_awaiting_confirm`, 每来源只记一次). 横幅上的「打开验证窗口」调 `POST /api/config/sites/{site}/corner-window/open`: 不看冷却和「在用电脑」马上开窗 (登录窗口开着时仍推迟), 开等确认时记下的网址, 过了或超时才返回 `{site, passed, code}`; 不归小窗管、没启用或本机开不了窗时 409 `corner_window_unavailable`. 用户主动发起的检查 (`pause_bypass`: 测试登录、连接测试) 照常直接开窗. 小窗过了验证或 solver 过了都清掉横幅. 关掉 `confirm` = 需要时直接开窗. 开窗是在主屏工作区角落 (`anchor`, `width` x `height`) 开一个有窗口的 camoufox (与「登录窗口」同一份 `browser-profiles/<站>`, 守护用 `SWP_NOACTIVATE` / `SW_SHOWNOACTIVATE` 不激活地放角落, 全程不挪屏外), 等验证完成 (用户 12-18 14:34: 「我手动点的，你可以重复使用那个登录的凭据」), 存凭证、关窗, 并把窗口位置记录恢复成登录窗口用的 1280x800. 每来源一把锁, 同一时刻最多一个窗; 失败后 2 分钟、上次开窗后 1 分钟内不再开窗. 错误码 (失败消息以 `<码>:` 开头, 日志 `code` 字段同值): `corner_timeout` / `corner_launch_failed` / `corner_cooldown` 计入上面的失败暂停 (Q229); `corner_profile_busy` (登录窗口开着) / `corner_deferred_user_active` / `corner_deferred_locked` (`idle_minutes` 没到、全屏、锁屏) / `corner_awaiting_confirm` (等你确认) 是推迟, 失败消息固定为 `browser_paused` (没发请求, 不计失败暂停、不算站点故障, 影片记进兜底站失败表稍后补抓); `corner_unavailable` (非 Windows、没装 camoufox) 交回后端链. 凭证只在内存里. 复用的直连取页与 WebClient 共用按 host 的限速.
+
+## 原来写死在模块里的数值 (Hot, fork, Q576)
+
+默认值与原常数相同; 模块经 `amane/live_setting.py` 现读设置 (单独调用纯函数、没挂设置时用模块常数).
+
+| 字段 | 默认 | 用途 |
+| --- | --- | --- |
+| `llm.retry_hold_streak` / `retry_hold_base_seconds` / `retry_hold_max_seconds` | 2 / 30 / 300 | 简介译文连续不合格时重译任务的退避 |
+| `scraping.rescue_timeout_seconds` / `rescue_queue_max_seconds` | 180 / 1200 | 第三段取回限时与排队顺延上限 |
+| `network.minnano_interval_seconds` / `minnano_total_multiple` | 6 / 4 | みんなのAV 每个 IP 间隔与整站倍数. 默认间隔是实测没被拦的频率 ([proxy-pool.md](proxy-pool.md)), 调快没核实; 4 倍是本项目取的值, 没核实 |
+| `network.seesaawiki_interval_seconds` | 5 | seesaawiki.jp 每个 IP 间隔. 默认是实测没被拦的频率 ([proxy-pool.md](proxy-pool.md)), 调快没核实 |
+| `network.archive_*` | 见设置页 | 网页存档的间隔、429 等待、排队、暂停、出口休息与换出口次数 |
+| `cloud115.read_retry_waits` | `5,15,45,90,180,300` | 后台任务读 115 连不上时的重发等待 |
+| `cloud115.repack_parallel` | 1 | 同时解压打包份数 |
+| `forum.window_check_seconds` | 0.25 | 论坛浏览器窗口稳定在屏外后的检查间隔 |
+| `actor_scraping.xslist_concurrent_actors` | 2 | 同时用 xslist 查询的演员任务数 |
+| `series_shelf.min_films` | 2 | 系列启用门槛 (已启用的不因调高而停用; 调低后下次启动才生效, 只升不降) |
+
+来源各自的主机门间隔 (avwiki、javdatabase、javtrailers、surugaya、av_league、dmm、wikidata) 不另设字段:
+站点的 `rate_limit` (或 `network.rate_limits` 里该主机) 比默认快几倍, 间隔就缩短几倍 (`host_gate.site_interval`, Q577).
+av_league、dmm (演员) 的门间隔与默认限速本来不是一个值, 同样跟着站点限速一起缩.
