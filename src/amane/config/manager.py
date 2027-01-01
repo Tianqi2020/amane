@@ -2664,6 +2664,20 @@ class BackupConfig(SettingsModel):
         "0 表示不限",
         json_schema_extra={"x-hidden": True},
     )
+    over_keep_days: int = Field(
+        default=2,
+        ge=0,
+        le=366,
+        description="超过总量上限要减主库备份时, 最近这么多份每日备份不删",
+        json_schema_extra={"x-hidden": True},
+    )
+    over_keep_weeks: int = Field(
+        default=1,
+        ge=0,
+        le=260,
+        description="超过总量上限要减主库备份时, 每日备份之外最近这么多份每周备份不删",
+        json_schema_extra={"x-hidden": True},
+    )
 
 
 class SourcesPurgeScope(StrEnum):
