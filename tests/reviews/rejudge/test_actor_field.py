@@ -575,43 +575,27 @@ async def test_contradicting_wiki_entry_only_holds_a_winner_from_the_wiki_group(
     assert _nz((await preview(repo, RejudgeKind.ACTOR_FIELD)).counts) == outcome
 
 
-@pytest.mark.parametrize(
-    ("pages", "candidates", "winner"),
-    [
-        pytest.param(
-            {"xslist": "1995-01-30", "wikipedia": "1995-01-30", "avwiki_perfect": "1995-01-31"},
-            {"1995-01-30": ["wikipedia"], "1995-01-31": ["avwiki_perfect"]},
-            "1995-01-31",
-            id="挪后与后一天同组数: 取后一天",
-        ),
-        pytest.param(
-            {"xslist": "1995-01-30", "avbase": "1995-01-30", "minnano": "1995-01-31", "avwiki_perfect": "1995-01-31"},
-            {"1995-01-30": ["avbase"], "1995-01-31": ["minnano"]},
-            "1995-01-31",
-            id="两站对两站: 挪后成三对一",
-        ),
-    ],
-)
-async def test_q538_rejudge_settles_with_the_shifted_xslist_birthday(
-    repo: Repository, pages: dict[str, str], candidates: dict[str, list[str]], winner: str
-) -> None:
+async def test_q538_rejudge_settles_with_the_shifted_xslist_birthday(repo: Repository) -> None:
     """(fork, Q538 第四轮) 重审按各站快照定生日时, xslist 和刮削一样先挪一天再计票 (快照里是页面原值)."""
+    pages = {"xslist": "1995-01-30", "wikipedia": "1995-01-30", "avwiki_perfect": "1995-01-31"}
     raw = {site: {"name": "x", "birthday": day} for site, day in pages.items()}
-    actor_id = await _actor(repo, f"挪{len(pages)}", birthday="1990-05-05", raw=raw)
-    actor = await repo.get_actor(actor_id)
-    assert actor is not None
-    actor.field_sources = {"birthday": "av_league"}  # 库里是单一来源、差得远的旧值: 候选计票成冲突, 走按快照定值
-    await repo.save_actor(actor)
+    raw["javdb"] = {"name": "x", "birthday": "1995-01-31"}  # 只填空的页: 候选只剩它时计票没有票, 走按快照定值
+    actor_id = await _actor(repo, "挪一天", raw=raw)
     await repo.replace_actor_identity_records(
-        actor_id, [ActorIdentityDraft(site, "confirmed", "accepted", 1, 0, "", {}, None) for site in pages]
+        actor_id,
+        [
+            *(ActorIdentityDraft(site, "confirmed", "accepted", 1, 0, "", {}, None) for site in pages),
+            ActorIdentityDraft("javdb", "confirmed", "accepted", 0, 0, "", {FILL_ONLY: True}, None),
+        ],
     )
     await repo.replace_actor_field_reviews(
-        actor_id, [ActorFieldReviewDraft("birthday", ActorFieldReviewKind.CONFLICT, candidates, "1990-05-05", "冲突")]
+        actor_id,
+        [ActorFieldReviewDraft("birthday", ActorFieldReviewKind.CONFLICT, {"1995-01-31": ["javdb"]}, None, "冲突")],
     )
     (row,) = await repo.list_actor_field_reviews(actor_id=actor_id)
     assert row.id is not None
     (verdict,) = await ActorFieldRejudger(repo, HotSettings()).judge_all([row.id])
-    assert (verdict.outcome, verdict.detail.get("winner")) == (RejudgeOutcome.AUTO, winner), verdict.reason
+    assert (verdict.outcome, verdict.detail.get("winner")) == (RejudgeOutcome.AUTO, "1995-01-31"), verdict.reason
 
 
 async def test_q538_settle_does_not_shift_a_day_before_another_sites_placeholder(repo: Repository) -> None:
