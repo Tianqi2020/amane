@@ -83,6 +83,14 @@ def _meta_from(data: dict[str, Any] | None) -> RemoteMeta | None:
     )
 
 
+# (fork) ↓ 被拒的数据包: 哪道门槛对应哪项设置; 警告里用界面上的中文名
+_GATE_SETTING = {"rows": "max_row_drop_pct", "lost": "max_lost_hits"}
+_ROW_DROP_LABEL = "行数减少上限 (%)"
+_IMPORT_NOW_LABEL = "现在导入"
+_ALLOW_LOST_LABEL = "允许影片查不到"
+# (fork) ↑
+
+
 class R18ImportHandler(TaskHandler[R18ImportPayload, R18ImportResult]):
     def __init__(
         self,
@@ -147,15 +155,15 @@ class R18ImportHandler(TaskHandler[R18ImportPayload, R18ImportResult]):
 
         if changed and not payload.force and meta.etag and meta.etag == state.get("skip_etag"):
             return await self._skip(importer, meta, "skipped_version", available=None)
-        if changed and rejected is not None and not (payload.force or payload.allow_lost_hits):
-            warning = TaskWarning(
-                step="这份数据包上次没过门槛",
-                reason=f"这份上次没过门槛：{rejected.get('reason')}；要导入请手动带 allow_lost_hits 或 force",
-            )
+        if (
+            changed
+            and rejected is not None
+            and not payload.force
+            and (reason := self._still_rejected(rejected, payload))
+        ):
+            warning = TaskWarning(step="这份数据包上次没过门槛", reason=reason)
             return await self._skip(importer, meta, "update_available", available=meta._asdict(), warnings=[warning])
-        wanted = self._config.auto_import or payload.import_now or payload.force
-        # 手动带 allow_lost_hits 重导上次没过门槛的那份: 本身就是要导
-        if changed and not (wanted or (rejected is not None and payload.allow_lost_hits)):
+        if changed and not (self._config.auto_import or payload.import_now or payload.force):
             return await self._skip(importer, meta, "update_available", available=meta._asdict())
         if not changed:
             return await self._skip(importer, meta, "unchanged", available=None)
@@ -164,6 +172,28 @@ class R18ImportHandler(TaskHandler[R18ImportPayload, R18ImportResult]):
         reimport = meta.same_as(_meta_from(live_meta))
         # (fork) ↑
         return await self._import(importer, meta, payload, replaced, reimport=reimport)
+
+    def _still_rejected(self, rejected: dict[str, Any], payload: R18ImportPayload) -> str | None:
+        """(fork) 上次没过门槛的那一份现在还要不要跳过: 要则返回警告文字, 能重下返回 ``None``.
+
+        门槛设置改过就重下; 查不到门槛另可用 ``allow_lost_hits`` 放过, 行数门槛没有放行参数.
+        没有 ``kind`` 的旧记录按查不到处理; 没记门槛值的当作没改过.
+        """
+        kind = "rows" if rejected.get("kind") == "rows" else "lost"
+        setting = _GATE_SETTING[kind]
+        current = getattr(self._config, setting)
+        if rejected.get(setting, current) != current or (kind == "lost" and payload.allow_lost_hits):
+            return None
+        reason = rejected.get("reason")
+        if kind == "rows":
+            return (
+                f"这份上次行数减少超过门槛：{reason}；要导入请先在设置里调高『{_ROW_DROP_LABEL}』"
+                f"再手动导入（勾『{_IMPORT_NOW_LABEL}』）"
+            )
+        return (
+            f"这份上次本库影片查不到的超过门槛：{reason}；"
+            f"要导入请手动导入并勾『{_IMPORT_NOW_LABEL}』和『{_ALLOW_LOST_LABEL}』"
+        )
 
     async def _skip(  # (fork)
         self,
@@ -245,7 +275,15 @@ class R18ImportHandler(TaskHandler[R18ImportPayload, R18ImportResult]):
             changes: dict[str, Any] = {}
             if importer.rejected and meta.etag:  # 没过门槛: 定时检查不再反复下这一份
                 stamp = self.now().isoformat(timespec="seconds")
-                changes["rejected"] = {"etag": meta.etag, "reason": importer.rejected, "at": stamp}
+                kind = importer.rejected_kind
+                setting = _GATE_SETTING[kind]
+                changes["rejected"] = {
+                    "etag": meta.etag,
+                    "kind": kind,
+                    "reason": importer.rejected,
+                    "at": stamp,
+                    setting: getattr(self._config, setting),
+                }
             self._record_check("failed", success=False, **changes)
             return TaskResult(success=False, error=error, result=outcome)
 

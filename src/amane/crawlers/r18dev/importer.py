@@ -20,7 +20,7 @@ from contextlib import asynccontextmanager, suppress  # (fork)
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol  # (fork) Literal
 from urllib.parse import quote, urlencode, urljoin, urlsplit
 
 import structlog
@@ -120,6 +120,8 @@ class R18Importer:
         self._sleep: Callable[[float], Awaitable[None]] = asyncio.sleep  # (fork) 换名重试的等待 (测试可换)
         self.rejected: str | None = None
         """(fork) 最近一次 ``run`` 因没过门槛 (行数、本库影片查不到) 而没换库时的原因."""
+        self.rejected_kind: Literal["rows", "lost"] = "lost"
+        """(fork) ``rejected`` 有值时是哪一道门槛."""
 
     @asynccontextmanager
     async def _exclusive(self) -> AsyncGenerator[bool]:
@@ -344,9 +346,11 @@ class R18Importer:
         if compare is not None:  # 手工灌的正式库缺索引时单条查询要几秒, 比对前先补 (失败只告警)
             await self._ensure_indexes(self.config.db_name)
         if error := await self._check_row_counts(temp_db):
+            self.rejected_kind = "rows"
             return error
         if compare is None:
             return None
+        self.rejected_kind = "lost"
         return self._check_lost_hits(await compare(self.config.db_name, temp_db), allow_lost_hits)
 
     # -- (fork) 只读角色 ---------------------------------------------------

@@ -20,6 +20,7 @@ from amane.crawlers.r18dev.importer import RollbackOutcome
 from amane.crawlers.r18dev_version import imported_at, load_state, update_state
 from amane.db.models import Metadata
 from amane.handlers import R18ImportHandler, R18ImportPayload, R18RollbackHandler, R18RollbackPayload
+from amane.handlers import r18_import as handler_module
 from tests.helpers import read_text, write_text
 
 _NOW = datetime(2026, 1, 8, 12, tzinfo=UTC)
@@ -50,6 +51,7 @@ class _Fake:
         self.ensured = 0
         self.granted = 0
         self.rejected: str | None = None
+        self.rejected_kind = "lost"
         fake = self
 
         async def fetch(_self: Any) -> RemoteMeta | None:
@@ -70,7 +72,7 @@ class _Fake:
             if kwargs["compare"] is not None:
                 await kwargs["compare"]("r18dev", "r18dev_import_1")
             ok, error = fake.result
-            _self.rejected = fake.rejected
+            _self.rejected, _self.rejected_kind = fake.rejected, fake.rejected_kind
             return ok, error, kwargs["meta"] if ok else None
 
         for name, method in (
@@ -184,25 +186,87 @@ class TestR18ImportHandler:
         result = await make().handle(R18ImportPayload(force=True))
         assert fake.runs[0]["same_as_live"] is False and not result.warnings
 
-    async def test_a_rejected_dump_is_not_downloaded_again_by_checks(self, tmp_path, fake, make):
-        fake.result, fake.rejected = (False, "查不到 3 部"), "查不到 3 部"
-        handler = make(auto_import=True)
-        assert (await handler.handle(R18ImportPayload())).success is False
-        assert load_state(tmp_path)["rejected"] == {"etag": "abc", "reason": "查不到 3 部", "at": _NOW.isoformat()}
+    async def _reject(self, fake, make, kind: str, **config: Any) -> None:
+        fake.result, fake.rejected, fake.rejected_kind = (False, "没过 3"), "没过 3", kind
+        assert (await make(auto_import=True, **config).handle(R18ImportPayload())).success is False
+        fake.result, fake.rejected = (True, ""), None
+        fake.runs.clear()
+
+    async def _skipped(self, handler, payload: R18ImportPayload) -> str:
+        result = await handler.handle(payload)
+        assert result.success and result.result is not None
+        assert result.result.status == "update_available"
+        return result.warnings[0].reason
+
+    async def test_a_dump_with_lost_films_is_not_downloaded_again_by_checks(self, tmp_path, fake, make):
+        await self._reject(fake, make, "lost")
+        rejected = load_state(tmp_path)["rejected"]
+        assert rejected == {
+            "etag": "abc",
+            "kind": "lost",
+            "reason": "没过 3",
+            "at": _NOW.isoformat(),
+            "max_lost_hits": 0,
+        }
 
         for payload in (R18ImportPayload(), R18ImportPayload(import_now=True)):
-            result = await handler.handle(payload)
-            assert result.success and result.result is not None
-            assert result.result.status == "update_available"
-            assert "查不到 3 部" in result.warnings[0].reason and "allow_lost_hits" in result.warnings[0].reason
-        assert len(fake.runs) == 1 and load_state(tmp_path)["available"]["etag"] == "abc"
+            reason = await self._skipped(make(auto_import=True), payload)
+            assert "查不到" in reason and "没过 3" in reason and "『允许影片查不到』" in reason
+            assert "allow_lost_hits" not in reason
+        assert not fake.runs and load_state(tmp_path)["available"]["etag"] == "abc"
 
-        fake.result, fake.rejected = (True, ""), None
-        for payload in (R18ImportPayload(force=True), R18ImportPayload(allow_lost_hits=True)):
-            update_state(tmp_path, rejected={"etag": "abc", "reason": "r"}, etag="older")
-            result = await make().handle(payload)  # 自动导入关着, 手动带这两项照常下
-            assert result.result is not None and result.result.status == "imported"
-            assert load_state(tmp_path)["rejected"] is None
+    @pytest.mark.parametrize(
+        ("config", "payload"),
+        [
+            ({"auto_import": True}, {"allow_lost_hits": True}),
+            ({}, {"import_now": True, "allow_lost_hits": True}),
+            ({}, {"force": True}),
+            ({"auto_import": True, "max_lost_hits": 5}, {}),
+        ],
+    )
+    async def test_what_lets_a_dump_with_lost_films_through(self, tmp_path, fake, make, config, payload):
+        await self._reject(fake, make, "lost")
+        result = await make(**config).handle(R18ImportPayload(**payload))
+        assert result.result is not None and result.result.status == "imported" and len(fake.runs) == 1
+        assert load_state(tmp_path)["rejected"] is None
+
+    async def test_allow_lost_hits_alone_is_not_a_request_to_import(self, tmp_path, fake, make):
+        await self._reject(fake, make, "lost")
+        result = await make().handle(R18ImportPayload(allow_lost_hits=True))
+        assert result.result is not None and result.result.status == "update_available" and not fake.runs
+
+    async def test_a_dump_with_too_few_rows_only_yields_to_force_or_the_setting(self, tmp_path, fake, make):
+        await self._reject(fake, make, "rows")
+        assert load_state(tmp_path)["rejected"]["max_row_drop_pct"] == 1.0
+        for payload in (R18ImportPayload(), R18ImportPayload(import_now=True, allow_lost_hits=True)):
+            reason = await self._skipped(make(auto_import=True), payload)
+            assert "行数" in reason and "『行数减少上限 (%)』" in reason and "允许影片查不到" not in reason
+        await self._skipped(make(auto_import=True, max_lost_hits=5), R18ImportPayload())
+        assert not fake.runs
+
+    @pytest.mark.parametrize(
+        ("config", "payload"), [({}, {"force": True}), ({"auto_import": True, "max_row_drop_pct": 5.0}, {})]
+    )
+    async def test_what_lets_a_dump_with_too_few_rows_through(self, tmp_path, fake, make, config, payload):
+        await self._reject(fake, make, "rows")
+        result = await make(**config).handle(R18ImportPayload(**payload))
+        assert result.result is not None and result.result.status == "imported" and len(fake.runs) == 1
+
+    async def test_a_rejection_without_a_kind_counts_as_lost_films(self, tmp_path, fake, make):
+        update_state(tmp_path, rejected={"etag": "abc", "reason": "旧记录"}, etag="older", last_check_at="x")
+        assert "『允许影片查不到』" in await self._skipped(make(auto_import=True), R18ImportPayload())
+        result = await make(auto_import=True).handle(R18ImportPayload(allow_lost_hits=True))
+        assert result.result is not None and result.result.status == "imported"
+
+    async def test_the_names_in_the_warnings_are_the_ones_on_screen(self):
+        locales = Path(__file__).parents[2] / "web" / "src" / "i18n" / "locales" / "zh-CN"
+        text = "".join((locales / name).read_text(encoding="utf-8") for name in ("settings.json", "tasks.json"))
+        for label in (
+            handler_module._ROW_DROP_LABEL,
+            handler_module._IMPORT_NOW_LABEL,
+            handler_module._ALLOW_LOST_LABEL,
+        ):
+            assert f'"label": "{label}"' in text
 
     async def test_a_new_dump_clears_the_rejection(self, tmp_path, fake, make):
         update_state(tmp_path, rejected={"etag": "older", "reason": "r"}, last_check_at="x")

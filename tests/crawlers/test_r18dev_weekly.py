@@ -810,3 +810,14 @@ def test_a_pointed_at_film_list_survives_pruning(tmp_path: Path) -> None:
     name = affected_module.write_report(tmp_path, "2026-01-06", AffectedReport(), keep=1, protect={pointed.name})
 
     assert sorted(p.name for p in folder.iterdir()) == sorted([pointed.name, Path(name).name])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("rows_error", "kind"), [("行数少了", "rows"), (None, "lost")])
+async def test_the_gate_says_which_check_refused(monkeypatch, server: _Server, rows_error, kind) -> None:
+    importer = _importer(monkeypatch)
+    monkeypatch.setattr(importer, "_ensure_indexes", AsyncMock())
+    monkeypatch.setattr(importer, "_check_row_counts", AsyncMock(return_value=rows_error))
+    monkeypatch.setattr(importer, "_check_lost_hits", MagicMock(return_value="查不到"))
+    assert await importer._gate(server, "r18dev_import_1", AsyncMock(), False)
+    assert importer.rejected_kind == kind
