@@ -616,3 +616,28 @@ async def test_q538_settle_does_not_shift_a_day_before_another_sites_placeholder
         PlaceholderTable({"minnano": frozenset({"07-06"})}),
     )
     assert settled is None or settled.winner == "1995-00-00", settled
+
+
+def test_q538_group_contradiction_still_found_with_a_placeholder_table() -> None:
+    """(fork, Q538 第五轮) 占位表非空时, 没命中占位的站照常参与判维基条目自相矛盾."""
+    raw = {"wikipedia": {"name": "x", "birthday": "1994-03-13", "overview": "x（えっくす、1994年11月17日- ）は"}}
+    table = PlaceholderTable({"minnano": frozenset({"11-30"})})
+    assert ActorFieldRejudger._group_contradiction(raw, [], table)
+
+
+async def test_q538_settle_demotes_any_site_writing_the_day_before_a_placeholder(repo: Repository) -> None:
+    """(fork, Q538 第五轮) javdatabase 写着别站占位日期的前一天: 与刮削一样降成年份, 不当确切生日."""
+    raw = {
+        "javdatabase": {"name": "x", "birthday": "1995-07-05"},
+        "minnano": {"name": "x", "birthday": "1995-07-06"},
+    }
+    settled = ActorFieldRejudger(repo, HotSettings())._settle(
+        SimpleNamespace(field="birthday"),  # type: ignore[arg-type]
+        SimpleNamespace(raw=raw, birthday=None),
+        [],
+        ["minnano", "javdatabase"],
+        None,
+        False,
+        PlaceholderTable({"minnano": frozenset({"07-06"})}),
+    )
+    assert settled is None or settled.winner == "1995-00-00", settled
