@@ -442,6 +442,21 @@ async def test_retrying_a_cancelled_guarded_task_by_id_needs_the_user(
 
 
 @pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("task_type", sorted(GUARDED_TASK_TYPES))
+async def test_retrying_guarded_tasks_by_id_or_group_needs_the_user(
+    script: AsyncClient, repo: Repository, stop_worker: None, task_type: TaskType
+) -> None:
+    """(Q430) 每一类会改片库或 115 的任务, 按号、按请求分组重试都要用户同意."""
+    task = await repo.create_task(task_type, {"library_id": 1, "seen": []})
+    assert task.id is not None and task.group_id is not None
+    await repo.fail_queued_tasks(error="boom", task_ids=[task.id])
+    for body in ({"task_ids": [task.id]}, {"group_id": task.group_id}):
+        resp = await script.post("tasks/batch", json={"action": "retry", **body})
+        assert resp.status_code == 403, (body, resp.text)
+    assert len(await repo.list_tasks()) == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_retry_that_requeues_nothing_guarded_needs_no_approval(
     script: AsyncClient, repo: Repository, stop_worker: None
 ) -> None:
