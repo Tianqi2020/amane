@@ -964,6 +964,15 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         affected_only=True,
     ),
     RuleChange(
+        id="movie-q325-rescue-remaster",
+        title="片长照片名总时数填的兜底页不按片长冲突丢弃; 重制版链接收尾时去掉",
+        effective_at=datetime(2027, 1, 1, 18, 0, tzinfo=UTC),
+        commit="",
+        subject="movie",
+        rerun_task=TaskType.RECOMPUTE,
+        affected_only=True,
+    ),
+    RuleChange(
         id="movie-q334-substituted-seat",
         title="混着两个人的资料页所在的站在片页上拿一位顶了另一位的位置时, 不凭这个站认",
         effective_at=datetime(2027, 1, 1, 18, 0, tzinfo=UTC),

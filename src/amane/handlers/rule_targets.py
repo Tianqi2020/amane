@@ -2594,3 +2594,23 @@ async def _q530_borrowed_images(repo: Repository, actor_ids: Sequence[int]) -> s
 
 
 ACTOR_TARGETS["actor-q530-borrowed-image"] = _q530_borrowed_images
+
+
+async def _q325_rescue_and_remaster(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork, Q325) 带着片名总时数当片长、被打了身份标记的快照, 或混着重制版与原版两种快照的片."""
+    found: set[int] = set()
+    async for metadata_id, _tags, raw in repo.iter_live_raws():
+        titles = [(snap, str(snap.get("title") or "")) for snap in raw.values() if isinstance(snap, Mapping)]
+        remaster = {"リマスター" in title for _, title in titles if title}
+        marked = any(
+            snap.get(IDENTITY_MARK)
+            and (hours := re.search(r"全\s*(\d{1,2})\s*時間", title))
+            and snap.get("runtime") == int(hours[1]) * 60
+            for snap, title in titles
+        )
+        if marked or remaster == {True, False}:
+            found.add(metadata_id)
+    return found
+
+
+MOVIE_TARGETS["movie-q325-rescue-remaster"] = _q325_rescue_and_remaster

@@ -689,6 +689,7 @@ async def aggregate(
     from .stills_rescue import capture_stills_context  # (fork) 下架片剧照兜底 (引擎在它之前加载, 不能放模块顶部)
 
     drop_unusable_media(state.result, state.usable, query.number)  # (fork) 空地址图片与挂错的预告片
+    _drop_remaster_refs(state)  # (fork, Q325)
 
     return AggregateResult(
         stills_context=capture_stills_context(graph, state),  # (fork) 下架片剧照兜底
@@ -4079,6 +4080,16 @@ def _foreign_remaster_keys(state: ExecutionState) -> set[SourceKey]:
     if edition is None or edition.target is EditionKind.REMASTER:
         return set()
     return {key for key, kind in edition.kinds.items() if kind is EditionKind.REMASTER}
+
+
+def _drop_remaster_refs(state: ExecutionState) -> None:
+    """(fork, Q325) 兜底站在装配之前就记下了链接和编号 (``_record_source_ref``): 文件不是重制版时收尾再按同一口径去掉重制版的,
+    否则联网刮削写回、离线重算又去掉, 来回翻. 去掉后一个不剩时保留."""
+    remaster = _foreign_remaster_keys(state)
+    for refs in (state.result.external_ids, state.result.source_urls):
+        if refs.keys() - remaster:
+            for key in remaster & refs.keys():
+                del refs[key]
 
 
 def _disputed_site_names(state: ExecutionState) -> set[str]:

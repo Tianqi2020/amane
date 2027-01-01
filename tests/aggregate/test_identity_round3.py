@@ -158,3 +158,16 @@ async def test_ai_remaster_page_stays_out_of_ids_scores_and_links() -> None:
         }
     }
     assert lost_refs(detail, ["source_urls"], site_states(outcome)) == []
+
+
+def test_remaster_refs_recorded_early_are_dropped_at_the_end() -> None:
+    """(fork, Q325) 兜底站装配前记下的重制版链接, 收尾时按同一口径去掉; 只有重制版一条时保留."""
+    from amane.aggregate.engine import _drop_remaster_refs
+    from amane.crawlers.editions import EditionKind
+
+    edition = SimpleNamespace(target=None, kinds={"javdb": EditionKind.REMASTER})
+    links = {"javdb": "http://db/x", "javbus": "http://bus/x"}
+    result = SimpleNamespace(external_ids={"javdb": "db1"}, source_urls=dict(links))
+    _drop_remaster_refs(SimpleNamespace(edition=edition, result=result))  # type: ignore[arg-type]
+    assert result.source_urls == {"javbus": "http://bus/x"}
+    assert result.external_ids == {"javdb": "db1"}
