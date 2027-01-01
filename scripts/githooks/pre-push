@@ -7,17 +7,36 @@
 here=$PWD
 main_root=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)")
 
+# (fork, Q575) 先查将要推送的提交的作者 / 提交者名与时区; 标准输入读出来后原样交给 prek
+refs=$(cat)
+python=
+for candidate in "$here/.venv/bin/python" "$here/.venv/Scripts/python.exe" \
+    "$main_root/.venv/bin/python" "$main_root/.venv/Scripts/python.exe"
+do
+    if [ -x "$candidate" ]; then
+        python=$candidate
+        break
+    fi
+done
+if [ -z "$python" ]; then
+    echo "无法定位 python: 在当前 worktree 执行 just setup 后重试" >&2
+    exit 1
+fi
+printf '%s\n' "$refs" | "$python" "$here/scripts/check_commit_meta.py" --pre-push "${1:-origin}" || exit 1
+
 for candidate in \
     "$here/.venv/bin/prek" "$here/.venv/Scripts/prek.exe" \
     "$main_root/.venv/bin/prek" "$main_root/.venv/Scripts/prek.exe"
 do
     if [ -x "$candidate" ]; then
-        exec "$candidate" hook-impl --hook-type=pre-push -- "$@"
+        printf '%s\n' "$refs" | "$candidate" hook-impl --hook-type=pre-push -- "$@"
+        exit $?
     fi
 done
 
 if command -v prek >/dev/null 2>&1; then
-    exec prek hook-impl --hook-type=pre-push -- "$@"
+    printf '%s\n' "$refs" | prek hook-impl --hook-type=pre-push -- "$@"
+    exit $?
 fi
 
 echo "无法定位 prek: 在当前 worktree 执行 just setup 后重试" >&2

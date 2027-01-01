@@ -38,3 +38,33 @@ describe("同番号提醒", () => {
     expect(screen.queryByText((text) => text.includes(hidden))).toBeNull();
   });
 });
+
+describe("升级前的 115 整理任务被取消 (R-94)", () => {
+  it("标题和正文写明个数与去处", async () => {
+    await i18n.changeLanguage("zh-CN");
+    const alert = {
+      ...ALERT,
+      key: "cloud115_apply_stale",
+      code: "cloud115_apply_stale",
+      params: { count: "2" },
+    };
+    apiClient.setConfig({
+      baseUrl: "http://localhost",
+      fetch: (async () =>
+        new Response(JSON.stringify({ items: [alert] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        })) as typeof fetch,
+    });
+    await renderAt(
+      "/page",
+      <QueryClientProvider client={new QueryClient()}>
+        <SystemAlertsBanner />
+      </QueryClientProvider>,
+    );
+    expect(
+      await screen.findByText(i18n.t("common:systemAlerts.cloud115ApplyStale.title")),
+    ).toBeTruthy();
+    expect(screen.getByText((text) => text.includes("取消了 2 个"))).toBeTruthy();
+  });
+});

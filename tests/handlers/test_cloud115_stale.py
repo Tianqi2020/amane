@@ -1,7 +1,10 @@
 """升级前就排着的 115 整理任务 (载荷里没记看过的清单): 启动时系统取消并告警, 撤销与新载荷照常 (R-94)."""
 
+import inspect
+
 import pytest
 
+from amane.app import bootstrap
 from amane.app.alerts import AlertBoard
 from amane.db.models import TaskStatus, TaskType
 from amane.db.repository import Repository
@@ -44,3 +47,11 @@ async def test_alert_comes_back_after_restart_until_a_new_apply(repo: Repository
     board = AlertBoard()
     assert await cancel_unreviewed_applies(repo, board) == 0
     assert board.items() == []
+
+
+async def test_old_applies_are_cancelled_before_the_worker_can_claim_them() -> None:
+    """启动顺序: 中断的任务放回之后、执行器建立之前取消 (R-94)."""
+    source = inspect.getsource(bootstrap)
+    steps = ('steps.run("interrupted_tasks"', '"cloud115_stale_apply"', "AsyncWorker(")
+    found = [source.index(step) for step in steps]
+    assert found == sorted(found)

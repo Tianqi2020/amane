@@ -314,6 +314,16 @@ def test_short_hiragana_name_after_kanji_and_particle() -> None:
         ("愛液をまき散らし", "まき"),
         ("接客はかなり近い", "かなり"),
         ("夜の世界へようこそ", "よう"),
+        ("夫がここにいない", "ここ"),
+        ("オアシス空間がここにあります！", "ここ"),
+        ("血の繋がりの深い", "りの"),
+        ("強がりの彼女", "りの"),
+        ("寒がりの妻", "りの"),
+        ("留守がちなのを知る", "ちな"),
+        ("病気がちなので", "ちな"),
+        ("盛り上がるか！", "るか"),
+        ("立ち上がるな！", "るな"),
+        ("気がつき始めた", "つき"),
     ],
 )
 def test_common_words_after_kanji_are_not_names(text: str, name: str) -> None:
@@ -326,6 +336,19 @@ def test_common_words_do_not_break_the_actor_names_around_them() -> None:
     guarded = protect("上司がりなを呼び出す。", ["りな"])  # 只按「強がり」等词干排除, 不是任何汉字加「が」
     assert guarded.text == "上司が⟦T1⟧を呼び出す。"
     assert guarded.missing("上司把梨奈叫了出来。") == ["りな"]
+
+
+@pytest.mark.parametrize(
+    ("text", "name"),
+    [
+        ("夫がここに迫る", "ここ"),
+        ("公園でさえちゃんに会う", "さえ"),
+        ("子供があるさんを呼ぶ", "ある"),
+        ("年上がるかを呼ぶ", "るか"),
+    ],
+)
+def test_ambiguous_writings_after_particle_stay_names(text: str, name: str) -> None:
+    assert protect(text, [name]).terms == (name,)
 
 
 def test_fewer_term_guards_find_names_written_with_a_space() -> None:

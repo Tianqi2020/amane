@@ -24,7 +24,7 @@ from amane.plugins.models import SourceCapability
 
 from ....parsing.actor_name import split_actor_aliases
 from ...base import CrawlerProfile
-from ...host_gate import paced
+from ...host_gate import paced, site_interval
 from ..base import ActorCrawler, known_site_ids
 from ..models import ActorMetadata
 
@@ -113,7 +113,7 @@ class DmmActorCrawler(ActorCrawler):
         response = await paced(
             self.client,
             HOST,
-            MIN_INTERVAL,
+            site_interval(self.client, HOST, self.config, SiteName.DMM, MIN_INTERVAL),
             lambda: self.client.post_json(
                 GRAPHQL_URL, json=actress_payload(actress_id), headers=self.headers, cookies=self.cookies
             ),

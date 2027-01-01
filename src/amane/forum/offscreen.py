@@ -38,6 +38,7 @@ import structlog
 
 from .. import failures  # (fork)
 from ..enums import CornerAnchor, ForumWindowMode
+from ..live_setting import live
 from .errors import StopReason
 
 if TYPE_CHECKING:
@@ -314,9 +315,9 @@ class Guard:
             return FAST_INTERVAL_S
         if waiting:
             self.stable = 0
-            return SLOW_INTERVAL_S
+            return live("forum.window_check_seconds", SLOW_INTERVAL_S)
         self.stable += 1
-        return SLOW_INTERVAL_S if self.stable >= STABLE_SWEEPS else FAST_INTERVAL_S
+        return live("forum.window_check_seconds", SLOW_INTERVAL_S) if self.stable >= STABLE_SWEEPS else FAST_INTERVAL_S
 
     @staticmethod
     def _needs_corner(
@@ -362,7 +363,11 @@ class Guard:
 
     def _idle_delay(self, now: float) -> float:
         """没找到进程 / 窗口: 刚启动的头几秒快速重试, 之后放慢 (别每 80 ms 枚举一次进程)."""
-        return FAST_INTERVAL_S if now - self.started < STARTUP_WINDOW_S else SLOW_INTERVAL_S
+        return (
+            FAST_INTERVAL_S
+            if now - self.started < STARTUP_WINDOW_S
+            else live("forum.window_check_seconds", SLOW_INTERVAL_S)
+        )
 
     def _maybe_warn_no_match(self, now: float) -> None:
         if not self.warned_no_match and now - self.started >= NO_MATCH_WARN_S:
@@ -406,7 +411,9 @@ class GuardThread:
 
     def _run(self) -> None:
         while not self._stop.is_set():
-            delay = SLOW_INTERVAL_S  # 扫描出异常时按慢档走, 不回快档 (每次全量进程枚举)
+            delay = live(
+                "forum.window_check_seconds", SLOW_INTERVAL_S
+            )  # 扫描出异常时按慢档走, 不回快档 (每次全量进程枚举)
             try:
                 delay = self.guard.sweep()
             except Exception as exc:

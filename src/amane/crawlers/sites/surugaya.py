@@ -45,7 +45,7 @@ from ...net.errors import FailureReason, SourceError, classify_block
 from ...parsing.file_info import ContentType
 from ...plugins.models import SourceTrait
 from ..base import Crawler, CrawlerProfile
-from ..host_gate import paced
+from ..host_gate import paced, site_interval
 from ..http import capture_detail, capture_response
 from ..models import FetchOptions, FilmActor, MediaMetadata, SearchQuery
 from ..parsing import fold_studio, is_same_number
@@ -578,7 +578,12 @@ class SurugayaCrawler(Crawler):
             text = await self._get(url)
             return parse_product(text, url) if text else None
         for _ in range(2):
-            text = await paced(self.client, HOST, MIN_INTERVAL, lambda: self.client.get_html(url, cookies=self.cookies))
+            text = await paced(
+                self.client,
+                HOST,
+                site_interval(self.client, HOST, self.config, SiteName.SURUGAYA, MIN_INTERVAL),
+                lambda: self.client.get_html(url, cookies=self.cookies),
+            )
             if _PRODUCT_TABLE in text:
                 return parse_product(text, url)
         # 检索刚给出的商品, 取回的页面却没有商品信息表 (年龄确认页 / 残页): 按暂时失败, 会再试, 不记成「站内没有」
@@ -589,7 +594,7 @@ class SurugayaCrawler(Crawler):
         resp = await paced(
             self.client,
             HOST,
-            MIN_INTERVAL,
+            site_interval(self.client, HOST, self.config, SiteName.SURUGAYA, MIN_INTERVAL),
             lambda: self.client.request("GET", url, cookies=self.cookies, ok_statuses=frozenset({404})),
         )
         # 原始请求不经 get_html, 详情阶段的页面要显式交给截取器 (第一层留痕)

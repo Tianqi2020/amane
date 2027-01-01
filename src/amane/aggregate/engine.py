@@ -83,6 +83,7 @@ from ..db.models import (
     FacetKind,
 )
 from ..enums import ActorGender, Language, MetadataField, SiteName
+from ..live_setting import live
 from ..media.cover_watermark import clean_first  # (fork)
 from ..media.still_choice import OTHER_EDITION_MARK, REDRAWN_EDITION  # (fork)
 from ..net.anon_wall import SKIP_DETAILS_ALL as SKIP_DETAILS
@@ -5321,7 +5322,11 @@ async def _collect_rescue(
                 now = loop.time()
                 # 每个站各有自己的截止时刻: 起点 + 时限 + 它已排队的时间 (排队中的站截止时刻随时间后移).
                 deadlines = {
-                    task: started + RESCUE_TIMEOUT + min(clocks[key].waited(now), RESCUE_QUEUE_MAX)  # (fork) 顺延封顶
+                    task: started
+                    + live("scraping.rescue_timeout_seconds", RESCUE_TIMEOUT)
+                    + min(
+                        clocks[key].waited(now), live("scraping.rescue_queue_max_seconds", RESCUE_QUEUE_MAX)
+                    )  # (fork) 顺延封顶
                     for task, key in pending.items()
                 }
                 for task, deadline in deadlines.items():
@@ -5356,7 +5361,7 @@ async def _collect_rescue(
                 "rescue phase timed out, keeping what was fetched",
                 number=query.number,
                 sites=timed_out,
-                limit=RESCUE_TIMEOUT,
+                limit=live("scraping.rescue_timeout_seconds", RESCUE_TIMEOUT),
                 queued={key: round(clocks[key].waited(), 1) for key in timed_out},
             )
         # 身份核对按 rescue_routes 顺序依次做: 前面通过的结果当后面的参照 (语义同串行).
@@ -5370,7 +5375,11 @@ async def _collect_rescue(
             is_on_demand = node.site in on_demand
             if task.cancelled():
                 # (fork) 排队顺延已到上限算排队超限 (一次请求也没轮到), 否则是取回本身超时
-                reason = "queue_timeout" if clocks[key].waited() >= RESCUE_QUEUE_MAX else "fetch_timeout"
+                reason = (
+                    "queue_timeout"
+                    if clocks[key].waited() >= live("scraping.rescue_queue_max_seconds", RESCUE_QUEUE_MAX)
+                    else "fetch_timeout"
+                )
                 state.rescue_reports[key] = RescueSiteReport(node.site, key, RescueStatus.TIMEOUT, reason)
                 _retain_on_demand(state, key, is_on_demand)
                 continue

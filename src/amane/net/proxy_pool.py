@@ -33,6 +33,7 @@ from ..account_keys import SITES_WITH_ACCOUNTS, account_key, split_account_key
 from ..concurrency.priority import PrioritySemaphore
 from ..crawlers.queue_clock import queue_wait, queued_semaphore
 from ..enums import CLEARANCE_SITES, SITES_WITHOUT_EXIT_SCOPE
+from ..live_setting import live
 from .errors import FailureKind, FailureReason, RequestFailure
 from .exit_errors import ExitsUnavailable
 from .http import _DOMAIN_KEY_PREFIX, HostPace
@@ -523,6 +524,31 @@ def missing_image(host: str | None, url: str, status: int | None, challenged: bo
 EXIT_PACED_HOSTS: Mapping[str, float] = {host: limits.interval for host, limits in HOST_LIMITS.items()}
 """(fork) 主机门 (``crawlers/host_gate.py``) 按出口各算间隔的主机 → 同一个 IP 相邻两次发出请求的最小间隔 (秒). 站点按出口限速且有几个出口能用时,
 各个出口的请求可以同时进行, 每个 IP 仍不快过这个间隔; 其余主机整站一个一个来."""
+# (fork, Q576) 设置里能改的那几项: 主机 -> (间隔字段, 整站倍数字段)
+_LIMIT_SETTINGS = {
+    "www.minnano-av.com": ("network.minnano_interval_seconds", "network.minnano_total_multiple"),
+    "seesaawiki.jp": ("network.seesaawiki_interval_seconds", None),
+}
+
+
+def host_interval(host: str, constant: float) -> float:
+    """(fork, Q576) ``host`` 的每 IP 间隔: 有设置项的按设置, 否则是调用方给的 ``constant``."""
+    fields = _LIMIT_SETTINGS.get(host)
+    return live(fields[0], constant) if fields else constant
+
+
+def host_limits(host: str) -> HostLimits | None:
+    """(fork, Q576) ``HOST_LIMITS`` 里这个主机现在生效的限速层次 (按设置)."""
+    limits = HOST_LIMITS.get(host)
+    if limits is None or host not in _LIMIT_SETTINGS:
+        return limits
+    interval_field, multiple_field = _LIMIT_SETTINGS[host]
+    multiple = limits.total_multiple
+    if multiple_field is not None:
+        multiple = live(multiple_field, multiple)
+    return replace(limits, interval=live(interval_field, limits.interval), total_multiple=multiple)
+
+
 EXIT_SINGLE_FLIGHT_HOSTS = frozenset(host for host, limits in HOST_LIMITS.items() if limits.single_flight)
 """(fork) 按出口各算时, 每个 IP 同时在途最多一个请求的主机."""
 DIRECT_AND_DEFAULT_SITES: Mapping[str, tuple[str, ...]] = {
@@ -892,7 +918,7 @@ class ExitRouter:
     def note_limited(self, lease: ExitLease, retry_after: float | None) -> bool:
         """(fork) ``lease`` 收到 429 或人机验证. 标了 ``pause_all`` 的主机上几个 IP 接连如此就整站暂停; 返回整站是否在暂停."""
         host = lease.host
-        limits = HOST_LIMITS.get(host)
+        limits = host_limits(host)
         if limits is None or not limits.pause_all:
             return False
         if self.health.paused_in(host) > 0:
@@ -916,7 +942,7 @@ class ExitRouter:
 
     def halted_for(self, host: str | None) -> float:
         """(fork) ``pause_all`` 的主机还要整站暂停多少秒; 别的主机与没有暂停时为 0."""
-        limits = HOST_LIMITS.get(host) if host else None
+        limits = host_limits(host) if host else None
         return self.health.paused_in(host) if host and limits is not None and limits.pause_all else 0.0
 
     def halted(self, source: str) -> bool:
@@ -1130,7 +1156,8 @@ class ExitRouter:
         if found is None:
             rate = self._network_rates.get(host, plan.rate)
             if host in EXIT_PACED_HOSTS:
-                rate = min(rate, 1 / EXIT_PACED_HOSTS[host])
+                limits = host_limits(host)
+                rate = min(rate, 1 / (limits.interval if limits is not None else EXIT_PACED_HOSTS[host]))
             found = self._limiters[key] = self._book.limiter(
                 key, rate, 0.0 if host in self._network_rates else plan.jitter, generation=self._generation
             )

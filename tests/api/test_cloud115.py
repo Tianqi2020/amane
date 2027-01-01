@@ -28,6 +28,7 @@ from amane.cloud115.scope import Scope
 from amane.config.manager import Cloud115Config
 from amane.db.cloud115_models import Cloud115Op, Cloud115OpKind, Cloud115OpReason
 from amane.db.models import TaskStatus, TaskType
+from amane.handlers.cloud115_stale import STALE_APPLY_ALERT
 
 from ..cloud115.fake import FakeCloud115
 
@@ -490,7 +491,9 @@ async def test_apply_takes_only_the_list_the_user_saw(
     fake.add("/下载/SSIS-002/SSIS-002.mp4", size=11, sha1="B" * 40)
     await scan()
     assert (await client.get("cloud115/plan")).json()["digests"] != fresh
+    app.state.runtime.alerts.raise_alert(STALE_APPLY_ALERT, STALE_APPLY_ALERT, "warning", count="1")
     submitted = await client.post("cloud115/apply", json={"kinds": ["junk"], "seen": fresh})
     assert submitted.status_code == 202
+    assert STALE_APPLY_ALERT not in {alert.key for alert in app.state.runtime.alerts.items()}  # R-94: 提交后撤掉
     task = await repo.get_task(submitted.json()["task_id"])
     assert task is not None and len(task.payload["seen"]) == 2

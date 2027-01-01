@@ -114,7 +114,7 @@ def _screened_males(snapshots: Mapping[str, object], identity: Mapping[str, Acto
     """网上一侧的男演员, 与刮削同一口径 (``screen_male_actors``: 来源标男 / 两个站点组标男 / 演员库确认; 受保护的 (``[TS]`` 标记、演员库 ``protected``)、
     一站标男另一站标女、变性题材片里没确认的都保留)."""
     sources = _snapshot_actors(snapshots)
-    snaps = [s for s in snapshots.values() if isinstance(s, dict)]
+    snaps = [s for k, s in snapshots.items() if base_site(k) not in NON_INDEPENDENT_SITES and isinstance(s, dict)]
     marks = [m for s in snaps for m in (s.get("placeholder_values") or {}).get("actor_marks", [])]
     texts = [t for s in snaps for t in (*(s.get("tags") or []), s.get("title") or "") if isinstance(t, str)]
     screen = screen_male_actors(

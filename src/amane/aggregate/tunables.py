@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from functools import cache
 
+from .. import live_setting
 from ..config.manager import ActorScrapingConfig, HotSettings, LLMConfig, ScrapingConfig
 
 __all__ = ["actor_settings", "bind", "llm_settings", "scraping_settings"]
@@ -20,6 +21,7 @@ _source: Callable[[], HotSettings] | None = None
 def bind(source: Callable[[], HotSettings] | None) -> None:
     global _source
     _source = source
+    live_setting.bind(source)
 
 
 @cache

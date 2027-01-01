@@ -14,6 +14,7 @@ from typing import Any
 import structlog
 
 from ..handlers.models import PlotOutcome
+from ..live_setting import live
 from ..llm.availability import translation_gate
 
 logger = structlog.get_logger()
@@ -41,9 +42,12 @@ class TranslationHold:
             self._streak, self._until = 0, 0.0
             return
         self._streak += 1
-        if self._streak < STREAK:
+        streak = live("llm.retry_hold_streak", STREAK)
+        if self._streak < streak:
             return
-        seconds = min(MAX_SECONDS, BASE_SECONDS * 2 ** min(self._streak - STREAK, 10))
+        base = live("llm.retry_hold_base_seconds", BASE_SECONDS)
+        longest = live("llm.retry_hold_max_seconds", MAX_SECONDS)
+        seconds = min(longest, base * 2 ** min(self._streak - streak, 10))
         self._until = self._clock() + seconds
         logger.info("plot translation retries held", consecutive=self._streak, seconds=seconds)
 

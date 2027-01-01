@@ -456,6 +456,7 @@ class RateLimiters:
         self._book = book
         self._generation = book.next_generation() if book is not None else 0
         self._max_concurrency: dict[str, int] = {}
+        self.network_rates: Mapping[str, float] = {}  # (fork) 设置里按主机指定的限速 (network.rate_limits)
         self._semaphores: dict[str, PrioritySemaphore] = {}  # (fork) 按任务优先级放行
         self._limiters: dict[str, SpacedLimiter] = {
             "127.0.0.1": _make_limiter(self._LOCALHOST_RATE),
@@ -518,6 +519,7 @@ class RateLimiters:
                     instance._limiters[host] = instance._new(host, rate)
 
         # network.rate_limits (高优先级, 覆盖上一层)
+        instance.network_rates = dict(network_rate_limits)
         for host, rate in network_rate_limits.items():
             # (fork)
             instance._limiters[host] = instance._new(host, rate)
@@ -729,6 +731,10 @@ class WebClient:
         )
         # 日志给出进程默认指纹, 便于判断某站点是否按 TLS 指纹放行.
         logger.info("web client created", impersonate=self._fingerprints.default)
+
+    def network_rate(self, host: str) -> float | None:
+        """(fork) 设置里按主机指定的限速 (req/s); 没指定是 ``None``."""
+        return self._limiters.network_rates.get(host) if self._limiters is not None else None
 
     def slot(self, url: str) -> AbstractAsyncContextManager[Any]:
         """该 host 的并发名额 (``SiteConfig.max_concurrency``); 不经 ``request`` 的通道 (浏览器渲染) 用它让并发上限同样生效."""
