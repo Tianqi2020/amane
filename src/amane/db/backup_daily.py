@@ -16,7 +16,14 @@ import structlog
 
 from ..utils.path import is_name_surrogate_dir
 from .backup_files import write_json
-from .backup_retention import backup_stamp, manifest_path, shrunk_tables
+from .backup_retention import (
+    BackupItem,
+    RetentionPolicy,
+    backup_stamp,
+    manifest_path,
+    select_keep,
+    shrunk_tables,
+)
 from .backup_seal import PIN_SUFFIX, SEAL_SUFFIX
 from .sqlite_migrate import BACKUP_DIRNAME, BackupSpaceError, backup_sqlite_database
 
@@ -109,8 +116,28 @@ def _rows(backup: Path) -> dict[str, int] | None:
         return None
 
 
-def _prune(root: Path, name: str, keep: int) -> None:
-    """只留 ``name`` 最近 ``keep`` 份每日备份, 更早的直接删除; 升级前等别的备份不碰, 钉住 / 封存的不删.
+def _size(path: Path) -> int:
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
+
+
+def _tiered_keepers(root: Path, policy: RetentionPolicy) -> set[Path]:
+    """``ALWAYS_DAILY`` 的每日备份按主库同一套分层保留该留哪些; 超总量时这几个库先减, 各库最近 ``keep_last`` 份不动."""
+    items = [
+        BackupItem(db=name, path=path, when=at, size=_size(path))
+        for name in ALWAYS_DAILY
+        for path in root.glob(f"{name}.pre-migrate-{_LABEL}-*.bak")
+        if (at := backup_stamp(path.name)) is not None
+    ]
+    mine = {item.path for item in items}
+    other = sum(_size(path) for path in root.glob("*.bak") if path not in mine)
+    return set(select_keep(items, policy, other_bytes=other).keep)
+
+
+def _prune(root: Path, name: str, keep: int, keepers: set[Path] | None = None) -> None:
+    """只留 ``name`` 最近 ``keep`` 份每日备份 (给了 ``keepers`` 就按它留), 更早的直接删除; 升级前等别的备份不碰, 钉住 / 封存的不删.
 
     名字里的时间晚于现在的 (时钟往回调过) 不删、也不占名额. ``backups`` 是链接时什么都不动.
 
@@ -129,13 +156,13 @@ def _prune(root: Path, name: str, keep: int) -> None:
         key=lambda p: p.name,
         reverse=True,
     )
-    if len(found) <= keep:
+    if not found or (keepers is None and len(found) <= keep):
         return
     newest = _rows(found[0])
     if newest is None or any(shrunk_tables(name, _rows(old) or {}, newest) for old in found[1:]):
         logger.warning("old daily backups kept: newest one is unverified or much smaller", database=name)
         return
-    for old in found[keep:]:
+    for old in found[keep:] if keepers is None else [p for p in found if p not in keepers]:
         if any(old.with_name(old.name + suffix).exists() for suffix in (PIN_SUFFIX, SEAL_SUFFIX)):
             continue
         for suffix in ("", "-wal", "-shm", ".json"):
@@ -143,16 +170,25 @@ def _prune(root: Path, name: str, keep: int) -> None:
         logger.info("old daily backup removed", database=name, backup=old.name)
 
 
+ALWAYS_DAILY = ("translations.db", "compilations.db", "sound_prints.db")
+"""不受大小上限管、默认就每天备份的库: 里面的东西重做不出来或很费事."""
+
+
 def daily_backup_others(
-    data_dir: Path, *, busy: bool, max_bytes: int, keep: int, now: datetime | None = None
+    data_dir: Path,
+    *,
+    busy: bool,
+    max_bytes: int,
+    keep: int,
+    now: datetime | None = None,
+    policy: RetentionPolicy | None = None,
 ) -> dict[str, str]:
     """主库以外每个库的每日备份; 返回 ``{库名: made / not_due / unchanged / busy / too_large}``.
 
-    ``max_bytes``: 比这大的库不做 (0 = 一个都不做). ``keep``: 每个库留最近几份每日备份 (0 = 不删).
+    ``max_bytes``: 比这大的库不做 (0 = 只做 ``ALWAYS_DAILY``). ``keep``: 每个库留最近几份每日备份 (0 = 不删).
+    ``keep`` 为 0 且给了 ``policy`` 时 ``ALWAYS_DAILY`` 按它分层保留.
     一个库出错不挡别的库, 最后一起抛; 空间不够 (``BackupSpaceError``) 原样抛出.
     """
-    if max_bytes <= 0:
-        return {}
     now = now or datetime.now(UTC)
     root = data_dir / BACKUP_DIRNAME
     try:
@@ -166,11 +202,12 @@ def daily_backup_others(
     no_space: BackupSpaceError | None = None
     for database in sorted(data_dir.glob("*.db")):
         name = database.name
-        if name == "amane.db" or not database.is_file():
+        always = name in ALWAYS_DAILY
+        if name == "amane.db" or not database.is_file() or (max_bytes <= 0 and not always):
             continue
         try:
             signature = _signature(database)
-            if signature[0] + signature[2] > max_bytes:  # 主文件 + WAL
+            if not always and signature[0] + signature[2] > max_bytes:  # 主文件 + WAL
                 outcomes[name] = "too_large"
                 continue
             last = _newest(root, f"{name}.pre-migrate-{_LABEL}-*.bak", now)
@@ -188,6 +225,8 @@ def daily_backup_others(
                 state[name] = signature  # 备份开始前的签名, 同主库
                 if keep > 0:
                     _prune(root, name, keep)
+                elif always and policy is not None:
+                    _prune(root, name, 0, _tiered_keepers(root, policy))
         except BackupSpaceError as exc:
             no_space = exc
         except Exception as exc:

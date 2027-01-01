@@ -6,7 +6,7 @@ import sqlite3
 import sys
 from collections.abc import Iterator
 from contextlib import closing
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
@@ -308,3 +308,46 @@ async def test_a_blocked_upgrade_fails_the_running_task(tmp_path: Path, monkeypa
     for _ in range(2):  # 第二次在冷却期内
         result = await task_issues.run_collecting(_Upgrades(path), _Empty())  # pyright: ignore[reportArgumentType]
         assert not result.success and result.no_retry
+
+
+@pytest.mark.parametrize(
+    ("cap_gb", "kept"),
+    [
+        pytest.param(20.0, [8, 14, 15, 16, 17], id="最近3份+前4天+前3周"),
+        pytest.param(1e-9, [15, 16, 17], id="超总量上限只留最近3份"),
+    ],
+)
+def test_small_stores_are_backed_up_daily_by_default_with_the_main_tiers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cap_gb: float, kept: list[int]
+) -> None:
+    """Q482: 默认设置下译文、合集、声纹每天备份, 按主库同一套分层保留; 别的库照旧不做."""
+    first_day = datetime(2026, 3, 2, 12, tzinfo=UTC)  # 周一
+
+    class Clock(datetime):
+        current = first_day
+
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> Clock:
+            return cls.fromtimestamp(cls.current.timestamp(), tz)
+
+    monkeypatch.setattr(backup_daily, "datetime", Clock)
+    monkeypatch.setattr(sqlite_migrate, "datetime", Clock)
+    settings = BackupConfig(max_total_gb=cap_gb)
+    names = ("translations.db", "compilations.db", "sound_prints.db", "lineage.db")
+    for name in names:
+        _make(tmp_path / name, "CREATE TABLE t (v INTEGER)")
+    for day in range(16):
+        Clock.current = first_day + timedelta(days=day)
+        for name in names:
+            _make(tmp_path / name, f"INSERT INTO t VALUES ({day})")
+        daily_backup_others(
+            tmp_path,
+            busy=False,
+            max_bytes=int(settings.daily_other_max_gb * 1024**3),
+            keep=settings.daily_other_keep,
+            policy=backup_janitor.backup_policy(settings),
+        )
+    for name in names[:3]:
+        days = sorted(int(p.name.split("-daily-")[1][6:8]) for p in _backups(tmp_path, name))
+        assert days == kept, name  # 2026 年 3 月的日子
+    assert _backups(tmp_path, "lineage.db") == []
