@@ -34,6 +34,7 @@ import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import IO
 
 import structlog
 
@@ -41,6 +42,7 @@ from .. import (
     failures,
     task_issues,  # (fork)
 )
+from ..concurrency import stall  # (fork, Q425)
 from ..utils.path import is_name_surrogate, is_name_surrogate_dir, is_volume_mount, link_target
 from . import outputs
 from .journal import JournalOp, fingerprint_of, get_journal
@@ -90,6 +92,7 @@ def rebased_link_target(source: Path, dest: Path) -> Path:
         return Path(pointed)
 
 
+@stall.watching
 def raw_move(source: Path, dest: Path) -> None:
     """不记账的挪动, 绝不覆盖: 目标已存在一律抛 ``FileExistsError``.
 
@@ -113,7 +116,7 @@ def raw_move(source: Path, dest: Path) -> None:
         raise OSError(errno.EXDEV, "不支持跨设备移动目录", str(source))
     try:
         with source.open("rb") as reader, dest.open("xb") as writer:
-            shutil.copyfileobj(reader, writer)
+            shutil.copyfileobj(_Beating(reader), writer)
     except FileExistsError:
         raise
     except OSError:
@@ -124,11 +127,23 @@ def raw_move(source: Path, dest: Path) -> None:
     source.unlink()
 
 
+class _Beating:
+    """(fork, Q425) 给 ``shutil.copyfileobj`` 用的读端: 每读一块报一次进展, 大文件不会被当成卡住."""
+
+    def __init__(self, reader: IO[bytes]) -> None:
+        self._reader = reader
+
+    def read(self, size: int = -1, /) -> bytes:
+        stall.beat()
+        return self._reader.read(size)
+
+
 def part_path(dest: Path) -> Path:
     """跨卷挪动时 ``dest`` 的临时文件路径 (同目录, ``.<名字>.amane-part``)."""
     return dest.with_name(f".{dest.name}{PART_SUFFIX}")
 
 
+@stall.watching
 def staged_move(source: Path, dest: Path, *, on_chunk: Callable[[], None] | None = None) -> None:
     """``move(mover=...)`` 用的挪动: 目标上永远不会出现半截的正式文件.
 
@@ -162,6 +177,7 @@ def staged_move(source: Path, dest: Path, *, on_chunk: Callable[[], None] | None
     source.unlink()
 
 
+@stall.watching
 def staged_copy(
     source: Path,
     dest: Path,
@@ -184,9 +200,10 @@ def staged_copy(
     try:
         with source.open("rb") as reader, writer:
             if on_chunk is None and digest is None:
-                shutil.copyfileobj(reader, writer)
+                shutil.copyfileobj(_Beating(reader), writer)
             else:
                 while chunk := reader.read(_COPY_CHUNK):
+                    stall.beat()
                     writer.write(chunk)
                     if digest is not None:
                         digest.update(chunk)
@@ -205,6 +222,7 @@ def staged_copy(
         raise
 
 
+@stall.watching
 def write_text_atomic(path: Path, text: str) -> None:
     """(fork) 文本先写到同目录临时名 (``part_path``) 再换名: 写到一半失败 (盘满 / 掉线) 不留半份, 原文件原样."""
     part = part_path(path)
@@ -240,6 +258,7 @@ def _path_move(source: Path, dest: Path) -> None:
     source.move(dest)
 
 
+@stall.watching
 def rename(source: Path, dest: Path) -> None:
     """``Path.rename``, 供 ``move(mover=...)`` 使用: 同盘改名, 目标已存在时按平台报错."""
     source.rename(dest)
@@ -264,6 +283,7 @@ def undo_store(path: Path, seq: int, library_root: Path | None) -> tuple[Path, P
     return root, root / _slot_name(seq) / path.name
 
 
+@stall.watching
 def mkdir(path: Path, *, parents: bool = True, exist_ok: bool = True, library_root: Path | None = None) -> None:
     """语义同 ``Path.mkdir``; 开启记账时逐级记下本次新建的目录."""
     journal = get_journal()
@@ -294,6 +314,7 @@ def mkdir(path: Path, *, parents: bool = True, exist_ok: bool = True, library_ro
             journal.done(seq)
 
 
+@stall.watching
 def rmdir(path: Path, *, library_root: Path | None = None) -> None:
     """语义同 ``Path.rmdir`` (非空抛 ``OSError``); 开启记账时记下被剪掉的目录."""
     journal = get_journal()
@@ -311,6 +332,7 @@ def rmdir(path: Path, *, library_root: Path | None = None) -> None:
     journal.done(seq)
 
 
+@stall.watching
 def move(
     source: Path,
     dest: Path,
@@ -366,6 +388,7 @@ def _record_half_moved(
     )
 
 
+@stall.watching
 def create(
     path: Path,
     make: Callable[[], object],
@@ -495,6 +518,7 @@ def remove_tree(path: Path, *, library_root: Path, batch: RecycleBatch | None = 
     return _remove(path, library_root=library_root, missing_ok=False, tree=True, batch=batch)
 
 
+@stall.watching
 def _remove(
     path: Path,
     *,
@@ -607,6 +631,7 @@ def _remove_untracked(
     return gone_to
 
 
+@stall.watching
 def purge(
     path: Path,
     *,
@@ -700,6 +725,7 @@ def _remove_tree_nofollow(directory: Path) -> None:
     with os.scandir(directory) as entries:
         children = [Path(entry.path) for entry in entries]
     for child in children:
+        stall.beat()  # (fork, Q425)
         with contextlib.suppress(FileNotFoundError):
             st = child.lstat()
             if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):

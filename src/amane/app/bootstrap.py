@@ -25,6 +25,7 @@ from ..cloud115.jobs.service import JobService  # (fork)
 from ..cloud115.repack.service import RepackService  # (fork)
 from ..compilation.auto import CompilationAuto  # (fork)
 from ..compilation.sound.service import SoundService  # (fork)
+from ..concurrency import stall  # (fork, Q425)
 from ..config import SAFE_DIRS_ALLOW_ALL, ColdSettings, ConfigManager, HotSettings
 from ..config.access import log_access_policy  # (fork) 允许访问的网段
 from ..config.token import API_TOKEN_FILE, IMAGE_TOKEN_FILE, resolve_api_token, resolve_image_token
@@ -176,6 +177,7 @@ from .runtime import (
     unavailable_sites_of,
 )
 from .series_backfill import backfill_series_state  # (fork)
+from .stall_monitor import watch_library_io  # (fork, Q425)
 from .startup_steps import StartupSteps  # (fork)
 from .task_log_usage import TaskLogUsageCache  # (fork)
 from .trash_janitor import TrashJanitor
@@ -308,6 +310,7 @@ class AppSession:
     _orphan_sweep_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _name_localize_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _loop_watch_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
+    _library_io_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork, Q425)
     _image_upkeep_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _backup_cleanup_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
 
@@ -342,6 +345,9 @@ class AppSession:
             await _finish(self._name_localize_task)
         if self._loop_watch_task is not None:  # (fork)
             await _finish(self._loop_watch_task)
+        if self._library_io_task is not None:  # (fork, Q425)
+            await _finish(self._library_io_task)
+            stall.use_limit(None)
         if self._image_upkeep_task is not None:  # (fork)
             await _finish(self._image_upkeep_task)
         if self._backup_cleanup_task is not None:  # (fork)
@@ -1057,6 +1063,8 @@ async def start_app(
     downloads_task = asyncio.create_task(DownloadsAuto(repo, config).run_forever())  # (fork)
     name_localize_task = asyncio.create_task(NameLocalizeAuto(repo, config).run_forever())  # (fork)
     loop_watch_task = asyncio.create_task(watch_event_loop())  # (fork) 事件循环停住时记下停在哪
+    stall.use_limit(lambda: config.hot.worker.library_io_timeout_seconds)  # (fork, Q425)
+    library_io_task = asyncio.create_task(watch_library_io(alerts, repo.list_libraries))  # (fork, Q425)
     image_upkeep_task = asyncio.create_task(  # (fork) 图片存量体检与补齐 (后台分批)
         run_image_upkeep(repo, resource_store, web_client, lambda: config.hot, cold.data_dir)
     )
@@ -1174,6 +1182,7 @@ async def start_app(
         _name_localize_task=name_localize_task,  # (fork)
         _backup_cleanup_task=backup_cleanup_task,  # (fork)
         _loop_watch_task=loop_watch_task,  # (fork)
+        _library_io_task=library_io_task,  # (fork, Q425)
         _image_upkeep_task=image_upkeep_task,  # (fork)
     )
     for value in vars(session).values():  # (fork) 各后台任务中途崩掉时进告警栏

@@ -57,6 +57,10 @@ CODE_TRASH_CLEAR_STUCK = "library_trash_clear_stuck"
 """(fork) 清空库回收目录卡在网络盘上, 库锁还没交还: ``params = {"library": 库名}``; 删除线程结束时撤掉."""
 
 
+CODE_LIBRARY_IO_STUCK = "library_io_stuck"
+"""(fork, Q425) 片库读写久没有返回, 任务还在等: ``params = {"library": 库名}``; 恢复后撤掉."""
+
+
 CODE_SURFSHARK_UNAVAILABLE = "surfshark_unavailable"
 """(fork) 启用了 Surfshark 节点但连接不上: ``params = {"reason": 原因}``; 期间请求照走原线路."""
 

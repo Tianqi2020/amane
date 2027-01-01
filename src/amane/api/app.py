@@ -9,6 +9,7 @@ from fastapi.responses import JSONResponse
 
 from .. import failures  # (fork)
 from ..app.bootstrap import start_app
+from ..concurrency.detached import Stalled  # (fork, Q425)
 from ..concurrency.thread_switch import quick_thread_switch  # (fork)
 from ..operator_context import UnattendedRefused  # (fork)
 from ..undo import UndoWriteError  # (fork)
@@ -108,6 +109,10 @@ async def _unattended_refused(_request: Request, exc: Exception) -> JSONResponse
     return JSONResponse(status_code=403, content={"detail": str(exc)})
 
 
+async def _drive_stalled(_request: Request, exc: Exception) -> JSONResponse:  # (fork, Q425)
+    return JSONResponse(status_code=503, content={"detail": str(exc)})
+
+
 def create_app() -> FastAPI:
     # 文档与 schema 都放在 /api 下, 从而复用同一道 token 校验 (中间件只拦 /api/*):
     # 它们完整暴露接口结构, 不该对匿名开放. 不再提供根级 /openapi.json 与 /redoc.
@@ -131,6 +136,7 @@ def create_app() -> FastAPI:
     app.include_router(router)
     app.add_exception_handler(UndoWriteError, _undo_write_failed)  # (fork) 撤销留档写不进: 什么都没改
     app.add_exception_handler(UnattendedRefused, _unattended_refused)  # (fork)
+    app.add_exception_handler(Stalled, _drive_stalled)  # (fork, Q425)
     mount_spa(app)  # 必须在 API 路由之后, 以免 catch-all 覆盖 API
     app.add_middleware(StartupGateMiddleware)  # (fork, Q605) 最内层: 过了鉴权与来源检查才等
     app.add_middleware(UserRequestMiddleware)  # (fork) 须在鉴权之内

@@ -21,6 +21,7 @@ from typing import Literal
 
 import structlog
 
+from ..concurrency import stall  # (fork, Q425)
 from ..utils.path import (
     existing_disk_path,
     is_name_surrogate,
@@ -290,6 +291,7 @@ def _depth(path: Path) -> int:
 
 
 def _remove_file(path: Path, files: list[DeletedFile], on_file: Callable[[], None] | None = None) -> None:
+    stall.beat()  # (fork, Q425)
     if on_file is not None:  # (fork)
         on_file()
     st = path.lstat()
@@ -341,6 +343,7 @@ def _remove_contents(
 ) -> None:
     with os.scandir(directory) as entries:
         for entry in entries:
+            stall.beat()  # (fork, Q425)
             if on_file is not None:  # (fork)
                 on_file()
             path = Path(entry.path)

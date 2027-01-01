@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from ..concurrency import stall  # (fork, Q425)
 from ..concurrency.detached import Stalled, progressing, within
 from ..db.cloud115_models import Cloud115OriginalStatus
 from ..db.transcode_models import TranscodeStatus, TranscodeVerdict
@@ -180,6 +181,8 @@ class Replacer:
             if swap is not None and swap.back is (job.replaced_at is None):  # 上次已经换好, 只差把换出来的移走
                 job = await self.board.finish(film, self._put_away(job, media, root, swap))
             if back is (job.replaced_at is not None):
+                if stall.held_up(library.roots):  # (fork, Q425)
+                    raise CannotReplace("这个库有读写卡住 (盘没有响应), 稍后再试")
                 lock = await self._locks.get(media.library_id)
                 if (left := self.board.left.get(lock)) is not None and not left.done():
                     raise CannotReplace("这个库里上一部片换文件的最后几步还没做完 (盘没有响应), 稍后再试")
