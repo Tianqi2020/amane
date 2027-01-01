@@ -210,6 +210,11 @@ def test_batch_hold_flags_the_guards_of_the_old_auto_merge() -> None:
     run.series_ids = {}
     run.variants = [frozenset(names)]
     assert hold(run, names, [], pruned=False) == "variant"
+    # (fork) 读音没取到: 含汉字名的组不进批量确认, 全是假名 / 英文的照旧
+    run.variants = {}
+    run.readings_failed = True
+    assert hold(run, names, [], pruned=False) == "readings"
+    assert hold(run, ["アタッカーズ", "Attackers"], [], pruned=False) == ""
 
 
 @pytest.mark.asyncio

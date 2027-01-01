@@ -51,6 +51,7 @@ from amane.handlers.models import (
     PerformerFlagSyncResult,
     PosterUpscaleResult,
     R18ImportResult,
+    R18RollbackResult,
     RecomputeResult,
     RefreshResult,
     RescrapeResult,
@@ -146,6 +147,7 @@ RESULT_CASES = [
     pytest.param(PosterUpscaleResult(candidates=3, upscaled=2, failed=1, placed=1), id="poster_upscale"),
     pytest.param(SemanticIndexResult(scanned=10, indexed=8, skipped=1, missing=1, failed=0), id="semantic_index"),
     pytest.param(R18ImportResult(imported=True, etag=None), id="r18_import"),
+    pytest.param(R18RollbackResult(), id="r18_rollback"),  # (fork)
     pytest.param(RescrapeResult(submitted=5, metadata=3, actors=2), id="rescrape"),
     pytest.param(
         SeriesRefreshResult(resolved=1, unresolved=2, refreshed=3, failed=0, new_works=4), id="series_refresh"

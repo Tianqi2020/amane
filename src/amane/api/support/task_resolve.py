@@ -18,6 +18,7 @@ from ...handlers import (
     OrganizePayload,
     PosterUpscalePayload,
     R18ImportPayload,
+    R18RollbackPayload,  # (fork)
     RefreshPayload,
     RescrapePayload,
     ScanInvalidPayload,
@@ -45,6 +46,7 @@ from ..models import (
     OrganizeSubmission,
     PosterUpscaleSubmission,
     R18ImportSubmission,
+    R18RollbackSubmission,  # (fork)
     RefreshSubmission,
     RescrapeSubmission,
     ScanInvalidSubmission,
@@ -72,6 +74,7 @@ ResolvedPayload = (
     | CleanupPayload
     | UpscalePayload
     | R18ImportPayload
+    | R18RollbackPayload
     | ActorScrapePayload
     | ActorPushPayload
     | ActorOverviewTranslatePayload
@@ -141,7 +144,11 @@ async def resolve_submission(req: TaskSubmission, repo: Repository) -> tuple[Tas
                 max_dim_threshold=req.max_dim_threshold, max_bytes_threshold=req.max_bytes_threshold, limit=req.limit
             )
         case R18ImportSubmission():
-            return TaskType.R18_IMPORT, R18ImportPayload(force=req.force)
+            return TaskType.R18_IMPORT, R18ImportPayload(
+                force=req.force, import_now=req.import_now, allow_lost_hits=req.allow_lost_hits
+            )
+        case R18RollbackSubmission():  # (fork)
+            return TaskType.R18_ROLLBACK, R18RollbackPayload()
         case ActorScrapeSubmission():
             return TaskType.ACTOR_SCRAPE, ActorScrapePayload(
                 actor_id=req.actor_id,

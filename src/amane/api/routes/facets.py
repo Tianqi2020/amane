@@ -3,6 +3,7 @@ from typing import Annotated
 import structlog
 from fastapi import APIRouter, HTTPException, Query, Response
 
+from ...crawlers.r18dev.database import R18Unavailable  # (fork)
 from ...crawlers.r18dev_version import imported_at
 from ...db.models import (
     FAVORITE_FACET_KINDS,
@@ -183,7 +184,10 @@ async def list_unmapped_facets(kind: FacetKind, repo: RepoDep, runtime: RuntimeD
         return UnmappedFacetResponse(available=False, items=[], total=0)
     names = runtime.config.hot.facet_names
     stamp = imported_at(runtime.config.cold.data_dir)  # 孪生与泛称按数据包的导入时间缓存, 数据包不变就不重算
-    rows = await unmapped_report(repo, db, kind, orders(names)[kind], excludes(names)[kind], stamp)
+    try:
+        rows = await unmapped_report(repo, db, kind, orders(names)[kind], excludes(names)[kind], stamp)
+    except R18Unavailable as exc:  # (fork) 连不上和「没配置」「清单为空」分开
+        raise HTTPException(status_code=503, detail=f"{exc.detail}, 稍后再试") from exc
     return UnmappedFacetResponse(
         available=True,
         items=[

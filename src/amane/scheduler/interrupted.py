@@ -31,6 +31,7 @@ TASK_NAMES: dict[TaskType, str] = {
     TaskType.CLEANUP: "清理",
     TaskType.UPSCALE: "超分",
     TaskType.R18_IMPORT: "R18 导入",
+    TaskType.R18_ROLLBACK: "R18 退回上一版",  # (fork)
     TaskType.ACTOR_SCRAPE: "演员刮削",
     TaskType.RESCRAPE: "重新刮削",
     TaskType.SCAN_INVALID: "扫描无效文件",

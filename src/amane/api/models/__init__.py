@@ -203,7 +203,9 @@ from .tasks import (
     NfoTagRepairSubmission,
     OrganizeSubmission,
     PosterUpscaleSubmission,
+    R18ImportRoutineSubmission,  # (fork)
     R18ImportSubmission,
+    R18RollbackSubmission,  # (fork)
     RefreshSubmission,
     RescrapeSubmission,
     RetranslateRequest,
@@ -408,7 +410,9 @@ __all__ = [
     "PluginListResponse",
     "PluginResponse",
     "PosterUpscaleSubmission",
+    "R18ImportRoutineSubmission",  # (fork)
     "R18ImportSubmission",
+    "R18RollbackSubmission",  # (fork)
     "RefreshSubmission",
     "ReleaseResponse",
     "RescrapeSubmission",

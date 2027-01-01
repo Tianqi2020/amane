@@ -1,15 +1,27 @@
 """定时任务: 到期的 SEMANTIC_INDEX 例行提交对应任务, 载荷原样转换."""
 
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
+from unittest.mock import MagicMock
 
 import pytest
 
+from amane.config import R18Config
+from amane.crawlers.r18dev_version import load_state, update_state
 from amane.db import RoutineType, TaskType
-from amane.handlers import ActorScrapePayload, PosterUpscalePayload, SemanticIndexPayload, SeriesRefreshPayload
-from amane.scheduler.cron import CronScheduler
+from amane.handlers import (
+    ActorScrapePayload,
+    PosterUpscalePayload,
+    R18ImportPayload,
+    SemanticIndexPayload,
+    SeriesRefreshPayload,
+)
+from amane.scheduler import cron as cron_module
+from amane.scheduler.cron import CronScheduler, routine_task
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from amane.db.repository import Repository
 
 
@@ -164,3 +176,76 @@ async def test_disabled_actor_refresh_schedule_does_nothing(repo: Repository) ->
     await CronScheduler(repo)._tick()
 
     assert await repo.list_tasks(task_types=[TaskType.ACTOR_SCRAPE]) == []
+
+
+# -- (fork) r18 数据包的延时再查 ----------------------------------------------
+
+_DUE = datetime(2026, 1, 8, 12, tzinfo=UTC)
+
+
+def _late_scheduler(repo: Repository, data_dir: Path, now: datetime, **config: Any) -> CronScheduler:
+    cfg = R18Config(**{"dsn": "postgresql://u@h/postgres", **config})
+    return CronScheduler(repo, clock=lambda: now, r18=lambda: cfg, data_dir=data_dir)
+
+
+async def _imports(repo: Repository) -> int:
+    return len(await repo.list_tasks(task_types=[TaskType.R18_IMPORT]))
+
+
+@pytest.mark.asyncio
+async def test_late_retry_is_queued_once_when_due(repo: Repository, tmp_path: Path) -> None:
+    update_state(tmp_path, late_retry={"dump_date": "d", "count": 0, "next_at": _DUE.isoformat()})
+
+    await _late_scheduler(repo, tmp_path, _DUE - timedelta(minutes=1))._tick()
+    await _late_scheduler(repo, tmp_path, _DUE, dsn=None)._tick()  # r18 没启用
+    assert await _imports(repo) == 0
+
+    scheduler = _late_scheduler(repo, tmp_path, _DUE)
+    await scheduler._tick()
+    await scheduler._tick()
+
+    assert await _imports(repo) == 1
+    assert load_state(tmp_path)["late_retry"] == {"dump_date": "d", "count": 0, "next_at": None}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("running", [False, True])
+async def test_late_retry_waits_for_a_queued_or_running_import(repo: Repository, tmp_path: Path, running: bool) -> None:
+    await repo.create_task(TaskType.R18_IMPORT, R18ImportPayload())
+    if running:
+        assert await repo.claim_next_task() is not None
+    update_state(tmp_path, late_retry={"dump_date": "d", "count": 0, "next_at": _DUE.isoformat()})
+
+    await _late_scheduler(repo, tmp_path, _DUE)._tick()
+
+    assert await _imports(repo) == 1 and load_state(tmp_path)["late_retry"]["next_at"] is not None
+
+
+@pytest.mark.asyncio
+async def test_unreadable_late_retry_leaves_other_schedules_alone(repo: Repository, tmp_path: Path) -> None:
+    update_state(tmp_path, late_retry={"next_at": "not a time"})
+    await repo.create_schedule(
+        cron="0 3 * * *",
+        task_type=RoutineType.SEMANTIC_INDEX,
+        payload={"type": "semantic_index"},
+        next_run=_DUE - timedelta(minutes=1),
+    )
+    await _late_scheduler(repo, tmp_path, _DUE)._tick()
+    assert await _imports(repo) == 0
+    assert len(await repo.list_tasks(task_types=[TaskType.SEMANTIC_INDEX])) == 1
+
+
+def test_a_schedule_only_carries_force_into_the_import(monkeypatch: pytest.MonkeyPatch) -> None:  # (fork)
+    warned = MagicMock()
+    monkeypatch.setattr(cron_module.logger, "warning", warned)
+
+    task_type, payload = routine_task(
+        RoutineType.R18_IMPORT, {"force": True, "import_now": True, "allow_lost_hits": True}
+    )
+
+    assert task_type is TaskType.R18_IMPORT
+    assert payload == R18ImportPayload(force=True)
+    assert warned.call_args.kwargs["keys"] == ["import_now", "allow_lost_hits"]
+    warned.reset_mock()
+    assert routine_task(RoutineType.R18_IMPORT, {})[1] == R18ImportPayload()
+    warned.assert_not_called()

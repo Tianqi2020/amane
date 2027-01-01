@@ -17,6 +17,7 @@ from ..api.models.tasks import (
     ActorScrapeSubmission,
     CleanupSubmission,
     OrganizeSubmission,
+    R18ImportRoutineSubmission,  # (fork)
     R18ImportSubmission,
     RefreshSubmission,
     RescrapeSubmission,
@@ -54,7 +55,7 @@ _TASK_MEMBERS: dict[str, type[BaseModel]] = {
 _ROUTINE_MEMBERS: dict[str, type[BaseModel]] = {
     "cleanup": CleanupSubmission,
     "upscale": UpscaleSubmission,
-    "r18_import": R18ImportSubmission,
+    "r18_import": R18ImportRoutineSubmission,  # (fork)
     "rescrape": RescrapeSubmission,
 }
 

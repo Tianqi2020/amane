@@ -5479,3 +5479,8 @@ def _unverified_sites(
         else:
             bad.add(site)
     return (bad - ok) | {name.split(":", 1)[0] for name in not_requested}
+
+
+def sibling_hint(chosen: Metadata, variant: str) -> SearchHint | None:
+    """(fork) 同号多条目时的查询线索, 与刮削同一套 (给 r18 换库比对用)."""
+    return ScrapeHandler._build_hint(chosen, variant)

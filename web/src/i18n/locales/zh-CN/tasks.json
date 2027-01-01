@@ -109,6 +109,7 @@
     "upscale": "超分",
     "refresh": "扫描",
     "r18_import": "R18 导入",
+    "r18_rollback": "R18 退回上一版",
     "actor_scrape": "演员刮削",
     "rescrape": "重新刮削",
     "scan_invalid": "扫描无效文件",
@@ -931,6 +932,7 @@
       "upscale": "超分",
       "refresh": "扫描",
       "r18_import": "R18 导入",
+      "r18_rollback": "R18 退回上一版",
       "actor_scrape": "演员刮削",
       "rescrape": "重新刮削",
       "scan_invalid": "扫描无效文件",
@@ -1157,7 +1159,15 @@
     "r18_import": {
       "force": {
         "label": "强制重新导入",
-        "description": "忽略已记录的数据包版本, 强制重新下载并导入"
+        "description": "忽略已记录的数据包版本, 强制重新下载并导入 (也能重导退回时换下的那版)"
+      },
+      "import_now": {
+        "label": "现在导入",
+        "description": "没开「自动导入」时, 有新数据包也下载导入"
+      },
+      "allow_lost_hits": {
+        "label": "允许影片查不到",
+        "description": "新包里查不到的本库影片超过上限也照样换库"
       }
     },
     "actor_scrape": {
@@ -1675,5 +1685,17 @@
     "selectedMessage": "取消所选 {{count}} 项还没做完的任务？每项连同它排队中或运行中的后续任务（整理、演员资料等）一起取消, 运行中的会立即中断；已完成的不受影响。",
     "selectedConfirm": "取消这些任务"
   },
-  "retryWaiting": "第 {{attempt}} 次自动再试, {{time}} 开始"
+  "retryWaiting": "第 {{attempt}} 次自动再试, {{time}} 开始",
+  "r18Result": {
+    "no_url": "已跳过: 没配数据包地址",
+    "unchanged": "远端没有变化",
+    "remote_late": "远端还没更新 (最新一份是 {{date}})",
+    "update_available": "有新数据包 {{date}} 待导入",
+    "skipped_version": "远端是退回时换下的那版, 没有导入",
+    "imported": "已导入 {{date}}",
+    "restored": "已退回到 {{date}}",
+    "compare": "核对 {{checked}} 部: 仍能查到 {{found}} (其中有变化 {{changed}})、新查到 {{newly}}、查不到 {{lost}}、两边都查不到 {{bothMissing}}",
+    "lostList": "查不到: {{value}}",
+    "file": "受影响清单: {{value}}"
+  }
 }

@@ -15,6 +15,7 @@ cid 优先取 r18 镜像里这个番号的配信 / 通販行 (带店铺前缀的
 from __future__ import annotations
 
 import re
+from contextvars import ContextVar  # (fork)
 from typing import TYPE_CHECKING, override
 
 from parsel import Selector
@@ -29,6 +30,7 @@ from ..archive import Snapshot, attach_snapshot, fetch_snapshot_html, find_snaps
 from ..base import Crawler, CrawlerProfile
 from ..models import FetchOptions, MediaMetadata, SearchQuery, film_actors
 from ..parsing import extract_all_texts, extract_text
+from ..r18dev.database import report_read_failure  # (fork)
 from ..r18dev.repository import R18Repository
 from ..work_number import canonical_number
 from .dmm import DmmCrawler, _extrafanart_urls
@@ -43,6 +45,8 @@ if TYPE_CHECKING:
 
 MAX_SNAPSHOT_TRIES = 3
 """(fork) 一个网址最多取几份快照."""
+_MIRROR_ERROR: ContextVar[SourceError | None] = ContextVar("amane_wayback_dmm_mirror_error", default=None)
+"""(fork) 本次检索里 r18 镜像查商品编号没查成的原因."""
 _MIN_LENGTH = 5000
 """(fork) CDX 记录长度下限: 年龄确认页约 4k, 详情页压缩后在 1 万以上."""
 #: 站内「无」的占位写法.
@@ -210,6 +214,7 @@ class WaybackDmmCrawler(Crawler):
     @override
     async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
         """依次查配信页、通販页有没有快照; 返回第一份快照的原始页地址."""
+        _MIRROR_ERROR.set(None)  # (fork)
         urls = await self._archive_urls(query.number)
         for index, url in enumerate(urls):
             snapshots = await self._snapshots(url)
@@ -217,6 +222,8 @@ class WaybackDmmCrawler(Crawler):
                 raw_url = snapshots[0].raw_url
                 self._candidates[raw_url] = (snapshots, urls[index + 1 :])
                 return raw_url
+        if (error := _MIRROR_ERROR.get()) is not None:
+            raise error  # (fork) 只按推导的网址查过: 是没取到, 不是「没有」
         # 存档里没有快照 = 站内查无此片, 不是请求出错: 抛 NOT_FOUND, 引擎不把它记成失败站.
         raise SourceError(FailureReason.NOT_FOUND, detail="没有网页存档快照")
 
@@ -244,7 +251,11 @@ class WaybackDmmCrawler(Crawler):
         guessed = DmmCrawler.archive_urls(number)
         if not guessed:
             return []
-        rows = await self._mirror_rows(number)
+        try:
+            rows = await self._mirror_rows(number)
+        except SourceError as exc:  # (fork) 先按推导的网址查; 都没有快照时 ``_search`` 报这个错
+            _MIRROR_ERROR.set(exc)
+            rows = []
         digital = next((str(r["content_id"]) for r in rows if r.get("service_code") == "digital"), None)
         mono = next((str(r["content_id"]) for r in rows if r.get("service_code") == "mono"), None)
         urls = [
@@ -257,7 +268,7 @@ class WaybackDmmCrawler(Crawler):
         return {str(r["content_id"]).lower() for r in await self._mirror_rows(number) if r.get("content_id")}
 
     async def _mirror_rows(self, number: str) -> list[dict]:
-        """r18 镜像里这个番号的行 (最早发行的在前); 镜像未配置或查询失败返回空列表 (只记日志, 退回推导)."""
+        """r18 镜像里这个番号的行 (最早发行的在前); 镜像未配置返回空列表. (fork) 查询失败抛 ``SourceError``, 和「镜像里没有」分开."""
         if self._r18_db is None:
             return []
         try:
@@ -265,7 +276,7 @@ class WaybackDmmCrawler(Crawler):
                 return [r for r in await R18Repository(session).find_video_rows(number) if r.get("content_id")]
         except Exception as exc:
             self.logger.warning("r18 cid lookup failed", number=number, error=str(exc))
-            return []
+            raise report_read_failure("从 r18 查网页存档要查的商品编号", number, exc) from exc  # (fork)
 
     @override
     async def _scrape(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:

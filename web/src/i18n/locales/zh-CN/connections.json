@@ -114,7 +114,13 @@
     "upstream_latest": "已是最新",
     "upstream_unknown": "没查到",
     "account_unused": "没登录",
-    "account_exit_missing": "出口无效"
+    "account_exit_missing": "出口无效",
+    "data_stale": "数据过旧",
+    "other_instance": "另一实例在导入",
+    "no_url": "没配地址",
+    "update_available": "有新数据包",
+    "remote_late": "远端未更新",
+    "affected_pending": "已连接"
   },
   "reason": {
     "guest_mode": "没配登录 Cookie, 以游客身份访问, 站点会限次。",
@@ -140,14 +146,20 @@
     "service_down": "翻译服务没在运行, 新刮削的日文不会被翻译。去设置里启动或重启服务。",
     "ready": "服务在运行, 模型可用。",
     "unreachable": "连不上, 请检查服务是否在运行、地址与网络是否正常。",
-    "no_import_record": "连接正常。数据不是由本程序导入的, 所以没有导入时间, 不影响使用。",
+    "no_import_record": "连接正常。版本不明（不是经 amane 导入的）, 所以没有导入时间, 不影响使用。",
     "connected": "连接正常。",
     "auth_failed": "服务器拒绝了 API Key (HTTP 401 / 403), 请检查密钥和权限。",
     "upstream_newer": "官方已发布 v{{latest}}。点「复制更新请求」发到项目聊天, 由大模型合并、测试并开 PR。",
     "upstream_latest": "官方最新版就是 v{{latest}}。",
     "upstream_unknown": "没查到官方的最新版 (连不上 GitHub), 稍后自动再查。",
     "account_unused": "还没登录, 暂不用于刮削。先选好出口, 再登录或导入 Cookie。",
-    "account_exit_missing": "选的出口不在代理池里或已停用, 暂不用于刮削。点「修改」重选出口。"
+    "account_exit_missing": "选的出口不在代理池里或已停用, 暂不用于刮削。点「修改」重选出口。",
+    "data_stale": "数据包 {{days}} 天没更新。查看任务页里最近的 R18 导入。",
+    "other_instance": "另一个 amane 实例也在导入这份库。只让一边建导入定时任务。",
+    "no_url": "没配数据包地址, 不会自动更新。",
+    "update_available": "有新数据包 {{date}} 待导入。提交「R18 导入」时勾选「现在导入」。",
+    "remote_late": "远端还没更新（最新一份是 {{date}}）。",
+    "affected_pending": "连接正常。上次导入后有 {{changed}} 部有变化、{{newly}} 部新查到、{{lost}} 部查不到, 清单在数据目录 {{file}}。"
   },
   "action": {
     "login": "登录",

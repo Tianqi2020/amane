@@ -2413,6 +2413,7 @@
           "cleanup": "Cleanup",
           "upscale": "Upscale",
           "r18_import": "R18 import",
+          "r18_rollback": "R18 roll back",
           "actor_scrape": "Actor profile",
           "rescrape": "Rescrape",
           "scan_invalid": "Scan invalid",
@@ -2466,6 +2467,7 @@
             "cleanup": "Cleanup",
             "upscale": "Upscale",
             "r18_import": "R18 import",
+            "r18_rollback": "R18 roll back",
             "actor_scrape": "Actor profile",
             "rescrape": "Rescrape",
             "scan_invalid": "Scan invalid",
@@ -2531,6 +2533,7 @@
           "cleanup": "Cleanup",
           "upscale": "Upscale",
           "r18_import": "R18 import",
+          "r18_rollback": "R18 roll back",
           "actor_scrape": "Actor profile",
           "rescrape": "Rescrape",
           "scan_invalid": "Scan invalid",
@@ -2587,6 +2590,7 @@
           "cleanup": "Cleanup",
           "upscale": "Upscale",
           "r18_import": "R18 import",
+          "r18_rollback": "R18 roll back",
           "actor_scrape": "Actor profile",
           "rescrape": "Rescrape",
           "scan_invalid": "Scan invalid",
@@ -2640,6 +2644,7 @@
             "cleanup": "Cleanup",
             "upscale": "Upscale",
             "r18_import": "R18 import",
+            "r18_rollback": "R18 roll back",
             "actor_scrape": "Actor profile",
             "rescrape": "Rescrape",
             "scan_invalid": "Scan invalid",
@@ -3076,23 +3081,91 @@
       },
       "read_user": {
         "label": "Read-only Role",
-        "description": "Read-only account for queries, created and granted by the importer. Written to the database only during an import; re-import after renaming"
+        "description": "Read-only account used for queries; the importer creates it and grants access. Written to the database at the next check that reaches the remote, or the next import"
       },
       "read_password": {
         "label": "Read-only Password",
-        "description": "Password of the read-only account. The next import writes it to this account (accounts with superuser, create-role or create-database rights, and the account the connection string logs in with, are not changed); until then the query connection fails"
+        "description": "Password of the read-only account. Written to it at the next check that reaches the remote, or the next import (accounts with superuser, create-role or create-database rights, and the login used in the connection string, are left alone); until then query connections fail"
       },
       "read_timeout": {
         "label": "Query Timeout (s)",
-        "description": "Timeout in seconds for a single query by the read-only account. Written to the database account only at the next import"
+        "description": "Per-query timeout (seconds) of the read-only account. Written to the database account at the next check that reaches the remote, or the next import; changes do not apply immediately"
       },
       "download_url": {
         "label": "Data package URL",
-        "description": "r18.dev data package download URL. Empty means no automatic import: the import task succeeds and skips"
+        "description": "r18.dev dump download URL. When empty the import task is marked as skipped"
       },
       "psql_path": {
         "label": "psql Path",
         "description": "psql program used for imports; a bare name is looked up on PATH"
+      },
+      "auto_import": {
+        "label": "Import new dumps automatically",
+        "description": "Import when a scheduled check finds a new dump. When off, only check: the connections page shows it and you tick \"Import now\" when submitting the task"
+      },
+      "bucket_list_url": {
+        "label": "Fallback bucket listing",
+        "description": "Used when the dump URL cannot be read (challenged or unreachable): the newest dump in this bucket listing is taken. Empty = no fallback"
+      },
+      "keep_previous": {
+        "label": "Keep the previous version",
+        "description": "Keep the old database when swapping so \"R18 roll back\" can bring it back; uses disk for one extra copy"
+      },
+      "max_row_drop_pct": {
+        "label": "Max row drop (%)",
+        "description": "Refuse the swap when a main table has fewer rows than the current one by more than this percentage"
+      },
+      "max_lost_hits": {
+        "label": "Max films lost",
+        "description": "Refuse the swap when more library films than this are found now but not in the new dump (listed in the task result)"
+      },
+      "connect_timeout": {
+        "label": "Connection timeout (s)",
+        "description": "A timeout counts as \"not fetched\", not \"does not exist\""
+      },
+      "swap_retries": {
+        "label": "Retries when disconnected",
+        "description": "Retries when a query connection is cut (while the database is being swapped)"
+      },
+      "breaker_failures": {
+        "label": "Failures before pausing",
+        "description": "Pause reading the database after this many consecutive connection failures"
+      },
+      "breaker_pause_minutes": {
+        "label": "Pause (minutes)",
+        "description": "How long reads stay paused; queries count as \"not fetched\" meanwhile"
+      },
+      "late_retry_hours": {
+        "label": "Hours before rechecking a late dump",
+        "description": "When the weekly dump is overdue, check again after this many hours (done by the next scheduled check)"
+      },
+      "late_retry_max": {
+        "label": "Max rechecks",
+        "description": "How many times to check again while the weekly dump is overdue"
+      },
+      "stale_days": {
+        "label": "Stale after (days)",
+        "description": "Show the connections page row in red when the imported dump is older than this"
+      },
+      "late_after_hours": {
+        "label": "Late dump threshold (hours)",
+        "description": "If the newest remote dump is older than this many hours, the remote has not been updated yet (default 174, i.e. 7 days 6 hours)"
+      },
+      "compare_concurrency": {
+        "label": "Comparison concurrency",
+        "description": "How many films are looked up at once when comparing the library before swapping databases. The old and new databases each open this many connections, so mind the PostgreSQL connection limit (100 by default) when raising it"
+      },
+      "other_instance_days": {
+        "label": "Other instance warning (days)",
+        "description": "Warn on the Connections page if another instance imported this database within this many days while this one also has a scheduled import"
+      },
+      "stale_temp_hours": {
+        "label": "Leftover temp directory age (hours)",
+        "description": "Each import first removes leftover temp directories untouched for longer than this (left behind when the process was killed)"
+      },
+      "affected_keep": {
+        "label": "Film lists to keep",
+        "description": "How many of the most recent library film lists to keep under r18_affected in the data directory"
       }
     },
     "watermark": {
@@ -5222,7 +5295,7 @@
   },
   "apply": {
     "restart": "Takes effect after restarting Amane",
-    "next_import": "Takes effect at the next import",
+    "next_import": "Takes effect at the next check that reaches the remote, or the next import",
     "new_items": "Only affects items processed afterwards; items already processed are not redone"
   },
   "saveNote": "After saving, tasks that start later use the new settings; the remaining steps of running tasks also use them, while steps already finished keep the old settings.",

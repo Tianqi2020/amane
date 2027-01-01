@@ -290,7 +290,8 @@ class _Admin:
     async def execute(self, statement: object, _params: object = None) -> MagicMock:
         self.statements.append(str(statement))
         result = MagicMock()
-        result.scalar.return_value = self.privileged
+        # (fork) 导入互斥锁总能拿到; 其余查询回角色权限
+        result.scalar.return_value = True if "pg_try_advisory_lock" in str(statement) else self.privileged
         return result
 
     async def exec_driver_sql(self, statement: str) -> None:
@@ -338,7 +339,12 @@ def _importer(monkeypatch: pytest.MonkeyPatch, admin: _Admin, *, psql: BaseExcep
 
     web = MagicMock()
     web.download = download
-    config = R18Config(dsn=_DSN, download_url="https://dump.test/r18.sql.gz", read_password="FAKE-NEW-PW")
+    config = R18Config(
+        dsn=_DSN,
+        download_url="https://dump.test/r18.sql.gz",
+        read_password="FAKE-NEW-PW",
+        keep_previous=False,  # (fork) 这里核对的是不留上一版时的清理; 留上一版见 test_r18dev_weekly.py
+    )
     importer = R18Importer(config, web)
     monkeypatch.setattr(importer, "fetch_remote_meta", AsyncMock(return_value=None))
     monkeypatch.setattr(importer, "_temp_db_name", AsyncMock(return_value="r18dev_import_42"))
@@ -433,3 +439,37 @@ async def test_same_number_entries_that_differ_in_zero_padding_are_compared() ->
     )
     result = await _Padded(HttpClient(AsyncMock())).fetch(query)
     assert result is not None and result.number == "DVAJ-0033"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("login_works", [True, False])
+async def test_topping_up_grants_sends_the_password_only_when_the_login_fails(
+    monkeypatch: pytest.MonkeyPatch, login_works: bool
+) -> None:
+    """(fork) 只读账号用设置里的密码连得上就不 ``ALTER ROLE ... PASSWORD``; 超时与授权照常补."""
+    admin = _Admin()
+    importer = _importer(monkeypatch, admin)
+    monkeypatch.setattr(importer, "_readonly_login_works", AsyncMock(return_value=login_works))
+
+    await importer.ensure_readonly()
+
+    assert any("PASSWORD" in s for s in admin.statements) is not login_works
+    assert any("statement_timeout" in s for s in admin.statements)
+    assert any(s.startswith("GRANT SELECT") for s in admin.statements)
+
+
+@pytest.mark.asyncio
+async def test_the_readonly_login_is_tried_with_the_configured_password(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[str] = []
+
+    def engine(url: str, **_: object) -> _Admin:
+        asked.append(url)
+        if "bad" in url:
+            raise OSError("refused")
+        return _Admin()
+
+    monkeypatch.setattr(importer_module, "create_async_engine", engine)
+    for password, works in (("FAKE-good", True), ("FAKE-bad", False)):
+        config = R18Config(dsn=_DSN, read_password=password)
+        assert await R18Importer(config, MagicMock())._readonly_login_works() is works
+    assert "r18dev_readonly:FAKE-good@" in asked[0]

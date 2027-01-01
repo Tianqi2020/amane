@@ -487,22 +487,77 @@ class R18Config(SettingsModel):
     read_user: str = Field(
         default="r18dev_readonly", pattern=_PG_IDENT, max_length=63, json_schema_extra=_apply(ApplyTiming.NEXT_IMPORT)
     )
-    """运行时查询使用的只读角色; 导入器自动创建并授权. 只在导入时写入数据库, 改名后须再导入一次."""
+    """运行时查询使用的只读角色; 导入器自动创建并授权. (fork) 下一次拿到远端信息的检查或导入时写入数据库."""
 
     read_password: str = Field(
         default="r18dev_readonly",
         json_schema_extra={"x-secret": True, "x-secret-bound-to": "dsn", **_apply(ApplyTiming.NEXT_IMPORT)},
     )
-    """仅本机连接, 仍不应留默认值用于公网暴露的 PG. 下一次导入把它写进已存在的只读角色 (角色带超级用户 / 建角色 / 建库权限, 或就是 ``dsn`` 的登录用户时不改); 只改这里、还没再导入时读库连接会失败."""
+    """仅本机连接, 仍不应留默认值用于公网暴露的 PG. (fork) 下一次拿到远端信息的检查或导入时把它写进已存在的只读角色 (角色带超级用户 / 建角色 / 建库权限, 或就是 ``dsn`` 的登录用户时不改); 在那之前读库连接会失败."""
 
     read_timeout: int = Field(default=30, ge=1, le=600, json_schema_extra=_apply(ApplyTiming.NEXT_IMPORT))
-    """只读角色 statement_timeout (秒). 只在下一次导入时写入角色."""
+    """只读角色 statement_timeout (秒). (fork) 下一次拿到远端信息的检查或导入时写入角色."""
 
     download_url: str | None = Field(default=None, json_schema_extra={"x-secret": "url"})
     """dump 归档下载地址. 为空 = 不自动导入: 导入任务直接成功并跳过."""
 
     psql_path: str = "psql"
     """导入 dump 经由子进程 ``psql -f``; 容器须带 postgresql-client."""
+
+    # (fork) 每周更新: 以下各项的默认值是 12-31 调研方案第 6 节第 9 题的推荐, 都能在设置页改.
+    auto_import: bool = False
+    """(fork) 定时检查发现新数据包时自动导入. 关着 (默认) 只检查, 有新包在连接页提醒, 由用户手动导入 (清单 R-61 的默认做法)."""
+
+    bucket_list_url: str = Field(
+        default="https://r18dotdev.s3.eu-west-1.wasabisys.com/?list-type=2&prefix=dumps/",
+        json_schema_extra={"x-secret": "url"},
+    )
+    """(fork) 数据包地址取不到 (入口被质询 / 连不上) 时退到这个存储桶目录, 取日期最新的一份. 为空 = 不退."""
+
+    keep_previous: bool = True
+    """(fork) 换库时把旧库改名为 ``<库名>_prev`` 留一版 (再旧的删掉), 可用「退回上一版」任务换回. 多占一份库的磁盘."""
+
+    max_row_drop_pct: float = Field(default=1.0, ge=0.0, le=100.0)
+    """(fork) 新包的影片行数比现在的库少超过这个百分比就拒绝换库."""
+
+    max_lost_hits: int = Field(default=0, ge=0, le=100000)
+    """(fork) 现在的库能查到、新包里查不到的本库影片超过这个数就拒绝换库 (清单列在任务结果里)."""
+
+    connect_timeout: int = Field(default=5, ge=1, le=120)
+    """(fork) 读库建连超时 (秒). 超时算「没取到」, 不算「没有」."""
+
+    swap_retries: int = Field(default=2, ge=0, le=10)
+    """(fork) 读库连接被断开 (换库那一刻) 时重试的次数."""
+
+    breaker_failures: int = Field(default=3, ge=1, le=100)
+    """(fork) 连续这么多次连不上就暂停读库."""
+
+    breaker_pause_minutes: int = Field(default=10, ge=1, le=1440)
+    """(fork) 连不上后暂停读库的分钟数; 暂停期间查询直接记「没取到」, 不再等超时."""
+
+    late_retry_hours: int = Field(default=6, ge=1, le=72)
+    """(fork) 该出新包 (远端最新一份已超过 ``late_after_hours``) 却还没出时, 隔这么多小时再查一次."""
+
+    late_retry_max: int = Field(default=2, ge=0, le=10)
+    """(fork) 远端还没出新包时最多再查几次."""
+
+    stale_days: int = Field(default=14, ge=7, le=365)
+    """(fork) 库里这一版的数据包日期比现在早这么多天 (连续两周没更新成功) 就在连接页标红."""
+
+    late_after_hours: int = Field(default=174, ge=24, le=720)
+    """(fork) r18.dev 每周出一份; 远端最新一份比这么多小时还老 (默认 7 天 6 小时) = 远端还没更新."""
+
+    compare_concurrency: int = Field(default=8, ge=1, le=32)
+    """(fork) 换库前比对本库影片时同时查几部. 新旧两个库各开这么多连接, 设大了要留意 PG 的连接上限 (默认 100)."""
+
+    other_instance_days: int = Field(default=30, ge=1, le=365)
+    """(fork) 另一个实例在这么多天内导入过这份库, 且本实例也开着定时导入时, 在连接页提醒."""
+
+    stale_temp_hours: int = Field(default=12, ge=1, le=720)
+    """(fork) 导入开头清掉超过这么多小时没动过的残留临时目录 (进程被强杀时留下的)."""
+
+    affected_keep: int = Field(default=12, ge=1, le=1000)
+    """(fork) ``r18_affected/`` 下的本库影片清单保留最近几份."""
 
     @property
     def enabled(self) -> bool:

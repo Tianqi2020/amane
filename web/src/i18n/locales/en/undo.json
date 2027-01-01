@@ -524,6 +524,7 @@
     "CLEANUP": "cleanup",
     "UPSCALE": "upscale",
     "R18_IMPORT": "R18 import",
+    "R18_ROLLBACK": "R18 roll back",
     "ACTOR_SCRAPE": "Actor profile",
     "RESCRAPE": "rescrape",
     "SCAN_INVALID": "Scan invalid",

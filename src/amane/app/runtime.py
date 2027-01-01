@@ -69,6 +69,7 @@ from ..handlers import (
     PerformerFlagSyncHandler,  # (fork)
     PosterUpscaleHandler,
     R18ImportHandler,
+    R18RollbackHandler,  # (fork)
     RecomputeHandler,
     RefreshHandler,
     RescrapeHandler,
@@ -457,7 +458,14 @@ def build_r18_db(r18: R18Config) -> R18Database | None:
     if not r18.enabled:
         return None
     try:
-        return R18Database(r18.read_url())
+        return R18Database(
+            r18.read_url(),
+            # (fork) 读库超时、换库重试与连不上暂停
+            connect_timeout=r18.connect_timeout,
+            swap_retries=r18.swap_retries,
+            breaker_failures=r18.breaker_failures,
+            breaker_pause_minutes=r18.breaker_pause_minutes,
+        )
     except Exception:
         structlog.get_logger().warning("r18 read engine not created", exc_info=True)
         return None
@@ -1625,5 +1633,9 @@ def build_handlers(
         web_client=web_client,
         state_dir=state_dir if state_dir is not None else Path("./data"),
         hot_source=hot_source,
+        repo=repo,  # (fork) 换库前比对本库影片
+    )
+    handlers[TaskType.R18_ROLLBACK] = R18RollbackHandler(  # (fork)
+        config=hot.r18, web_client=web_client, state_dir=state_dir if state_dir is not None else Path("./data")
     )
     return handlers

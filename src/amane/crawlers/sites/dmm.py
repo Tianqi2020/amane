@@ -7,6 +7,7 @@ import re
 import time
 import unicodedata
 from collections.abc import Awaitable, Callable, Sequence
+from contextvars import ContextVar  # (fork)
 from datetime import datetime, timedelta, timezone
 from enum import StrEnum
 from typing import TYPE_CHECKING, ClassVar
@@ -54,6 +55,7 @@ from ..models import (
 )
 from ..parsing import CSSSelector, extract_all_texts, extract_text
 from ..preferred_id import cid_of, is_physical_page, preferred_for, same_product
+from ..r18dev.database import report_read_failure  # (fork)
 from ..r18dev.repository import R18Repository
 from ..same_number import (
     Candidate,
@@ -94,6 +96,8 @@ if TYPE_CHECKING:
 #: 同号有兄弟条目时, 为找到与 hint 吻合的页面最多抓取的候选页数.
 _HINT_PROBE_LIMIT = 4
 #: (fork) 没有站点配置时, 检索没有结果按 DVD 商品编号试开的通販页数 (同 ``SiteConfig.search_miss_cid_probes`` 的默认值).
+_MIRROR_ERROR: ContextVar[SourceError | None] = ContextVar("amane_dmm_mirror_error", default=None)
+"""(fork) 本次抓取里 r18 镜像查通販编号没查成的原因."""
 _MIRROR_MONO_PROBES = 2
 
 #: 各分类页面与接口给出的评分都是五分制.
@@ -793,6 +797,7 @@ class DmmCrawler(Crawler):
         都取回, 交给主路径按证据挑. 页面留在 ``cache`` 里不重抓; 都取不到返回空列表 (仍算检索未命中).
         """
         number = query.number
+        _MIRROR_ERROR.set(None)  # (fork)
         cids = list(dict.fromkeys([*await self._listed_mono_cids(number), *await self._r18_mono_cids(number)]))
         if query.file_duration is None:
             cids = cids[: self.config.search_miss_cid_probes if self.config is not None else _MIRROR_MONO_PROBES]
@@ -817,6 +822,8 @@ class DmmCrawler(Crawler):
                 record_direct_page(url, f"按编号直接开通販页 cid={cid}: 页面打开了, 没有作品资料")  # (fork)
         if urls:
             keep_search_pages()  # (fork) 取到时检索页也随快照留存
+        elif (error := _MIRROR_ERROR.get()) is not None:
+            raise error  # (fork) 检索没有结果、镜像又读不出: 是没取到, 不能记成「没有这部片」
         return urls
 
     async def _listed_mono_cids(self, number: str) -> list[str]:
@@ -832,14 +839,16 @@ class DmmCrawler(Crawler):
             return []
 
     async def _r18_mono_cids(self, number: str) -> list[str]:
-        """r18 镜像里这个番号的通販 cid; 镜像未配置或查询失败返回空列表 (只记日志, 不影响刮削)."""
+        """r18 镜像里这个番号的通販 cid; 镜像未配置或查询失败返回空列表 (记任务警告, 结果标 ``partial``).
+
+        (fork) 查询失败另记进 ``_MIRROR_ERROR``: 除镜像外没有别的候选时不能当「没有」."""
         if self._r18_db is None:
             return []
         try:
             async with self._r18_db.session() as session:
                 return await R18Repository(session).find_mono_content_ids(number)
         except Exception as exc:
-            task_issues.warn("从 r18 查 DMM 通販编号", number, exc)  # (fork)
+            _MIRROR_ERROR.set(report_read_failure("从 r18 查 DMM 通販编号", number, exc))  # (fork)
             self.logger.warning("r18 mono lookup failed", number=number, error=str(exc))
             partial.missed(partial.EDITION)
             return []

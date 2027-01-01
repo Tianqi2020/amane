@@ -12,7 +12,8 @@ from pydantic import BaseModel
 from structlog.contextvars import bound_contextvars
 
 from .. import failures  # (fork)
-from ..db import RoutineType, Schedule, TaskType
+from ..crawlers.r18dev_version import load_state, update_state  # (fork)
+from ..db import RoutineType, Schedule, TaskStatus, TaskType  # (fork) TaskStatus
 from ..db.models import TaskGroupKind
 from ..db.repo_types import ScheduleUpdates
 from ..handlers import (
@@ -29,7 +30,9 @@ from ..handlers import (
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from pathlib import Path
 
+    from ..config import R18Config
     from ..db.repository import Repository
 
 logger = structlog.get_logger()
@@ -78,9 +81,20 @@ def edit_updates(current: Schedule, updates: ScheduleUpdates, now: datetime | No
 
 
 class CronScheduler:
-    def __init__(self, repo: Repository, *, clock: Callable[[], datetime] | None = None, tz: tzinfo | None = None):
-        """``clock`` 与 ``tz`` 仅测试注入 (固定时刻与时区); 生产取当前时间与系统本地时区."""
+    def __init__(
+        self,
+        repo: Repository,
+        *,
+        clock: Callable[[], datetime] | None = None,
+        tz: tzinfo | None = None,
+        r18: Callable[[], R18Config] | None = None,  # (fork)
+        data_dir: Path | None = None,  # (fork)
+    ):
+        """``clock`` 与 ``tz`` 仅测试注入 (固定时刻与时区); 生产取当前时间与系统本地时区.
+        (fork) ``r18`` 与 ``data_dir`` 都给了才做 r18 数据包的延时再查."""
         self._repo = repo
+        self._r18 = r18
+        self._data_dir = data_dir
         self._clock = clock or partial(datetime.now, UTC)
         self._tz = tz
         self._running = False
@@ -128,6 +142,42 @@ class CronScheduler:
             else:
                 failures.ok(f"schedule:{schedule.id}")
                 failures.item_ok(DISABLED_GROUP, schedule.id)
+
+        # (fork) 放在定时任务后面且自己兜错: 它出问题不影响别的定时任务
+        try:
+            await self._r18_late_retry(now)
+        except Exception:
+            logger.debug("r18 late retry check failed", exc_info=True)
+
+    async def _r18_late_retry(self, now: datetime) -> None:
+        """(fork) 远端还没出新包时导入器在状态文件记了再查时刻 (``late_retry.next_at``): 到点且没有排队 / 在跑的导入就提交一次.
+        提交前清掉这个时刻 (不重复提交), 建任务失败写回; 这次仍没出新包时由导入器按次数重写."""
+        if self._r18 is None or self._data_dir is None or not self._r18().enabled:
+            return
+        late = load_state(self._data_dir).get("late_retry")
+        if not isinstance(late, dict) or not isinstance(late.get("next_at"), str):
+            return
+        due = datetime.fromisoformat(late["next_at"])
+        if (due if due.tzinfo else due.replace(tzinfo=UTC)) > now:
+            return
+        active = await self._repo.count_tasks(
+            statuses=[TaskStatus.QUEUED, TaskStatus.RUNNING], task_types=[TaskType.R18_IMPORT]
+        )
+        if active:
+            return
+        update_state(self._data_dir, late_retry={**late, "next_at": None})
+        try:
+            await self._repo.create_task_in_new_group(
+                TaskGroupKind.SCHEDULE,
+                "R18 导入 (远端还没出新包, 再查一次)",
+                {"task_type": str(RoutineType.R18_IMPORT)},
+                TaskType.R18_IMPORT,
+                R18ImportPayload(),
+            )
+        except Exception:
+            update_state(self._data_dir, late_retry=late)
+            raise
+        logger.info("r18 late retry queued", dump_date=late.get("dump_date"))
 
     async def _disable(self, schedule: Schedule, exc: Exception) -> None:
         """(fork) 停用坏掉的定时任务并说明怎么改."""
@@ -211,6 +261,9 @@ def routine_task(task_type: RoutineType, payload: dict) -> tuple[TaskType, BaseM
                 }
             )
         case RoutineType.R18_IMPORT:
+            # (fork) 定时任务只认 ``force``: 「现在导入」「查不到也换库」是人看过之后的决定, 只能手动提交
+            if ignored := [key for key in ("import_now", "allow_lost_hits") if payload.get(key)]:
+                logger.warning("r18 schedule payload keys ignored", keys=ignored)
             return TaskType.R18_IMPORT, R18ImportPayload.model_validate({"force": payload.get("force", False)})
         case RoutineType.RESCRAPE:
             return TaskType.RESCRAPE, RescrapePayload.model_validate(payload)

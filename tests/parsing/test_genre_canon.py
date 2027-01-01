@@ -139,6 +139,14 @@ def test_mapping_to_unknown_code_is_treated_as_unknown() -> None:
     assert GenreCanonicalizer(Language.ZH_CN, mappings=mappings).decide("某词").outcome is Outcome.UNKNOWN
 
 
+@pytest.mark.parametrize("target", [Language.ZH_CN, Language.ZH_TW, Language.JP])
+@pytest.mark.parametrize("tag", ["感謝祭", "感谢祭"])
+def test_thanksgiving_alone_is_fan_appreciation_not_a_sale(target: Language, tag: str) -> None:
+    """(fork) javdb 繁中的类型名「感謝祭」即「ファン感謝・訪問」."""
+    decision = GenreCanonicalizer(target).decide(tag)
+    assert (decision.outcome, decision.code) == (Outcome.MAPPED, "aa4a")
+
+
 def test_shinjitai_is_folded_in_key() -> None:
     assert genre_key("単体作品") == genre_key("单体作品")
 

@@ -451,7 +451,7 @@ class FacetGroupDraft(BaseModel):
     reason: str = ""
     source: FacetDedupSource
     batch_hold: str = ""
-    """(fork) 原自动合并的护栏命中 (``pruned`` / ``variant`` / ``studio`` / ``id`` / ``declined``): 非空时这组不进「建议批量确认」, 界面显示原因; 存在待审行的 ``affected['batch_hold']``."""
+    """(fork) 原自动合并的护栏命中 (``pruned`` / ``variant`` / ``studio`` / ``id`` / ``declined`` / ``readings``): 非空时这组不进「建议批量确认」, 界面显示原因; 存在待审行的 ``affected['batch_hold']``."""
     namesake: bool = False
     """(fork) 凭单人片署名投票提的 (``handlers/actor_cast_namesake.py``); 存在待审行的 ``affected[NAMESAKE_KEY]``."""
 

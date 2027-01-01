@@ -102,3 +102,12 @@ def test_members_gate_admission(submission: dict[str, Any], admitted: bool) -> N
     detail = spec.error(submission, excinfo.value)
     assert detail["types"] == ["scrape"]
     assert "可用类型: scrape" in detail["error"]
+
+
+def test_routine_r18_import_only_admits_force() -> None:
+    """(fork) AI 助手建定时任务: r18 导入只认 force, 「现在导入」「允许影片查不到」只在手动提交时有."""
+    assert set(ROUTINE_SUBMISSION.schema("r18_import")["properties"]) == {"type", "force"}
+    assert ROUTINE_SUBMISSION.validate({"type": "r18_import", "force": True}).type == "r18_import"
+    for extra in ({"import_now": True}, {"allow_lost_hits": True}):
+        with pytest.raises(ValidationError):
+            ROUTINE_SUBMISSION.validate({"type": "r18_import", **extra})

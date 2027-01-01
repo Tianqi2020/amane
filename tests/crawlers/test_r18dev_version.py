@@ -139,17 +139,17 @@ async def test_version_is_cached_for_a_minute(
     crawler = R18DevCrawler(http_client, db=db, data_dir=tmp_path)  # type: ignore[arg-type]
     await _fetch(crawler, Language.JP)
     await _fetch(crawler, Language.ZH_CN)
-    assert len(db.queries) == 1
+    assert len(db.queries) == 2  # (fork) 指纹 + 库内导入记录表
     clock = {"now": 0.0}
     monkeypatch.setattr("amane.crawlers.r18dev_version.time.monotonic", lambda: clock["now"])
     other = _FakeDb()
     await mirror_version(other, tmp_path)  # type: ignore[arg-type]
     clock["now"] = CACHE_SECONDS - 1
     await mirror_version(other, tmp_path)  # type: ignore[arg-type]
-    assert len(other.queries) == 1
+    assert len(other.queries) == 2
     clock["now"] = CACHE_SECONDS + 1
     await mirror_version(other, tmp_path)  # type: ignore[arg-type]
-    assert len(other.queries) == 2  # 过期后重新查: 导入换库后能看到新版本
+    assert len(other.queries) == 4  # 过期后重新查: 导入换库后能看到新版本
 
 
 @pytest.mark.asyncio
@@ -162,6 +162,30 @@ async def test_unreachable_fingerprint_leaves_the_version_empty(http_client: Htt
 
     version = await mirror_version(_Broken(), tmp_path)  # type: ignore[arg-type]
     assert version.fingerprint is None and version.imported_at is None and version.etag is None
+
+
+@pytest.mark.asyncio
+async def test_a_missed_fingerprint_is_not_cached_nor_filled_from_the_state_file(tmp_path: Path) -> None:
+    """(fork) 连不上时版本记成没取到 (状态文件里的可能是旧版), 下一次照常再查."""
+    (tmp_path / "r18_import.json").write_text(
+        json.dumps({"etag": "old", "imported_at": "2026-01-01T00:00:00+00:00"}), encoding="utf-8"
+    )
+
+    class _Flaky(_FakeDb):
+        down = True
+
+        @asynccontextmanager
+        async def session(self) -> AsyncIterator[Any]:
+            if self.down:
+                raise ConnectionRefusedError
+            async with super().session() as session:
+                yield session
+
+    db = _Flaky()
+    missed = await mirror_version(db, tmp_path)  # type: ignore[arg-type]
+    assert (missed.fingerprint, missed.imported_at, missed.basis, missed.etag) == (None, None, None, None)
+    db.down = False
+    assert (await mirror_version(db, tmp_path)).fingerprint == 4242  # type: ignore[arg-type]
 
 
 @pytest.mark.asyncio

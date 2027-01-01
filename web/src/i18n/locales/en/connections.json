@@ -115,7 +115,13 @@
     "upstream_latest": "Up to date",
     "upstream_unknown": "Unknown",
     "account_unused": "Not signed in",
-    "account_exit_missing": "Invalid exit"
+    "account_exit_missing": "Invalid exit",
+    "data_stale": "Out of date",
+    "other_instance": "Another instance imports",
+    "no_url": "No URL",
+    "update_available": "New dump",
+    "remote_late": "Remote late",
+    "affected_pending": "Connected"
   },
   "reason": {
     "guest_mode": "No login cookie set; visiting as a guest, which the site rate-limits.",
@@ -141,14 +147,20 @@
     "service_down": "The translation service is not running, so newly scraped Japanese text is not translated. Start or restart it in settings.",
     "ready": "The service is running and the model is available.",
     "unreachable": "Cannot connect. Check that the service is running and that the address and network are fine.",
-    "no_import_record": "Connection is fine. The data was not imported by this app, so the import time is unknown; everything still works.",
+    "no_import_record": "Connection is fine. Version unknown (not imported by amane), so there is no import time; everything still works.",
     "connected": "Connection is fine.",
     "auth_failed": "The server rejected the API key (HTTP 401 / 403). Check the key and its permissions.",
     "upstream_newer": "The official v{{latest}} is out. Press Copy update request and send it to the project chat; the model merges it, runs the tests and opens a PR.",
     "upstream_latest": "The latest official release is v{{latest}}.",
     "upstream_unknown": "Could not look up the latest official release (GitHub unreachable); it is retried automatically.",
     "account_unused": "Not signed in, so it is not used for scraping yet. Pick its exit, then log in or import cookies.",
-    "account_exit_missing": "The chosen exit is missing from the proxy pool or disabled, so this account is not used. Click Edit to pick another."
+    "account_exit_missing": "The chosen exit is missing from the proxy pool or disabled, so this account is not used. Click Edit to pick another.",
+    "data_stale": "The dump has not been updated for {{days}} days. Check the latest R18 import task.",
+    "other_instance": "Another amane instance also imports this database. Keep the scheduled import on one side only.",
+    "no_url": "No dump URL configured, so it will not update.",
+    "update_available": "New dump {{date}} is waiting. Submit \"R18 import\" with \"Import now\" ticked.",
+    "remote_late": "Remote not updated yet (latest is {{date}}).",
+    "affected_pending": "Connected. After the last import {{changed}} films changed, {{newly}} newly found, {{lost}} missing; the list is {{file}} in the data directory."
   },
   "action": {
     "login": "Log in",
