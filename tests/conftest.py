@@ -34,6 +34,12 @@ if TYPE_CHECKING:
 
 
 @pytest.fixture(autouse=True)
+def _allow_test_host_names(monkeypatch: pytest.MonkeyPatch) -> None:  # (fork, Q501)
+    """httpx / TestClient 用的主机名 (``test`` / ``testserver``) 不在应用的主机名白名单里."""
+    monkeypatch.setenv("AMANE_ALLOWED_HOSTS", "test,testserver")
+
+
+@pytest.fixture(autouse=True)
 def _reset_known_secrets():
     """已知密钥登记是进程级状态: 每个测试后清空, 避免假密钥串到别的测试 (Q116)."""
     yield

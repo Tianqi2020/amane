@@ -577,8 +577,20 @@ class ColdSettings(BaseSettings):
     supervised: bool = False
     """为真时挂载重启端点 (AMANE_SUPERVISED=1)."""
 
+    allowed_hosts: Annotated[list[str], NoDecode] = []
+    """(fork, Q501) 访问地址里另外允许的主机名 (AMANE_ALLOWED_HOSTS, 逗号分隔), 与设置 ``access.allowed_hosts`` 合用."""
+
     update_url: str | None = None
     """覆盖 GitHub /releases/latest. 空 = 官方 API."""
+
+    @field_validator("allowed_hosts", mode="before")
+    @classmethod
+    def _parse_hosts(cls, v: object) -> object:
+        if isinstance(v, str):
+            v = v.split(",")
+        if not isinstance(v, (list, tuple)):
+            return [] if v is None else v
+        return [_normalize_host(item) for item in v if str(item).strip()]
 
     @field_validator("trusted_origins", "cors_origins", mode="before")
     @classmethod
@@ -4163,6 +4175,19 @@ class AccessConfig(SettingsModel):
         json_schema_extra={"x-long": True},
         description="允许访问的网段 (如 192.168.0.0/16, 也可以写单个地址). 本机永远可以访问; 不在这些网段里的设备打开页面、调用接口都会被拒绝. 留空 = 只有本机能用. 改完立即生效",
     )
+
+    allowed_hosts: list[str] = Field(
+        default_factory=list,
+        json_schema_extra={"x-long": True},
+        description="访问地址里允许出现的主机名 (防别的网页借域名指到本机). localhost、IP 地址和本机电脑名不用写; 用域名或别的名字打开本服务 (如反向代理) 时加在这里. 改完立即生效",
+    )
+
+    @field_validator("allowed_hosts", mode="before")
+    @classmethod
+    def _normalize_allowed_hosts(cls, value: object) -> object:
+        if not isinstance(value, list):
+            return value
+        return list(dict.fromkeys(_normalize_host(item) for item in value if not isinstance(item, str) or item.strip()))
 
     @field_validator("allowed_networks", mode="before")
     @classmethod

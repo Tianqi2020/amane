@@ -14,6 +14,7 @@ from ..db.models import Feed, FeedItem, FeedItemReadState, FeedItemState, TaskTy
 from ..db.repo_types import FeedUpdates
 from ..handlers.models import CacheKind, ScrapePayload, build_feed_scrape_payload
 from ..parsing import ContentType
+from ..secret_scrub import redact_text, redact_url
 from .tools import TOOL_OK, AgentDeps, require_approval
 
 _CACHE_KIND_ORDER = (CacheKind.metadata, CacheKind.trans)
@@ -101,6 +102,15 @@ class FeedItemListResult(BaseModel):
     total: int
 
 
+_REDACTED_URL_ERROR = "订阅地址里有脱敏占位 ***, 原来的令牌看不到; 要改地址请让用户给出完整的新地址"
+
+
+def _has_redaction_mark(url: str) -> bool:
+    """(fork) 地址里带脱敏占位 (``***``, 含百分号编码): 是大模型从脱敏后的地址改出来的, 不能写进库."""
+    lowered = url.lower()
+    return "***" in lowered or "%2a%2a%2a" in lowered
+
+
 def _cache_kinds(raw: list[str]) -> list[CacheKind]:
     return [kind for kind in _CACHE_KIND_ORDER if kind in raw]
 
@@ -110,7 +120,8 @@ def _feed_info(feed: Feed, unread_count: int = 0) -> FeedInfo:
     return FeedInfo(
         id=feed.id,
         name=feed.name,
-        url=feed.url,
+        # (fork) 订阅地址常带 passkey 之类的令牌, 交给大模型前脱敏; 工具按订阅 id 办事, 用不着原文
+        url=redact_url(feed.url),
         group=feed.group,
         enabled=feed.enabled,
         auto_enqueue=feed.auto_enqueue,
@@ -140,7 +151,7 @@ def _feed_summary(feed: Feed, unread_count: int = 0) -> FeedSummary:
 
 def _created_with_poll_error(feed_id: int, detail: str) -> dict[str, object]:
     """创建成功而首次拉取失败: 返回新 id, 失败原因单列, 不与创建失败混同."""
-    return {"feed_id": feed_id, "poll_error": f"订阅源已创建, 但首次拉取失败: {detail}"}
+    return {"feed_id": feed_id, "poll_error": f"订阅源已创建, 但首次拉取失败: {redact_text(detail)}"}
 
 
 def _feed_item_info(item: FeedItem, metadata_id: int | None) -> FeedItemInfo:
@@ -261,6 +272,8 @@ def build_feed_ops_capability() -> Capability[AgentDeps]:
         """
         try:
             name, url, group, number_pattern, use_cache, ignore_keywords = _feed_create_values(request)
+            if _has_redaction_mark(url):
+                return {"error": _REDACTED_URL_ERROR}
             if await ctx.deps.repo.get_feed_by_url(url) is not None:
                 return {"error": "该订阅源 URL 已存在"}
             feed = await ctx.deps.repo.create_feed(
@@ -305,6 +318,14 @@ def build_feed_ops_capability() -> Capability[AgentDeps]:
         try:
             updates = _feed_update_values(patch)
             url = updates.get("url")
+            if isinstance(url, str) and url != feed.url and url == redact_url(feed.url):
+                # (fork) 大模型只见过脱敏后的地址, 原样填回来等于没改: 丢掉, 不把 *** 写进库
+                del updates["url"]
+                url = None
+                if not updates:
+                    return TOOL_OK
+            if isinstance(url, str) and _has_redaction_mark(url):
+                return {"error": _REDACTED_URL_ERROR}
             if isinstance(url, str):
                 existing = await ctx.deps.repo.get_feed_by_url(url)
                 if existing is not None and existing.id != feed_id:

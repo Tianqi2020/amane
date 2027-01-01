@@ -170,7 +170,8 @@ async def _ws(websocket: WebSocket) -> None:
 
 def _guarded_app(networks: list[str]) -> Starlette:
     app = Starlette(routes=[Route("/api/health", _hello), Route("/page", _hello), WebSocketRoute("/api/ws", _ws)])
-    app.state.runtime = SimpleNamespace(config=SimpleNamespace(hot=_hot(networks)))
+    cold = SimpleNamespace(allowed_hosts=["test", "testserver"], trusted_origins=[], cors_origins=[])
+    app.state.runtime = SimpleNamespace(config=SimpleNamespace(hot=_hot(networks), cold=cold))
     app.add_middleware(ClientAccessMiddleware)
     return app
 
@@ -183,6 +184,36 @@ async def _client(app: object, host: str) -> AsyncIterator[AsyncClient]:
 
 
 class TestMiddleware:
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_api_refuses_unknown_host_name(self):
+        """(Q501) 域名指到本机的网页调不动接口 (DNS 重绑定); IP、localhost 与设好的名字照常, 页面本身不拦."""
+        app = _guarded_app([])
+        async with _client(app, "127.0.0.1") as client:
+            for name, expected in (
+                ("evil.example", 403),
+                ("127.0.0.1:8000", 200),
+                ("localhost:5173", 200),
+                ("[::1]:8000", 200),
+                ("test", 200),
+            ):
+                resp = await client.get("/api/health", headers={"host": name})
+                assert resp.status_code == expected, name
+            assert (await client.get("/page", headers={"host": "evil.example"})).status_code == 200
+            app.state.runtime.config.hot = HotSettings.model_validate({"access": {"allowed_hosts": ["evil.example"]}})
+            assert (await client.get("/api/health", headers={"host": "evil.example"})).status_code == 200
+
+    def test_ws_refuses_unknown_host_name(self):
+        """(Q501) WebSocket 握手同样查主机名: 重绑定后的网页连不上实时日志."""
+        app = _guarded_app([])
+        with TestClient(app, client=("127.0.0.1", 50000)) as client:
+            with (
+                pytest.raises(WebSocketDisconnect),
+                client.websocket_connect("/api/ws", headers={"host": "evil.example"}) as ws,
+            ):
+                ws.receive_text()
+            with client.websocket_connect("/api/ws") as ws:
+                assert ws.receive_text() == "hi"
+
     @pytest.mark.asyncio(loop_scope="function")
     async def test_http_table(self):
         app = _guarded_app(["192.168.0.0/16"])
