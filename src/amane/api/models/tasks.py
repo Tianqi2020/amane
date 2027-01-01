@@ -64,6 +64,8 @@ from ...handlers import (
     PosterUpscaleResult,
     R18ImportPayload,
     R18ImportResult,
+    R18RollbackPayload,
+    R18RollbackResult,
     RecomputeResult,
     RefreshPayload,
     RefreshResult,
@@ -136,6 +138,7 @@ TaskResultPayload = Annotated[
     | CleanupResult
     | UpscaleResult
     | R18ImportResult
+    | R18RollbackResult  # (fork)
     | ActorScrapeResult
     | ActorPushResult
     | ActorOverviewTranslateResult
@@ -603,6 +606,10 @@ class R18ImportSubmission(StrictSubmission, R18ImportPayload):
     type: Literal["r18_import"]
 
 
+class R18RollbackSubmission(StrictSubmission, R18RollbackPayload):  # (fork)
+    type: Literal["r18_rollback"]
+
+
 class RescrapeSubmission(StrictSubmission, RescrapePayload):
     type: Literal["rescrape"]
 
@@ -713,6 +720,7 @@ TaskSubmission = Annotated[
     | CleanupSubmission
     | UpscaleSubmission
     | R18ImportSubmission
+    | R18RollbackSubmission
     | ActorScrapeSubmission
     | ActorPushSubmission
     | ActorOverviewTranslateSubmission

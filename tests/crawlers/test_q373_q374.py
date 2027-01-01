@@ -338,7 +338,12 @@ def _importer(monkeypatch: pytest.MonkeyPatch, admin: _Admin, *, psql: BaseExcep
 
     web = MagicMock()
     web.download = download
-    config = R18Config(dsn=_DSN, download_url="https://dump.test/r18.sql.gz", read_password="FAKE-NEW-PW")
+    config = R18Config(
+        dsn=_DSN,
+        download_url="https://dump.test/r18.sql.gz",
+        read_password="FAKE-NEW-PW",
+        keep_previous=False,  # (fork) 这里核对的是不留上一版时的清理; 留上一版见 test_r18dev_weekly.py
+    )
     importer = R18Importer(config, web)
     monkeypatch.setattr(importer, "fetch_remote_meta", AsyncMock(return_value=None))
     monkeypatch.setattr(importer, "_temp_db_name", AsyncMock(return_value="r18dev_import_42"))

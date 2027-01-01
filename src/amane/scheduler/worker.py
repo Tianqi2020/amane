@@ -64,6 +64,8 @@ DEFAULT_TYPE_CONCURRENCY: dict[TaskType, int] = {
     TaskType.OUTPUTS_STALE_CHECK: 1,  # (fork) NFO 过期检查一次一个 (只读, 不与整理互斥)
     TaskType.RECOMPUTE: 1,  # (fork) 离线重算一次一个 (只读主库与来源库, 全库跑时占一个位很久)
     TaskType.NAME_LOCALIZE: 1,  # (fork) 名称中文版生成一次一个 (机翻占本机模型)
+    TaskType.R18_IMPORT: 1,  # (fork) 换库一次一个
+    TaskType.R18_ROLLBACK: 1,  # (fork)
     TaskType.FILE_MARKS: 1,  # (fork) 一次一个: 写 NFO 与图片, 大批量字幕变化时不并发压 NAS
     # (fork) 演员刮削的总速度由 javdb 的账号限速决定 (每位约 2 次请求, 每小时不过 240 次): 同时跑再多也不会更快 (Q199).
     # 在限速门前排队满 3 秒的会让出工作位 (``concurrency/net_activity.py``), 让位中的不计入这个上限; 它只限同时真正在干活的个数.
@@ -83,6 +85,9 @@ MUTUALLY_EXCLUSIVE_TYPES: tuple[frozenset[TaskType], ...] = (
             TaskType.REVIEW_REJUDGE,
             # (fork) 离线重算读的是「当前」分类与演员实体: 与会改名 / 并入它们的任务互斥, 免得一次运行里前后用了两套名字 (与刮削不互斥)
             TaskType.RECOMPUTE,
+            # (fork) r18 换库 / 退回: 重算与片商名同步读这份库, 换库那一刻不能跨两个版本
+            TaskType.R18_IMPORT,
+            TaskType.R18_ROLLBACK,
         }
     ),  # (fork) 重审也会合并分类 / 演员
     # 成果清单核对要读媒体库里的文件 (NAS 上 Windows / SMB 的共享冲突会让同一时刻的改名 / 挪动失败), 与会改名、挪动库内文件的任务两两互斥.

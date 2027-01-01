@@ -211,7 +211,8 @@ def routine_task(task_type: RoutineType, payload: dict) -> tuple[TaskType, BaseM
                 }
             )
         case RoutineType.R18_IMPORT:
-            return TaskType.R18_IMPORT, R18ImportPayload.model_validate({"force": payload.get("force", False)})
+            keys = ("force", "import_now", "allow_lost_hits")  # (fork)
+            return TaskType.R18_IMPORT, R18ImportPayload.model_validate({k: payload.get(k, False) for k in keys})
         case RoutineType.RESCRAPE:
             return TaskType.RESCRAPE, RescrapePayload.model_validate(payload)
         case RoutineType.SEMANTIC_INDEX:

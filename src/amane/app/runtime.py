@@ -69,6 +69,7 @@ from ..handlers import (
     PerformerFlagSyncHandler,  # (fork)
     PosterUpscaleHandler,
     R18ImportHandler,
+    R18RollbackHandler,  # (fork)
     RecomputeHandler,
     RefreshHandler,
     RescrapeHandler,
@@ -1626,5 +1627,9 @@ def build_handlers(
         web_client=web_client,
         state_dir=state_dir if state_dir is not None else Path("./data"),
         hot_source=hot_source,
+        repo=repo,  # (fork) 换库前比对本库影片
+    )
+    handlers[TaskType.R18_ROLLBACK] = R18RollbackHandler(  # (fork)
+        config=hot.r18, web_client=web_client, state_dir=state_dir if state_dir is not None else Path("./data")
     )
     return handlers

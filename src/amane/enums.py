@@ -310,6 +310,7 @@ class TaskType(StrEnum):
     CLEANUP = "cleanup"
     UPSCALE = "upscale"
     R18_IMPORT = "r18_import"
+    R18_ROLLBACK = "r18_rollback"  # (fork) 退回上一版 r18.dev 库
     ACTOR_SCRAPE = "actor_scrape"
     RESCRAPE = "rescrape"
     SCAN_INVALID = "scan_invalid"

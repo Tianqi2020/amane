@@ -1,145 +1,254 @@
-"""R18ImportHandler 测试 - 聚焦 ETag 状态持久化与跳过逻辑.
+"""R18ImportHandler / R18RollbackHandler 测试: 结局判定与状态持久化.
 
-真实导入 (psql/PG) 不在单测覆盖: 这里 mock R18Importer.run 验证 handler 的编排与状态管理.
+真实导入 (psql/PG) 不在单测覆盖: 这里换掉 R18Importer 的联网与库操作, 验证 handler 的编排与状态管理.
 """
 
 import json
+import os
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
 from amane.config import R18Config
 from amane.crawlers.r18dev import RemoteMeta
-from amane.handlers import R18ImportHandler, R18ImportPayload
+from amane.crawlers.r18dev.affected import AffectedReport
+from amane.crawlers.r18dev.importer import RollbackOutcome
+from amane.crawlers.r18dev_version import imported_at, load_state, update_state
+from amane.handlers import R18ImportHandler, R18ImportPayload, R18RollbackHandler, R18RollbackPayload
 from tests.helpers import read_text, write_text
 
+_NOW = datetime(2026, 1, 8, 12, tzinfo=UTC)
+_DSN = "postgresql://u@h/postgres"
+_URL = "https://x.test/dumps/latest"
 
-def _meta(etag: str = "abc") -> RemoteMeta:
-    return RemoteMeta(filename="dump.sql.gz", size=100, etag=etag, file_url="https://x/dump.sql.gz")
+pytestmark = pytest.mark.asyncio
 
 
-@pytest.fixture(autouse=True)
-def ensured(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """补建索引的调用记录 (不连数据库)."""
-    calls: list[str] = []
+def _meta(etag: str = "abc", dump_date: str = "2026-01-06") -> RemoteMeta:
+    return RemoteMeta(
+        filename=f"r18dotdev_dump_{dump_date}.sql.gz",
+        size=100,
+        etag=etag,
+        file_url="https://x.test/dump.sql.gz",
+        dump_date=dump_date,
+    )
 
-    async def _ensure(self):
-        calls.append(self.config.db_name)
-        return []
 
-    monkeypatch.setattr("amane.handlers.r18_import.R18Importer.ensure_indexes", _ensure)
-    return calls
+class _Fake:
+    """换掉导入器里联网与碰库的方法."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.remote: RemoteMeta | None = _meta()
+        self.live: dict[str, Any] | None = None
+        self.result: tuple[bool, str] = (True, "")
+        self.runs: list[dict[str, Any]] = []
+        self.ensured = 0
+        fake = self
+
+        async def fetch(_self: Any) -> RemoteMeta | None:
+            return fake.remote
+
+        async def read_meta(_self: Any, db_name: str | None = None) -> dict[str, Any] | None:
+            return fake.live
+
+        async def ensure(_self: Any) -> list[str]:
+            fake.ensured += 1
+            return []
+
+        async def run(_self: Any, current_meta: Any = None, **kwargs: Any) -> tuple[bool, str, RemoteMeta | None]:
+            fake.runs.append(kwargs)
+            if kwargs["compare"] is not None:
+                await kwargs["compare"]("r18dev", "r18dev_import_1")
+            ok, error = fake.result
+            return ok, error, kwargs["meta"] if ok else None
+
+        for name, method in (
+            ("fetch_remote_meta", fetch),
+            ("read_meta", read_meta),
+            ("ensure_indexes", ensure),
+            ("run", run),
+        ):
+            monkeypatch.setattr(f"amane.handlers.r18_import.R18Importer.{name}", method)
 
 
 @pytest.fixture
-def web_client():
-    from unittest.mock import AsyncMock
+def fake(monkeypatch: pytest.MonkeyPatch) -> _Fake:
+    return _Fake(monkeypatch)
 
-    return AsyncMock()
+
+@pytest.fixture
+def make(tmp_path: Path) -> Callable[..., R18ImportHandler]:
+    def _make(**config: Any) -> R18ImportHandler:
+        cfg = R18Config(**{"dsn": _DSN, "download_url": _URL, **config})
+        handler = R18ImportHandler(cfg, AsyncMock(), tmp_path)
+        handler.now = lambda: _NOW
+        return handler
+
+    return _make
 
 
 class TestR18ImportHandler:
-    @pytest.mark.asyncio(loop_scope="function")
-    async def test_disabled_when_no_dsn(self, tmp_path, web_client):
-        handler = R18ImportHandler(R18Config(), web_client, tmp_path)
+    async def test_disabled_when_no_dsn(self, tmp_path):
+        handler = R18ImportHandler(R18Config(), AsyncMock(), tmp_path)
         result = await handler.handle(R18ImportPayload())
         assert result.success is False
         assert result.error is not None
 
-    @pytest.mark.asyncio(loop_scope="function")
     @pytest.mark.parametrize("download_url", [None, ""])
-    async def test_empty_download_url_skips_with_success(
-        self, tmp_path, web_client, monkeypatch, download_url, ensured
-    ):
-        """未配置下载地址 = 不自动导入: 定时任务成功跳过, 不碰 importer 与状态文件."""
-        cfg = R18Config(dsn="postgresql://u@h/postgres", download_url=download_url)
-        handler = R18ImportHandler(cfg, web_client, tmp_path)
+    async def test_empty_download_url_is_skipped_not_updated(self, tmp_path, fake, make, download_url):
+        """未配置下载地址: 不算失败, 但结果标「已跳过」, 不记成功时刻; 缺的索引照补."""
+        result = await make(download_url=download_url).handle(R18ImportPayload())
 
-        async def _run(self, current_meta=None):
-            raise AssertionError("importer must not run")
+        assert result.success and result.result is not None
+        assert (result.result.status, result.result.imported) == ("no_url", False)
+        assert [(w.step, w.reason) for w in result.warnings] == [("已跳过", "没配数据包地址")]
+        state = load_state(tmp_path)
+        assert state["last_status"] == "no_url" and "last_success_at" not in state
+        assert fake.ensured == 1 and not fake.runs
 
-        monkeypatch.setattr("amane.handlers.r18_import.R18Importer.run", _run)
-        result = await handler.handle(R18ImportPayload())
+    async def test_unreachable_remote_is_a_network_failure(self, fake, make):
+        fake.remote = None
+        result = await make().handle(R18ImportPayload())
+        assert result.success is False and result.error is not None and "连不上" in result.error
 
-        assert result.success is True
-        assert result.result is not None
-        assert result.result.imported is False
-        assert not (tmp_path / "r18_import.json").exists()
-        assert len(ensured) == 1  # 不下载也补建缺的索引
+    async def test_new_dump_is_only_reported_when_auto_import_is_off(self, tmp_path, fake, make):
+        result = await make().handle(R18ImportPayload())
 
-    @pytest.mark.asyncio(loop_scope="function")
-    async def test_successful_import_persists_etag(self, tmp_path, web_client, monkeypatch, ensured):
-        cfg = R18Config(dsn="postgresql://u@h/postgres", download_url="https://x/dump.sql.gz")
-        handler = R18ImportHandler(cfg, web_client, tmp_path)
+        assert result.success and result.result is not None
+        assert (result.result.status, result.result.imported) == ("update_available", False)
+        assert not fake.runs
+        state = load_state(tmp_path)
+        assert state["available"]["dump_date"] == "2026-01-06" and "etag" not in state
+        assert imported_at(tmp_path) is None  # 只检查过不算导入过
 
-        async def _run(self, current_meta=None):
-            return True, "", _meta("new-etag")
+    @pytest.mark.parametrize(
+        ("config", "payload"),
+        [({"auto_import": True}, {}), ({}, {"import_now": True}), ({}, {"force": True})],
+        ids=["auto_import", "import_now", "force"],
+    )
+    async def test_successful_import_persists_state(self, tmp_path, fake, make, config, payload):
+        result = await make(**config).handle(R18ImportPayload(**payload))
 
-        monkeypatch.setattr("amane.handlers.r18_import.R18Importer.run", _run)
-        result = await handler.handle(R18ImportPayload())
-
-        assert result.success is True
-        assert result.result is not None
-        assert result.result.imported is True
-        assert result.result.etag == "new-etag"
-        assert ensured == []  # 真导入时导入过程自己建
-        # 状态落盘
+        assert result.success and result.result is not None
+        assert (result.result.status, result.result.imported, result.result.etag) == ("imported", True, "abc")
         state = json.loads(read_text(tmp_path / "r18_import.json"))
-        assert state["etag"] == "new-etag"
+        assert state["etag"] == "abc" and state["imported_at"] == _NOW.isoformat()
+        assert state["available"] is None and state["last_success_at"] == _NOW.isoformat()
+        assert fake.runs[0]["instance_id"] == read_text(tmp_path / "r18_instance_id")
 
-    @pytest.mark.asyncio(loop_scope="function")
-    async def test_loads_prior_meta_for_comparison(self, tmp_path, web_client, monkeypatch, ensured):
-        cfg = R18Config(dsn="postgresql://u@h/postgres", download_url="https://x/dump.sql.gz")
-        # 预置上次导入的状态
-        write_text(tmp_path / "r18_import.json", json.dumps(_meta("old")._asdict()))
-        handler = R18ImportHandler(cfg, web_client, tmp_path)
+    @pytest.mark.parametrize("source", ["state_file", "database"])
+    async def test_unchanged_remote_is_not_imported(self, tmp_path, fake, make, source):
+        if source == "state_file":
+            write_text(tmp_path / "r18_import.json", json.dumps(_meta()._asdict()))
+        else:
+            fake.live = {"etag": "abc", "filename": "x", "size": 100}
+        result = await make(auto_import=True).handle(R18ImportPayload())
 
-        seen: dict = {}
+        assert result.success and result.result is not None
+        assert (result.result.status, result.result.imported) == ("unchanged", False)
+        assert not fake.runs and fake.ensured == 1
 
-        async def _run(self, current_meta=None):
-            seen["current"] = current_meta
-            return True, "", _meta("old")  # 远程未变
+    async def test_checking_keeps_the_import_time_of_an_old_state_file(self, tmp_path, fake, make):
+        path = tmp_path / "r18_import.json"
+        write_text(path, json.dumps(_meta()._asdict()))
+        os.utime(path, (1_700_000_000, 1_700_000_000))
+        before = imported_at(tmp_path)
+        await make().handle(R18ImportPayload())
+        assert imported_at(tmp_path) == before
 
-        monkeypatch.setattr("amane.handlers.r18_import.R18Importer.run", _run)
-        result = await handler.handle(R18ImportPayload())
+    async def test_force_imports_the_same_dump_again(self, tmp_path, fake, make):
+        write_text(tmp_path / "r18_import.json", json.dumps(_meta()._asdict()))
+        result = await make().handle(R18ImportPayload(force=True))
+        assert result.result is not None and result.result.status == "imported" and len(fake.runs) == 1
 
-        # handler 应把已存状态传给 importer 作比对基准
-        assert seen["current"] is not None
-        assert seen["current"].etag == "old"
-        assert result.success is True
-        assert result.result is not None
-        assert result.result.imported is False  # 未变化, 视为跳过
-        assert len(ensured) == 1
+    async def test_rolled_back_dump_needs_force(self, tmp_path, fake, make):
+        update_state(tmp_path, skip_etag="abc", last_check_at="x")
+        handler = make(auto_import=True)
+        for payload in (R18ImportPayload(), R18ImportPayload(import_now=True)):
+            result = await handler.handle(payload)
+            assert result.result is not None and result.result.status == "skipped_version"
+        assert not fake.runs
+        forced = await handler.handle(R18ImportPayload(force=True))
+        assert forced.result is not None and forced.result.status == "imported"
+        assert load_state(tmp_path)["skip_etag"] is None
 
-    @pytest.mark.asyncio(loop_scope="function")
-    async def test_force_ignores_prior_meta(self, tmp_path, web_client, monkeypatch):
-        cfg = R18Config(dsn="postgresql://u@h/postgres", download_url="https://x/dump.sql.gz")
-        write_text(tmp_path / "r18_import.json", json.dumps(_meta("old")._asdict()))
-        handler = R18ImportHandler(cfg, web_client, tmp_path)
+    async def test_overdue_dump_is_reported_and_rechecks_are_counted(self, tmp_path, fake, make):
+        fake.remote = _meta(dump_date="2025-12-30")  # 9 天半前
+        fake.live = {"etag": "abc"}
+        handler = make(late_retry_hours=6, late_retry_max=2)
+        due = (_NOW + timedelta(hours=6)).isoformat()
+        seen = []
+        for _ in range(3):
+            result = await handler.handle(R18ImportPayload())
+            assert result.result is not None and result.result.status == "remote_late"
+            seen.append(result.result.next_check_at)
+        assert seen == [due, due, None]
+        state = load_state(tmp_path)
+        assert state["remote_latest"] == "2025-12-30" and state["late_retry"]["count"] == 2
 
-        seen: dict = {}
+    async def test_a_dump_a_week_old_is_not_overdue(self, fake, make):
+        fake.remote = _meta(dump_date="2026-01-02")
+        fake.live = {"etag": "abc"}
+        result = await make().handle(R18ImportPayload())
+        assert result.result is not None and result.result.status == "unchanged"
 
-        async def _run(self, current_meta=None):
-            seen["current"] = current_meta
-            return True, "", _meta("forced")
+    async def test_import_failure_propagates_error(self, tmp_path, fake, make):
+        fake.result = (False, "schema 校验失败")
+        result = await make(auto_import=True).handle(R18ImportPayload())
 
-        monkeypatch.setattr("amane.handlers.r18_import.R18Importer.run", _run)
-        result = await handler.handle(R18ImportPayload(force=True))
+        assert result.success is False and result.error == "schema 校验失败"
+        state = load_state(tmp_path)
+        assert state["last_status"] == "failed" and "etag" not in state and "last_success_at" not in state
 
-        assert seen["current"] is None  # force → 不传比对基准
-        assert result.success is True
+    async def test_comparison_goes_into_the_result_and_the_list_file(self, tmp_path, fake, monkeypatch):
+        report = AffectedReport(
+            checked=3,
+            unchanged=1,
+            changed=[{"metadata_id": 2, "number": "ABC-002", "fields": {}}],
+            lost=[{"metadata_id": 3, "number": "ABC-003"}],
+        )
+        monkeypatch.setattr(R18ImportHandler, "_compare", AsyncMock(return_value=report))
+        cfg = R18Config(dsn=_DSN, download_url=_URL, auto_import=True)
+        handler = R18ImportHandler(cfg, AsyncMock(), tmp_path, repo=AsyncMock())
 
-    @pytest.mark.asyncio(loop_scope="function")
-    async def test_import_failure_propagates_error(self, tmp_path, web_client, monkeypatch):
-        cfg = R18Config(dsn="postgresql://u@h/postgres", download_url="https://x/dump.sql.gz")
-        handler = R18ImportHandler(cfg, web_client, tmp_path)
+        result = await handler.handle(R18ImportPayload(allow_lost_hits=True))
 
-        async def _run(self, current_meta=None):
-            return False, "schema 校验失败", None
+        assert result.result is not None and fake.runs[0]["allow_lost_hits"] is True
+        assert (result.result.checked, result.result.changed, result.result.lost) == (3, 1, 1)
+        assert result.result.lost_numbers == ["ABC-003"] and result.warnings[0].count == 1
+        assert result.result.affected_file is not None
+        body = json.loads(read_text(tmp_path / result.result.affected_file))
+        assert body["dump_date"] == "2026-01-06" and body["counts"]["changed"] == 1
+        assert load_state(tmp_path)["affected"]["file"] == result.result.affected_file
 
-        monkeypatch.setattr("amane.handlers.r18_import.R18Importer.run", _run)
-        result = await handler.handle(R18ImportPayload())
 
-        assert result.success is False
-        assert result.error == "schema 校验失败"
-        # 失败不写状态
+class TestR18RollbackHandler:
+    async def test_rollback_records_the_replaced_dump(self, tmp_path, monkeypatch):
+        restored = {"etag": "old", "dump_date": "2025-12-30", "imported_at": _NOW}
+        monkeypatch.setattr(
+            "amane.handlers.r18_rollback.R18Importer.rollback",
+            AsyncMock(return_value=RollbackOutcome(True, replaced_etag="new", restored=restored)),
+        )
+        update_state(tmp_path, etag="new", last_check_at="x")
+        handler = R18RollbackHandler(R18Config(dsn=_DSN), AsyncMock(), tmp_path)
+
+        result = await handler.handle(R18RollbackPayload())
+
+        assert result.success and result.result is not None
+        assert (result.result.dump_date, result.result.skipped_etag) == ("2025-12-30", "new")
+        state = load_state(tmp_path)
+        assert (state["etag"], state["skip_etag"], imported_at(tmp_path)) == ("old", "new", _NOW.isoformat())
+
+    async def test_rollback_failure_leaves_the_state_alone(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(
+            "amane.handlers.r18_rollback.R18Importer.rollback",
+            AsyncMock(return_value=RollbackOutcome(False, "没有上一版可退回")),
+        )
+        handler = R18RollbackHandler(R18Config(dsn=_DSN), AsyncMock(), tmp_path)
+        result = await handler.handle(R18RollbackPayload())
+        assert result.success is False and result.error == "没有上一版可退回"
         assert not (tmp_path / "r18_import.json").exists()

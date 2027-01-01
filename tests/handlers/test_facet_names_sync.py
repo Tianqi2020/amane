@@ -408,10 +408,14 @@ async def test_r18_import_followup_follows_setting(tmp_path: Path, monkeypatch: 
     from amane.config import R18Config
     from amane.crawlers.r18dev import RemoteMeta
 
-    async def _run_import(self: Any, current_meta: Any = None) -> tuple[bool, str, RemoteMeta]:
-        return True, "", RemoteMeta(filename="d.gz", size=1, etag="e", file_url="https://x/d.gz")
+    meta = RemoteMeta(filename="d.gz", size=1, etag="e", file_url="https://x/d.gz")
+
+    async def _run_import(self: Any, current_meta: Any = None, **_: Any) -> tuple[bool, str, RemoteMeta]:
+        return True, "", meta
 
     monkeypatch.setattr("amane.handlers.r18_import.R18Importer.run", _run_import)
+    monkeypatch.setattr("amane.handlers.r18_import.R18Importer.fetch_remote_meta", AsyncMock(return_value=meta))
+    monkeypatch.setattr("amane.handlers.r18_import.R18Importer.read_meta", AsyncMock(return_value=None))
 
     class _Source:
         def __init__(self, hot: HotSettings) -> None:
@@ -422,8 +426,9 @@ async def test_r18_import_followup_follows_setting(tmp_path: Path, monkeypatch: 
 
     cfg = R18Config(dsn="postgresql://u@h/postgres", download_url="https://x/d.gz")
     on = R18ImportHandler(cfg, AsyncMock(), tmp_path, hot_source=cast(Any, _Source(HotSettings())))
-    outcome = await on.handle(R18ImportPayload())
+    outcome = await on.handle(R18ImportPayload(import_now=True))
     assert [f.task_type for f in outcome.followups] == [TaskType.FACET_NAMES_SYNC]
+    assert outcome.followups[0].payload["dry_run"] is True  # (fork) 只出清单, 不写库
 
     for change in ({"sync_after_r18_import": False}, {"enabled": False}):
         hot = HotSettings.model_validate({"facet_names": change})

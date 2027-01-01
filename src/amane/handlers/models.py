@@ -1402,14 +1402,57 @@ class SemanticBenchmarkResult(BaseModel):
 class R18ImportPayload(BaseModel):
     force: bool = False
     """忽略已导入版本的元数据比对, 强制重新导入."""
+    import_now: bool = False
+    """(fork) 手动导入: 设置里没开自动导入时, 有新数据包也导入 (``force`` 隐含它)."""
+    allow_lost_hits: bool = False
+    """(fork) 本库影片查不到的超过门槛也照样换库 (只记不拒)."""
+
+
+R18ImportStatus = Literal[
+    "no_url", "unchanged", "remote_late", "update_available", "skipped_version", "imported"
+]  # (fork)
 
 
 class R18ImportResult(BaseModel):
     type: Literal[TaskType.R18_IMPORT] = TaskType.R18_IMPORT
     imported: bool
-    """False 表示远程未变化而跳过, 不是导入失败."""
+    """False 表示没有换库 (见 ``status``), 不是导入失败."""
     etag: str | None = None
-    """导入后记录的 dump ETag, 供下次比对."""
+    """远端这份 dump 的 ETag."""
+    status: R18ImportStatus | None = None
+    """(fork) 这次的结局; 旧任务记录没有."""
+    dump_date: str | None = None
+    """(fork) 远端最新一份数据包的日期."""
+    checked: int = 0
+    """(fork) 换库前比对过的本库影片数 (以下四项同)."""
+    unchanged: int = 0
+    changed: int = 0
+    newly: int = 0
+    lost: int = 0
+    lost_numbers: list[str] = Field(default_factory=list)
+    """(fork) 查不到了的番号 (前 ``R18_LOST_SAMPLE_LIMIT`` 个; 全部在清单文件里)."""
+    affected_file: str | None = None
+    """(fork) 受影响清单 (相对数据目录)."""
+    next_check_at: str | None = None
+    """(fork) 远端还没出新包时, 打算再查一次的时刻 (由下一次定时检查照办)."""
+
+
+R18_LOST_SAMPLE_LIMIT = 50
+
+
+# --- R18 ROLLBACK ---
+
+
+class R18RollbackPayload(BaseModel):
+    """(fork) 退回上一版 r18.dev 库."""
+
+
+class R18RollbackResult(BaseModel):
+    type: Literal[TaskType.R18_ROLLBACK] = TaskType.R18_ROLLBACK
+    dump_date: str | None = None
+    """换回来的那一版的数据包日期."""
+    skipped_etag: str | None = None
+    """被换下的那一版的 ETag, 之后定时检查不自动导入它."""
 
 
 # --- FACET NAMES SYNC ---

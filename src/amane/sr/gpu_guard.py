@@ -36,6 +36,7 @@ _NON_LLM_TASKS = (
     "discard",
     "discard_restore",
     "r18_import",
+    "r18_rollback",  # (fork)
     "facet_names_sync",
     "outputs_check",
     "outputs_stale_check",  # (fork) 只读清单 / 第二层 / 主库, 不调模型

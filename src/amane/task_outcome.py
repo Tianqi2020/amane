@@ -227,7 +227,9 @@ NO_COUNTS: dict[TaskType, str] = {
     TaskType.SCRAPE: "处理器自己判: 一个来源也没给出结果即失败, 全是连不上时说「连不上」",
     TaskType.REFRESH: _BY_EXCEPTION + " (扫描整库是一件事)",
     TaskType.RESCRAPE: _BY_EXCEPTION + " (只排后继, 各后继自己记)",
-    TaskType.R18_IMPORT: _BY_EXCEPTION + " (下载或导入没成即失败; 没配下载地址按设置跳过)",
+    TaskType.R18_IMPORT: _BY_EXCEPTION
+    + " (下载、核对或导入没成即失败; 没配下载地址时结果带「已跳过」警告, 不算更新成功)",  # (fork)
+    TaskType.R18_ROLLBACK: _BY_EXCEPTION + " (只改库名, 哪步失败都改回)",  # (fork)
     TaskType.SEMANTIC_BENCHMARK: _BY_EXCEPTION,
     TaskType.PERFORMER_FLAG_RECOMPUTE: _BY_EXCEPTION,
     TaskType.COMPILATION_SYNC: _BY_EXCEPTION + " (补查提前结束的原因写在 stopped, 没查完的下次接着查)",
