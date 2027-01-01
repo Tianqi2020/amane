@@ -30,6 +30,7 @@ from amane.handlers.models import ActorScrapePayload
 from amane.llm.failures import TranslationFailureKind, record_failure
 from amane.llm.translator import Backup, LLMTranslator
 from amane.scheduler.worker import DEFAULT_TYPE_CONCURRENCY
+from amane.utils.language import is_romanized
 
 if TYPE_CHECKING:
     from amane.db.models import Task
@@ -1200,3 +1201,39 @@ async def test_rejected_backup_answer_does_not_name_the_record(repo: Repository)
     assert calls == ["main", "spare", "main"]
     row = await _row(repo, actor_id)
     assert row is not None and row.model == "main"
+
+
+@pytest.mark.parametrize("limit", [2, 4])
+@pytest.mark.asyncio
+async def test_japanese_finishes_before_romanized_starts(repo: Repository, limit: int) -> None:
+    """(Q597) 日英混排的一批: 日文的简介与介绍全做完才开始英文的, 主模型 / 英译模型只换一次."""
+    events: list[tuple[str, str]] = []
+
+    class Recording(FakeTranslator):
+        async def translate_overview(
+            self, text: str, target: Language, *, use_cache: bool = True, glossary: Sequence[str] = ()
+        ) -> str | None:
+            lang = "en" if is_romanized(text) else "ja"
+            events.append(("start", lang))
+            await asyncio.sleep(0.05 if lang == "ja" else 0)
+            events.append(("end", lang))
+            return ZH
+
+    ids = []
+    for i in range(6):
+        english = i % 2 == 1
+        text = f"She is a Japanese actress number {i} from Tokyo." if english else f"女優{i}は東京都出身。多くの作品に出演した。"
+        ids.append(await _actor(repo, f"Mix{i}", text, url=None))
+        actor = await repo.get_actor(ids[-1])
+        assert actor is not None
+        actor.tagline = f"Popular idol number {i}" if english else f"人気の清楚系女優その{i}です。"
+        await repo.save_actor(actor)
+
+    hot = _hot()
+    hot.llm.max_concurrency = limit
+    await ActorOverviewTranslateHandler(repo, hot, Recording()).handle(ActorOverviewTranslatePayload())
+
+    first_english = events.index(("start", "en"))
+    assert {lang for _, lang in events[:first_english]} == {"ja"}
+    assert {lang for _, lang in events[first_english:]} == {"en"}
+    assert len(events) == 24

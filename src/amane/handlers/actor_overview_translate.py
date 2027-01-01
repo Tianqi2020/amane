@@ -209,9 +209,20 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
                 done += 1
                 await self.report_progress(done, len(ids), f"actor {actor_id}")
 
+        # (fork, Q597) 原文是罗马字的走英译模型: 日文 (主模型) 的简介与介绍全做完才开始, 一批只换一次模型. 混着提交时
+        # 英文的占着本处理器的并发名额等换模型, 日文进不来, 两个模型来回换载
+        romanized = {
+            actor.id
+            for actor in await self._repo.get_actors(ids)
+            if (source := overview_source(actor)) is not None and is_romanized(source.text)
+        }
+        tagline_failed = False
         with collect_fallbacks() as fallbacks:  # (fork)
-            await _all_or_cancel([one(actor_id) for actor_id in ids])
-            tagline_failed = await self._taglines(payload, force=force and not payload.keep_taglines)
+            for english in (False, True):
+                await _all_or_cancel([one(actor_id) for actor_id in ids if (actor_id in romanized) is english])
+                tagline_failed |= await self._taglines(
+                    payload, english=english, force=force and not payload.keep_taglines
+                )
         result.note = fallbacks.summary() or None
         changed.sort()
         logger.info(
@@ -249,8 +260,8 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
             )
         return TaskResult(success=True, result=result, followups=followups)
 
-    async def _taglines(self, payload: ActorOverviewTranslatePayload, *, force: bool) -> bool:
-        """(fork) 一句话介绍: 按写法去重后翻译, 译文另存 (原文不动)."""
+    async def _taglines(self, payload: ActorOverviewTranslatePayload, *, english: bool, force: bool) -> bool:
+        """(fork) 一句话介绍: 按写法去重后翻译, 译文另存 (原文不动). ``english``: 这一遍做罗马字写法的还是其余的."""
         hot, translator = self._settings()
         target = hot.scraping.field_language.get(MetadataField.PLOT)
         if target is None or not isinstance(translator, OverviewTranslator):
@@ -259,6 +270,7 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
         # (fork) 写进备用型号调用记录的对象: 介绍按写法去重, 只点名一位时才知道是谁
         subject = f"演员 #{payload.actor_ids[0]} 一句话介绍" if len(payload.actor_ids) == 1 else "演员一句话介绍"
         texts = await self._repo.list_actor_taglines(payload.actor_ids or None)
+        texts = [text for text in texts if is_romanized(text) is english]
         records = await self._repo.tagline_translations(texts)
         slots = asyncio.Semaphore(max(1, hot.llm.max_concurrency))
 
