@@ -2066,7 +2066,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                     status=resolution.status[site].value if site in resolution.status else "",
                     common_films=assessment.common,
                     listed_films=assessment.listed,
-                    reason=resolution.reasons.get(site) or assessment.reason,
+                    reason=_record_reason(resolution, site, assessment.reason),
                     detail=dict(assessment.detail),
                     snapshot_fetched_at=snapshot_times.get(site),
                 )
@@ -2859,6 +2859,13 @@ def _closed(draft: ActorFieldReviewDraft, resolution: Resolution) -> ActorFieldR
         return draft
     code, reason, digest = found
     return replace(draft, reason=reason, resolution=code, evidence_digest=digest)
+
+
+def _record_reason(resolution: Resolution, site: str, fallback: str) -> str:
+    """(fork, Q320) 身份记录的理由: 按规则结了案的来源写结案的理由, 不再留着「请人核对」."""
+    if (found := resolution.closures.get(site)) is not None:
+        return found[1].replace(", 请人核对", "")
+    return resolution.reasons.get(site) or fallback
 
 
 def _stated_dissent(

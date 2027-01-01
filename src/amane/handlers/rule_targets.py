@@ -50,7 +50,7 @@ from ..aggregate.actor_merge import (
 from ..aggregate.actor_overview_pick import has_facts, is_thin_overview
 from ..aggregate.actor_pair_settle import page_ref, pages_listing_both
 from ..aggregate.actor_second_evidence import Side, trusted_snapshots
-from ..aggregate.actor_unverified import ChainKind, other_owner_birthday, unbacked_generic_chain
+from ..aggregate.actor_unverified import AUTO_UNVERIFIED, ChainKind, other_owner_birthday, unbacked_generic_chain
 from ..aggregate.actor_vote import heights_apart, holds_level_figure  # (fork)
 from ..aggregate.birthday_precision import PlaceholderTable, lone_new_year, table_from_entries
 from ..aggregate.birthday_slip import EARLY_DAY_SITES, SLIP_DAYS, days_apart
@@ -2564,3 +2564,16 @@ async def _q334_substituted_seats(repo: Repository, lineage: LineageStore, sourc
 
 
 MOVIE_TARGETS["movie-q334-substituted-seat"] = _q334_substituted_seats
+
+
+async def _q320_closed_record_text(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork, Q320) 来源已按「无证据」结案、身份记录还写着「请人核对」的演员."""
+    asking = {(r.actor_id, r.site) for r in await repo.list_actor_identity_records() if "请人核对" in r.reason}
+    return {
+        row.actor_id
+        for row in await repo.list_actor_field_reviews()
+        if row.resolution in AUTO_UNVERIFIED and (row.actor_id, row.field.partition(":")[2]) in asking
+    }
+
+
+ACTOR_TARGETS["actor-q320-record-text"] = _q320_closed_record_text
