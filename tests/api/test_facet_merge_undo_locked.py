@@ -84,24 +84,41 @@ async def test_undone_merge_relinks_the_locked_film(
     async with repo._session() as session:
         locked = await session.get(Metadata, ids[0])
         assert locked is not None and getattr(locked, column) == [OLD]
-    assert await repo.repair_facet_links() == []
+    assert await repo.check_facet_links() == []
 
 
 @pytest.mark.parametrize("case", list(_CASES))
-async def test_repair_rebuilds_links_that_disagree_with_the_film(repo: Repository, case: str) -> None:
-    _, entity, link, fk, column, _field = _CASES[case]
+async def test_a_merged_locked_film_is_consistent(
+    client: AsyncClient, repo: Repository, stop_worker: None, case: str
+) -> None:
+    """合并后没撤销: 文字仍是旧名、关联指向合并后的实体, 是正常状态, 核对不报."""
+    kind, *_, field = _CASES[case]
     ids = await _films(repo, case)
-    before = await _linked(repo, case)
+    await repo.set_metadata_locks(ids[0], [field])
+    draft = FacetGroupDraft(
+        kind=kind, names=[OLD, NEW], suggested_canonical=NEW, confidence=0.6, reason="r", source=FacetDedupSource.LLM
+    )
+    [row] = await repo.replace_pending_facet_dedup(kind, [(draft, {OLD: 3, NEW: 2})])
+    merged = await client.post(f"facet-dedup-reviews/{row.id}/merge", json={"canonical": NEW})
+    assert merged.status_code == 200, merged.text
+    after = await _linked(repo, case)
+    assert after[ids[0]] == [NEW]
+
+    assert await repo.check_facet_links() == []
+    assert await _linked(repo, case) == after
+
+
+@pytest.mark.parametrize("case", list(_CASES))
+async def test_check_reports_links_that_disagree_and_changes_nothing(repo: Repository, case: str) -> None:
+    _, entity, link, fk, _column, _field = _CASES[case]
+    ids = await _films(repo, case)
     async with repo._write_session() as session:  # 撤销合并以前留下的样子: 第一部的关联停在另一个实体上
         target = (await session.exec(select(col(entity.id)).where(col(entity.name) == NEW))).one()
         await session.exec(update(link).where(col(link.metadata_id) == ids[0]).values({fk: target}))
         await session.commit()
+    broken = await _linked(repo, case)
 
-    [found] = await repo.repair_facet_links()
+    [found] = await repo.check_facet_links()
 
     assert (found.metadata_id, found.listed, found.linked) == (ids[0], [OLD], [NEW])
-    assert await _linked(repo, case) == before
-    assert await repo.repair_facet_links() == []
-    async with repo._session() as session:
-        film = await session.get(Metadata, ids[0])
-        assert film is not None and getattr(film, column) == [OLD]
+    assert await _linked(repo, case) == broken
