@@ -9,6 +9,7 @@ from amane.aggregate.cast_ruling import PagePerson, declared_total, named_in, ru
 from amane.aggregate.engine import RescueTrigger, asked_rescue_sites, with_asked_sites
 from amane.aggregate.page_film import PageFilmFacts
 from amane.crawlers.models import FilmActor
+from amane.enums import ActorGender
 
 
 def _cast(*names: str) -> list[FilmActor]:
@@ -854,3 +855,41 @@ def test_a_javbus_only_name_still_waits_when_the_seat_says_nothing(
     name = next(n for n in sources["javbus"] if n not in listed)
     result = _rule(listed, sources, **kwargs)
     assert _by_name(result)[name] == ("pending", "mirror_unchecked")
+
+
+def _mentioned(name: str = "海野二葉", owner: str = "青空一花") -> PagePerson:
+    return PagePerson(name, ("sougouwiki",), mentioned_by=owner)
+
+
+def _verified(**kwargs) -> ActorEntity:
+    return ActorEntity(ids=frozenset({7}), identity_verified=True, **kwargs)
+
+
+def test_q565_a_verified_actress_written_only_in_anothers_entry_is_added() -> None:
+    """(fork, Q565 / Q560, 清单 R-01、B-12) 别人条目写的共演、演员库里身份核对过、没有反证: 补入; 官方带链接名单里没有她不算反证."""
+    result = _rule(["青空一花"], _OFFICIAL, identity={"海野二葉": _verified()}, pages=[_mentioned()])
+    assert _by_name(result)["海野二葉"] == ("adopted", "actor_pages")
+    assert [item.name for item, _ in result.added] == ["海野二葉"]
+    basis = next(e["basis"] for e in result.entries if e["name"] == "海野二葉")
+    assert "青空一花" in basis and "身份核对过" in basis
+
+
+@pytest.mark.parametrize(
+    ("entity", "extra", "listed"),
+    [
+        (ActorEntity(), {}, ["青空一花"]),  # 演员库里没有: 核不过
+        (ActorEntity(ids=frozenset({7})), {}, ["青空一花"]),  # 身份没核对过
+        (_verified(placeholder=True), {}, ["青空一花"]),
+        (_verified(gender=ActorGender.MALE), {}, ["青空一花"]),
+        (_verified(), {"stated": 1}, ["青空一花"]),  # 片名写明人数, 加上她就超过
+        (_verified(), {}, ["さくら"]),  # 名单里只写名的可能就是她
+        (_verified(), {}, ["二葉"]),  # 名或读音对得上名单里某位
+        (_verified(), {"protected": lambda _: True}, ["青空一花"]),
+    ],
+)
+def test_q565_mentions_with_a_doubt_stay_pending(entity: ActorEntity, extra: dict, listed: list[str]) -> None:
+    result = _rule(
+        listed, {"javdb": listed}, identity={"海野二葉": entity}, pages=[_mentioned(owner=listed[0])], **extra
+    )
+    assert _by_name(result)["海野二葉"][0] == "pending"
+    assert not result.added

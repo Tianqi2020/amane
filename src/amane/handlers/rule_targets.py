@@ -2499,3 +2499,11 @@ async def _placeholder_covered_films(repo: Repository, lineage: LineageStore, so
 
 
 MOVIE_TARGETS["part7a-placeholder-cover"] = _placeholder_covered_films
+
+
+async def _q565_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork, Q565 / Q560) 共演待审写着「单一来源」的片 (按现行规则重判)."""
+    return await repo.costar_films_pending(("single_source",))
+
+
+MOVIE_TARGETS["cast-q565-mentions"] = _q565_films

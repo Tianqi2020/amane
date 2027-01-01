@@ -1432,7 +1432,11 @@ def judge_costar(
     # (fork) 身份核对确认 (``CONFIRMED``) 但证实本片的演员页与列了她的来源同属一个站点组 (sougouwiki 的演员页与作品表): 不多算独立来源,
     # 按单一来源补入的口径判 (确认比 ``PROFILED`` 更强: 演员页作品表里就有本片, 短名不再当同名的另一个人).
     known = identity in (CostarIdentity.CONFIRMED, CostarIdentity.PROFILED, CostarIdentity.ESTABLISHED)
-    unbacked = identity is CostarIdentity.UNKNOWN and (empty_cast or not official_listed or backing is not None)
+    # (Q565) 署名带来源的人物编号的是有据可查的真人: 单一来源、没有反证就采用
+    linked = extra.actor.source_person_id is not None
+    unbacked = identity is CostarIdentity.UNKNOWN and (
+        empty_cast or not official_listed or backing is not None or linked
+    )
     if (known or unbacked) and extra.groups:
         if ts_film:
             return CostarStatus.PENDING, CostarReason.TS_SIGNAL

@@ -226,6 +226,7 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
     ("film-q566-editions", "2026-12-31T23:00:00Z", "", "同号条目只差版次附注的, 取片长最接近的"),
     ("cast-q517-strangers", "2026-12-31T23:00:00Z", "", "出演名单: 名单上已有的人, 资料页条目的共演者与现名单零交集或认不出是本片时撤下记待审"),
     ("cast-q567-counter", "2026-12-31T23:00:00Z", "", "出演名单: 程序查到说得死的反证 (条目共演者对不上、位置上另有其人、年代对不上、同番号另一部片、发行早于出道) 的新人直接不补、留依据, 判成另一部片的条目带出的共演一并不补; 可能是名单里某人的、名单上原有的 (撤下记 page_unmatched_listed) 仍进待审"),
+    ("cast-q565-mentions", "2027-01-01T18:00:00Z", "", "出演名单: 别人条目写的共演、演员库里身份核对过且没有反证的补进名单; 只有一个来源列出、署名带人物编号、没有反证的共演采用; 带链接名单里没有她不算反证"),
     ("sample-picture-jacket", "2027-01-01T10:00:00Z", "", "没有横版封套候选时, DMM 剧照首张是本片封套扫描图 (DVD 封套比例, 正面与竖版封面是同一幅画) 就当封套; 封套空着、缓存里有这样剧照的片重做图片"),
 )
 # fmt: on
@@ -321,6 +322,7 @@ MOVIE_RULES_AFTER: dict[str, tuple[str, ...]] = {
     "page-entry-films": ("actor-page-film-entries",),  # 要读演员页补上的条目日期与片名
     "cast-q517-strangers": ("actor-q522-sougou-add-links",),  # 要读演员页重读出的条目共演者
     "cast-q567-counter": ("actor-q522-sougou-add-links",),  # 同上
+    "cast-q565-mentions": ("cast-q567-counter",),
 }
 """影片登记 -> 要先重跑完的登记: 规则读演员重算的结果 (身份判定、别名), 自动重跑排在它们之后 (``handlers/facet_rule_rerun.py``)."""
 
@@ -387,6 +389,7 @@ MOVIE_RULES_AFFECTED_ONLY: frozenset[str] = frozenset(
         "film-q566-editions",
         "cast-q517-strangers",
         "cast-q567-counter",
+        "cast-q565-mentions",
     }
 )
 """只算受影响的片的影片登记 (用户 12-25 定), 各自的范围见 ``handlers/rule_targets.py``. 这一轮待跑的登记全带它才缩小, 有一条不带照旧整库.

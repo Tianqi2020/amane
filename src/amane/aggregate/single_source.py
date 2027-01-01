@@ -8,16 +8,14 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Collection, Mapping, Sequence
-from datetime import date, timedelta
 from itertools import combinations
 
 from .actor_merge import ActorEntity, is_role_name
 from .cast_counter import may_be_same_name
-from .cast_ruling import writing_key
+from .cast_ruling import off_era, writing_key
 from .given_name import given_only
 from .name_strength import is_generic_name
 from .rescue import CostarReason
-from .tunables import actor_settings
 
 __all__ = ["contested_seats", "off_era", "official_names_by_source", "other_evidence", "single_source_doubt"]
 
@@ -68,23 +66,6 @@ def single_source_doubt(
         if may_be_same_name(name, spellings(name), other, spellings(other), writing_key):
             return CostarReason.POSSIBLE_RENAME
     return None
-
-
-def off_era(entity: ActorEntity | None, release: str | None) -> bool:
-    """演员库里有这个人 (唯一命中), 本片发行日比她已知最早作品早 ``actor_scraping.off_era_before_days`` 天以上, 或比已知最晚作品晚
-    ``off_era_after_days`` 天以上 (中间没有已知作品; 门槛是我们定的). 已知日期见 ``get_actor_work_spans``; 缺日期不判."""
-    if entity is None or entity.ambiguous or not entity.ids or not release:
-        return False
-    try:
-        day = date.fromisoformat(release[:10])
-        first = date.fromisoformat(entity.first_work) if entity.first_work else None
-        last = date.fromisoformat(entity.last_work) if entity.last_work else None
-    except ValueError:
-        return False
-    cfg = actor_settings()
-    if first is not None and first - day > timedelta(days=cfg.off_era_before_days):
-        return True
-    return last is not None and day - last > timedelta(days=cfg.off_era_after_days)
 
 
 def other_evidence(
