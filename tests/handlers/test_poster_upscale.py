@@ -1219,6 +1219,37 @@ async def test_bytes_matching_neither_record_nor_backup_are_kept_before_overwrit
 
 
 @pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("case", ["extra_kept", "backup_gone"])
+async def test_rerun_keeps_the_first_extra_and_survives_a_missing_backup(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, fake_sr: list[Path], case: str
+) -> None:
+    """(fork) 重跑不把指向从先前另存的那份换走; 登记着的另存件文件没了也不报错, 盘上那份照样另存."""
+    url = "https://s/p.jpg"
+    await _legacy_overwritten(repo, resource_store, tmp_path, _Client(), _cfg(enabled=False), remote=True)
+    record = await resource_store.get_by_url(url)
+    assert record is not None
+    disk = resource_store.full_path(record)
+    archived = resource_store._archive_legacy_product(record, disk, tmp_path / "nothing")
+    await resource_store.patch_meta(url, set_=archived)
+    odd, later = _jpeg(_SR_SIZE, "black"), _jpeg(_SR_SIZE, "blue")
+    disk.write_bytes(odd)
+    record = await resource_store.get_by_url(url)
+    assert record is not None
+
+    if case == "extra_kept":
+        await resource_store.patch_meta(url, set_=resource_store._archive_legacy_product(record, disk, tmp_path / "n"))
+        disk.write_bytes(later)
+        record = await resource_store.get_by_url(url)
+        assert record is not None
+        assert "sr_legacy_extra" not in resource_store._archive_legacy_product(record, disk, tmp_path / "n")
+        assert (resource_store.sr_dir / record.meta["sr_legacy_extra"]["file"]["path"]).read_bytes() == odd
+    else:
+        (resource_store.sr_dir / archived["sr_legacy"]["file"]["path"]).unlink()
+        kept = resource_store._archive_legacy_product(record, disk, tmp_path / "n")
+        assert (resource_store.sr_dir / kept["sr_legacy_extra"]["file"]["path"]).read_bytes() == odd
+
+
+@pytest.mark.asyncio(loop_scope="function")
 @pytest.mark.parametrize("path", ["restore", "rebuild"])
 @pytest.mark.parametrize("registered", [True, False])
 async def test_kill_between_replace_and_commit_keeps_the_legacy_product(

@@ -2226,8 +2226,11 @@ class ResourceStore:
         """(fork) 沿用 ``backup`` 时盘上那份的去处 (见 ``_archive_legacy_product``)."""
         if not self.has_legacy_marker(record) or not current.is_file() or self._matches_record(current, record):
             return {}
+        extra = (record.meta or {}).get(META_SR_EXTRA)
+        if isinstance(extra, dict) and (kept := self._sr_legacy_path(record, META_SR_EXTRA)) and kept.is_file():
+            return {}  # 已另存过一份: 中途被杀重跑时盘上是写了一半流程的产物, 不再换掉那份
         digest = self._hash_file(current)
-        if digest in (self._hash_file(backup), self._hash_file(incoming)):
+        if any(other.is_file() and digest == self._hash_file(other) for other in (backup, incoming)):
             return {}
         h = _url_hash(record.url)
         target = self.sr_dir / SR_LEGACY_SUBDIR / h[:2] / f"{h}.{digest[:12]}{current.suffix or '.jpg'}"
