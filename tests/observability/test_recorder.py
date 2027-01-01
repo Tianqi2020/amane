@@ -1,5 +1,6 @@
 """任务可观测会话 / 导出 表测试."""
 
+import io
 import json
 import zipfile
 from io import BytesIO
@@ -24,6 +25,7 @@ from amane.observability.models import (
     SiteOutcomeRecord,
 )
 from amane.observability.recorder import Recorder, _LogOnly, task_dir_for
+from amane.secret_scrub import register_secrets
 
 
 @pytest.fixture
@@ -464,3 +466,33 @@ def test_http_exchange_not_found_logs_info_not_warning(tmp_path: Path, task: Tas
         rec.record_http(url="https://e.com/ok", status=200, error=None, **base)
     levels = [e["log_level"] for e in logs if e["event"] == "http exchange"]
     assert levels == ["info", "info", "warning", "debug"]
+
+
+def test_account_name_stays_out_of_the_record_and_the_export(tmp_path: Path, task: Task):
+    """(fork, Q490) 登录后页面回显的账号名: 任务记录正文与导出包里都没有 (链接上认出来的, 和设置里填的)."""
+    nav = '<a class="navbar-link" href="/users/profile"><span></span> FAKEacct-9 </a>'
+    pages = [f"<html>{nav}</html>", "<html>hi FAKEacct-9</html>", "<html>user FAKEconfigured_1</html>"]
+    register_secrets({"scraping": {"site_config": {"javdb": {"login_username": "FAKEconfigured_1"}}}})
+    try:
+        rec = Recorder.begin(tmp_path, task, HotSettings())
+        for number, page in enumerate(pages):
+            rec.record_http(
+                method="GET",
+                url=f"https://example.test/{number}",
+                status=200,
+                error=None,
+                content_type="text/html",
+                body=page.encode(),
+                elapsed_ms=1,
+            )
+        rec.finalize(task, success=False, error="boom", debug_capture=False)
+        root = task_dir_for(tmp_path, 42)
+        stored = b"".join(path.read_bytes() for path in sorted((root / "http" / "bodies").iterdir()))
+        (root / "http" / "bodies" / "old.html").write_bytes(pages[0].encode())  # 旧版本原样写下的
+        with zipfile.ZipFile(io.BytesIO(build_record_zip(tmp_path, 42))) as zf:
+            packed = b"".join(zf.read(name) for name in zf.namelist())
+    finally:
+        register_secrets({})
+    assert b"<html>" in stored
+    for blob in (stored, packed):
+        assert b"FAKEacct-9" not in blob and b"FAKEconfigured_1" not in blob

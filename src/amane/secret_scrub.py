@@ -55,6 +55,15 @@ _NOT_SECRET_KEYS = frozenset(
 )
 
 _pattern: re.Pattern[str] | None = None
+# (fork, Q490) 账号名: 登录后的页面会回显它, 按值登记.
+_ACCOUNT_NAME_KEYS = frozenset({"login_username", "api_user"})
+# (fork, Q490) 登录后页面指向「我的账号」的链接, 链接文字就是账号名 (站点登录标记见各站 ``logged_in_markers``).
+_ACCOUNT_LINK = re.compile(
+    r"""<a\b[^>]*\bhref=["'][^"']*(?:/users/profile|/myaccount\.php)[^"']*["'][^>]*>(.*?)</a>""",
+    re.IGNORECASE | re.DOTALL,
+)
+_TAG = re.compile(r"<[^>]*>")
+_MIN_ACCOUNT_NAME = 3
 # (fork) 预签名下载地址的签名参数: 每次现发, 没法按值登记, 按参数名遮蔽.
 _URL_SIGNATURE = re.compile(r"(?i)([?&](?:x-amz-signature|x-goog-signature|signature|sig)=)[^&#\s'\"]+")
 
@@ -124,7 +133,7 @@ def _collect(value: Any, out: set[str], ctx: str | None) -> None:
             if key == "read_password" and item == value.get("read_user"):
                 continue  # 默认的只读角色密码与用户名同名, 是公开的默认值
             child = ctx
-            if ctx is None and is_secret_key(key):
+            if ctx is None and (is_secret_key(key) or key in _ACCOUNT_NAME_KEYS):
                 child = "cookie" if "cookie" in str(key).lower() else "credential"
             _collect(item, out, child)
     elif isinstance(value, list | tuple):
@@ -157,6 +166,28 @@ def scrub_text(text: str) -> str:
     if pattern is None or not text:
         return text
     return pattern.sub(PLACEHOLDER, text)
+
+
+def account_names(data: bytes) -> set[str]:
+    """(fork, Q490) 页面里「我的账号」链接上写的账号名."""
+    text = data.decode("utf-8", "surrogateescape")
+    return {
+        name
+        for link in _ACCOUNT_LINK.findall(text)
+        for part in _TAG.split(link)
+        if len(name := part.strip()) >= _MIN_ACCOUNT_NAME
+    }
+
+
+def scrub_body(data: bytes, names: set[str]) -> bytes:
+    """(fork, Q490) 应答正文写盘 / 导出前: 已知密钥值与 ``names`` (账号名) 换成占位. 二进制原样返回."""
+    if b"\x00" in data[:4096]:
+        return data
+    text = data.decode("utf-8", "surrogateescape")
+    scrubbed = scrub_text(text)
+    for name in sorted(names, key=len, reverse=True):
+        scrubbed = scrubbed.replace(name, PLACEHOLDER)
+    return data if scrubbed == text else scrubbed.encode("utf-8", "surrogateescape")
 
 
 def _mask_signatures(text: str) -> str:

@@ -7,6 +7,7 @@ from collections.abc import Iterable
 from contextlib import suppress
 from pathlib import Path
 
+from ..secret_scrub import account_names, scrub_body
 from ..sources.pages import is_raw_pages_file
 from . import shared_config  # (fork)
 from .export_redact import Redactor  # (fork)
@@ -32,12 +33,15 @@ def build_record_zip(log_dir: Path, task_id: int, *, hosts: Iterable[str] = ()) 
         raise FileNotFoundError(f"record not found for task {task_id}")
 
     redact = Redactor(others=hosts)  # (fork) ``hosts``: 媒体库所在的网络主机
+    # (fork, Q490) 旧记录的正文写盘时没过脱敏: 导出时照样过一遍账号名与已知密钥值
+    names = set().union(*(account_names(path.read_bytes()) for path in root.glob("http/bodies/*")))
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for path in sorted(root.rglob("*")):
             if not path.is_file() or path.name == SECRETS_HOT_FILENAME or is_raw_pages_file(path.name):
                 continue
-            zf.writestr(str(Path(f"task-{task_id}") / path.relative_to(root)), redact.data(path.read_bytes()))
+            data = scrub_body(path.read_bytes(), names)
+            zf.writestr(str(Path(f"task-{task_id}") / path.relative_to(root)), redact.data(data))
         if not (root / shared_config.TASK_CONFIG_FILENAME).is_file():  # (fork) 共用副本放回包里
             with suppress(OSError, ValueError):  # 副本丢了就不放
                 zf.writestr(f"task-{task_id}/{shared_config.TASK_CONFIG_FILENAME}", redact(shared_config.read(root)))
