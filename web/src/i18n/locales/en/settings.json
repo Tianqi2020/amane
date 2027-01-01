@@ -5185,6 +5185,7 @@
     "stateOn": "On",
     "stateOff": "Off",
     "undoRunning": "Undo running",
+    "undoHeld": "Undo is queued and held back",
     "disabledWithEntries": "Test mode is off, but unresolved records remain. You can still restore or clear them.",
     "summary": "{{value}} changes recorded, .amane_undo uses {{size}}",
     "libraryRow": "{{name}}: {{value}}",

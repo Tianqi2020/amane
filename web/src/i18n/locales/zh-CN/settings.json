@@ -5185,6 +5185,7 @@
     "stateOn": "已开启",
     "stateOff": "已关闭",
     "undoRunning": "撤回进行中",
+    "undoHeld": "撤回排队中, 被挡住",
     "disabledWithEntries": "测试模式已关闭, 但仍有未处理的记录, 可继续还原或清空.",
     "summary": "已记录 {{value}} 项改动, .amane_undo 占用 {{size}}",
     "libraryRow": "{{name}}: {{value}} 项",
