@@ -20,7 +20,7 @@ import structlog
 
 from ..net.errors import FailureReason
 from ..net.recording import bind_http_recorder_lookup, skip_http_body
-from ..secret_scrub import account_names, scrub_body, scrub_text
+from ..secret_scrub import account_names, scrub_body, scrub_names, scrub_text
 from ..version import get_version
 from . import shared_config  # (fork)
 from .logging import SHARED_PROCESSORS
@@ -486,7 +486,7 @@ class Recorder:
                         item.body = None
                 if item.body is not None and item.meta.body_file:
                     (http_dir / item.meta.body_file).write_bytes(scrub_body(item.body, names))
-                f.write(scrub_text(item.meta.model_dump_json()) + "\n")
+                f.write(scrub_names(scrub_text(item.meta.model_dump_json()), names) + "\n")  # (fork, Q490)
 
     def _discard_http_bodies(self) -> None:
         for item in self._exchanges:

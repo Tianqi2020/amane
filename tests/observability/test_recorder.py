@@ -25,7 +25,7 @@ from amane.observability.models import (
     SiteOutcomeRecord,
 )
 from amane.observability.recorder import Recorder, _LogOnly, task_dir_for
-from amane.secret_scrub import register_secrets
+from amane.secret_scrub import account_names, register_secrets, scrub_body, scrub_text
 
 
 @pytest.fixture
@@ -496,3 +496,60 @@ def test_account_name_stays_out_of_the_record_and_the_export(tmp_path: Path, tas
     assert b"<html>" in stored
     for blob in (stored, packed):
         assert b"FAKEacct-9" not in blob and b"FAKEconfigured_1" not in blob
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        "甲乙丙",
+        "%E7%94%B2%E4%B9%99%E4%B8%99",
+        "%e7%94%b2%e4%b9%99%e4%b8%99",
+        "\\u7532\\u4e59\\u4e19",
+        "\\u7532\\u4E59\\u4E19",
+        "&#x7532;&#x4e59;&#x4e19;",
+        "&#30002;&#20057;&#19993;",
+    ],
+    ids=["plain", "url", "url-lower", "json", "json-upper", "entity-hex", "entity-dec"],
+)
+def test_account_name_is_masked_in_every_spelling(written: str):
+    page = '<a href="/users/profile">甲乙丙</a>'.encode()
+    names = account_names(page)
+    assert scrub_body(f"<p>{written}</p>".encode(), names) == b"<p>***</p>"
+
+
+def test_short_configured_account_name_and_url_are_masked(tmp_path: Path, task: Task):
+    register_secrets({"scraping": {"site_config": {"javdb": {"login_username": "abq"}}}})
+    try:
+        rec = Recorder.begin(tmp_path, task, HotSettings())
+        link = '<a href="/users/profile">Zq用户9</a>'
+        for url, body in [("https://example.test/a", link), ("https://example.test/u?n=Zq%E7%94%A8%E6%88%B79", "abq")]:
+            rec.record_http(
+                method="GET",
+                url=url,
+                status=200,
+                error=None,
+                content_type="text/html",
+                body=body.encode(),
+                elapsed_ms=1,
+            )
+        rec.finalize(task, success=False, error="boom", debug_capture=False)
+        root = task_dir_for(tmp_path, 42) / "http"
+        stored = b"".join(path.read_bytes() for path in [root / "index.jsonl", *(root / "bodies").iterdir()])
+    finally:
+        register_secrets({})
+    assert b"abq" not in stored and b"%E7%94%A8" not in stored
+
+
+def test_account_names_do_not_touch_ordinary_logs():
+    register_secrets({"scraping": {"site_config": {"javdb": {"api_user": "sakura"}}}})
+    try:
+        assert scrub_text("actor sakura found") == "actor sakura found"
+        assert scrub_body(b"<p>sakura</p>", set()) == b"<p>***</p>"
+    finally:
+        register_secrets({})
+
+
+@pytest.mark.parametrize("href", ["myaccount.php", "/cn/myaccount.php", "./myaccount.php?x=1"])
+def test_account_link_may_be_relative_and_a_fixed_label_is_not_a_name(href: str):
+    assert account_names(f'<a href="{href}">Zq9name</a>'.encode()) == {"Zq9name"}
+    assert account_names(f'<a href="{href}">我的帐号</a>'.encode()) == set()

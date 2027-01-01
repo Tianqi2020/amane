@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import MutableMapping
 from functools import lru_cache
@@ -59,13 +60,15 @@ _NOT_SECRET_KEYS = frozenset(
 )
 
 _pattern: re.Pattern[str] | None = None
-# (fork, Q490) 账号名: 登录后的页面会回显它, 按值登记.
+# (fork, Q490) 账号名单独一份, 只用在任务记录 (http 正文、地址) 与导出包: 常常是常用词, 进全局密钥表会把普通日志也改花.
 _ACCOUNT_NAME_KEYS = frozenset({"login_username", "api_user"})
-# (fork, Q490) 登录后页面指向「我的账号」的链接, 链接文字就是账号名 (站点登录标记见各站 ``logged_in_markers``).
+_configured_names: frozenset[str] = frozenset()
+# (fork, Q490) 登录后页面指向「我的账号」的链接 (相对 / 绝对地址), 链接文字是账号名; 站点固定的栏目名不算.
 _ACCOUNT_LINK = re.compile(
-    r"""<a\b[^>]*\bhref=["'][^"']*(?:/users/profile|/myaccount\.php)[^"']*["'][^>]*>(.*?)</a>""",
+    r"""<a\b[^>]*\bhref=["'](?:[^"']*/)?(?:users/profile|myaccount\.php)(?:[?#][^"']*)?["'][^>]*>(.*?)</a>""",
     re.IGNORECASE | re.DOTALL,
 )
+_ACCOUNT_LABELS = frozenset({"我的帐号", "我的账号", "我的帳號", "我的賬號", "マイアカウント", "my account"})
 _TAG = re.compile(r"<[^>]*>")
 _MIN_ACCOUNT_NAME = 3
 # (fork) 预签名下载地址的签名参数: 每次现发, 没法按值登记, 按参数名遮蔽.
@@ -137,7 +140,7 @@ def _collect(value: Any, out: set[str], ctx: str | None) -> None:
             if key == "read_password" and item == value.get("read_user"):
                 continue  # 默认的只读角色密码与用户名同名, 是公开的默认值
             child = ctx
-            if ctx is None and (is_secret_key(key) or key in _ACCOUNT_NAME_KEYS):
+            if ctx is None and is_secret_key(key):
                 child = "cookie" if "cookie" in str(key).lower() else "credential"
             _collect(item, out, child)
     elif isinstance(value, list | tuple):
@@ -160,7 +163,8 @@ def collect_secret_values(dump: dict[str, Any]) -> set[str]:
 
 def register_secrets(dump: dict[str, Any]) -> None:
     """用配置 dump (``model_dump(mode='json')``) 重建已知密钥集合; 整体替换, 线程安全."""
-    global _pattern
+    global _pattern, _configured_names
+    _configured_names = frozenset(_configured_account_names(dump))
     values = sorted(collect_secret_values(dump), key=len, reverse=True)
     _pattern = re.compile("|".join(re.escape(v) for v in values)) if values else None
 
@@ -179,8 +183,42 @@ def account_names(data: bytes) -> set[str]:
         name
         for link in _ACCOUNT_LINK.findall(text)
         for part in _TAG.split(link)
-        if len(name := part.strip()) >= _MIN_ACCOUNT_NAME
+        if len(name := part.strip()) >= _MIN_ACCOUNT_NAME and name.lower() not in _ACCOUNT_LABELS
     }
+
+
+def _configured_account_names(value: Any) -> set[str]:
+    if isinstance(value, list | tuple):
+        return set().union(*map(_configured_account_names, value))
+    if not isinstance(value, dict):
+        return set()
+    found: set[str] = set()
+    for key, item in value.items():
+        if key in _ACCOUNT_NAME_KEYS and isinstance(item, str) and len(name := item.strip()) >= _MIN_ACCOUNT_NAME:
+            found.add(name)
+        else:
+            found |= _configured_account_names(item)
+    return found
+
+
+def _char_forms(char: str) -> str:
+    """一个字符在页面和地址里的几种写法: 原样、百分号编码、JSON ``\\u``、HTML 实体."""
+    encoded = [
+        "".join(f"%{byte:02x}" for byte in char.encode("utf-8", "surrogateescape")),
+        json.dumps(char)[1:-1] if ord(char) > 127 else f"\\u{ord(char):04x}",
+        f"&#x{ord(char):x};",
+        f"&#{ord(char)};",
+    ]
+    if char == " ":
+        encoded.append("+")
+    return "(?:" + "|".join([re.escape(char), *(f"(?i:{re.escape(form)})" for form in encoded)]) + ")"
+
+
+def scrub_names(text: str, names: set[str]) -> str:
+    """(fork, Q490) ``names`` (页面上认出的) 与设置里填的账号名换成占位."""
+    for name in sorted(names | _configured_names, key=len, reverse=True):
+        text = re.sub("".join(map(_char_forms, name)), PLACEHOLDER, text)
+    return text
 
 
 def scrub_body(data: bytes, names: set[str]) -> bytes:
@@ -188,9 +226,7 @@ def scrub_body(data: bytes, names: set[str]) -> bytes:
     if b"\x00" in data[:4096]:
         return data
     text = data.decode("utf-8", "surrogateescape")
-    scrubbed = scrub_text(text)
-    for name in sorted(names, key=len, reverse=True):
-        scrubbed = scrubbed.replace(name, PLACEHOLDER)
+    scrubbed = scrub_names(scrub_text(text), names)
     return data if scrubbed == text else scrubbed.encode("utf-8", "surrogateescape")
 
 
