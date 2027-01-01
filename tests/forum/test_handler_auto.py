@@ -498,6 +498,7 @@ async def test_daily_restarts_do_not_hide_the_24_hour_warning(repo: Repository, 
     assert [entry for entry in logs if entry["log_level"] == "warning"]
 
 
+@pytest.mark.asyncio
 async def test_auto_keeps_the_session_alive(repo: Repository, tmp_path: Path) -> None:
     """Q588: 登录着且超过设定时间没用过论坛时排一次续登录任务; 0 = 不续; 没登录不续."""
     hub = ForumHub(tmp_path)
@@ -515,6 +516,7 @@ async def test_auto_keeps_the_session_alive(repo: Repository, tmp_path: Path) ->
     assert [t.payload["keepalive"] for t in await _tasks(repo)] == [True]
 
 
+@pytest.mark.asyncio
 async def test_keepalive_run_only_opens_the_member_page(repo: Repository, tmp_path: Path) -> None:
     calls: list[str] = []
 
