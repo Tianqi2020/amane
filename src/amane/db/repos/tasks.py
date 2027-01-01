@@ -1562,6 +1562,33 @@ class TasksRepoMixin(RepositoryMixinBase):
         self._notify_groups([group])
         return tasks
 
+    async def submit_adopt_scrapes(self, payloads: Sequence[BaseModel], *, group_id: int | None = None) -> list[Task]:
+        """(fork, Q337) 离线采用刮削入队: 同一部片的采用还排着就并进去 (改归这次的组), 不另排. 返回与 ``payloads``
+        同序的任务; 查找与新建在同一个 ``BEGIN IMMEDIATE`` 事务里."""
+        if not payloads:
+            return []
+        async with self._write_session() as session:
+            connection = await session.connection()
+            await connection.exec_driver_sql("BEGIN IMMEDIATE")
+            group = await _resolve_group_id(session, group_id)
+            queued = await _queued_adopt_scrapes(session)
+            reused: dict[int, Task] = {}
+            pending: list[_PendingTask] = []
+            for index, payload in enumerate(payloads):
+                data = _payload_dict(payload)
+                identity = _adopt_identity(data)
+                if identity is not None and (task := queued.get(identity)) is not None:
+                    task.group_id = group
+                    session.add(task)
+                    reused[index] = task
+                    continue
+                pending.append(_PendingTask(TaskType.SCRAPE, data, 0, None, group))
+            fresh = iter(await _insert_tasks(session, pending))
+            tasks = [reused[i] if i in reused else next(fresh) for i in range(len(payloads))]
+            await session.commit()
+        self._notify_groups([group])
+        return tasks
+
     async def enqueue_organize(
         self,
         payload: dict[str, object] | BaseModel,

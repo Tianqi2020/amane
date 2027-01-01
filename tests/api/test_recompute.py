@@ -99,6 +99,9 @@ async def test_runs_results_and_adopt(client: AsyncClient, app: FastAPI, stop_wo
     assert (
         task.payload["offline"] is True and task.payload["no_organize"] is True and task.payload["number"] == "AAA-001"
     )
+    # (Q337) 排着的还没开跑时再点一次采用: 并进去, 不另排
+    again = await client.post("recompute/adopt", json={"metadata_ids": [differs, conflicted]})
+    assert again.json()["task_ids"] == adopted.json()["task_ids"]
 
 
 @pytest.mark.asyncio(loop_scope="function")

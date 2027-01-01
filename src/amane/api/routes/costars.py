@@ -4,7 +4,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query
 
-from ...db.models import CostarStatus, SortOrder, TaskType
+from ...db.models import CostarStatus, SortOrder
 from ...db.repository import Repository  # (fork)
 from ...db.review_sort import CostarSortField
 from ...handlers.rule_rerun import adopt_payload  # (fork)
@@ -87,7 +87,7 @@ async def _recompute_films(repo: Repository, metadata_ids: set[int]) -> None:
     for metadata_id in sorted(metadata_ids):
         meta = await repo.get_metadata(metadata_id)
         if meta is not None:
-            await repo.create_task(task_type=TaskType.SCRAPE, payload=adopt_payload(meta))
+            await repo.submit_adopt_scrapes([adopt_payload(meta)])  # (fork, Q337)
 
 
 @router.post("/groups/decide")

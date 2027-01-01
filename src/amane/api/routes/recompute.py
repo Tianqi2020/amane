@@ -135,7 +135,7 @@ async def recompute_adopt(body: RecomputeAdoptRequest, repo: RepoDep, runtime: R
         if payloads
         else None
     )
-    tasks = await repo.create_tasks(TaskType.SCRAPE, payloads, group_id=group.id if group else None) if payloads else []
+    tasks = await repo.submit_adopt_scrapes(payloads, group_id=group.id if group else None)  # (fork, Q337)
     task_ids = [t.id for t in tasks if t.id is not None]
     logger.info("recompute adopt submitted", submitted=len(task_ids), skipped=len(skipped), stale=len(stale))
     return RecomputeAdoptResponse(submitted=len(task_ids), skipped=skipped, stale=stale, task_ids=task_ids)
