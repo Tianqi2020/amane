@@ -228,6 +228,17 @@ def draft_fingerprint(draft: ActorFieldReviewDraft) -> str:
     return hashlib.sha256((f"{draft.kind.value}\n{draft.field}\n" + "\n".join(values)).encode()).hexdigest()[:16]
 
 
+def _outdated(row: ActorFieldReview, actor: Actor | None) -> bool:
+    """(fork) 按规则结案的取值行, 保留值和演员现在的值对不上了. 用户结的案不算."""
+    return (
+        actor is not None
+        and row.field in SCALAR_CORRECTION_FIELDS
+        and row.status is ActorFieldReviewStatus.RESOLVED
+        and row.resolution in (AUTO_PRIORITY, AUTO_MAJORITY)
+        and row.kept_value != getattr(actor, row.field)
+    )
+
+
 class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
     async def actor_field_close_undone(self, review_id: int, fingerprint: str) -> bool:
         async with self._session() as session:
@@ -266,6 +277,7 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
             ).all()
             by_field = {row.field: row for row in rows}
             wanted = {draft.field for draft in drafts}
+            actor = await session.get(Actor, actor_id)
             for row in rows:
                 stale = row.status is ActorFieldReviewStatus.PENDING or row.resolution in AUTO_UNVERIFIED  # (fork)
                 standing = row.field in _OWN_PATH_FIELDS or row.field.startswith(  # (fork)
@@ -273,6 +285,10 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
                 )
                 if stale and row.field not in wanted and not standing:
                     await self._close_gone(session, row)
+                elif row.field not in wanted and _outdated(row, actor):  # (fork) 库值已改, 本次又没有结论
+                    assert actor is not None
+                    row.kept_value = getattr(actor, row.field)
+                    await self._close_gone(session, row, why="库里的值已改, 原结论不再对应现值")
             for draft in drafts:
                 row = by_field.get(draft.field)
                 base = draft_fingerprint(draft)
@@ -287,6 +303,8 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
                         if is_manual_resolution(row.resolution)
                         else row.fingerprint in ("", fingerprint)
                     )
+                    # (fork) 程序结的案、库值已改、这次的结论要人来定: 候选没变也重开
+                    and not (not draft.resolution and row.kept_value != draft.kept_value and _outdated(row, actor))
                 ):
                     if (
                         not is_manual_resolution(row.resolution)

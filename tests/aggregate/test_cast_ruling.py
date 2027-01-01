@@ -794,3 +794,36 @@ def test_q567_costars_brought_in_only_by_an_entry_of_another_film_are_not_added(
     assert "白石六花" in basis and "不是本片" in basis
     fits = _rule(list(_FIVE), _FIVE_SOURCES, pages=[_six(costars=_FIVE[:2]), only_there])  # 条目是本片: 照旧待审
     assert _by_name(fits)[_NEW_NAMES[0]] == ("pending", "single_source")
+
+
+def test_a_javbus_only_name_in_a_seat_the_agreed_official_cast_fills_is_not_kept() -> None:
+    """(fork, ⑦b) javbus 把各来源一致写的那批人里的一位换成了她: 位置有主, 素人百科没取到这部片也结案."""
+    sources = {"dmm": ["青空一花"], "prestige": ["青空一花"], "javbus": ["山川三奈"]}
+    for entries in ((), [_pending("山川三奈", "mirror_unchecked")]):
+        result = _rule(["青空一花"], sources, entries)
+        assert _by_name(result)["山川三奈"] == ("withdrawn", "mirror_only")
+        assert "青空一花" in result.entries[0]["basis"]
+        assert not result.removed and not result.added
+    two = {"dmm": ["青空一花", "海野二葉"], "mgstage": ["海野二葉", "青空一花"], "javbus": ["青空一花", "山川三奈"]}
+    assert _by_name(_rule(["青空一花", "海野二葉"], two))["山川三奈"] == ("withdrawn", "mirror_only")
+
+
+@pytest.mark.parametrize(
+    ("sources", "listed", "kwargs"),
+    [
+        # javbus 多写一位, 不是换人
+        ({"dmm": ["青空一花"], "prestige": ["青空一花"], "javbus": ["青空一花", "山川三奈"]}, ["青空一花"], {}),
+        # 官方只有一个独立来源组
+        ({"dmm": ["青空一花"], "r18dev": ["青空一花"], "javbus": ["山川三奈"]}, ["青空一花"], {}),
+        # 总集编的名单本来就不全
+        ({"dmm": ["青空一花"], "prestige": ["青空一花"], "javbus": ["山川三奈"]}, ["青空一花"], {"compilation": True}),
+        # 可能是同一人换了写法
+        ({"dmm": ["青空一花"], "prestige": ["青空一花"], "javbus": ["一花"]}, ["青空一花"], {}),
+    ],
+)
+def test_a_javbus_only_name_still_waits_when_the_seat_says_nothing(
+    sources: dict[str, list[str]], listed: list[str], kwargs: dict
+) -> None:
+    name = next(n for n in sources["javbus"] if n not in listed)
+    result = _rule(listed, sources, **kwargs)
+    assert _by_name(result)[name] == ("pending", "mirror_unchecked")

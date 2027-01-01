@@ -103,3 +103,65 @@ async def test_a_program_closed_row_follows_the_kept_value_when_the_candidates_a
     )
     manual = (await _rows(repo, actor_id))["height"]
     assert (manual.resolution, manual.kept_value) == ("kept", "1990-05-05")
+
+
+async def _set(repo: Repository, actor_id: int, **values: object) -> None:
+    async with repo._session() as session:
+        actor = await session.get(Actor, actor_id)
+        assert actor is not None
+        for name, value in values.items():
+            setattr(actor, name, value)
+        session.add(actor)
+        await session.commit()
+
+
+def _number(field: str, kept: str | int, resolution: str | None = "auto_priority") -> ActorFieldReviewDraft:
+    return replace(_birthday("", resolution or "auto_priority"), field=field, kept_value=kept, resolution=resolution)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("field", "old", "new"),
+    [("birthday", "1990-01-02", "1990-05-05"), ("height", 150, 160), ("bust", 80, 88), ("hip", 85, None)],
+)
+@pytest.mark.parametrize("resolution", ["auto_priority", "auto_majority"])
+async def test_a_program_closed_row_without_a_new_verdict_follows_the_actor_value(
+    repo: Repository, actor_id: int, field: str, old: str | int, new: str | int | None, resolution: str
+) -> None:
+    """(fork, ⑦b) 本次结论里没有这一项、库值已改: 程序结的行不再挂着旧的保留值."""
+    await _set(repo, actor_id, **{field: old})
+    await repo.replace_actor_field_reviews(actor_id, [_number(field, old, resolution)])
+    await repo.replace_actor_field_reviews(actor_id, [])
+    assert (await _rows(repo, actor_id))[field].resolution == resolution  # 值没变: 不动
+    await _set(repo, actor_id, **{field: new})
+    await repo.replace_actor_field_reviews(actor_id, [])
+    row = (await _rows(repo, actor_id))[field]
+    assert (row.status, row.resolution, row.kept_value) == (ActorFieldReviewStatus.RESOLVED, "auto_no_conflict", new)
+    reason = row.reason
+    await repo.replace_actor_field_reviews(actor_id, [])
+    assert (await _rows(repo, actor_id))[field].reason == reason
+
+
+@pytest.mark.asyncio
+async def test_a_program_closed_row_reopens_when_the_same_candidates_now_need_a_person(
+    repo: Repository, actor_id: int
+) -> None:
+    await _set(repo, actor_id, birthday="1990-05-05")
+    await repo.replace_actor_field_reviews(actor_id, [_number("birthday", "1990-05-05")])
+    await _set(repo, actor_id, birthday="1990-01-02")
+    await repo.replace_actor_field_reviews(actor_id, [_number("birthday", "1990-01-02", None)])
+    row = (await _rows(repo, actor_id))["birthday"]
+    assert (row.status, row.kept_value) == (ActorFieldReviewStatus.PENDING, "1990-01-02")
+
+
+@pytest.mark.asyncio
+async def test_a_row_the_user_closed_keeps_its_value(repo: Repository, actor_id: int) -> None:
+    await _set(repo, actor_id, birthday="1990-05-05")
+    await repo.replace_actor_field_reviews(actor_id, [_number("birthday", "1990-05-05", None)])
+    row = (await _rows(repo, actor_id))["birthday"]
+    assert row.id is not None
+    await repo.resolve_actor_field_review(row.id)
+    await _set(repo, actor_id, birthday="1990-01-02")
+    await repo.replace_actor_field_reviews(actor_id, [])
+    manual = (await _rows(repo, actor_id))["birthday"]
+    assert (manual.resolution, manual.kept_value) == ("kept", "1990-05-05")

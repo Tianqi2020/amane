@@ -7,7 +7,8 @@ DMM / MGS 只列一部分而素人百科更全时取百科). **不收或去掉�
 
 1. ``official_complete``: 官方名单完整且人数对上 (片名写明的人数; 「单体作品」分类只说明主演一位, 配角照样有, 不算人数), 里面没有她;
 2. ``mirror_only``: 有官方名单, 只有 javbus 列了她, 素人百科有这部片而没列她, avwiki 或 avbase 也有这部片而没列她, 且不是总集编
-   (素人百科没取到这部片、或是总集编: 不去掉, 记 ``mirror_unchecked`` 待审);
+   (素人百科没取到这部片、或是总集编: 不去掉, 记 ``mirror_unchecked`` 待审). 名单上没有她、javbus 的名单人数与各来源一致写的
+   那批人相同而正好把其中一位换成了她 (位置有主, ``_mirror_seat``) 时不用等素人百科, 同样结案;
 3. ``same_person`` / ``replaced_by_full_name``: 查明这个署名是另一位 (写法不同、旧名、官方只写名而名单已换全名);
 4. ``unverified_credit``: 官方署名是占位 / 角色名 (纯罗马字、只写名、「素人」「○○さん」) 查无其人而别的站给出真人. 署名是完整姓名的, 要两组以上
    写法一致地写成另一位才换; 否则署名保留, 别的写法进待审.
@@ -279,6 +280,30 @@ def _seats_taken(
     agreed = _agreed(film, lists, raw, skip=REFERENCE_ONLY_GROUPS)
     others = film.people([n for n in person.costars if not film.has(n, [person.name, *person.names])])
     if not others or len(others) != len(film.people(agreed)) - 1 or not all(film.has(n, agreed) for n in others):
+        return ()
+    return agreed
+
+
+def _mirror_seat(
+    film: _Film, name: str, lists: Mapping[str, list[str]], raw: Mapping[str, Sequence[str]]
+) -> tuple[str, ...]:
+    """(fork, Q296) 与 ``_seats_taken`` 同理, 给只有 javbus 写着的人用: 官方来源等两个以上独立站点组一致写着一批人, javbus 的名单
+    人数相同、正好把其中一位换成了她时返回那批人, 否则空. 换下的那位可能就是她 (写法不同) 时不算."""
+    agreed = _agreed(film, lists, raw, skip=REFERENCE_ONLY_GROUPS)
+    if not agreed or not all(film.official(n) for n in agreed):
+        return ()
+    mirrored = film.people([n for group in MIRROR_GROUPS for n in lists.get(group, [])])
+    rest = [n for n in mirrored if not film.same(n, name)]
+    if len(mirrored) != len(film.people(agreed)) or len(rest) != len(mirrored) - 1:
+        return ()
+    if not all(film.has(n, agreed) for n in rest):
+        return ()
+    spellings = _spellings(film, name)
+    if any(
+        may_be_same_name(name, spellings, other, _spellings(film, other), writing_key)
+        for other in agreed
+        if not film.has(other, mirrored)
+    ):
         return ()
     return agreed
 
@@ -801,6 +826,8 @@ def rule_cast(
     def basis(name: str, reason: str) -> str:
         """结案与换人、补人凭什么, 写到能让人核对."""
         listed_by = "、".join(sorted(film.groups(name))) or "无影片来源"
+        if reason == "mirror_only" and (agreed := seated.get(name)):
+            return f"官方等来源一致写着 {'、'.join(agreed)}, javbus 把其中一位换成了她; 列她的只有 {listed_by}"
         if reason == "mirror_only":
             others = "、".join(g for g in _CORROBORATORS if lists.get(g) and not film.has(name, lists[g]))
             return f"素人百科有这部片、出演者里没有她 ({'、'.join(lists[_WIKI_GROUP])}); {others} 也有这部片、没有她; 不是总集编; 列她的只有 {listed_by}"
@@ -835,6 +862,7 @@ def rule_cast(
         return ""
 
     foreign: dict[str, str] = {}  # (fork) 按另一部片结案的 -> 哪里写的
+    seated: dict[str, tuple[str, ...]] = {}  # (fork) 位置有主而结案的 javbus 署名 -> 各来源一致写的那批人
     doubts: dict[str, str] = {}  # (fork) 已在名单里、依据有疑点但没查明是错的 -> 疑点
 
     def elsewhere_of(person: PagePerson) -> str:
@@ -970,6 +998,10 @@ def rule_cast(
     # 只有 javbus 多写、又定不了的: 名单保持原样, 记待审写明缺什么
     javbus = [n for n in lists.get("javbus", []) if mirror_case(n) and not mirror_counter(n)]
     for name in javbus:
+        if not compilation and not film.has(name, listed) and (agreed := _mirror_seat(film, name, lists, raw_names)):
+            close(name, "mirror_only")
+            seated[next(str(e["name"]) for e in result.entries if film.same(str(e["name"]), name))] = agreed
+            continue
         current = next((e for e in result.entries if film.same(str(e["name"]), name)), None)
         if current is None:
             result.entries.append(_entry(film, name, "pending", "mirror_unchecked"))
