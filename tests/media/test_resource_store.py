@@ -17,6 +17,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from amane.db.models import Resource
 from amane.media import ResourceStore, UpscaleOutcome, derived_locator
 from amane.media.placeholders import SizePolicy
+from amane.media.rejections import retry_scope
 from amane.media.resource_store import (
     EXTRAFANART_CONCURRENCY,
     RESOURCE_URL_PREFIX,
@@ -1040,3 +1041,70 @@ async def test_small_image_is_judged_from_memory_without_a_policy(
 
     assert await get(SizePolicy(min_bytes={"cover": 1})) is not None
     assert download.await_count == 2
+
+
+def _tiny_jpeg() -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", (8, 8)).save(buffer, "JPEG")
+    return buffer.getvalue()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recheck", ["retry_scope", "recheck_now", "default"])
+@pytest.mark.parametrize("verdict", ["small", "placeholder", "not_image", "gone"])
+async def test_verdict_from_this_task_survives_forced_refresh(
+    resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch, verdict: str, recheck: str
+):
+    """(Q593) 强制刷新只让持久记录作废: 本任务里刚判过不采用的网址不再发整图请求; 下一个任务照常下."""
+    final_url = _PLACEHOLDER if verdict == "placeholder" else _REQUEST
+    content = b"plain text" if verdict == "not_image" else _tiny_jpeg()
+    statuses = {"GET": 404} if verdict == "gone" else None
+    client, session = _stub_client(monkeypatch, final_url=final_url, content=content, statuses=statuses)
+    monkeypatch.setattr("amane.media.resource_store.size_calibrated", lambda *_: True)
+    policy = SizePolicy(min_bytes={"cover": 100_000 if verdict == "small" else 1})
+
+    async def get() -> tuple[list[str], str | None]:
+        out: list[str] = []
+        with retry_scope(recheck == "retry_scope"):
+            path = await resource_store.acquire(
+                _REQUEST,
+                client,
+                kind="cover",
+                image_only=True,
+                size_policy=policy,
+                recheck_hours=0 if recheck == "recheck_now" else None,
+                verdict_out=out,
+            )
+        assert path is None
+        problem = resource_store.problem(_REQUEST)
+        return out, problem.cause if problem is not None else None
+
+    track_local_failures()
+    first = await get()
+    sent = session.methods.count("GET")
+    assert sent >= 1
+    assert await get() == first
+    assert session.methods.count("GET") == sent
+    if verdict in ("small", "placeholder"):
+        assert sent == 1
+
+    track_local_failures()
+    with retry_scope():
+        await resource_store.acquire(
+            _REQUEST, client, kind="cover", image_only=True, size_policy=policy, recheck_hours=0
+        )
+    assert session.methods.count("GET") > sent
+
+
+@pytest.mark.asyncio
+async def test_failed_download_is_tried_again_in_a_forced_refresh(
+    resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch
+):
+    """(Q593) 下载失败不是判出来的结论: 强制刷新时同一任务里再要照常发请求."""
+    client, session = _stub_client(monkeypatch, final_url=_REQUEST, statuses={"GET": 500})
+    track_local_failures()
+    with retry_scope():
+        assert await resource_store.acquire(_REQUEST, client, kind="cover") is None
+        sent = session.methods.count("GET")
+        assert await resource_store.acquire(_REQUEST, client, kind="cover") is None
+    assert session.methods.count("GET") > sent
