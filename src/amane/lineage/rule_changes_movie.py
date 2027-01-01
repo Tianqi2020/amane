@@ -322,7 +322,7 @@ MOVIE_RULES_AFTER: dict[str, tuple[str, ...]] = {
     "page-entry-films": ("actor-page-film-entries",),  # 要读演员页补上的条目日期与片名
     "cast-q517-strangers": ("actor-q522-sougou-add-links",),  # 要读演员页重读出的条目共演者
     "cast-q567-counter": ("actor-q522-sougou-add-links",),  # 同上
-    "cast-q565-mentions": ("cast-q567-counter",),
+    "cast-q565-mentions": ("actor-q522-sougou-add-links",),  # 同上
 }
 """影片登记 -> 要先重跑完的登记: 规则读演员重算的结果 (身份判定、别名), 自动重跑排在它们之后 (``handlers/facet_rule_rerun.py``)."""
 
