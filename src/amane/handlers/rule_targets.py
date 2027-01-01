@@ -2251,7 +2251,8 @@ ACTOR_TARGETS["actor-q529-profile-fields"] = _q529_pages
 
 
 async def _q529_doubtful_fanza(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
-    """(fork, Q529) 库里女优编号从没以她本人的名字署过名、而别的官方编号署过的演员: 要取库里编号的 DMM 女优页核对是不是别人的."""
+    """(fork, Q529) 库里女优编号从没以她本人的名字署过名、而别的官方编号署过的演员: 要取库里编号的 DMM 女优页核对 (存疑的记待审,
+    ``handlers/actor_scrape._fanza_doubt``; 口径两边一致)."""
     accepted: dict[int, set[str]] = {}
     for row in await repo.list_actor_identity_records():
         if row.status == SiteStatus.ACCEPTED and row.site != SiteName.DMM:

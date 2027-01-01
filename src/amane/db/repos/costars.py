@@ -312,7 +312,7 @@ PAGE_ADDED = "actor_pages"
 
 
 def page_listed() -> ColumnElement[bool]:
-    """(fork) 名单里只凭演员资料页补进的人: ``ADOPTED`` 的, 和认不出页面条目是不是本片、但没自动撤下在等人定的."""
+    """(fork) 名单里只凭演员资料页补进的人: ``ADOPTED`` 的, 和当初这样补进、后来认不出页面条目或有反证而撤下在等人定的 (Q517、Q567)."""
     added = (col(CostarRecord.status) == CostarStatus.ADOPTED) & (col(CostarRecord.reason) == PAGE_ADDED)
     return or_(added, col(CostarRecord.reason) == CostarReason.PAGE_UNMATCHED_LISTED)
 

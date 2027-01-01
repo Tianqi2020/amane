@@ -106,8 +106,10 @@ class CostarRejudger(RowRejudger):
             row.name
         ):  # (fork) 旧规则拆开的括号残段: 按缓存重算后接回「现名（旧名、旧名）」, 这行由整组替换换掉
             return RejudgeOutcome.NEEDS_RESCRAPE, UNBALANCED_REASON, None
-        if row.reason == CostarReason.PAGE_UNMATCHED_LISTED:  # (fork) 人在名单里, 问的是这部是不是她演的
-            return RejudgeOutcome.KEEP, "资料页补进、认不出页面条目是不是本片: 没自动撤下, 等人定", None
+        if (
+            row.reason == CostarReason.PAGE_UNMATCHED_LISTED
+        ):  # (fork) 当初凭资料页补进、这次撤下的, 问的是这部是不是她演的
+            return RejudgeOutcome.KEEP, "当初凭资料页补进、这次认不出页面条目或有反证而撤下: 等人定", None
         listed = list(meta.actors or [])
         noted = await self._judge_noted_name(row, listed, meta)  # (fork) Q213 名字是编辑备注 / 连写
         if noted is not None:

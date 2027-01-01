@@ -130,7 +130,8 @@ def _name_keys(names: Collection[str]) -> set[str]:
 
 
 def is_foreign_page(page: ActorMetadata | None, stored: str | None, own_names: Collection[str]) -> bool:
-    """(fork, Q529) 按库里女优编号 ``stored`` 取到的 DMM 女优页, 页上的名字 (含旧名与读音) 没有一个是她的名字或别名: 这个编号是别人的."""
+    """(fork, Q529) 按库里女优编号 ``stored`` 取到的 DMM 女优页, 页上的名字 (含旧名与读音) 没有一个是她的名字或别名.
+    只凭名字: 也可能是她没记下的旧名, 或接口改了; 调用方只据此记待审, 不换号."""
     if page is None or (kept := normalize_id("fanza", stored)) is None:
         return False
     if normalize_id("fanza", page.provider_ids.get("fanza")) != kept:
@@ -146,14 +147,13 @@ def settle_provider_ids(
     adopted: Mapping[str, ActorMetadata | None] | None = None,
     unadopted: set[str] | None = None,
     signed: Collection[str] = (),
-    fanza_fix: str | None = None,
 ) -> AggregatedActor:
     """按 ``fetched.id_claims`` (本次可写编号的页给的值) 与 ``current`` (库内现值) 定 ``merged.provider_ids``; 只动本次有页面给值的键.
 
     ``adopted`` 是本次全部采用页 (``Resolution.kept``). ``unadopted`` 收下因不同来源组打平而不采用的键 (``fix_profile`` 据此记撤销记录).
     ``signed`` 是她的 DMM 女优编号 (``get_actor_dmm_ids``); 只有一个时, 带着它的名字页不算「只凭名字」.
-    ``fanza_fix``: 已查实库里女优编号是别人的 (``is_foreign_page``) 时换成的号 (Q529). 没查实时一律不因署名对不上而改号:
-    演员改名、重复登记会有几个都是她本人的官方号, 库里存哪一个都不算错.
+    (fork, Q529) 不因署名对不上而改号: 演员改名、重复登记会有几个都是她本人的官方号, 库里存哪一个都不算错; 库里的号存疑时只记待审
+    (``handlers/actor_scrape._fanza_doubt``).
     """
     ids = dict(merged.provider_ids)
     official = set(signed) if len(signed) == 1 else set()
@@ -175,8 +175,6 @@ def settle_provider_ids(
             continue
         if value := pick_provider_id(key, claims, current.provider_ids.get(key), backing, vouched):
             ids[key] = value
-    if fanza_fix:
-        ids["fanza"] = fanza_fix
     for key, value in ids.items():  # 不经计票新写入的 (别的路径带进来的页面原值) 同样按现有写法存
         if value != current.provider_ids.get(key):
             ids[key] = stored_form(key, value)

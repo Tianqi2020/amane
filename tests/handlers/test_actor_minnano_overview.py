@@ -151,8 +151,9 @@ async def test_stored_overview_the_page_no_longer_gives(
     [
         ("Profile: Born: n/a Biography: No biography is available yet for Hanako Yamada", True),
         ("Hanako Yamada is an actress from Tokyo.", False),
+        ("三围：B:86 / W:54 / H:84\n\n罩杯：E\n\n身高：163厘米\n\n出道：2022年9月8日", True),  # (fork, Q527②)
     ],
-    ids=["空白模板", "有正文"],
+    ids=["空白模板", "有正文", "只有资料"],
 )
 async def test_blank_tmdb_template_is_not_an_overview(repo: Repository, page: str, cleared: bool) -> None:
     """tmdb 的空白模板以前当简介存过 (库里是译文): 重算后清空."""
@@ -164,5 +165,32 @@ async def test_blank_tmdb_template_is_not_an_overview(repo: Repository, page: st
     await repo.save_actor(actor, aliases=[])
     pages = {"minnano": ActorMetadata(**_MINNANO), "tmdb": ActorMetadata.model_validate(snapshot)}
     assert await actor_minnano_overview.withdraw_emptied_overview(repo, actor, pages) is cleared
+    saved = await repo.get_actor(actor.id)
+    assert saved is not None and (saved.overview is None) is cleared
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    ("text", "cleared"), [("2016.10.31\u3000引退", True), (_STORY, False)], ids=["只有日期与引退", "有经历"]
+)
+async def test_q527_stored_minnano_page_that_gives_only_figures_is_not_an_overview(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch, text: str, cleared: bool
+) -> None:
+    """(fork, Q527 复审必修 3) 按留存页补简介不走模型校验: 解析出来只有日期和「引退」的, 照入库口径当没有简介, 库里取自它的旧文撤下."""
+    await repo.upsert_metadata(number="MO-4", actors=[_NAME])
+    [actor] = await repo.get_actors_by_names([_NAME])
+    assert actor.id is not None
+    actor.gender = ActorGender.FEMALE
+    actor.raw = {"minnano": dict(_MINNANO)}
+    actor.overview, actor.field_sources = text, {"overview": "minnano"}
+    await repo.save_actor(actor, aliases=[])
+    monkeypatch.setattr(
+        actor_minnano_overview, "stored_minnano_page", AsyncMock(return_value=_PAGE.replace(_STORY, text))
+    )
+    hot = HotSettings(
+        actor_scraping=ActorScrapingConfig(profile_sites=[SiteName.MINNANO], image_sites=[], download_images=False)
+    )
+    handler = ActorScrapeHandler(repo, _Factory(), AsyncMock(), hot, web_client=None)
+    assert (await handler.handle(ActorScrapePayload(actor_id=actor.id, offline=True))).success
     saved = await repo.get_actor(actor.id)
     assert saved is not None and (saved.overview is None) is cleared

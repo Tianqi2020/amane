@@ -253,9 +253,11 @@ async def reparse_actor(
     actor_id: int,
     sites: Sequence[str],
     refetch: Sequence[str] = (),
+    absent: Sequence[str] = (),
 ) -> list[str]:
     """这位演员在 ``sites`` 上的快照重新解析并写回. 返回 ``refetch`` 里开了联网补抓的站中要补抓的 (同一代码版本下只返回一次):
-    没存原文的; 作品表被旧上限截断、按存页又对不齐而保留旧快照的 (存页比快照早, 缺了这期间新添的作品)."""
+    没存原文的; 作品表被旧上限截断、按存页又对不齐而保留旧快照的 (存页比快照早, 缺了这期间新添的作品).
+    (fork, Q529) ``absent`` 里的站她还没有快照的也返回 (同样只返回一次), 由调用方排联网刮削取一次."""
     actor = await repo.get_actor(actor_id)
     if actor is None:
         return []
@@ -307,17 +309,42 @@ async def reparse_actor(
             key={"actor_id": actor_id, "site_key": site},
             source="reparse",
         )
+    for site in absent:  # (fork, Q529) 还没有快照的站: 没有可重新解析的, 记一行 (同一代码版本只排一次) 交调用方联网取
+        if isinstance((actor.raw or {}).get(site), Mapping) or site in missing:
+            continue
+        done = await ao.current_rows(checks, CHECKS, {"actor_id": actor_id, "site_key": site})
+        if any(row["code_version"] == code_version() for row in done):
+            continue
+        missing.append(site)
+        await ao.append_row(
+            checks,
+            CHECKS,
+            {
+                "actor_id": actor_id,
+                "site_key": site,
+                "status": "no_page",
+                "reason": "没有这个站的快照, 已排联网取一次",
+                "changed_fields": [],
+            },
+            key={"actor_id": actor_id, "site_key": site},
+            source="reparse",
+        )
     return missing
 
 
 async def reparse_before_recompute(
-    repo: Repository, actor_id: int, sites: Sequence[str], refetch: Sequence[str], priority: int
+    repo: Repository,
+    actor_id: int,
+    sites: Sequence[str],
+    refetch: Sequence[str],
+    priority: int,
+    absent: Sequence[str] = (),
 ) -> None:
-    """演员离线重算的第一步: 重新解析这几个站; ``refetch`` 里的站没存原文时另排一次只抓它们的联网刮削."""
+    """演员离线重算的第一步: 重新解析这几个站; ``refetch`` 里的站没存原文时、``absent`` 里的站还没有快照时 (Q529) 另排一次只抓它们的联网刮削."""
     sources, lineage = sources_runtime.get_store(), lineage_runtime.get_store()
     if sources is None or lineage is None:
         return
-    missing = await reparse_actor(repo, sources, lineage, actor_id, sites, refetch)
+    missing = await reparse_actor(repo, sources, lineage, actor_id, sites, refetch, absent)
     if missing:
         payload: dict[str, object] = {
             "actor_id": actor_id,

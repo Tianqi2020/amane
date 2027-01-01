@@ -78,12 +78,14 @@ from .actor_overview_pick import prefer_wiki_overview, skip_thin_minnano  # (for
 from .actor_profile_fix import PROFILE_KEYS, sane_profile
 from .birthday_precision import PlaceholderTable, lone_new_year, new_year_reduced
 from .birthday_slip import (  # (fork)
+    SHIFTED_SITES,
     SLIP_DAYS,
     agreeing_sites,
     better_day,
     days_apart,
     outnumbering_sites,
     pooled_days,
+    shifted_birthday,
     slipped_placeholders,
     widest_backed,
 )
@@ -743,6 +745,12 @@ def apply_year_only_rule(votes: dict[str, FieldVote]) -> None:
     alts = [(v, sites) for v, sites in vote.candidates.items() if v != str(vote.winner) and _month_day(v) == md]
     if alts:
         votes["birthday"] = dataclasses.replace(vote, alt_years=tuple(alts))
+
+
+def _shift_birthday(site: str, meta: ActorMetadata) -> ActorMetadata:
+    """(fork, Q538) 生日常早一天、先挪后计票的站 (``birthday_slip.SHIFTED_SITES``): 进计票的页面换成挪后的生日."""
+    day = shifted_birthday(site, meta.birthday)
+    return meta if day == meta.birthday else meta.model_copy(update={"birthday": day})
 
 
 def _settle_birthday_day(
@@ -1778,7 +1786,7 @@ def resolve_site_results(
             trusted[key] = trusted.get(key, frozenset()) | {site}
     known = trusted
     counter_sites = {site for site, a in res.assessments.items() if a.counter}
-    usable = {site: meta for site, meta in present.items() if site not in res.status}
+    usable = {site: _shift_birthday(site, meta) for site, meta in present.items() if site not in res.status}
     prefer = {site for site, meta in usable.items() if meta.name and identity_key(meta.name) in display_keys}
     if borrowed:  # (fork) 别的照用页面也列着的名字不算独家
         kept_keys = {k for m in usable.values() for k in _identity_keys(m)} | display_keys
@@ -3337,6 +3345,9 @@ def merge_actor_checked(
         if site in out.raw and kept[site] != meta:
             changed = {"birthplace", "provider_ids", *PROFILE_KEYS}
             out.raw[site] = {**out.raw[site], **meta.model_dump(include=changed)}
+    for site in SHIFTED_SITES:  # (fork, Q538) 计票用的是挪后一天的生日; 快照照存页面原值
+        if site in out.raw and (page := results.get(site)) is not None:
+            out.raw[site]["birthday"] = page.birthday
 
     for name in VOTE_FIELDS:
         setattr(out, name, None)

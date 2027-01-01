@@ -16,6 +16,7 @@ from parsel import Selector
 from ..aggregate.actor_overview_pick import has_facts, is_thin_overview
 from ..crawlers.actor import ActorMetadata
 from ..crawlers.actor.minnano_overview import parse_minnano_overview
+from ..crawlers.actor.models import clean_overview
 from ..db.actor_person import locked_fields_of
 from ..db.repos import ActorCorrectionDraft
 from ..enums import ActorField, SiteName
@@ -37,7 +38,9 @@ async def add_stored_minnano_overview(
     meta = results.get(SiteName.MINNANO)
     if meta is None or (page := await stored_minnano_page(actor_id, raw)) is None:
         return
-    results[SiteName.MINNANO] = meta.model_copy(update={"overview": parse_minnano_overview(Selector(text=page))})
+    # (fork, Q527) ``model_copy`` 不走模型校验: 简介照入库的口径清洗 (「2016.10.31 引退」这种只有资料的文字当没有简介)
+    overview = clean_overview(parse_minnano_overview(Selector(text=page)))
+    results[SiteName.MINNANO] = meta.model_copy(update={"overview": overview})
 
 
 def _no_intro(text: str) -> bool:

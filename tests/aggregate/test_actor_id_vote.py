@@ -196,13 +196,6 @@ def test_q529_a_signed_id_alone_never_replaces_the_stored_one(signed: list[str])
     assert merged.provider_ids["fanza"] == "1008718"
 
 
-def test_q529_an_id_proven_to_be_someone_elses_is_replaced_even_without_page_claims() -> None:
-    fetched = AggregatedActor()
-    current = AggregatedActor(provider_ids={"fanza": "1008718"})
-    merged = settle_provider_ids(merge_actor_scrape_result(fetched, current), fetched, current, fanza_fix="1061062")
-    assert merged.provider_ids["fanza"] == "1061062"
-
-
 @pytest.mark.parametrize(
     ("page_name", "page_aliases", "foreign"),
     [

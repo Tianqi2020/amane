@@ -15,7 +15,7 @@ DMM / MGS 只列一部分而素人百科更全时取百科). **不收或去掉�
 用户采纳过的、带变性者标记的不动; 只有 JavLibrary 列的维持 ``reference_only`` 待审. 结案是把共演记录记成 ``withdrawn``, 不删行, 可在待审里
 采纳翻案; 来源没变重刮不再挂待审. 影片来源都没列、演员页作品表有本片的人, 没有反证就补进名单 (``actor_pages``, 一个页面也算; 只写名的先待审; 补完超过片名人数的
 全部记 ``count_mismatch`` 待审). 页面上这条认不认得是本片看日期、时期和片商 (``aggregate/page_film.py``); 认不得的不自动补 (``page_unmatched``),
-认不出页面那条是本片的, 库里名单上有她也撤下记待审 (``page_unmatched_listed``, Q517). 自动补还要: 那一页的身份记录核对过 (``accepted`` 且 ``confirmed``, 否则 ``page_unverified``), 且没有反证
+认不出页面那条是本片的、有反证或发行早于出道的, 库里名单上有她也撤下记待审 (``page_unmatched_listed``, Q517、Q567). 自动补还要: 那一页的身份记录核对过 (``accepted`` 且 ``confirmed``, 否则 ``page_unverified``), 且没有反证
 (``aggregate/cast_counter.py``, 否则 ``page_counter``). 条目点到了名单上的人、却漏了名单上多源一致的人又另列了影片来源和本人资料页都没有本片的人,
 也算反证 (``_entry_mismatch``, Q324; 条目写了「ほか」也一样), 以前这样补进的拿下待审. 官方只写名换成全名时, 全名只有 javbus 写着、资料页也没有的不结案.
 """
@@ -672,6 +672,10 @@ def _born_apart(film: _Film, person: PagePerson, name: str) -> bool:
     return bool(person.birthday and entity and entity.birthday and person.birthday != entity.birthday)
 
 
+_LISTED_HELD = frozenset({"page_counter", "before_debut"})
+"""(fork, Q567) 这几类待审落在名单上原有的人身上时, 记成 ``page_unmatched_listed`` (见 ``rule_cast`` 里的 ``pend``)."""
+
+
 def _strangers(film: Any, person: PagePerson, listed: Sequence[str]) -> list[str]:
     """她页面上本片条目写的共演者与名单上 (她以外) 的人一个都对不上时返回这些共演者, 否则空."""
     others = [n for n in person.costars if not film.has(n, [person.name, *person.names])]
@@ -975,6 +979,7 @@ def rule_cast(
     # 影片来源都没列、演员资料页有本片: 只有一个页面写的也能用, 有反证才不补 (待审或结案, 都记下原因).
     # 记录里的来源组按 ``actor_identity.source_group`` 算
     joining: list[PagePerson] = []
+    other_entry: dict[str, str] = {}  # (fork, Q567) 条目判成另一部片的页面主人 -> 反证: 条目带出的共演一并不补
     on_list = list(listed)
     newcomers = [q for p in pages if not p.mentioned_by if (q := _as_newcomer(p, film, approved)) is not None]
     candidates = [
@@ -999,6 +1004,10 @@ def rule_cast(
     def pend(person: PagePerson, reason: str, why: str, *, disproved: bool = False) -> None:
         # (fork, Q567, 清单 E-09) ``disproved``: 页面条目对不上 (共演者零交集、位置上另有其人)、年代对不上、同番号是另一部片,
         # 这样的新人直接不补、留依据, 不进待审; 名单上原有的, 「可能是名单里某人」(归 Q561) 与只是分不清哪位多出来的仍交人定
+        if person.listed and reason in _LISTED_HELD:
+            # (fork, Q567) 名单上原有、撤下待人定的记成 ``page_unmatched_listed``: 下次重算 (``db/repos/costars.page_listed``) 仍认得她原在
+            # 名单上, 不会被当成新人按反证直接不补 (两遍结果一样); 具体是哪条反证写在依据里
+            reason, why = "page_unmatched_listed", f"库里名单上有她, 待审里定; {why}"
         status = "withdrawn" if disproved and reason == "page_counter" and not person.listed else "pending"
         entry = _entry(film, person.name, status, reason)
         entry["basis"] = f"本人资料页列了本片的站: {'、'.join(sorted(person.sites))}; {why}"
@@ -1023,8 +1032,10 @@ def rule_cast(
         elif where := elsewhere_of(person):
             foreign[person.name] = where
             close(person.name, "other_film")
+        elif person.early and person.listed:
+            pend(person, "before_debut", "反证: 本片发行早于她页面上最早的作品")
         elif person.early:
-            entry = _entry(film, person.name, "pending" if person.listed else "withdrawn", "before_debut")
+            entry = _entry(film, person.name, "withdrawn", "before_debut")
             result.entries.append({**entry, "sources": list(person.sites), "groups": groups})
         elif complete:
             close(person.name, "official_complete")
@@ -1039,6 +1050,7 @@ def rule_cast(
                 disproved=not _same_name_candidates(film, person, on_list),
             )
         elif gap := _entry_mismatch(film, person, on_list, raw_names, pages, trust_official=not real):  # (fork, Q324)
+            other_entry[person.name] = gap
             pend(person, "page_counter", f"反证: {gap}", disproved=not _same_name_candidates(film, person, on_list))
         else:
             against = [
@@ -1096,6 +1108,12 @@ def rule_cast(
         if where := elsewhere_of(person):
             foreign[person.name] = where
             close(person.name, "other_film")
+            continue
+        if gap := next((g for owner, g in other_entry.items() if film.same(owner, person.mentioned_by)), ""):
+            # (fork, Q567, 清单 E-09) 带出她的那条条目判成另一部片 (``_entry_mismatch``): 条目里的共演一并不补, 留依据
+            entry = _entry(film, person.name, "withdrawn", "page_counter")
+            entry["basis"] = f"只有 {person.mentioned_by} 的素人百科页条目写了她; 那条条目不是本片 ({gap}), 一并不补"
+            result.entries.append({**entry, "sources": ["sougouwiki"], "groups": [source_group("sougouwiki")]})
             continue
         entity = film.entity(person.name)
         who = "演员库里身份核对过" if entity and entity.identity_verified else "演员库里没核对过她"

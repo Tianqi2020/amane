@@ -12,6 +12,8 @@ javdatabase、javstash、stashdb、xslist (``EARLY_DAY_SITES``) 的生日常比�
 5. **核对通过的都只是转一手时, 多家一致的弱页面也计票** (``outnumbering_sites``): 核对通过的页面若和她库里的片一部都不重合, 只是作品表与别的页面重合,
    它的生日并不比以她的名字为主名的页面可靠.
 6. **计票时错开一天的算同一个日期** (``pooled_days``): 同一个生日拆成相邻两天各得一票, 会输给只有一家写的另一个日期. 并票只用来定是哪一个生日, 取哪一天仍按上面几条.
+7. **xslist 先挪后计票** (``shifted_birthday``, Q538, 用户 12-31 批准「先往后挪一天再算」): ``SHIFTED_SITES`` 的完整日期在进计票之前就往后挪一天, 以挪后的值参与
+   上面各条; 第 3 条不再替它们挪第二次.
 
 ``given`` 都是 取值 -> 给出它的站点 (``FieldVote.candidates`` 的格式). 一个来源组一票, 写了几种就平分.
 """
@@ -30,6 +32,7 @@ __all__ = [
     "days_apart",
     "outnumbering_sites",
     "pooled_days",
+    "shifted_birthday",
     "slipped_placeholders",
     "widest_backed",
 ]
@@ -164,6 +167,16 @@ def pooled_days(days: Sequence[str], votes: Sequence[tuple[Fraction, ...]]) -> l
 EARLY_DAY_SITES = frozenset({"javdatabase", "javstash", "stashdb", "xslist"})
 """(fork) 生日常比原站早一天、从不晚一天的站."""
 
+SHIFTED_SITES = frozenset({"xslist"})
+"""(fork, Q538) ``EARLY_DAY_SITES`` 里生日进计票前就往后挪一天的站 (``shifted_birthday``); 其余几家仍按计票后的 ``better_day``."""
+
+
+def shifted_birthday(site: str, value: str | None) -> str | None:
+    """(fork, Q538) ``SHIFTED_SITES`` 的完整日期往后挪一天 (进计票之前); 别的站、只到年 / 年月、读不出的原样返回."""
+    if site not in SHIFTED_SITES or not value or days_apart(value, value) is None:
+        return value
+    return (date.fromisoformat(value[:10]) + timedelta(days=SLIP_DAYS)).isoformat()
+
 
 def better_day(
     winner: str,
@@ -179,7 +192,8 @@ def better_day(
     if not given.get(later):
         return winner
     earlier = set(given.get(winner, ()))
-    if earlier and earlier <= EARLY_DAY_SITES and set(given[later]) - EARLY_DAY_SITES:
+    early = EARLY_DAY_SITES - SHIFTED_SITES  # (fork, Q538) 已先挪过的不再挪
+    if earlier and earlier <= early and set(given[later]) - early:
         return later
     ballots = _ballots({day: given.get(day, ()) for day in (winner, later)}, group_of).values()
 

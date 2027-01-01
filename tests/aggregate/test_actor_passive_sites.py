@@ -1,4 +1,4 @@
-"""(fork) 只接受核对的站 (``PASSIVE_SITES``: tmdb, xslist): 不替别的页面作证; tmdb 不左右生日, xslist 的生日照常投票 (Q538)."""
+"""(fork) 只接受核对的站 (``PASSIVE_SITES``: tmdb, xslist): 不替别的页面作证; tmdb 不左右生日, xslist 的生日先往后挪一天再投票 (Q538)."""
 
 from __future__ import annotations
 
@@ -74,3 +74,25 @@ def test_q538_xslist_birthday_votes_like_other_low_tier_sites() -> None:
     }
     merged = merge_actor_checked(results, _resolve(results), profile_sites=_ORDER, image_sites=[])
     assert merged.birthday == "1991-03-04"
+
+
+@pytest.mark.parametrize(
+    ("xslist", "others", "expected"),
+    [
+        ("1991-03-03", {"javdb": "1990-05-05", "av_league": "1991-03-04"}, ("1991-03-04", "av_league")),
+        ("1991-03-03", {}, ("1991-03-04", "xslist")),
+        ("1991", {}, ("1991-00-00", "xslist")),
+        ("1991-03-03", {"javdb": "1991-03-04"}, ("1991-03-04", "javdb")),
+    ],
+    ids=["挪后与别的站凑成多数", "只有它也挪", "只到年份不挪", "挪后不再挪第二次"],
+)
+def test_q538_xslist_birthday_is_shifted_one_day_before_the_vote(
+    xslist: str, others: dict[str, str], expected: tuple[str, str]
+) -> None:
+    """(fork, Q538, 用户 12-31 批准「先往后挪一天再算」) xslist 的完整日期进计票前就往后挪一天, 以挪后的值计票; 计票后不再替它挪."""
+    results = {site: _page(birthday=day, height=160) for site, day in others.items()}
+    results["xslist"] = _page(birthday=xslist)
+    resolution = _resolve(results)
+    merged = merge_actor_checked(results, resolution, profile_sites=_ORDER, image_sites=[])
+    assert (merged.birthday, merged.field_sources.get("birthday")) == expected
+    assert merged.raw["xslist"]["birthday"] == results["xslist"].birthday  # 快照照存原值

@@ -428,7 +428,7 @@
       "page_unverified": "An actor page lists this film, but that page was never verified as hers: please confirm",
       "page_counter": "An actor page lists this film, but there is evidence against adding her (another film under the same number, too many additions, co-stars that do not match, the release year does not fit her other films, or possibly someone already listed): please confirm",
       "page_unmatched": "An actor page lists this film, but its entry cannot be confirmed as this film (see the details), so she was not added: please confirm",
-      "page_unmatched_listed": "An actor page lists this film, but its entry cannot be confirmed as this film (see the details); she is still in the cast: confirm to keep her, reject to remove her",
+      "page_unmatched_listed": "An actor page lists this film and she was added to the cast from it earlier; this time the entry cannot be confirmed as this film, there is evidence against it, or the film predates her earliest work (see the details), so she was taken off: confirm to put her back, reject to leave her out",
       "other_film": "An actor page listed this film, but it is another film under the same number",
       "before_debut": "An actor page lists this film, but it was released before her earliest work: please confirm",
       "same_person": "Another spelling or former name of someone already listed",

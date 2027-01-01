@@ -1,6 +1,6 @@
 """(fork) 出演名单与共演待审的收尾裁定 (``aggregate/cast_ruling.py``). 名字全是编的."""
 
-from dataclasses import astuple
+from dataclasses import astuple, replace
 
 import pytest
 
@@ -537,7 +537,10 @@ def test_one_own_page_does_not_add_somebody_to_an_agreed_cast(listed: bool):
     person = _page("椎名五月", ("avwiki_perfect",), listed=listed, costars=tuple(_FOUR[:3]))
     result = _rule(list(_FOUR), _FILM_SOURCES, pages=[person])
     assert not result.added
-    assert _by_name(result)["椎名五月"] == ("pending" if listed else "withdrawn", "page_counter")  # (Q567)
+    # (Q567) 以前添上的撤下待人定 (记 page_unmatched_listed, 重算仍认得她原在名单上); 新人直接不补
+    assert _by_name(result)["椎名五月"] == (
+        ("pending", "page_unmatched_listed") if listed else ("withdrawn", "page_counter")
+    )
 
 
 def test_agreed_cast_still_takes_two_independent_pages_and_sources_that_write_her():
@@ -580,7 +583,9 @@ def test_page_entry_that_does_not_fit_the_film_on_both_sides_is_counter_evidence
     """(fork, Q324, PFES-035 形态) 条目漏了多源一致的第五人, 又另列了三个哪里都没有本片的人: 不添, 以前添上的也拿下."""
     result = _rule(list(_FIVE), _FIVE_SOURCES, pages=[_six(listed=listed)])
     assert not result.added
-    assert _by_name(result)["白石六花"] == ("pending" if listed else "withdrawn", "page_counter")  # (Q567)
+    assert _by_name(result)["白石六花"] == (
+        ("pending", "page_unmatched_listed") if listed else ("withdrawn", "page_counter")
+    )
     basis = next(e["basis"] for e in result.entries if e["name"] == "白石六花")
     for part in ("一个独立来源", "花澤美玲 (avbase、avwiki)", *_NEW_NAMES):
         assert part in basis
@@ -738,3 +743,54 @@ def test_q517_listed_person_whose_entry_names_none_of_the_cast(costar: str, adde
     """(fork) 当初凭资料页补进的人, 条目共演者与现名单零交集时不再因为「库里已有」留下."""
     result = _checked(_page("山川三奈", ("avbase",), dates=("2016-12-17",), listed=True, costars=(costar,)))
     assert [item.name for item, _ in result.added] == added
+
+
+def _rerun(build, person: PagePerson) -> tuple[dict[str, tuple[str, str]], dict[str, tuple[str, str]]]:
+    """(fork, Q567) 同一部片连跑两遍: 第二遍她「库里名单上有没有」按第一遍的记录认 (同 ``db/repos/costars.page_listed``)."""
+    first = build(person)
+    entry = next(e for e in first.entries if e["name"] == person.name)
+    listed = (entry["status"], entry["reason"]) == ("adopted", "actor_pages") or entry[
+        "reason"
+    ] == "page_unmatched_listed"
+    return _by_name(first), _by_name(build(replace(person, listed=listed)))
+
+
+@pytest.mark.parametrize("listed", [False, True], ids=["newcomer", "added_before"])
+@pytest.mark.parametrize(
+    "path",
+    ["strangers", "seats_taken", "entry_mismatch", "before_debut"],
+)
+def test_q567_the_second_recompute_gives_the_same_verdict(path: str, listed: bool):
+    """(fork, Q567 复审必修 2) 名单上原有、撤下待人定的人, 再算一遍不会被当成新人按反证悄悄改成不补; 新人两遍都不补."""
+    cases = {
+        "strangers": (
+            lambda p: _checked(p),
+            _page("山川三奈", ("javdb",), costars=("白石二葉", "黒木四季"), **_CAREER),
+        ),
+        "seats_taken": (
+            lambda p: _rule(list(_FOUR), _FILM_SOURCES, pages=[p]),
+            _page("椎名五月", ("avwiki_perfect",), costars=tuple(_FOUR[:3])),
+        ),
+        "entry_mismatch": (lambda p: _rule(list(_FIVE), _FIVE_SOURCES, pages=[p]), _six()),
+        "before_debut": (
+            lambda p: _rule(["青空一花"], {"dmm": ["青空一花"]}, pages=[p]),
+            _page("山川三奈", ("javdb", "avbase"), early=True),
+        ),
+    }
+    build, person = cases[path]
+    first, second = _rerun(build, replace(person, listed=listed))
+    assert first == second
+    expected = ("pending", "page_unmatched_listed") if listed else ("withdrawn", first[person.name][1])
+    assert first[person.name] == expected
+
+
+@pytest.mark.parametrize("listed", [False, True], ids=["newcomer", "added_before"])
+def test_q567_costars_brought_in_only_by_an_entry_of_another_film_are_not_added(listed: bool):
+    """(fork, Q567, CLUB-254 / HUNBL-156 形态) 条目判成另一部片 (``_entry_mismatch``): 只有这条条目写的共演一并不补, 留依据, 不进待审."""
+    only_there = PagePerson(_NEW_NAMES[0], ("sougouwiki",), mentioned_by="白石六花")
+    result = _rule(list(_FIVE), _FIVE_SOURCES, pages=[_six(listed=listed), only_there])
+    assert _by_name(result)[_NEW_NAMES[0]] == ("withdrawn", "page_counter")
+    basis = next(e["basis"] for e in result.entries if e["name"] == _NEW_NAMES[0])
+    assert "白石六花" in basis and "不是本片" in basis
+    fits = _rule(list(_FIVE), _FIVE_SOURCES, pages=[_six(costars=_FIVE[:2]), only_there])  # 条目是本片: 照旧待审
+    assert _by_name(fits)[_NEW_NAMES[0]] == ("pending", "single_source")

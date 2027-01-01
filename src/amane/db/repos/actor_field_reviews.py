@@ -62,6 +62,10 @@ SPLIT_REVIEW_FIELD = "identity:split"
 NAME_OVERLAP_FIELD = "name:overlap"
 """(fork) 「几个名字的使用时间重叠」的待审行 (清单 B-07): 只由定现名那条路写 (``handlers/actor_name_overlap.py``)."""
 
+FANZA_REVIEW_FIELD = "id:fanza"
+"""(fork, Q529) 「库里的 DMM 女优编号可能不是她的」待审行 (``handlers/actor_scrape._fanza_doubt``): 随每次演员刮削重出, 不自动换号;
+用户改了编号 (或查明那一页是她) 后重算不再有这一行, 照常按「重算后不再有冲突」结案."""
+
 UNMERGE_REVIEW_PREFIX = "identity:unmerge:"
 """(fork) 「自动合并依据不成立, 但没有自动撤回 (撤回会动用户认过的页面, 或撤不了)」的待审行, 后面是被并的名字: 只由撤回合并那条路写, 结案的是用户."""
 
@@ -284,6 +288,15 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
                         else row.fingerprint in ("", fingerprint)
                     )
                 ):
+                    if (
+                        not is_manual_resolution(row.resolution)
+                        and draft.resolution
+                        and row.kept_value != draft.kept_value
+                    ):
+                        # (fork) 程序结的案、候选没变, 但库值随这次重算变了 (例如生日实改): 结论跟上, 不重开
+                        row.kept_value, row.resolution, row.reason = draft.kept_value, draft.resolution, draft.reason
+                        row.updated_at = _utcnow()
+                        session.add(row)
                     continue  # 用户已处理且候选没变 (旧行没有指纹: 不重开)
                 if row is None:
                     row = ActorFieldReview(

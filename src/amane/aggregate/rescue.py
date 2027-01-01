@@ -1265,7 +1265,8 @@ class CostarReason(StrEnum):
     PAGE_UNMATCHED = "page_unmatched"
     """``PENDING``: 演员页列了本片, 但认不出那一条是不是本片 (``aggregate/page_film.py``), 不自动补."""
     PAGE_UNMATCHED_LISTED = "page_unmatched_listed"
-    """``PENDING``: 同上, 而她当初凭资料页补进了名单: 不自动撤下, 仍在名单里, 由用户定."""
+    """``PENDING``: 她当初凭资料页补进了名单, 这次认不出那一条是不是本片、或有反证 (依据里写明哪一条)、或本片早于她最早的作品:
+    (fork, Q517、Q567) 撤下, 由用户定 (采纳 = 补回). 重算时仍认她原在名单上 (``db/repos/costars.page_listed``)."""
     LIST_BACKED = "list_backed"
     """``ADOPTED``: 同一份名单过半已由本人资料页证实, 整份采用 (她自己的作品表没列本片)."""
     MIRROR_UNCHECKED = "mirror_unchecked"
