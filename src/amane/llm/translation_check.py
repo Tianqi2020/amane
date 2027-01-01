@@ -609,10 +609,10 @@ def _kana_rewritten(name: str, translated: str, source: str) -> bool:
     if len(before) != len(after):
         return True
     pattern = compiled_term(name)
-    return any(
-        _missed_before(name, a) and squash(b).count(name) < len(pattern.findall(a)) and not _HER.search(b)
-        for a, b in zip(before, after, strict=False)
-    )
+    pairs = [(a, b, squash(b).count(name), len(pattern.findall(a))) for a, b in zip(before, after, strict=True)]
+    if any(got > had for _, _, got, had in pairs):
+        return True  # 句数相同但拆法不同, 逐句对不上 (某句译文里这个名比原句还多): 按总次数判
+    return any(got < had and _missed_before(name, a) and not _HER.search(b) for a, b, got, had in pairs)
 
 
 def rewritten_names(translated: str, source: str, keep: Iterable[str], *, stored: bool = False) -> list[str]:
@@ -620,7 +620,7 @@ def rewritten_names(translated: str, source: str, keep: Iterable[str], *, stored
 
     - 汉字名: 少了几处, 而译文里有它的简体写法 (原文没有): 任何时候都算.
     - 假名名, 只查库里已有的译文 (``stored``): 原名有一处是以前的匹配式认不到的 (原样送给了模型), 译文里这个名又比原文少;
-      原文与译文句数相同时逐句看, 那一句的译句用单指她的代词代替的不算.
+      原文与译文逐句对得上时逐句看, 那一句的译句用单指她的代词代替的不算.
       刚翻出来的译文不按这条: 名字是换成占位符送翻译的, 模型写不出别的字, 少掉的只会是省略主语, 重问白花调用."""
     plain_source, plain = squash(source), squash(translated)
     found: list[str] = []
