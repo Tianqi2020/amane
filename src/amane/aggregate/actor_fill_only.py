@@ -19,7 +19,7 @@ from ..enums import ActorGender, SiteName
 from .actor import _SCALAR_FIELDS, AggregatedActor, _scalar_empty
 from .actor_basis import VOTE_FIELDS
 from .actor_overview_pick import is_paragraph, is_thin_overview
-from .birthday_slip import EARLY_DAY_SITES
+from .birthday_slip import EARLY_DAY_SITES, shifted_birthday
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterable, Mapping, Sequence
@@ -60,7 +60,7 @@ def apply_fill_only(
             continue
         if field == "overview" and is_paragraph(str(value)) and _has_thin_minnano(current):  # (fork)
             continue
-        if any(getattr(meta, field, None) == value for meta in others.values()):
+        if any(_vote_value(site, meta, field) == value for site, meta in others.items()):
             continue  # 别的来源给了同值: 这是普通来源的取值, 不动
         setattr(out, field, ActorGender.UNKNOWN if field == "gender" else None)
         out.field_sources.pop(field, None)
@@ -91,6 +91,12 @@ def _fixes_early_day(current: AggregatedActor, birthday: str) -> bool:
         return date.fromisoformat(str(current.birthday)) + timedelta(days=1) == date.fromisoformat(birthday)
     except ValueError:
         return False
+
+
+def _vote_value(site: str, meta: ActorMetadata, field: str) -> object:
+    """(fork, Q538 第四轮) 这个来源在计票里给的值: ``kept`` 是页面原值, xslist 的生日计票时先挪过一天 (``birthday_slip.shifted_birthday``)."""
+    value = getattr(meta, field, None)
+    return shifted_birthday(site, value) if field == "birthday" and isinstance(value, str) else value
 
 
 def _names(metas: Iterable[ActorMetadata]) -> set[str]:

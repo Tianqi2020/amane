@@ -273,3 +273,17 @@ def test_fill_only_replaces_only_thin_stored_minnano(stored: str, offered: str, 
         existing_aliases=[],
     )
     assert (out.overview == offered) is replaced
+
+
+@pytest.mark.parametrize(
+    ("xslist_page", "expected"),
+    [
+        pytest.param("1989-01-30", "1989-01-31", id="xslist原值早一天-挪后同值"),
+        pytest.param("1989-01-31", "1989-08-02", id="xslist原值同一天-挪后不同值"),
+    ],
+)
+def test_q538_fill_only_value_backed_by_the_shifted_xslist_day(xslist_page: str, expected: str) -> None:
+    """(fork, Q538 第四轮) 只填空来源的取值, xslist 计票时挪后的生日与它相同就是普通来源给了同值, 照用; 比的是挪后的值, 不是页面原值."""
+    current = AggregatedActor(birthday="1989-08-02", field_sources={"birthday": "minnano"})
+    results = {FILL2: ActorMetadata(birthday="1989-01-31"), SiteName.XSLIST: ActorMetadata(birthday=xslist_page)}
+    assert _run(results, current, fill={FILL2}).birthday == expected
