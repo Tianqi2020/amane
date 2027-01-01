@@ -561,7 +561,9 @@ async def test_unasked_cast_followup_judges_with_the_library_cast(
     """(fork) 按演员名检索的两个站 (用真爬虫的 ``accepts``): 库里有女优时点名问, 没有演员名时不问."""
     env = _env(repo, resource_store, monkeypatch)
     for cls in (MinnanoFilmCrawler, AvWikiPerfectFilmCrawler):
-        env.factory.sites[str(cls.profile().name)] = cls(client=cast("HttpClient", None), config=SiteConfig())
+        env.factory.sites[str(cls.profile().name)] = cast(
+            "Any", cls(client=cast("HttpClient", None), config=SiteConfig())
+        )
     # 厂牌表里没有的番号: avwiki_perfect 只能经演员名找
     cases: list[tuple[str, list[str], list[str] | None]] = [
         ("ZZW-901", ["山川三奈"], ["avwiki_perfect", "minnano_film"]),

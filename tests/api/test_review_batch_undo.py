@@ -14,6 +14,7 @@ from amane.db.models import (
     Metadata,
     ReviewSuggestionKind,
     Studio,
+    TaskStatus,
     TaskType,
 )
 from amane.db.repo_types import FacetGroupDraft
@@ -125,6 +126,7 @@ async def test_undone_adoption_recomputes_the_film_that_already_got_the_name(
     [row] = await repo.list_costar_records(meta_id)
     assert (await client.post(f"costars/{row.id}/adopt")).status_code == 200
     await repo.upsert_metadata(number="BU-005", actors=["主演", "甲"])  # 采纳后的重算把他补进了名单
+    await _drop_queued_scrapes(repo)  # 那条重算已经跑完
     queued = len(await repo.list_tasks(task_types=[TaskType.SCRAPE]))
     [record], _ = await repo.list_undo_records(kind="review_costar")
 
@@ -286,6 +288,11 @@ async def test_duplicate_review_stays_resolved_when_the_file_cannot_come_back(
     assert review == {"status": "RESOLVED", "resolution": "KEEP_OLD"}
 
 
+async def _drop_queued_scrapes(repo: Repository) -> None:
+    for task in await repo.list_tasks(statuses=[TaskStatus.QUEUED], task_types=[TaskType.SCRAPE]):
+        assert task.id is not None and await repo.delete_task(task.id)
+
+
 async def test_undone_adoption_recomputes_even_when_the_list_spells_the_name_differently(
     client: AsyncClient, repo: Repository, stop_worker: None
 ) -> None:
@@ -294,6 +301,7 @@ async def test_undone_adoption_recomputes_even_when_the_list_spells_the_name_dif
     for row in await repo.list_costar_records(meta_id):
         assert (await client.post(f"costars/{row.id}/adopt")).status_code == 200
     await repo.upsert_metadata(number="BU-007", actors=["主演", "甲展示名", "乙展示名"])
+    await _drop_queued_scrapes(repo)  # 采纳时排的那几条当作已经跑完
     queued = len(await repo.list_tasks(task_types=[TaskType.SCRAPE]))
     records, _ = await repo.list_undo_records(kind="review_costar")
 

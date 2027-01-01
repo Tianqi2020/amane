@@ -8,12 +8,14 @@ from typing import TYPE_CHECKING
 import pytest
 
 from amane.aggregate.stale import current_sources
+from amane.api.routes.undo import _follow_reviews
 from amane.config import HotSettings, NfoImportConfig, ScrapingConfig
 from amane.crawlers.models import MediaMetadata
-from amane.db.models import CostarStatus
+from amane.db.models import CostarStatus, TaskStatus, TaskType
 from amane.enums import MetadataField, SiteName
 from amane.handlers import ScrapeHandler, ScrapePayload
 from amane.handlers.models import ScrapePart
+from amane.handlers.rule_rerun import adopt_payload
 from amane.net.errors import FailureReason, SourceError
 from amane.parsing import ContentType
 
@@ -506,6 +508,35 @@ async def test_single_source_goes_pending_and_a_user_adoption_adds_it_on_rescrap
     assert [(r.name, r.status.value, r.reason) for r in await repo.list_costar_records(meta.id)] == [
         ("深月めい", "adopted", "approved")
     ]
+
+
+@pytest.mark.asyncio
+async def test_undone_adoption_leaves_the_list_after_the_offline_recompute(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    """(fork, Q592) 采纳 → 按缓存重算补进名单 → 撤销 → 撤销时排的那条重算真跑一遍, 人退出来."""
+    handler = _handler(repo, resource_store, _costar_factory())
+    await handler.handle(_payload())
+    meta = await repo.get_metadata_by_number(NUMBER)
+    assert meta is not None and meta.id is not None
+    before = list(meta.actors)
+    [row] = await repo.list_costar_records(meta.id)
+    assert row.id is not None
+    await repo.set_costar_decision(row.id, CostarStatus.ADOPTED)
+    await handler.handle(adopt_payload(meta))
+    meta = await repo.get_metadata_by_number(NUMBER)
+    assert meta is not None and "深月めい" in meta.actors
+
+    [record], _ = await repo.list_undo_records(kind="review_costar")
+    assert record.id is not None
+    restored = await repo.restore_undo(record.id)
+    assert restored is not None
+    await _follow_reviews(repo, restored)
+    [task] = await repo.list_tasks(statuses=[TaskStatus.QUEUED], task_types=[TaskType.SCRAPE])
+    await handler.handle(ScrapePayload.model_validate(task.payload))
+
+    meta = await repo.get_metadata_by_number(NUMBER)
+    assert meta is not None and meta.actors == before
 
 
 @pytest.mark.asyncio

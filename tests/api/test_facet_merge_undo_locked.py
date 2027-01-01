@@ -33,7 +33,7 @@ _CASES = {
     "actor": (FacetKind.ACTOR, Actor, MetadataActor, "actor_id", "actors", MetadataField.ACTORS),
     "director": (FacetKind.DIRECTOR, Director, MetadataDirector, "director_id", "directors", MetadataField.DIRECTORS),
 }
-OLD, NEW = "不倫", "不伦"
+OLD, NEW = "甲山花子", "乙川春子"
 
 
 async def _linked(repo: Repository, case: str) -> dict[int, list[str]]:

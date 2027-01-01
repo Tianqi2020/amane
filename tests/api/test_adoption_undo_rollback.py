@@ -35,7 +35,7 @@ class _Crawler:
 
 class _Factory:
     async def get_actor_crawlers(self, names: Iterable[str]) -> dict[str, _Crawler]:
-        page = ActorMetadata(name="甲", aliases=["甲旧名"], height=160, birthday="1999-03-04", overview="页面简介")
+        page = ActorMetadata(name="丙丁", aliases=["甲旧名"], height=160, birthday="1999-03-04", overview="页面简介")
         return {n: _Crawler(page) for n in names if n == str(SiteName.MINNANO)}
 
 
@@ -92,11 +92,12 @@ async def test_undone_adoption_rolls_back_the_merged_profile(
             ReviewSuggestionKind.ACTOR_SOURCE,
             [SuggestionDraft(actor_id, "source:minnano", "same", 0.95, "r")],
         )
+        [item] = (await client.get("review-suggestions/actor_source/batch")).json()["items"]
         response = await client.post(
             "review-suggestions/actor_source/batch-confirm",
-            json={"items": [{"ref_id": review_id, "choice": "same"}]},
+            json={"items": [{"ref_id": item["ref_id"], "choice": item["choice"]}]},
         )
-        assert response.json()["done"] == [review_id], response.text
+        assert len(response.json()["done"]) == 1, response.text
         batch = response.headers["x-undo-batch"]
     else:
         assert (await client.post(f"reviews/actor-field/{review_id}/adopt")).status_code == 200
@@ -110,7 +111,9 @@ async def test_undone_adoption_rolls_back_the_merged_profile(
         [record], _ = await repo.list_undo_records(kind="review_actor")
         undone = await client.post(f"undo/{record.id}/restore")
     assert undone.status_code == 200, undone.text
-    assert undone.json()["skipped"] == [] and undone.json()["missing"] == [], undone.text
+    # 合并任务重新核过身份, 只有核对时间这一列「之后又改过」
+    assert {s["column"] for s in undone.json()["skipped"]} <= {"assessed_at"}, undone.text
+    assert undone.json()["missing"] == [], undone.text
     await _run(repo, await _queued(repo, offline=True))
 
     assert await _state(repo, actor_id) == before
