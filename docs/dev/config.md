@@ -287,7 +287,7 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 | 字段 | 默认 | 用途 |
 | --- | --- | --- |
-| `llm.retry_hold_streak` / `retry_hold_base_seconds` / `retry_hold_max_seconds` | 3 / 30 / 300 | 简介译文连续不合格时重译任务的退避 |
+| `llm.retry_hold_streak` / `retry_hold_base_seconds` / `retry_hold_max_seconds` | 2 / 30 / 300 | 简介译文连续不合格时重译任务的退避 |
 | `scraping.rescue_timeout_seconds` / `rescue_queue_max_seconds` | 180 / 1200 | 第三段取回限时与排队顺延上限 |
 | `network.minnano_interval_seconds` / `minnano_total_multiple` | 6 / 4 | みんなのAV 每个 IP 间隔与整站倍数. 默认间隔是实测没被拦的频率 ([proxy-pool.md](proxy-pool.md)), 调快没核实; 4 倍是本项目取的值, 没核实 |
 | `network.seesaawiki_interval_seconds` | 5 | seesaawiki.jp 每个 IP 间隔. 默认是实测没被拦的频率 ([proxy-pool.md](proxy-pool.md)), 调快没核实 |

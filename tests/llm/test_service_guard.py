@@ -187,8 +187,7 @@ async def test_translator_reports_404_and_stops_requesting_while_gate_is_closed(
         assert await translator.translate(_TEXT + " 2", T, F) is None
         assert len(calls) == 1  # 闸合着: 不再发请求
         gate.clear()
-        # 开闸后 (模型回来了) 立刻恢复请求, 不必等固定时长的冷却
-        translator._model_missing_until.clear()
+        # 开闸后 (模型回来了) 立刻恢复请求, 不等固定时长的冷却
         assert await translator.translate(_TEXT + " 3", T, F) is None
         assert len(calls) == 2
     assert [f.kind for f in rec.failures] == [K.MODEL_NOT_FOUND] * 3
@@ -273,3 +272,87 @@ async def test_repeated_start_failures_back_off() -> None:
     gate.report(Pause.SERVICE_DOWN)
     await guard.check()
     assert len(backend.calls) == before + 1  # 清零: 马上再起
+
+
+class _Clock:
+    now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class _External:
+    """软件不管起停的服务; ``local`` 为假即远程 (看不到状态)."""
+
+    def __init__(self, *, local: bool = True, listed: bool | None = True) -> None:
+        self.local, self.listed, self.running, self.config = local, listed, True, "a"
+
+    async def probe(self) -> BackendProbe:
+        return BackendProbe(
+            active=True,
+            local=self.local,
+            managed=False,
+            running=self.running,
+            listed=self.listed,
+            models_dir=None,
+            config=self.config,
+        )
+
+    async def start(self) -> bool:
+        raise AssertionError("不归软件管理")
+
+    restart = start
+
+
+def _external_guard(backend: _External) -> tuple[TranslationServiceGuard, TranslationGate, _Clock]:
+    gate, clock = TranslationGate(), _Clock()
+    gate.supervised = True
+    return (
+        TranslationServiceGuard(backend, gate, poll_seconds=15, unmanaged_retry_seconds=600, clock=clock),
+        gate,
+        clock,
+    )
+
+
+@pytest.mark.asyncio
+async def test_external_local_service_reopens_as_soon_as_model_is_listed() -> None:
+    backend = _External(listed=False)
+    guard, gate, clock = _external_guard(backend)
+    gate.report(Pause.MODEL_MISSING)
+    await guard.check()
+    assert gate.reason is Pause.MODEL_MISSING
+    backend.listed, clock.now = True, clock.now + 15
+    await guard.check()
+    assert gate.reason is None
+
+
+@pytest.mark.asyncio
+async def test_misleading_probe_falls_back_to_interval_retry() -> None:
+    """列表说有、请求仍失败: 开一次闸马上又合上后, 只按间隔试, 不来回开合."""
+    backend = _External()
+    guard, gate, clock = _external_guard(backend)
+    gate.report(Pause.MODEL_MISSING)
+    await guard.check()
+    assert gate.reason is None
+    clock.now += 5
+    gate.report(Pause.MODEL_MISSING)
+    for _ in range(3):
+        clock.now += 15
+        await guard.check()
+        assert gate.reason is Pause.MODEL_MISSING
+    clock.now += 600
+    await guard.check()
+    assert gate.reason is None
+
+
+@pytest.mark.parametrize("local", [True, False])
+@pytest.mark.asyncio
+async def test_changed_settings_reopen_the_gate(local: bool) -> None:
+    backend = _External(local=local, listed=False if local else None)
+    guard, gate, clock = _external_guard(backend)
+    gate.report(Pause.MODEL_MISSING)
+    await guard.check()
+    assert gate.reason is Pause.MODEL_MISSING
+    backend.config, clock.now = "b", clock.now + 15
+    await guard.check()
+    assert gate.reason is None

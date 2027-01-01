@@ -37,9 +37,9 @@ class TestHoldSeconds:
             ([BAD] * (STREAK + 3), 240),
             ([BAD] * (STREAK + 4), 300),
             ([BAD] * 200, 300),
-            ([BAD, BAD, OK, BAD, BAD], 0),
+            ([*[BAD] * (STREAK - 1), OK, *[BAD] * (STREAK - 1)], 0),
             ([*[BAD] * STREAK, OK], 0),
-            ([BAD, {}, None, BAD, {"plot_outcome": None}, BAD], 30),  # 没问过模型的不影响记数
+            ([BAD, {}, None, {"plot_outcome": None}, BAD], 30),  # 没问过模型的不影响记数
         ],
     )
     def test_streak(self, results: list[dict[str, str] | None], seconds: int) -> None:

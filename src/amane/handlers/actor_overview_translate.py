@@ -30,8 +30,9 @@ from ..enums import Language, MetadataField
 from ..llm.failures import TranslationFailureKind, classify_exception, collect_failures
 from ..llm.fallback import collect_fallbacks  # (fork)
 from ..llm.protocol import OverviewTranslator
+from ..llm.retry_backoff import actor_overview_backoff  # (fork)
 from ..llm.stand_in import assign_roles, playing
-from ..llm.term_guard import protect, unromanized_glossary
+from ..llm.term_guard import GuardedText, protect, unromanized_glossary
 from ..llm.translation_check import (
     CHECK_PREFIX,
     check_translation,
@@ -206,12 +207,30 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
                     flawed=flawed,
                 ):
                     changed.append(actor_id)
+                    if actor_id not in flawed:
+                        actor_overview_backoff.record(True)
+                if actor_id in flawed:  # (fork, Q599) R-25: 连续不合格时重译任务隔 30-300 秒再出队
+                    actor_overview_backoff.record(False)
                 done += 1
                 await self.report_progress(done, len(ids), f"actor {actor_id}")
 
+        # (fork, Q597) 原文是罗马字的走英译模型: 日文 (主模型) 的简介与介绍全做完才开始, 一批只换一次模型. 混着提交时
+        # 英文的占着本处理器的并发名额等换模型, 日文进不来, 两个模型来回换载. 翻译器按送去的文字 (名字换成占位符
+        # 之后) 选模型, 这里同一依据: 英文正文里只夹着汉字名的, 按原文看不是罗马字, 送去的却是
+        romanized: set[int] = set()
+        for actor in await self._repo.get_actors(ids):
+            if actor.id is None or (source := overview_source(actor)) is None:
+                continue
+            terms = await self._terms(actor.id, actor.name, source.text, known)
+            if is_romanized(_guard(source.text, terms).text):
+                romanized.add(actor.id)
+        tagline_failed = False
         with collect_fallbacks() as fallbacks:  # (fork)
-            await _all_or_cancel([one(actor_id) for actor_id in ids])
-            tagline_failed = await self._taglines(payload, force=force and not payload.keep_taglines)
+            for english in (False, True):
+                await _all_or_cancel([one(actor_id) for actor_id in ids if (actor_id in romanized) is english])
+                tagline_failed |= await self._taglines(
+                    payload, english=english, force=force and not payload.keep_taglines
+                )
         result.note = fallbacks.summary() or None
         changed.sort()
         logger.info(
@@ -249,8 +268,8 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
             )
         return TaskResult(success=True, result=result, followups=followups)
 
-    async def _taglines(self, payload: ActorOverviewTranslatePayload, *, force: bool) -> bool:
-        """(fork) 一句话介绍: 按写法去重后翻译, 译文另存 (原文不动)."""
+    async def _taglines(self, payload: ActorOverviewTranslatePayload, *, english: bool, force: bool) -> bool:
+        """(fork) 一句话介绍: 按写法去重后翻译, 译文另存 (原文不动). ``english``: 这一遍做罗马字写法的还是其余的."""
         hot, translator = self._settings()
         target = hot.scraping.field_language.get(MetadataField.PLOT)
         if target is None or not isinstance(translator, OverviewTranslator):
@@ -259,6 +278,7 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
         # (fork) 写进备用型号调用记录的对象: 介绍按写法去重, 只点名一位时才知道是谁
         subject = f"演员 #{payload.actor_ids[0]} 一句话介绍" if len(payload.actor_ids) == 1 else "演员一句话介绍"
         texts = await self._repo.list_actor_taglines(payload.actor_ids or None)
+        texts = [text for text in texts if is_romanized(text) is english]
         records = await self._repo.tagline_translations(texts)
         slots = asyncio.Semaphore(max(1, hot.llm.max_concurrency))
 
@@ -445,7 +465,9 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
                     and current_row.status is OverviewTranslationStatus.OK
                     and current_row.translated_text
                 ):
-                    old = check_translation(current_row.translated_text, source.text, target, terms[0], bio=True)
+                    old = check_translation(
+                        current_row.translated_text, source.text, target, terms[0], bio=True, stored=True
+                    )
                     if severity(old) <= severity(issues):  # 取毛病最少的一次
                         if last and await self._restore_kept(actor_id, source.text, current_row, target, terms[0]):
                             result.translated += 1
@@ -572,7 +594,7 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
         """(fork) 单独翻译一整句日文, 专名保护同 ``_translate``. 返回 (译句, 被采用那次作答的备用型号; 主用答的为 ``None``);
         两次都没译成或没保住名字时译句为 ``None``: 这一句保留原文."""
         required, aliases, glossary = terms
-        guarded = protect(sentence, required, aliases, droppable=opening_readings(sentence))
+        guarded = _guard(sentence, terms)
         roles = assign_roles(guarded.terms, (*required, *aliases))
         altered = False
         for attempt in (1, 2, 3):  # 第二次起跳过缓存: 第一次的坏译文已按相同键写进缓存
@@ -634,7 +656,7 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
         status_code: int | None = None
         translated: str | None = None
         required, aliases, glossary = terms
-        guarded = protect(source.text, required, aliases, droppable=opening_readings(source.text))
+        guarded = _guard(source.text, terms)
         roles = assign_roles(guarded.terms, (*required, *aliases))
         # (fork, Q480) 只有本人名字与事务所名带假名的原文 (经历串之类), 原样返回就是对的
         echo_ok = lang == "ja" and only_names_have_kana(source.text, own_names)
@@ -730,6 +752,12 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
     def _note(result: ActorOverviewTranslateResult, name: str, reason: str) -> None:
         if len(result.failures) < _FAILURES_LIMIT:
             result.failures.append(f"{name}: {reason}")
+
+
+def _guard(text: str, terms: tuple[Sequence[str], Sequence[str], Sequence[str]]) -> GuardedText:
+    """(fork) 送翻译的写法: ``terms`` 里的名字换成占位符."""
+    required, aliases, _ = terms
+    return protect(text, required, aliases, droppable=opening_readings(text))
 
 
 async def _all_or_cancel(jobs: Sequence[Coroutine[Any, Any, None]]) -> None:

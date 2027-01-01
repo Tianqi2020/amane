@@ -21,7 +21,13 @@ from amane.db.models import (
 from amane.enums import Language, MetadataField
 from amane.handlers import ActorOverviewTranslatePayload, rule_targets, translate_terms, translation_rejudge
 from amane.handlers.translate_terms import KnownNames, actor_terms, known_names_in
-from amane.handlers.translation_rejudge import ENTITY_REPAIR_ID, LANGUAGE_ID, REJUDGE_ID, rejudge_translations
+from amane.handlers.translation_rejudge import (
+    ENTITY_REPAIR_ID,
+    LANGUAGE_ID,
+    NAME_COUNT_ID,
+    REJUDGE_ID,
+    rejudge_translations,
+)
 from amane.lineage.guard import lineage_write
 from amane.lineage.rule_reruns import rerun_rule_ids
 from amane.lineage.store import LINEAGE_DB_NAME, LineageStore
@@ -346,3 +352,26 @@ async def test_films_missing_an_angle_word_are_selected(repo: Repository, store:
     for number, row in zip(("AAA-001", "AAA-002"), rows, strict=True):
         await store.record_translation_batch([(number, "", str(MetadataField.PLOT), [row], "t")], source="test")
     assert await rule_targets.MOVIE_TARGETS["angle-word-restore"](repo, store, None) == {lost}
+
+
+@pytest.mark.asyncio
+async def test_judged_library_queues_only_rewritten_names_once(repo: Repository, store: LineageStore) -> None:
+    """(Q602) 整库重判做过的库只补挑「名别处保住、这处被改写」的片; 别的毛病不重排."""
+    rows = (
+        ("AAA-001", "涼子は来た。俺は涼子を呼ぶ。", "涼子来了。我呼唤凉子。"),
+        ("AAA-002", "涼子は65歳。俺は涼子を呼ぶ。", "涼子上了年纪。我呼唤涼子。"),
+    )
+    for number, source, shown in rows:
+        meta = await _film(repo, number, shown)
+        await repo.update_metadata(
+            meta, raw={"dmm": {"plot": source}}, field_sources={"plot": "dmm"}, actors=["架空涼子"]
+        )
+    await repo.update_actor(await _actor(repo, "架空涼子", None), aliases=["涼子"])
+    await translation_rejudge._mark(store, REJUDGE_ID)
+    await translation_rejudge._mark(store, LANGUAGE_ID)
+
+    for _ in range(2):
+        await rejudge_translations(repo, store, _hot())
+        tasks = await repo.list_tasks(task_types=[TaskType.SCRAPE])
+        assert [t.payload["number"] for t in tasks] == ["AAA-001"]
+    assert NAME_COUNT_ID in await rerun_rule_ids(store)
