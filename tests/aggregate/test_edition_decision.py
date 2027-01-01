@@ -366,3 +366,20 @@ def test_deluxe_title_check_ignores_the_old_nfo() -> None:
         "local_nfo": _snap("タイトル", 120),
     }
     assert special_by_deluxe_title_only("dmm", snaps)
+
+
+def test_one_abnormally_short_runtime_does_not_move_the_reference() -> None:
+    """(fork, Q513) 不到别的来源一半的片长不进中位数: 否则贴合普通版的文件被判成特典版."""
+    snapshots = {
+        "dmm": _snap("タイトル", 240),
+        "javbus": _snap("タイトル", 59),
+        "javdb": _snap("タイトル【特典版】", 0),
+    }
+    assert decide(snapshots, EditionFacts(seconds=241 * 60)).target is EditionKind.STANDARD
+
+
+@pytest.mark.parametrize(("minutes", "kind"), [(241, EditionKind.SPECIAL), (240, EditionKind.STANDARD)])
+def test_closest_runtime_wins_when_two_editions_both_fit(minutes: int, kind: EditionKind) -> None:
+    """(fork, Q513) 普通版与特典版都在容差内时取片长最接近文件的那个 (用户 12-21)."""
+    snapshots = {"dmm": _snap("タイトル", 240), "avbase": _snap("タイトル【特典版】", 241)}
+    assert decide(snapshots, EditionFacts(seconds=minutes * 60)).target is kind

@@ -335,3 +335,15 @@ async def test_released_mark_of_the_main_entry_is_not_carried_to_a_variant_entry
     assert not any(
         isinstance(s, dict) and s.get("_identity", {}).get("state") == "released" for s in other.raw.values()
     )
+
+
+@pytest.mark.asyncio
+async def test_confirming_online_releases_disputed_snapshots_too(repo: Repository) -> None:
+    """(fork, Q621) 存疑 (兜底没核实) 的快照: 确认「是网上那部」后一并放行, 不然这些值永远写不进、待审也不再出."""
+    mark = {"state": "disputed", "at": "x", "site": "javlibrary"}
+    meta = await repo.upsert_metadata(
+        number=NUMBER, content_type=ContentType.CENSORED, raw={"javlibrary": {"title": "t", "_identity": mark}}
+    )
+    assert meta.id is not None
+    assert await repo.release_held_snapshots(meta.id, reason="r") == []
+    assert await repo.release_held_snapshots(meta.id, reason="r", include_excluded=True) == ["javlibrary"]

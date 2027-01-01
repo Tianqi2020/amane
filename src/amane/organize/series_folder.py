@@ -13,7 +13,6 @@ from ..utils.name_key import match_key
 from ..utils.path import path_is_under, path_key
 from .template import PATH_FIELD_ELLIPSIS
 
-_EXEMPT_PREFIXES = ("(自定义)", "（自定义）")
 _MIN_PLAIN_CHARS = 2
 _STRIPPED = re.compile(r'[\s\\/:*?"<>|]+')
 _MIN_BARE_CHARS = 4
@@ -32,11 +31,6 @@ def series_folder_of(video: Path, number: str, library_root: Path) -> str | None
     if path_key(grandparent) == path_key(library_root) or not path_is_under(grandparent, library_root):
         return None
     return grandparent.name or None
-
-
-def is_exempt_folder(folder: str) -> bool:
-    """以 ``(自定义)`` 开头的文件夹由用户自行命名, 不校验."""
-    return folder.startswith(_EXEMPT_PREFIXES)
 
 
 def folder_key(value: str) -> str:

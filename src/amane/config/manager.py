@@ -3133,10 +3133,7 @@ class NfoConfig(SettingsModel):
     )
     series_folder_check: bool = Field(
         default=False,
-        description=(
-            "整理前检查视频所在的「系列文件夹\\番号文件夹」: 文件夹名与系列 (或制作商、发行商) 都不一致时暂不整理, "
-            "转入待处理; 「(自定义)」开头的文件夹不检查"
-        ),
+        description=("整理前检查视频所在的「系列文件夹\\番号文件夹」: 文件夹名与系列不一致时暂不整理, 转入待处理"),
     )
     duplicate_check: bool = Field(
         default=True,

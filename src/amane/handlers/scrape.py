@@ -1604,6 +1604,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 rescue_accepted=list(result.rescue_accepted),
                 rescue_fields={k: list(v) for k, v in result.rescue_fields.items()},
                 agreed_cast=[list(names) for names in result.agreed_cast],  # (fork)
+                remaster_dropped=list(result.remaster_dropped),  # (fork, Q559)
                 costars=[dict(e) for e in result.costars],  # (fork)
                 costar_record=costar_on,  # (fork)
                 aggregate_result=result,  # (fork, Q336)

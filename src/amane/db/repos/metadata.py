@@ -22,6 +22,7 @@ from ...aggregate.maker_composite import MakerLexicon  # (fork)
 from ...aggregate.rating import compute_rating, score_counts_from_raw, valid_score_count
 from ...aggregate.series_gate import SeriesCensus  # (fork)
 from ...aggregate.stale import (
+    IDENTITY_DISPUTED,
     IDENTITY_MARK,
     StalePlan,
     clear_released_marks,
@@ -1426,10 +1427,12 @@ class MetadataRepoMixin(RepositoryMixinBase):
     ) -> list[str]:
         """条目 ``raw`` 里身份未定 (``_identity.state == held``) 的快照改记 ``released`` (并记下内容指纹): 这些站当支持方, 下次刮削不再扣.
 
-        ``include_excluded`` 时被排除的 (``excluded``) 快照一并放行 (用户选「是网上那部」). 只写 ``raw`` 一列 (同 ``mark_raw_stale``). 返回被改的快照键.
+        ``include_excluded`` 时被排除的 (``excluded``) 与存疑的 (``disputed``) 快照一并放行 (用户选「是网上那部」). 只写 ``raw`` 一列 (同 ``mark_raw_stale``). 返回被改的快照键.
         """
         stamp = at or _utcnow().isoformat()
-        states = {"held", "excluded"} if include_excluded else {"held"}
+        states = (
+            {"held", "excluded", IDENTITY_DISPUTED} if include_excluded else {"held"}
+        )  # (fork, Q621) 存疑的兜底快照一并放行
         async with self._write_session() as session:
             await acquire_write_lock(session)
             meta = await session.get(Metadata, metadata_id)

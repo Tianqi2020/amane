@@ -1155,3 +1155,15 @@ async def test_claim_logs_each_row_once(stores) -> None:
         ("AAA-001", "dmm", first[0], 1)
     ]
     await store.close()
+
+
+@pytest.mark.asyncio
+async def test_a_reused_film_id_does_not_read_the_deleted_films_snapshots(stores) -> None:
+    """(fork, Q544) 影片编号会复用: 按编号认归属时番号也要对得上."""
+    store, _ = stores
+    snapshot = _obs(key="javdb", actors=[{"name": "旧片演员", "gender": "female"}])
+    await store.record_observations(subject_kind="movie", subject_key="OLD-001", metadata_id=7, observations=[snapshot])
+    assert await store.current_movie_raw(7, "NEW-002") == {}
+    assert await store.movie_actor_credits({7: "NEW-002"}) == {}
+    assert await store.movie_snapshot_versions(7, "NEW-002") == []
+    assert set(await store.current_movie_raw(7, "old-001", by_number=False)) == {"javdb"}

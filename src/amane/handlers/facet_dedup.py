@@ -40,6 +40,7 @@ import structlog
 from ..aggregate.actor_dup import profile_evidence
 from ..aggregate.maker_composite import NormalizedMakers, parse_composite
 from ..aggregate.maker_composite import _key as _composite_key
+from ..aggregate.series_gate import SeriesCensus, not_a_series_reason
 from ..aggregate.unmask import (
     MAKER_SITES,
     MASK_CHARS,
@@ -339,6 +340,16 @@ def rule_candidates(
 
 _SEPARATOR_MASKS = frozenset("×*")
 """只由这两个字组成的打码段多半是分隔符或品牌写法 (「美脚×競泳水着」), 词表认不出时不当打码提."""
+
+
+def _used_by_another_film(census: SeriesCensus, name: str, films: Sequence[SeriesFilm]) -> bool:
+    """(fork, Q331) 系列闸 (清单 A-21) 认它是系列: 库外另有作品 (来源站系列页列出的) 用这个系列名, 且过得了系列闸."""
+    own = {film.number.upper() for film in films}
+    listed = any(n.upper() not in own for n in census.films.get(match_key(name), {}))
+    return listed and all(
+        not_a_series_reason(name, titles=[film.title], tags=[], census=census, number=film.number) is None
+        for film in films
+    )
 
 
 @dataclass(frozen=True)
@@ -1447,7 +1458,7 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
     ) -> None:
         """(fork) 只差装饰符号 (☆ ★ ♪ ♡ ※ 等, 见 ``decor_key``) 的写法直接合并 (用户 2026-12-18 定: 「サマンサ☆田畑」与「サマンサ★田畑」直接合并).
 
-        导演、片商、发行商做; 名字很短 (3 个字以内) 的片商 / 发行商仍进待审, 与 ``_merge_variant_key`` 同口径."""
+        导演、片商、发行商做; 短名字也照并 (清单 C-02 / Q584: 没有这条例外)."""
         groups: dict[str, list[FacetDedupEntity]] = defaultdict(list)
         for entity in entities:
             if not any(c in entity.name for c in MASK_CHARS):
@@ -1456,10 +1467,8 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             members = groups[key]
             if len({e.name for e in members}) < 2:
                 continue
-            reason, auto = "写法只差装饰符号 (☆ ★ ♪ 等), 是同一个名字", True
-            if run.kind in (FacetKind.STUDIO, FacetKind.PUBLISHER) and len(key) <= 3:
-                reason, auto = f"{reason}; 但名字很短 (3 个字以内), 需要人工确认", False
-            await self._record_group(run, members, declined, reason=reason, source=FacetDedupSource.KEY, auto=auto)
+            reason = "写法只差装饰符号 (☆ ★ ♪ 等), 是同一个名字"
+            await self._record_group(run, members, declined, reason=reason, source=FacetDedupSource.KEY, auto=True)
 
     async def _merge_reading_note(
         self, run: _Run, entities: Sequence[FacetDedupEntity], declined: Sequence[frozenset[str]]
@@ -1628,11 +1637,12 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
 
         这类待审不能合并 (合并要至少两个写法), 只能「不是同一个」驳回 = 确认这个系列名没问题, 以后不再提."""
         films = await self._repo.list_series_title_films()
+        census = await self._repo.series_census()  # (fork, Q331) 来源站系列页列出的作品
         for entity in await self._live(run):
             if entity.name in run.merged or frozenset([entity.name]) in declined:
                 continue  # 单名只认完全相同的驳回 (驳回 {A, B} 不代表 A 单独没问题)
             series_films = [SeriesFilm(n, t, a) for n, t, a in films.get(entity.name, [])]
-            known = bool(run.series_ids.get(entity.name))
+            known = bool(run.series_ids.get(entity.name)) or _used_by_another_film(census, entity.name, series_films)
             problem = series_name_problem(entity.name, series_films, is_known_series=known)
             if problem is None:
                 continue

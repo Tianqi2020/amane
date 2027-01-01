@@ -740,6 +740,7 @@ async def aggregate(
         costars=_all_costars(state),
         cast_evidence=build_cast_evidence(state),  # (fork, Q336)
         agreed_cast=[list(names) for names in state.agreed_cast],  # (fork)
+        remaster_dropped=sorted(_foreign_remaster_keys(state) | state.remaster_unlisted),  # (fork, Q559)
     )
 
 
@@ -1126,6 +1127,8 @@ class ExecutionState:
     """按需站 (``SiteConfig.on_demand``): 在第三段按触发条件请求, 没触发时快照冻结原样保留."""
     on_demand_late_sites: frozenset[str] = frozenset()
     """(fork) 放到第三段第二轮的按需站 (``SiteConfig.on_demand_late``, 是 ``on_demand_sites`` 的子集), 见 ``on_demand_gate``."""
+    remaster_unlisted: set[str] = _f(default_factory=set)
+    """(fork, Q559) 版次在兜底站取数之后才认出是另一版重制、链接和编号没照记的快照键."""
     frozen_sites: set[str] = _f(default_factory=set)
     """这次没发请求的站名 (只补抓别的站 / 登录熔断跳过): 库里这些站的快照与 ``_stale`` 标记原样保留, 不打任何标记."""
     rejudged_keys: set[str] = _f(default_factory=set)
@@ -4227,6 +4230,7 @@ def _keep_stored_refs(state: ExecutionState, snapshots: Mapping[SourceKey, dict]
         if originals and state.edition is not None and key not in state.edition.kinds:
             product = data if data is not None else MediaMetadata(**stored)
             if snapshot_kinds({key: product})[key] is EditionKind.REMASTER:
+                state.remaster_unlisted.add(key)  # (fork, Q559)
                 continue
         # 这次取到了的按取到的记 (写进库的就是它)
         if url := data.source_url if data is not None else stored.get("source_url"):

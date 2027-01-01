@@ -520,3 +520,23 @@ async def test_downloaded_but_unreadable_hd_counts_as_cached_like_the_redo_picke
     )
 
     assert broken not in settled
+
+
+@pytest.mark.parametrize("other_layout", [True, False])
+@pytest.mark.asyncio
+async def test_hd_cover_with_another_front_than_the_standard_jacket_is_settled(
+    resource_store: ResourceStore, other_layout: bool
+) -> None:
+    """(fork, Q326) 现用是标准封套、高清图正面另排版: 重做也不会换, 不算「没取舍过」."""
+    normal = f"{_PICS}/digital/video/abc00001/abc00001pl.jpg"
+    client = _PictureClient({normal: JACKET, DIGITAL: HD_J}, frozenset({DIGITAL}) if other_layout else frozenset())
+    for url in (normal, DIGITAL):
+        assert await resource_store.acquire(url, cast("WebClient", client), kind="cover") is not None
+    got = await settled_hd_covers(
+        resource_store,
+        normal,
+        [normal, DIGITAL],
+        front_ratio=HotSettings().scraping.poster_ratio,
+        tolerance=HotSettings().scraping.cover_ratio_tolerance,
+    )
+    assert got == ({DIGITAL} if other_layout else set())

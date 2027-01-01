@@ -3,7 +3,7 @@
 ``pipeline`` 里原来有三条取海报的路, 其中两条只按候选顺序取第一张能用的, 不看大小 (封面被判不是封套时的 ``_acquire_front``;
 类型不允许自动裁切时的 ``_acquire_first``), 预览缩略图 (147x200) 因此被物化成海报. 本模块给这几处补上:
 
-- 候选清理 (``clean_poster_candidates``): 标准图床 (pics) 的 ``ps.jpg`` 一律丢掉, javbus 的 ``/pics/thumb/`` 挪到末尾.
+- 候选清理 (``clean_poster_candidates``): 标准图床 (pics) 的 ``ps.jpg`` 和 javbus 的 ``/pics/thumb/`` 一律丢掉.
   高清图床 (aws) 的 ps 不按网址判小: 新作是 1032x1468 的真海报, 老作才是 147x200, 只能下载后量高度;
 - 下限 (``scraping.poster_min_height``): 下载后高度不足就不当选, 继续往后找; 只有都不够高又不能裁切时才用小图兜底;
 - 高清优先 (``scraping.poster_prefer_hires``): 当选的来源海报不到 ``HIRES_HEIGHT`` 时多试一张没试过的 aws ps;
@@ -23,7 +23,7 @@ from ..crawlers.sites.dmm_cdn import HIGH_RES_CDN, is_pics_preview_thumb
 from .cover_check import is_front_shape
 from .cover_ratio import short_hash
 from .images import _save_jpeg, crop_poster, probe_oriented_size, probe_size
-from .placeholders import extrafanart_kind, is_placeholder_url
+from .placeholders import extrafanart_kind, is_placeholder_url, is_preview_thumb_url
 from .resource_store import unscaled_size
 
 if TYPE_CHECKING:
@@ -40,6 +40,8 @@ HIRES_HEIGHT = 1000
 """当选的来源海报高度达到它就认为已经是高清, 不再多试 aws 的 ps."""
 HIRES_GAIN = 1.5
 """换成高清候选要求: 它的高度至少是当选者的这么多倍."""
+PREVIEW_HEIGHT = 200
+"""站点预览缩略图的固定高度 (147x200)."""
 SPINE_FRONT_SHARE = 0.47
 """厚书脊 / 4:3 封套扫描图里正面占整图宽度的比例: (宽 - 书脊) / 2. 不能按 0.7 × 高去裁, 那样会带进书脊."""
 
@@ -61,12 +63,11 @@ def clean_cover_candidates(urls: list[str]) -> list[str]:
 
 
 def clean_poster_candidates(urls: list[str], *, min_height: int) -> list[str]:
-    """占位网址一律丢掉; ``min_height`` 大于 0 时再丢掉 pics 图床的 ps (固定 147x200), javbus 的预览缩略图挪到末尾."""
+    """占位网址一律丢掉; ``min_height`` 大于 0 时再丢掉 pics 图床的 ps (固定 147x200) 和 javbus 的预览缩略图 (小预览图不下载, 清单 G146 / Q585)."""
     kept = clean_cover_candidates(urls)
     if min_height <= 0:
         return kept
-    kept = [u for u in kept if not is_pics_preview_thumb(u)]
-    return [u for u in kept if not _is_javbus_thumb(u)] + [u for u in kept if _is_javbus_thumb(u)]
+    return [u for u in kept if not is_pics_preview_thumb(u) and not _is_javbus_thumb(u)]
 
 
 def size_text(size: Size | None) -> str:
@@ -138,7 +139,9 @@ async def acquire_front_min_height(
             return url, False
         notes.skipped_small(url, size)
         logger.info("poster below min height, trying next", url=url, size=size, min_height=min_height)
-        if low is None:
+        # (fork, Q585) 按网址就认得出、量出来也确实是预览图的 (老作的 aws ps), 不拿来兜底
+        preview = is_preview_thumb_url(url) and size is not None and size[1] <= PREVIEW_HEIGHT
+        if low is None and not preview:
             low = (url, size)
     if low is None:
         return None, False

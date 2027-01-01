@@ -463,6 +463,8 @@ async def settled_hd_covers(
     }  # 与挑重做对象同一口径: 缓存里有文件就算下过
     if current is not None and hd_cover_group([current, *candidates], cached) is None:
         settled |= {url for url in candidates if is_hd_host(url)}  # 挑重做对象时不挑的, 这里同样不算没取舍过
+    if current is not None and current in candidates:
+        settled |= await _other_picture(store, current, candidates, sizes, front_ratio=front_ratio, tolerance=tolerance)
     if current is not None:
         settled |= await _kept_over(store, current, candidates, sizes, front_ratio=front_ratio, tolerance=tolerance)
     if current is None or not is_dmm_digital(current):
@@ -482,6 +484,33 @@ async def settled_hd_covers(
                 break
     # 能换回 DVD 封套的: 即使尺寸不比普通图大也要取舍
     return settled | set(dvd) if keeps else settled - set(dvd)
+
+
+async def _other_picture(
+    store: ResourceStore,
+    current: str,
+    candidates: Sequence[str],
+    sizes: Mapping[str, Size | None],
+    *,
+    front_ratio: float,
+    tolerance: float,
+) -> set[str]:
+    """(fork, Q326) 现用是它那一档排第一的标准封套, 而高清图正面是另一幅画 (另排版): ``hd_first`` 不会提前它, 重做也不会换."""
+    size = sizes.get(current)
+    if size is None or (tier := tier_of(size)) is None or not same_shape(size, STANDARD_JACKET, tolerance=tolerance):
+        return set()
+    if current != next((u for u in candidates if (s := sizes.get(u)) and tier_of(s) is tier), None):
+        return set()
+    later = [u for u in candidates if u != current and is_hd_host(u) and (s := sizes.get(u)) and tier_of(s) is tier]
+    front = await store.resolve(current) if later else None
+    if front is None:
+        return set()
+    out: set[str] = set()
+    for url in later:
+        path = await store.resolve(url)
+        if path is not None and not await asyncio.to_thread(same_front, front, path, front_ratio=front_ratio):
+            out.add(url)
+    return out
 
 
 async def _kept_over(
