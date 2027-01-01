@@ -587,6 +587,15 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
         return result
 
 
+def reopen_review(session: AsyncSession, row: ActorFieldReview) -> None:
+    """(fork) 撤销了用户在这条待审上做的事: 回到待审."""
+    row.status = ActorFieldReviewStatus.PENDING
+    row.resolution = None
+    row.resolved_at = None
+    row.updated_at = _utcnow()
+    session.add(row)
+
+
 def record_manual_ids(session: AsyncSession, actor: Actor, wanted: Mapping[str, str] | None) -> None:
     """(fork, 审查第 3 轮) 用户手工改外部编号: 改了的键各记一条 (编号没有锁, 靠它认出手填的). 与写入同一事务; 在改 ``actor`` 之前调用."""
     current, wanted = dict(actor.provider_ids or {}), wanted or {}
