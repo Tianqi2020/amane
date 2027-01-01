@@ -95,11 +95,6 @@ def _restore_tools(base: RarTool, config: DiscardConfig, archive: DiscardedArchi
     return base, [replace(base, password=password) for password in [*config.known_passwords(), ""]]
 
 
-def _note_late_cancel(number: str) -> None:
-    """(fork, Q610) 取消来时已在不可打断的最后一段: 任务按完成记, 在结果里说明."""
-    task_issues.warn("取消来晚了", number, "取消来时已在最后一段, 已经做完", code="cancel_too_late")
-
-
 async def _remove_restore_dirs(temps: Sequence[Path]) -> None:
     for temp in temps:
         await asyncio.to_thread(files.remove_restore_dir, temp)
@@ -323,7 +318,7 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
         # 从这里起动原文件: 整段不可被取消打断, 否则会停在「原文件已改名、数据库未记」的中间态.
         return await finish_despite_cancel(
             self._commit(payload, media_files, libraries, plans, discarded_at, packed, pictures, token, reused),
-            on_dropped=partial(_note_late_cancel, metadata.number),
+            on_dropped=partial(task_issues.warn_late_cancel, metadata.number),
         )
 
     async def _pack_videos(
@@ -658,7 +653,7 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
         prepared, notes, pending = await self._prepare_internal(payload.metadata_id, record)
         token: str | None = None
         placed = False
-        late = partial(_note_late_cancel, metadata.number)
+        late = partial(task_issues.warn_late_cancel, metadata.number)
         try:
             # (fork) 动手前记下 (原位置上现在都没有文件才记: 恢复时只会收走这次放回去的)
             targets = [m for a in record.archives for m in a.members]
