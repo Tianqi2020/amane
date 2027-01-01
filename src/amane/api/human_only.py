@@ -371,6 +371,7 @@ READ_ONLY_POSTS: Final[tuple[str, ...]] = (  # (fork, Q620) 不进修改记录 (
     "/sources/duplicate-pages/preview",
     "/data-usage/backups/sealed/contents",
     "/data-usage/backups/confirm-preview",
+    "/localized-names/lookup",
 )
 """用 POST 传参数的只读查询: 不改任何东西."""
 SCRIPT_ALLOWED: Final[tuple[tuple[str, tuple[tuple[str, str], ...]], ...]] = (
@@ -460,7 +461,6 @@ SCRIPT_ALLOWED: Final[tuple[tuple[str, tuple[tuple[str, str], ...]], ...]] = (
                 "/performer-flag/sync",
                 "/outputs/check",
                 "/outputs/stale-check",
-                "/localized-names/lookup",
                 "/localized-names/generate",
                 "/localized-names/refresh-wiki",
             ),
