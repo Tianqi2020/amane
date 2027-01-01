@@ -899,6 +899,15 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
         """(fork) ``list_actor_dmm_ids`` 的单人版."""
         return (await self.list_actor_dmm_ids([actor_id])).get(actor_id, frozenset())
 
+    async def get_actor_recorded_dmm_ids(self, actor_id: int) -> frozenset[str]:
+        """(fork, Q529) ``dmm`` / ``r18dev`` 记在她名下的全部女优编号, 不问署名与影片还在不在库."""
+        async with self._session() as session:
+            stmt = select(col(ActorSiteId.site_person_id)).where(
+                col(ActorSiteId.actor_id) == actor_id, col(ActorSiteId.site).in_(("dmm", "r18dev"))
+            )
+            rows = (await session.exec(stmt)).all()
+        return frozenset(value for pid in rows if (value := normalize_id("dmm", str(pid))))
+
     async def list_actor_dmm_ids(self, actor_ids: Collection[int] | None = None) -> dict[int, frozenset[str]]:
         """(fork) 演员 id -> 能当身份证据的 DMM 女优编号 (``actor_ids`` 为 ``None`` = 全库).
 

@@ -129,11 +129,13 @@ def settle_provider_ids(
     adopted: Mapping[str, ActorMetadata | None] | None = None,
     unadopted: set[str] | None = None,
     signed: Collection[str] = (),
+    recorded: Collection[str] = (),
 ) -> AggregatedActor:
     """按 ``fetched.id_claims`` (本次可写编号的页给的值) 与 ``current`` (库内现值) 定 ``merged.provider_ids``; 只动本次有页面给值的键.
 
     ``adopted`` 是本次全部采用页 (``Resolution.kept``). ``unadopted`` 收下因不同来源组打平而不采用的键 (``fix_profile`` 据此记撤销记录).
     ``signed`` 是她的 DMM 女优编号 (``get_actor_dmm_ids``); 只有一个时, 带着它的名字页不算「只凭名字」.
+    ``recorded`` 是她名下官方站点记录过的全部女优编号 (``get_actor_recorded_dmm_ids``): 库内现值在其中就不按唯一署名改 (Q529).
     """
     ids = dict(merged.provider_ids)
     official = set(signed) if len(signed) == 1 else set()
@@ -156,7 +158,13 @@ def settle_provider_ids(
         if value := pick_provider_id(key, claims, current.provider_ids.get(key), backing, vouched):
             ids[key] = value
         # (fork, Q529) 她的官方署名只带一个女优编号, 而各页面给的全不是它 (社区维护的维基常留着旧号或别人的号): 按官方署名 (清单 B-14)
-        if key == "fanza" and official and not official & {normalize_id(key, raw) for raw in claims.values()}:
+        # 库内现值是她名下官方记录过的编号 (DMM 一个名义一个号) 时说不出它错在哪, 不改
+        if (
+            key == "fanza"
+            and official
+            and not official & {normalize_id(key, raw) for raw in claims.values()}
+            and normalize_id(key, current.provider_ids.get(key)) not in set(recorded)
+        ):
             ids[key] = next(iter(official))
     for key, value in ids.items():  # 不经计票新写入的 (别的路径带进来的页面原值) 同样按现有写法存
         if value != current.provider_ids.get(key):

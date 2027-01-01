@@ -1244,8 +1244,9 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         merged = merge_actor_scrape_result(site_agg, current_agg)
         tied_ids: set[str] = set()  # (fork) 不同来源组打平、不采用的编号键
         signed_ids = await self._repo.get_actor_dmm_ids(payload.actor_id)
+        recorded_ids = await self._repo.get_actor_recorded_dmm_ids(payload.actor_id)  # (fork, Q529)
         merged = settle_provider_ids(
-            merged, site_agg, current_agg, resolution.kept, tied_ids, signed_ids
+            merged, site_agg, current_agg, resolution.kept, tied_ids, signed_ids, recorded_ids
         )  # (fork) 编号按来源组计票
         # AUTO 写入: 锁定字段保留库内值; 下载与任务结果同以过滤后集合为准, 不为注定丢弃的新图下载.
         merged = filter_locked_person_data(merged, locked=locked_fields_of(actor), current=actor_to_aggregated(actor))

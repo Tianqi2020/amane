@@ -191,3 +191,13 @@ def test_q529_the_only_signed_dmm_id_beats_wiki_claims(signed: list[str], expect
     current = AggregatedActor(provider_ids={"fanza": "1008718"})
     merged = settle_provider_ids(merge_actor_scrape_result(fetched, current), fetched, current, signed=signed)
     assert merged.provider_ids["fanza"] == expected
+
+
+def test_q529_a_stored_id_recorded_under_her_is_kept() -> None:
+    """(fork, Q529) 库内现值是她名下官方记录过的编号时, 不按唯一署名改掉."""
+    fetched = AggregatedActor(provider_ids={"fanza": "1008718"}, id_claims={"fanza": {"wikipedia": "1008718"}})
+    current = AggregatedActor(provider_ids={"fanza": "1008718"})
+    merged = settle_provider_ids(
+        merge_actor_scrape_result(fetched, current), fetched, current, signed=["1061062"], recorded=["1008718"]
+    )
+    assert merged.provider_ids["fanza"] == "1008718"
