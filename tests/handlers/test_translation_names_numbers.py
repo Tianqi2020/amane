@@ -15,6 +15,7 @@ from amane.handlers import ScrapeHandler
 from amane.handlers.translate_terms import actor_terms, film_terms, given_name_tokens, source_credits
 from amane.lineage.translation_link import made_from_voided_text
 from amane.llm import LLMTranslator, TranslationCache, translation_check
+from amane.llm.kana_words import FUNCTION_WORDS
 from amane.llm.term_guard import protect
 from amane.llm.translation_check import check_translation, japanese_sentences
 from amane.utils.text import normalize_long_text
@@ -252,6 +253,15 @@ def test_given_name_glued_to_kanji_by_a_particle(actor: str, plot: str, name: st
 )
 def test_okurigana_and_plain_words_are_not_given_names(names: list[str], plot: str) -> None:
     assert given_name_tokens(names, plot) == []
+
+
+@pytest.mark.parametrize("particle", ["は", "を", "が", "で", "も", "の", "と", "に", "や", "へ"])
+@pytest.mark.parametrize("name", [*sorted(FUNCTION_WORDS), "架空", "りん", "ありさ"])
+def test_names_recognised_after_kanji_are_also_protected(name: str, particle: str) -> None:
+    """认作必需的名就要换得掉、查得出: 汉字加助词后的每一处, 认名与换占位符两边一致."""
+    plot = f"妻{particle}{name}を呼ぶ。"
+    for found in given_name_tokens([f"山田{name}"], plot):
+        assert protect(plot, [found]).terms == (found,)
 
 
 def test_voided_text_recorded_before_the_term_table_grew() -> None:
