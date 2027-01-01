@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from amane.config import NfoConfig
+from amane.library import outputs
 from amane.library.journal import ChangeJournal
 from amane.library.outputs import OutputsStore, set_outputs
 from amane.library.rules import DEFAULT_TRAILER_PATTERN
@@ -419,6 +420,9 @@ async def test_copy_written_while_manifest_failed_is_still_ours_after_restart(
     def broken(self: OutputsStore, rows: object) -> None:
         raise sqlite3.OperationalError("disk I/O error")
 
+    memo = outputs._current.unrecorded_path
+    assert memo is not None
+    memo.parent.mkdir(parents=True, exist_ok=True)  # 正常运行时数据目录早就在
     with monkeypatch.context() as patched:
         patched.setattr(OutputsStore, "append", broken)
         await ensure_movie_nfo(video, trailer_pattern=DEFAULT_TRAILER_PATTERN, library_root=folder.parent)

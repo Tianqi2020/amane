@@ -48,9 +48,8 @@ async def test_queued_undo_and_cleanup_scan_are_reported_as_held(
     """(fork) 撤回与失效记录扫描排着队被挡住时, 页面拿到的是「被挡住」而不只是「进行中」."""
     root = tmp_path / "lib"
     root.mkdir()
-    created = await client.post("libraries", json={"path": str(root), "scan": False})
-    assert created.status_code == 201, created.text
-    library_id = created.json()["id"]
+    library_id = (await repo.create_library(name="t", path=str(root))).id
+    assert library_id is not None
     held = [TaskType.TEST_MODE_UNDO.value, TaskType.SCAN_INVALID.value]
     assert (await client.patch("config", json={"worker": {"held_types": held}})).status_code == 200
     await repo.create_task(TaskType.TEST_MODE_UNDO, {})
