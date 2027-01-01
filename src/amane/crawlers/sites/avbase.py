@@ -437,9 +437,10 @@ def _iteminfo(product: dict[str, Any], key: str) -> str:
 
 
 def parse_runtime(value: str) -> int | None:
-    """``"143"`` 取分钟数; ``"1:49:00"`` 按时钟串换算; 其它形态不猜."""
+    """``"143"`` / ``"143分"`` 取分钟数; ``"1:49:00"`` 按时钟串换算; 其它形态不猜."""
     if not value:
         return None
+    value = value.removesuffix("分").strip()  # (fork)
     if value.isdigit():
         return int(value)
     match = _CLOCK_RE.fullmatch(value)

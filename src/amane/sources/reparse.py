@@ -99,6 +99,12 @@ _ENGINE_FIELDS = ("edition", "edition_candidates", "cdn_probe", "same_number_che
 """解析代码本身不产出 (由引擎或探测补进快照) 的字段: 新结果里没有时沿用旧值."""
 
 
+#: (fork) Q521 新加进重新解析的来源: 只许重读原来那一页. 同号两个商品的页面都存着时, 回放会挑到另一个 (ABP-696 换成 DOD 版).
+_SAME_PAGE_SITES = frozenset(
+    {"dmm", "wayback_dmm", "javdb", "javlibrary", "javbus", "avbase", "deeps", "javdatabase", "jptt"}
+)
+
+
 class PageNotStored(RequestError):
     """爬虫要的网址在这份快照的存档网页里没有."""
 
@@ -306,6 +312,15 @@ _ENTRIES: dict[tuple[str, str], Entry] = {
         "surugaya": _fetch_entry,
         "sougouwiki_film": _sougouwiki_entry,
         "javstash": _stashbox_entry,
+        "dmm": _scrape_entry,
+        "wayback_dmm": _scrape_entry,
+        "javdb": _scrape_entry,
+        "javlibrary": _scrape_entry,
+        "javbus": _scrape_entry,
+        "avbase": _scrape_entry,
+        "deeps": _scrape_entry,
+        "javdatabase": _scrape_entry,
+        "jptt": _scrape_entry,
     }.items()
 }
 
@@ -393,6 +408,11 @@ async def reparse_payload(
     result.number = old.number
     if result.source_url:
         result.source_url = normalize_detail_url(result.source_url)
+    before_url = old.source_url if name in _SAME_PAGE_SITES else None
+    if before_url and result.source_url and url_key(normalize_detail_url(before_url)) != url_key(result.source_url):
+        return Outcome("kept", "详情页变了: 读到的不是原来那一页")
+    if old.series_works and not result.series_works:  # (fork) 系列页的作品清单不在存档页里, 丢了系列就过不了闸
+        result.series_works = old.series_works
     for key in _ENGINE_FIELDS:
         if key in old.model_fields_set and key not in result.model_fields_set:
             setattr(result, key, getattr(old, key))
@@ -453,6 +473,23 @@ async def _stored_pages(sources: SourcesStore, owner_id: int, owner: str = "snap
                     out[method, url] = StoredPage(method, url, final_url, status, content_type, body)
                     break
     return list(out.values())
+
+
+async def _snapshot_pages(sources: SourcesStore, snapshot_id: int) -> list[StoredPage]:
+    """这份快照的网页; 自己名下一页也没有时 (存量回填的快照, 网页挂在它取代的旧行上) 沿取代链往回找最近的一份."""
+    conn = await sources.connection()
+    current = snapshot_id
+    while True:
+        if pages := await _stored_pages(sources, current):
+            return pages
+        async with conn.execute(
+            f"SELECT id FROM {SNAPSHOTS} WHERE superseded_by = ? AND id < ? ORDER BY id DESC LIMIT 1",
+            [current, current],
+        ) as cursor:
+            older = await cursor.fetchone()
+        if older is None:
+            return []
+        current = int(older[0])
 
 
 async def _write(
@@ -519,6 +556,37 @@ class ReparseSummary:
     """``站点:字段`` -> 变了几份."""
     reasons: Counter[str] = field(default_factory=Counter)
     """``站点:原因种类`` -> 保留旧快照几份."""
+
+
+_VALUE_CHANGES = frozenset(
+    {*_GUARDED_FIELDS, "score", "score_count", "score_max", "directors", "series", "plot", "tags", "trailer_urls"}
+    | {"thumb_urls", "poster_urls", "extrafanart", "edition"}
+)
+
+
+async def films_reparse_would_change(sources: SourcesStore, sites: Sequence[str], metadata_ids: set[int]) -> set[int]:
+    """现行解析在存页上跑一遍 (不写任何库), 取值字段会变的片: 给登记挑片用, 只动解析改动真的影响到的."""
+    out: set[int] = set()
+    conn = await sources.connection()
+    web = ReplayWebClient()
+    try:
+        for row in await _current_snapshots(
+            sources, [s for s in SUPPORTED_SITES if s in set(sites)], metadata_ids, set()
+        ):
+            if row["metadata_id"] is None or row["metadata_id"] in out:
+                continue
+            async with conn.execute(f"SELECT payload FROM {SNAPSHOTS} WHERE id = ?", [row["id"]]) as cursor:
+                found = await cursor.fetchone()
+            if found is None:
+                continue
+            row["payload"] = found[0]
+            outcome = await reparse_payload(row["site_key"], row, await _snapshot_pages(sources, row["id"]), web)
+            if outcome.status == "rejected" or _VALUE_CHANGES & set(outcome.changed):
+                out.add(int(row["metadata_id"]))
+            await asyncio.sleep(0)  # 解析是纯 CPU: 让出事件循环
+    finally:
+        await web.close()
+    return out
 
 
 async def _current_snapshots(
@@ -690,7 +758,7 @@ async def reparse_movies(
             if found is None:
                 continue
             row["payload"] = found[0]
-            outcome = await reparse_payload(row["site_key"], row, await _stored_pages(sources, row["id"]), web)
+            outcome = await reparse_payload(row["site_key"], row, await _snapshot_pages(sources, row["id"]), web)
             snapshot_id = row["id"]
             if outcome.payload is not None:
                 new_id = await _write(sources, row, outcome.payload, task_id=task_id)

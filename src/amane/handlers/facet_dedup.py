@@ -801,6 +801,7 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             deterministic_only=payload.deterministic_only,
             sync_nfo=payload.sync_nfo,
         )
+        await self._repo.refresh_facet_match_keys(payload.kind)  # (fork, Q534) 归一规则改过后存量键要跟上
         declined = await self._repo.list_facet_dedup_declined(payload.kind)
         entities = await self._repo.list_facet_dedup_entities(payload.kind)
         if payload.kind == FacetKind.SERIES and await self._strip_custom_markers(run, entities, declined):

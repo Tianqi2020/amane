@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from dataclasses import field as _f
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+from urllib.parse import urlsplit
 
 import structlog
 from structlog.contextvars import bind_contextvars
@@ -36,6 +37,7 @@ from ..crawlers.editions import (  # (fork)
     image_cid,
     is_edition_label_series,
     is_remaster_series,
+    marker_kind,
     parse_cid,
     source_edition,
     strip_edition_markers,
@@ -1501,6 +1503,8 @@ async def execute_graph(
     title_chain = graph.field_chains.get(MetadataField.TITLE, [])
     _complete_truncated_title(title_chain, state, snapshots)  # (fork) 各段都取完了才比
     _freeze_unrequested_on_demand(state, snapshots)
+    _add_archived_mgs_score(state, snapshots)  # (fork)
+    _add_dmm_trailers_from_rescue(state, snapshots)  # (fork)
     _keep_stored_refs(state, snapshots)  # (fork)
     _fill_actor_genders(state.result, _gender_sources(state))
     state.disagreements = find_field_disagreements(
@@ -3059,7 +3063,9 @@ def _complete_truncated_title(
         if actor.name
         for piece in (actor.name, *split_actor_aliases(actor.name)[1])
     }
-    found = complete_title(title, _title_candidates(chain, state, snapshots), names, cut=cut)
+    candidates = _title_candidates(chain, state, snapshots)
+    official = {key for key, _ in candidates if key.split(":", 1)[0] in STUDIO_OFFICIAL_SITES}  # (fork)
+    found = complete_title(title, candidates, names, cut=cut, whole=official)
     if found is None:
         return
     key, full = found
@@ -3140,7 +3146,9 @@ def _strip_foreign_edition(state: ExecutionState, field: MetadataField, key: Sou
     if field is not MetadataField.TITLE or state.edition is None:
         return
     # 版次与文件不同的快照, 或蓝光 / 租赁快照 (没有普通版可换时也不带格式标记): 去掉标题里的版次标记.
-    if key not in state.edition.demoted and state.edition.kinds.get(key) not in FORMAT_KINDS:
+    # (fork) 影片库站的标题带蓝光 / 租赁标记只是它的写法 (快照不算那个版次), 文件不是那种格式时照样去掉.
+    stray = state.edition.target not in FORMAT_KINDS and marker_kind(state.result.title) in FORMAT_KINDS
+    if not stray and key not in state.edition.demoted and state.edition.kinds.get(key) not in FORMAT_KINDS:
         return
     state.result.title = strip_edition_markers(state.result.title) or state.result.title
 
@@ -5754,6 +5762,46 @@ def _merge_on_demand_scores(state: ExecutionState) -> None:
             # 旧快照的评分已随字段链进了评分表: 这次取回的新评分取代它.
             state.result.scores = [item for item in state.result.scores if item.site != cand.key]
             _add_score(state, cand.key, cand.data)
+
+
+def _add_archived_mgs_score(state: ExecutionState, snapshots: Mapping[SourceKey, dict]) -> None:
+    """(fork) MGStage 现页没给评分时用网页存档旧页的评分 (各站评分加权, 清单 A-27): 存档站只补片长与简介, 评分单独并入.
+    本次取回且身份核对通过的优先, 否则用库里没被排除的旧快照."""
+    if any(item.site.split(":", 1)[0] in ("mgstage", "wayback_mgstage") for item in state.result.scores):
+        return
+    for cand in state.rescue_candidates:
+        if cand.node.site == "wayback_mgstage":
+            _add_score(state, cand.key, cand.data)
+            return
+    snap = _find_snapshot(snapshots, "wayback_mgstage", None) or _find_snapshot(
+        _FROZEN_RAW.get(), "wayback_mgstage", None
+    )
+    if not isinstance(snap, Mapping) or retry_decision(snap) in ("skip", "refetch"):
+        return
+    try:
+        data = MediaMetadata(**snap)
+    except TypeError:
+        return
+    _add_score(state, "wayback_mgstage", data)
+
+
+def _add_dmm_trailers_from_rescue(state: ExecutionState, snapshots: Mapping[SourceKey, dict]) -> None:
+    """(fork) 别的来源都没给预告时, 用 javtrailers 快照里的 DMM 服务器地址 (缺预告不为此去请求它, 所以只看已有的快照)."""
+    if state.result.trailer_urls:
+        return
+    snap = _find_snapshot(snapshots, "javtrailers", None) or _find_snapshot(_FROZEN_RAW.get(), "javtrailers", None)
+    fresh = next((c.data for c in state.rescue_candidates if c.node.site == "javtrailers"), None)
+    if fresh is None:
+        if not isinstance(snap, Mapping) or retry_decision(snap) in ("skip", "refetch"):
+            return
+        try:
+            fresh = MediaMetadata(**snap)
+        except TypeError:
+            return
+    urls = [url for url in fresh.trailer_urls if (urlsplit(url).hostname or "").endswith(".dmm.co.jp")]
+    if urls:
+        state.result.trailer_urls = list(dict.fromkeys(urls))
+        state.result.item_sources["trailer_urls"] = dict.fromkeys(state.result.trailer_urls, "javtrailers")
 
 
 def _restore_ambiguous_year_names(state: ExecutionState) -> None:

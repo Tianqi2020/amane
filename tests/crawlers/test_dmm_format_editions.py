@@ -158,6 +158,11 @@ def test_bluray_only_title_loses_the_format_marker_even_when_not_demoted() -> No
     _strip_foreign_edition(state, MetadataField.TITLE, "dmm")  # type: ignore[arg-type]
     assert state.result.title == "タイトル"
     state.result.title = "タイトル （ブルーレイディスク）"
+    # (fork) Q533: 影片库站快照不算蓝光版次, 文件也不是蓝光版时, 它带的蓝光标记照样去掉; 文件本身是蓝光版时保留
+    _strip_foreign_edition(state, MetadataField.TITLE, "javbus")  # type: ignore[arg-type]
+    assert state.result.title == "タイトル"
+    state.edition = EditionDecision(kinds={"javbus": K.STANDARD}, target=K.BLURAY)
+    state.result.title = "タイトル （ブルーレイディスク）"
     _strip_foreign_edition(state, MetadataField.TITLE, "javbus")  # type: ignore[arg-type]
     assert state.result.title == "タイトル （ブルーレイディスク）"
 
