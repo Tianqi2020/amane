@@ -1673,12 +1673,21 @@ def test_old_name_page_is_taken_to_fill_gaps_when_the_birthday_is_backed(
         assert both.overview == "别站简介"  # 只填空的页排在前面也不挤掉别站的值
 
 
-@pytest.mark.parametrize(("origin", "filled"), [({"wikipedia"}, False), ({"wikipedia", "javdb"}, True)])
-def test_a_name_only_this_site_recorded_does_not_demote_its_own_page(origin: set[str], filled: bool) -> None:
-    """(fork, Q327) 别名只由本站记过时不能拿来走只填空: 否则页面主名第一次被记成别名, 下一次这页就降级."""
+@pytest.mark.parametrize(
+    ("origin", "ids", "filled"),
+    [
+        ({"wikipedia"}, {"fanza": "1"}, False),
+        ({"wikipedia", "javdb"}, {"fanza": "1"}, True),
+        ({"wikipedia"}, {}, True),  # 没有编号可认的页照旧只填空, 不能变成不采用
+    ],
+)
+def test_a_name_only_this_site_recorded_does_not_demote_its_own_page(
+    origin: set[str], ids: dict[str, str], filled: bool
+) -> None:
+    """(fork, Q327) 别名只由本站记过时, 带 DMM 编号的本站页不走只填空: 否则页面主名第一次被记成别名, 下一次这页就降级."""
     results = {
         "av_league": ActorMetadata(name="天月叶菜", birthday=_DAY, film_numbers=["AAA-001", "AAA-002"]),
-        "wikipedia": ActorMetadata(name="なごみ", aliases=["和美"], birthday=_DAY, overview="简介"),
+        "wikipedia": ActorMetadata(name="なごみ", aliases=["和美"], birthday=_DAY, overview="简介", provider_ids=ids),
     }
     res = resolve_site_results(
         results,
@@ -1688,6 +1697,8 @@ def test_a_name_only_this_site_recorded_does_not_demote_its_own_page(origin: set
         known_names={"なごみ": frozenset(origin)},
     )
     assert res.fill_only_sites == (frozenset({"wikipedia"}) if filled else frozenset())
+    if filled:
+        assert res.status["wikipedia"] is SiteStatus.ACCEPTED  # 只填空的页照原样采用
 
 
 @pytest.mark.parametrize(

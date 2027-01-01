@@ -650,7 +650,8 @@ def rename_unsupported(
     fill_only: Collection[str] = (),
 ) -> str | None:
     """(fork, B-07) 已经从 ``original`` 改成 ``name`` 的现名说得出哪里错时给出理由: 缺第二个独立来源, 或它比原名更早用过.
-    说不出错处的 (只是按现行规则从原名推不出它) 返回 ``None``, 不撤."""
+    说不出错处的 (只是按现行规则从原名推不出它) 返回 ``None``, 不撤. 旧 NFO 快照整个不看 (用户 12-19)."""
+    snapshots = {site: meta for site, meta in snapshots.items() if site != "local_nfo"}
     missing = second_source_missing(name, original, snapshots, None, credits, works_index, fill_only)
     if missing or works_index is None:
         return missing

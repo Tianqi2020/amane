@@ -665,6 +665,21 @@ def test_a_fill_only_page_does_not_back_a_new_name() -> None:
     assert second_source_missing("架空新", "架空旧", snapshots, None, fill_only={"minnano"}) is not None
 
 
+def test_the_old_nfo_is_neither_a_source_nor_evidence_against_a_name() -> None:
+    """(fork, 用户 12-19) 旧 NFO 的页名不算第二个来源; 它的简介写的改名也不算「比原名更早」."""
+    from amane.aggregate.latest_stage_name import rename_unsupported, second_source_missing
+
+    credits = {"架空新": [["2026-01-01", "AAA-001"]]}
+    snapshots = {
+        "avbase": ActorMetadata(name="架空旧", solo_credits=credits),
+        "local_nfo": ActorMetadata(name="架空新"),
+    }
+    assert second_source_missing("架空新", "架空旧", snapshots, None) is not None
+    snapshots["minnano"] = ActorMetadata(name="架空新")  # 有了真的第二来源, 只剩旧 NFO 说它更旧
+    snapshots["local_nfo"] = ActorMetadata(name="架空旧", overview="架空新は後に「架空旧」に改名")
+    assert rename_unsupported("架空新", "架空旧", snapshots, works_index=WorkIndex()) is None
+
+
 def test_a_name_used_earlier_is_not_taken_however_many_makers_reuse_it() -> None:
     """(fork) 834: 新名在现名之前就用过, 两家片商重新署它也不自动改."""
     credits = {
