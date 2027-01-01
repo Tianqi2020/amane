@@ -8,6 +8,7 @@ from sqlalchemy import text
 
 from ...utils.name_variants import Reading
 from .database import R18Database, report_read_failure  # (fork)
+from .stage_names import BRACKETED_NAME_SQL, split_stage_names  # (fork)
 
 logger = structlog.get_logger()
 
@@ -28,6 +29,8 @@ class R18ReadingSource:
     调用方少一类依据照常做, 但不能据此撤掉已有的结论.
 
     同一个汉字名字在库里可能有多个读法 (同名不同人), 全部返回, 由调用方逐个比对; 按表顺序、再按 id 排, 结果确定.
+
+    (fork) 两张表都没有精确同名行的名字, 再按「現名（旧名）」拆开的各个名字对; 读音用对齐出来的那段.
     """
 
     def __init__(self, db: R18Database | Callable[[], R18Database | None] | None) -> None:
@@ -41,6 +44,15 @@ class R18ReadingSource:
         if db is None or not wanted:
             return {}
         found: dict[str, list[Reading]] = {}
+        exact: set[str] = set()  # (fork)
+
+        def collect(kanji: str, kana: str | None, romaji: str | None) -> None:  # (fork) 两轮查询共用
+            if not kanji or not (kana or romaji):
+                return
+            reading = Reading(kanji, SOURCE, kana=kana or None, romaji=romaji or None)
+            if reading not in found.setdefault(kanji, []):
+                found[kanji].append(reading)
+
         try:
             async with db.session() as session:
                 for table in _tables(kind):
@@ -51,11 +63,20 @@ class R18ReadingSource:
                     for start in range(0, len(wanted), _CHUNK):
                         rows = (await session.execute(stmt, {"names": wanted[start : start + _CHUNK]})).all()
                         for kanji, kana, romaji in rows:
-                            if not kanji or not (kana or romaji):
-                                continue
-                            reading = Reading(kanji, SOURCE, kana=kana or None, romaji=romaji or None)
-                            if reading not in found.setdefault(kanji, []):
-                                found[kanji].append(reading)
+                            exact.add(kanji)  # (fork)
+                            collect(kanji, kana, romaji)
+                # (fork) ↓ 精确没有的名字再对「現名（旧名）」
+                if missing := set(wanted) - exact:
+                    for table in _tables(kind):
+                        stmt = text(
+                            f"SELECT name_kanji, name_kana, name_romaji FROM {table} "
+                            f"WHERE {BRACKETED_NAME_SQL} ORDER BY id"
+                        )
+                        for row in (await session.execute(stmt)).all():
+                            for part in split_stage_names(*row):
+                                if part.kanji in missing:
+                                    collect(part.kanji, part.kana, part.romaji)
+                # (fork) ↑
         except Exception as exc:
             logger.warning("r18 reading lookup failed", exc_info=True)
             raise report_read_failure("从 r18 查读音", "", exc) from exc  # (fork)

@@ -1,0 +1,154 @@
+"""(fork) r18dev「現名（旧名）」: 拆名, 以及读音与署名作品按名字查时的回落. 假会话, 不连真实库."""
+
+from contextlib import asynccontextmanager
+from typing import Any
+
+import pytest
+
+from amane.crawlers.r18dev.readings import R18ReadingSource
+from amane.crawlers.r18dev.stage_names import StageName, split_stage_names
+from amane.performer_flag.r18 import lookup_by_names
+from amane.utils.name_variants import Reading
+
+_MAO = ("三咲まお（川村みなみ）", "みさきまお（かわむらみなみ）", "Mao Misaki (Minami Kawamura)")
+_YUKI = (
+    "藤谷ゆうき（伊東麻未、伊東麻帆）",
+    "ふじたにゆうき（いとうまみ、いとうまほ）",
+    "Yuki Fujitani (Mami Ito\tMaho Ito)",
+)
+
+
+@pytest.mark.parametrize(
+    ("row", "expected"),
+    [
+        (
+            _MAO,
+            [("三咲まお", "みさきまお", "Mao Misaki"), ("川村みなみ", "かわむらみなみ", "Minami Kawamura")],
+        ),
+        (
+            _YUKI,
+            [
+                ("藤谷ゆうき", "ふじたにゆうき", "Yuki Fujitani"),
+                ("伊東麻未", "いとうまみ", "Mami Ito"),
+                ("伊東麻帆", "いとうまほ", "Maho Ito"),
+            ],
+        ),
+        # kana 只写现名
+        (
+            ("藤原ななこ（七虹）", "ふじわらななこ", None),
+            [("藤原ななこ", "ふじわらななこ", None), ("七虹", None, None)],
+        ),
+        # 读音为空; 半角括号
+        (("星宮旭(自称)", "", None), [("星宮旭", None, None), ("自称", None, None)]),
+        # 个数对不齐: 只给现名
+        (("甲（乙、丙）", "こう（おつ）", None), [("甲", "こう", None), ("乙", None, None), ("丙", None, None)]),
+        # 「・」不拆
+        (("甲（乙・丙）", None, None), [("甲", None, None), ("乙・丙", None, None)]),
+        (("三咲まお", "みさきまお", None), []),
+        (("甲（乙", None, None), []),
+        (("甲（）", None, None), []),
+    ],
+)
+def test_split_stage_names(row: tuple[str, str | None, str | None], expected: list[tuple[str, str, str]]) -> None:
+    assert split_stage_names(*row) == [StageName(*item) for item in expected]
+
+
+class _Result:
+    def __init__(self, rows: list[Any]) -> None:
+        self._rows = rows
+
+    def all(self) -> list[Any]:
+        return self._rows
+
+
+class _Db:
+    """女优表行是 ``(id, kanji, kana, romaji)``; 署名是 ``(actress id, content id)``."""
+
+    def __init__(
+        self,
+        actresses: list[tuple[int, str, str | None, str | None]],
+        directors: list[tuple[int, str, str | None, str | None]] | None = None,
+        films: list[tuple[int, str]] | None = None,
+    ) -> None:
+        self.tables = {"derived_actress": actresses, "derived_director": directors or []}
+        self.films = films or []
+        self.log: list[str] = []
+
+    @asynccontextmanager
+    async def session(self):  # type: ignore[no-untyped-def]
+        yield self
+
+    async def execute(self, stmt: Any, params: dict[str, Any] | None = None) -> _Result:
+        sql = str(stmt)
+        self.log.append(sql)
+        table = self.tables["derived_director" if "derived_director" in sql else "derived_actress"]
+        bracketed = [row for row in table if "（" in row[1] or "(" in row[1]]
+        if "derived_video_actress" in sql:
+            assert params is not None
+            key, column = ("ids", 0) if "a.id = ANY(:ids)" in sql else ("names", 1)
+            return _Result(
+                [
+                    (row[1], row[0], cid, [])
+                    for row in table
+                    if row[column] in params[key]
+                    for aid, cid in self.films
+                    if aid == row[0]
+                ]
+            )
+        if "name_kanji ~" in sql:
+            rows = bracketed
+        else:
+            assert params is not None
+            rows = [row for row in table if row[1] in params["names"]]
+        return _Result([row[:2] for row in rows] if sql.startswith("SELECT id,") else [row[1:] for row in rows])
+
+
+@pytest.mark.asyncio
+async def test_readings_fall_back_to_the_split_names_in_both_tables() -> None:
+    db = _Db(
+        [(1, *_MAO), (2, *_YUKI), (3, "星宮旭(自称)", None, None)],
+        [(1, "監督甲（旧監督）", "かんとく（きゅう）", None)],
+    )
+
+    found = await R18ReadingSource(db).readings(["三咲まお", "川村みなみ", "伊東麻帆", "星宮旭", "旧監督"])  # type: ignore[arg-type]
+
+    assert found["三咲まお"] == [Reading("三咲まお", "r18dev", "みさきまお", "Mao Misaki")]
+    assert found["川村みなみ"] == [Reading("川村みなみ", "r18dev", "かわむらみなみ", "Minami Kawamura")]
+    assert found["伊東麻帆"] == [Reading("伊東麻帆", "r18dev", "いとうまほ", "Maho Ito")]
+    assert found["旧監督"] == [Reading("旧監督", "r18dev", "きゅう", None)]
+    assert "星宮旭" not in found  # 没有读音的不返回
+
+
+@pytest.mark.asyncio
+async def test_an_exact_reading_is_not_mixed_with_split_ones() -> None:
+    db = _Db([(1, *_MAO), (2, "川村みなみ", "かわむらみなみ", None)])
+
+    found = await R18ReadingSource(db).readings(["川村みなみ"])  # type: ignore[arg-type]
+
+    assert found == {"川村みなみ": [Reading("川村みなみ", "r18dev", "かわむらみなみ", None)]}
+    assert not any("name_kanji ~" in sql for sql in db.log)
+
+
+@pytest.mark.asyncio
+async def test_works_are_found_by_current_and_former_names() -> None:
+    db = _Db(
+        [(1, *_MAO), (2, "別人（川村みなみ）", None, None), (3, "藤原ななこ（七虹）", None, None)],
+        films=[(1, "abc00001"), (2, "abc00002"), (3, "abc00003")],
+    )
+
+    found = await lookup_by_names(db, ["三咲まお", "川村みなみ", "七虹", "いない"])  # type: ignore[arg-type]
+
+    assert sorted(found) == sorted(["三咲まお", "川村みなみ", "七虹"])
+    assert [w.actress_id for w in found["三咲まお"]] == [1]
+    assert sorted(w.actress_id for w in found["川村みなみ"]) == [1, 2]  # 同名的各算一份
+    assert [w.actress_id for w in found["七虹"]] == [3]
+
+
+@pytest.mark.asyncio
+async def test_exact_works_are_not_mixed_with_split_ones() -> None:
+    db = _Db([(1, *_MAO), (2, "川村みなみ", None, None)], films=[(1, "abc00001"), (2, "abc00002")])
+
+    found = await lookup_by_names(db, ["川村みなみ"])  # type: ignore[arg-type]
+
+    assert [w.actress_id for w in found["川村みなみ"]] == [2]
+    assert len(db.log) == 1

@@ -15,6 +15,7 @@ from amane.db.repos import tag_translations
 from amane.enums import Language, MetadataField
 from amane.handlers import TagTranslateLeftoverHandler, TagTranslateLeftoverPayload
 from amane.handlers.models import TagTranslateLeftoverStatus as Status
+from amane.handlers.tag_translate_leftover import REASON_PROMO, noise_reason  # (fork)
 from amane.lineage.guard import lineage_write
 from amane.utils.language import tag_needs_translation
 
@@ -426,3 +427,10 @@ async def test_genre_table_decides_before_translation_and_never_syncs_nfo(
     assert result.nfo_sync_tasks <= 1
     for task in await repo.list_tasks(task_types=[TaskType.NFO_FIELD_SYNC]):
         assert "拉拉队" not in str(task.payload) and "チアガール" not in str(task.payload)
+
+
+def test_thanksgiving_sale_categories_are_noise() -> None:
+    """(fork) 「感謝祭」是促销类别, 不送翻译; 「ファン感謝・訪問」是类型."""
+    for name in ("ネクストグループ感謝祭", "GW大感謝祭"):
+        assert noise_reason(name) == REASON_PROMO
+    assert noise_reason("ファン感謝・訪問") is None

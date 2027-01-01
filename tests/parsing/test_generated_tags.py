@@ -72,6 +72,10 @@ CUSTOM = {
         ("寝取り・寝取られ・NTR", None, False),
         ("パンスト・タイツ", None, False),
         ("セールスマン", None, False),
+        # (fork) 限时促销类别换了叫法; DMM 真类型「ファン感謝・訪問」不算
+        ("ネクストグループ感謝祭", None, True),
+        ("GW大感謝祭", None, True),
+        ("ファン感謝・訪問", None, False),
         ("キャンペーンガール", None, False),
         ("イベント・キャンペーンガール", None, False),
         ("NTR", "ABC-123", False),

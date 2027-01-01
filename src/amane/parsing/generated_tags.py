@@ -47,7 +47,9 @@ _VALUE = "{value}"
 _BUILTIN_VALUELESS = frozenset({"中文字幕"})
 """MDCx 写的无值标记; 与本程序默认写法相同, 但不依赖设置."""
 
-_PROMO_RE = re.compile(r"[%％]\s*(?:OFF|オフ)|セール(?!ス)|キャンペーン(?!ガール)", re.IGNORECASE)
+_PROMO_RE = re.compile(
+    r"[%％]\s*(?:OFF|オフ)|セール(?!ス)|キャンペーン(?!ガール)|感謝祭", re.IGNORECASE
+)  # (fork) 感謝祭
 """DMM / MGS 的促销活动名 (``50％OFFセール第7弾`` 等), 不是影片类型. ``セールスマン`` 与 DMM 分类 ``キャンペーンガール`` 不算."""
 
 _GLUE_DOTS = "·・･•‧∙"

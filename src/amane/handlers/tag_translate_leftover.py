@@ -56,7 +56,7 @@ Status = TagTranslateLeftoverStatus
 # 促销活动名、拼接坏的标签与文件属性类标签的粗判 (比 Q49 的 ``parsing/generated_tags.py`` 宽: 裸 ``OFF``、★、``だけのおまけ`` 等
 # 也不送翻译); ``noise_reason`` 另外并上 Q49 的判定, 所以 Q49 认的生成型标签一定不会被送去翻译.
 _PROMO_RE = re.compile(
-    r"[%％]|\bOFF\b|オフ(?!ィ)|セール(?!ス)|キャンペーン(?!ガール)|第\s*[0-9０-９]+\s*弾|[★☆]|[·・･•‧∙]\s*4P$|だけのおまけ",
+    r"[%％]|\bOFF\b|オフ(?!ィ)|セール(?!ス)|キャンペーン(?!ガール)|第\s*[0-9０-９]+\s*弾|[★☆]|[·・･•‧∙]\s*4P$|だけのおまけ|感謝祭",  # (fork) 感謝祭
     re.IGNORECASE,
 )
 _ATTRIBUTE_RE = re.compile(r"blu[\s-]?ray|ブルーレイ|ハイビジョン|\bFHD\b|\bUHD\b|\b[2468]K\b|\d+\s*fps", re.IGNORECASE)
