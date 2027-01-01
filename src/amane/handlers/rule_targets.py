@@ -2556,3 +2556,11 @@ async def _q329_marked_fallbacks(repo: Repository, lineage: LineageStore, source
 
 
 MOVIE_TARGETS["movie-q329-unasked-fallback"] = _q329_marked_fallbacks
+
+
+async def _q334_substituted_seats(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork, Q334) 片页里某个混着两个人的资料页所在的站拿乙顶了甲位置的片."""
+    return await repo.substituted_seat_films()
+
+
+MOVIE_TARGETS["movie-q334-substituted-seat"] = _q334_substituted_seats

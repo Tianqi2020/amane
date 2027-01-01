@@ -946,6 +946,15 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         affected_only=True,
     ),
     RuleChange(
+        id="movie-q334-substituted-seat",
+        title="混着两个人的资料页所在的站在片页上拿一位顶了另一位的位置时, 不凭这个站认",
+        effective_at=datetime(2027, 1, 1, 18, 0, tzinfo=UTC),
+        commit="",
+        subject="movie",
+        rerun_task=TaskType.RECOMPUTE,
+        affected_only=True,
+    ),
+    RuleChange(
         id="movie-q329-unasked-fallback",
         title="没发请求的兜底站快照原样冻结, 撤掉旧的「没取到」记号",
         effective_at=datetime(2027, 1, 1, 18, 0, tzinfo=UTC),

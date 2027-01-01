@@ -20,6 +20,7 @@ from amane.db.models import (
     ActorFieldReview,
     ActorFieldReviewKind,
     ActorFieldReviewStatus,
+    ActorIdentityRecord,
     FacetDedupReview,
     FacetDedupSource,
     FacetDedupStatus,
@@ -519,3 +520,39 @@ async def test_mixed_page_credits_are_blocked_only_where_they_would_add_somebody
     assert await repo.get_split_pairs(None) == []
     assert await repo.get_blocked_mixed_credits(None) == {"丙川": both}
     assert new_id is not None
+
+
+@pytest.mark.asyncio
+async def test_two_people_page_cannot_swap_one_for_the_other_in_a_film(repo: Repository) -> None:
+    """(fork, Q334) 认定混着两个人的页所在的站, 片页拿乙顶了甲的位置: 乙的名字不能只凭这个站认."""
+
+    def cast(*names: str) -> dict[str, object]:
+        return {"actors": [{"name": n} for n in names]}
+
+    async with repo._write_session() as session:
+        first, second = Actor(name="小野寺舞"), Actor(name="野々宮みさと")
+        session.add_all([first, second])
+        await session.flush()
+        assert first.id is not None
+        session.add(
+            ActorIdentityRecord(
+                actor_id=first.id, site="javdb", evidence="none", status="unused", detail={"two_people": second.name}
+            )
+        )
+        await session.commit()
+
+    async def blocked(number: str, **raw: dict[str, object]) -> dict[str, frozenset[str]]:
+        meta = await repo.upsert_metadata(number=number, raw=raw)
+        return await repo.get_blocked_mixed_credits(meta.id)
+
+    key = identity_key("野々宮みさと")
+    assert await blocked("SS-1", javdb=cast("野々宮みさと", "甲"), javbus=cast("小野寺舞", "甲")) == {
+        key: frozenset({"javdb"})
+    }
+    assert await blocked("SS-2", javdb=cast("野々宮みさと"), javbus=cast("別人")) == {}  # 没有别的来源写着甲
+    assert (
+        await blocked("SS-3", javdb=cast("野々宮みさと", "小野寺舞"), javbus=cast("小野寺舞")) == {}
+    )  # 本来就是两个人
+    assert await repo.substituted_seat_films() == set()  # 片上没挂着乙
+    await repo.upsert_metadata(number="SS-1", actors=["小野寺舞", "野々宮みさと"])
+    assert len(await repo.substituted_seat_films()) == 1
