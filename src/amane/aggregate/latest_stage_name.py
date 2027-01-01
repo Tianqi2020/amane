@@ -2,7 +2,7 @@
 
 依次 (``decide_current_name``):
 
-0. (用户 12-27, 清单 B-07) 各个名字在单人作品 (含素人; 合集、多人作品、再版 (``reissue_works``) 不算; 还没发行的预售只用来判重叠) 上的使用时间
+0. (用户 12-27, 清单 B-07) 现名之后最新的单人作品署通用短名时不改名, 提现名待审 (``_newer_short_name``). 否则看各个名字在单人作品 (含素人; 合集、多人作品、再版 (``reissue_works``) 不算; 还没发行的预售只用来判重叠) 上的使用时间
    (``name_usage``): 不重叠就取最新的那个名字; 有重叠就不改名, 交人审核 (可能把几个人并成了一个);
    但重叠只由一部单独作品造成、最新的仍是现名时放过, 保持现名不提审核 (用户 12-28, ``lone_overlap_work``). 不看 avbase 有没有给出 ``current_name``, 不看生日.
    要改的名字像旧名重现时保持现名并提现名待审 (``_held_back``, ``CurrentName.doubt``). 现名以外的名字只有一部单人作品、片名里它紧跟在职务或部门词后面时不算 (``_is_role_name``).
@@ -179,11 +179,12 @@ def name_usage(
     today: date | None = None,
     presales: bool = False,
     without: str = "",
+    short_names: bool = False,
 ) -> list[NamePeriod]:
     """第 0 条: 各个名字在单人作品上的使用时间段, 按开始日期排; 参数同 ``decide_current_name``.
 
     ``presales``: 把还没发行的预售也算上. 预售说明这个名字还在用, 只用来判重叠; 定最新的名字时不算.
-    ``without``: 当这部作品不存在 (``lone_overlap_work`` 用)."""
+    ``without``: 当这部作品不存在 (``lone_overlap_work`` 用). ``short_names``: 通用短名 (``is_generic_name``) 也算段 (``_newer_short_name`` 用)."""
     avbase = snapshots.get(str(SiteName.AVBASE))
     found: list[tuple[str, str, str]] = []  # (名字, 日期, 番号)
     released = {fold_number(film.number): film.release.isoformat() for film in credits}
@@ -219,7 +220,7 @@ def name_usage(
         key = _usage_key(name)
         if key not in known:
             known[key] = key == shown or (
-                not is_generic_name(name) and _vouching_site(name, snapshots, sougouwiki) is not None
+                (short_names or not is_generic_name(name)) and _vouching_site(name, snapshots, sougouwiki) is not None
             )
         if not known[key]:
             continue
@@ -240,6 +241,42 @@ def name_usage(
             run.append((day, number))
         periods.append(_period(written[key][1], run))
     return sorted(periods, key=lambda p: (p.first, p.last, p.name))
+
+
+SHORT_NAME_MARK = "短名多人共用"
+"""现名待审理由里认这一类的字样 (规则登记按它挑演员)."""
+
+
+def _newer_short_name(
+    snapshots: Mapping[str, ActorMetadata],
+    sougouwiki: ActorMetadata | None,
+    display: str,
+    credits: Sequence[NameCredit],
+    works_index: WorkIndex | None,
+) -> CurrentName | None:
+    """(fork) 现名之后最新的单人作品署的是通用短名 (罗马字 / 只有名; 别的来源组页面也记着): 第 0 条不拿短名比先后, 但不能当没看见.
+    程序核不了是不是同一个人 (清单 B-08), 保持现名并提现名待审 (清单 B-07). 短名只是现名的一部分 (只写名) 不算."""
+    shown = _usage_key(display)
+    if not shown:
+        return None
+    periods = name_usage(snapshots, sougouwiki, display, credits, works_index, short_names=True)
+    others = [p for p in periods if _usage_key(p.name) != shown]
+    if not others:
+        return None
+    newest = max(others, key=lambda p: p.last)
+    if not is_generic_name(newest.name) or _usage_key(newest.name) in shown:
+        return None
+    original = _last_original(snapshots, display, works_index)
+    mine = max(
+        [p.last for p in periods if _usage_key(p.name) == shown] + ([original[0]] if original else []), default=""
+    )
+    if newest.last <= mine:
+        return None
+    doubt = (
+        f"现名「{display}」之后的单人作品署短名「{newest.name}」({newest.describe()}), "
+        f"{SHORT_NAME_MARK}, 程序核不了是不是同一个人, 没有改名"
+    )
+    return CurrentName(display, doubt, doubt, newest.name)
 
 
 def _first_day(works_index: WorkIndex, number: str, day: str) -> str:
@@ -607,6 +644,8 @@ def decide_current_name(
         if lone is None:
             return None  # 第 0 条: 时间重叠, 不改名, 由 ``handlers/actor_name_overlap.py`` 提待审
         return CurrentName(display, f"使用时间重叠只由一部单独作品 ({lone}) 造成, 最新的仍是现名, 保持现名")
+    if (short := _newer_short_name(snapshots, sougouwiki, display, credits, works_index)) is not None:
+        return short
     periods = name_usage(snapshots, sougouwiki, display, credits, works_index)
     if (in_use := _latest_in_use(periods, display, snapshots, sougouwiki, credits, works_index)) is not None:
         return in_use

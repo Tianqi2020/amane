@@ -51,7 +51,7 @@ from ..aggregate.actor_overview_pick import has_facts, is_thin_overview
 from ..aggregate.actor_pair_settle import page_ref, pages_listing_both
 from ..aggregate.actor_second_evidence import Side, trusted_snapshots
 from ..aggregate.actor_unverified import ChainKind, other_owner_birthday, unbacked_generic_chain
-from ..aggregate.actor_vote import holds_level_figure  # (fork)
+from ..aggregate.actor_vote import heights_apart, holds_level_figure  # (fork)
 from ..aggregate.birthday_precision import PlaceholderTable, lone_new_year, table_from_entries
 from ..aggregate.birthday_slip import EARLY_DAY_SITES, SLIP_DAYS, days_apart
 from ..aggregate.cast_counter import MIN_NAME_PART
@@ -78,6 +78,7 @@ from ..aggregate.identity import (
 from ..aggregate.latest_stage_name import (
     LATER_MARK,
     ONE_OFF_MARK,
+    SHORT_NAME_MARK,
     may_have_newer_name,
     name_usage,
     overlapping_periods,
@@ -87,7 +88,7 @@ from ..aggregate.name_strength import is_generic_name, is_short_kana, is_weak_na
 from ..aggregate.rescue import MIN_COSTAR_GROUPS, CostarReason, RescueReason
 from ..aggregate.series_gate import not_a_series_reason
 from ..aggregate.special_edition import SPECIAL_EDITION_TAG
-from ..aggregate.stale import IDENTITY_MARK, STALE_MARK, retry_decision
+from ..aggregate.stale import IDENTITY_MARK, REASON_NOT_FETCHED, STALE_MARK, retry_decision, stale_reason
 from ..aggregate.title_completion import is_truncated
 from ..aggregate.tunables import actor_settings, llm_settings, scraping_settings, unmask_settings  # (fork)
 from ..aggregate.unmask import (
@@ -121,10 +122,10 @@ from ..crawlers.editions import FORMAT_KINDS, EditionKind, marker_kind, strip_ed
 from ..crawlers.models import FilmActor, MediaMetadata
 from ..crawlers.parsing import fold_number
 from ..crawlers.same_number import norm_text
-from ..crawlers.site_roles import STUDIO_OFFICIAL_SITES
+from ..crawlers.site_roles import RESCUE_SOURCE_IDS, STUDIO_OFFICIAL_SITES
 from ..db.actor_person import locked_fields_of
 from ..db.models import ActorFieldReviewStatus, CostarStatus
-from ..db.repos.actor_field_reviews import NAME_OVERLAP_FIELD
+from ..db.repos.actor_field_reviews import AUTO_MAJORITY, NAME_OVERLAP_FIELD
 from ..enums import ActorField, ActorGender, Language, MetadataField, SiteName
 from ..lineage.first_layer import held_in_current
 from ..lineage.recompute import RESULTS, differs_movie_ids
@@ -2492,3 +2493,59 @@ async def _placeholder_covered_films(repo: Repository, lineage: LineageStore, so
 
 
 MOVIE_TARGETS["part7a-placeholder-cover"] = _placeholder_covered_films
+
+
+async def _q525_short_names(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork, Q525) 现名之后的单人作品署通用短名、会提现名待审的演员."""
+    await _require_work_index()
+    updater = StageNameUpdater(repo, HotSettings())
+    unsure = await _other_solo_names(repo, actor_ids)
+    found: set[int] = set()
+    for actor in await repo.get_actors(actor_ids):
+        if actor.id is None or actor.id not in unsure:
+            continue
+        raw = dict(actor.raw or {})
+        if (page := await _stored_name_page(actor.id, raw.get(str(SiteName.AVBASE)))) is not None:
+            raw[str(SiteName.AVBASE)] = page
+        sougouwiki = _stored_snapshot(raw.get(str(SiteName.SOUGOUWIKI)))
+        current = await updater.latest_name(actor.model_copy(update={"raw": raw}), sougouwiki)
+        if current is not None and SHORT_NAME_MARK in current.basis:
+            found.add(actor.id)
+    return found
+
+
+ACTOR_TARGETS["actor-q525-short-name"] = _q525_short_names
+
+
+async def _q587_heights(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork, Q587) 身高按多数自动结案、别的来源给的身高差到了进审核门槛的演员."""
+    wanted = set(actor_ids)
+    gap = HotSettings().actor_scraping.height_review_gap_cm
+    return {
+        row.actor_id
+        for row in await repo.list_actor_field_reviews()
+        if row.actor_id in wanted
+        and row.field == "height"
+        and row.resolution == AUTO_MAJORITY
+        and heights_apart(row.candidates, gap)
+    }
+
+
+ACTOR_TARGETS["actor-q587-height-majority"] = _q587_heights
+
+
+async def _q329_marked_fallbacks(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork, Q329) 兜底站快照带着「没取到」记号的片."""
+    found: set[int] = set()
+    async for metadata_id, _tags, raw in repo.iter_live_raws():
+        if any(
+            key.split(":", 1)[0] in RESCUE_SOURCE_IDS
+            and isinstance(snap, Mapping)
+            and stale_reason(snap) == REASON_NOT_FETCHED
+            for key, snap in raw.items()
+        ):
+            found.add(metadata_id)
+    return found
+
+
+MOVIE_TARGETS["movie-q329-unasked-fallback"] = _q329_marked_fallbacks

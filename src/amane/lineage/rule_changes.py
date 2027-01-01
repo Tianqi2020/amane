@@ -927,6 +927,33 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         rerun_task=TaskType.ACTOR_SCRAPE,
         affected_only=True,
     ),
+    RuleChange(
+        id="actor-q525-short-name",
+        title="现名之后的单人作品署通用短名时提现名待审, 不再静默当没看见",
+        effective_at=datetime(2027, 1, 1, 18, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
+    RuleChange(
+        id="actor-q587-height-majority",
+        title="身高多数已定、别的来源差 10 厘米以上的进待审, 不再自动结案",
+        effective_at=datetime(2027, 1, 1, 18, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
+    RuleChange(
+        id="movie-q329-unasked-fallback",
+        title="没发请求的兜底站快照原样冻结, 撤掉旧的「没取到」记号",
+        effective_at=datetime(2027, 1, 1, 18, 0, tzinfo=UTC),
+        commit="",
+        subject="movie",
+        rerun_task=TaskType.RECOMPUTE,
+        affected_only=True,
+    ),
 )
 
 

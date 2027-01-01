@@ -602,3 +602,23 @@ def test_a_name_both_updated_sites_agree_on_is_not_held_back() -> None:
     avbase = snapshots["avbase"].model_copy(update={"name": "架空再", "aliases": ["架空旧", "架空新"]})
     decided = settle_current_name({**snapshots, "avbase": avbase}, None, "架空新")
     assert decided is not None and decided.name == "架空再"
+
+
+@pytest.mark.parametrize(
+    ("short", "old", "later", "held"),
+    [
+        pytest.param("ERIKA", "2019-01-10", "2025-04-11", True, id="现名之后署罗马字短名"),
+        pytest.param("みやむ", "2019-01-10", "2025-04-11", True, id="现名之后署只有名的短假名"),
+        pytest.param("ERIKA", "2025-06-01", "2025-04-11", False, id="短名比现名早: 不提"),
+        pytest.param("ゆら", "2019-01-10", "2025-04-11", False, id="短名是现名的一部分: 不提"),
+    ],
+)
+def test_newer_short_name_is_not_dropped_silently(short: str, old: str, later: str, held: bool) -> None:
+    avbase = ActorMetadata(name="最上ゆら", solo_credits={"最上ゆら": [[old, "ZZA-001"]], short: [[later, "ZZB-002"]]})
+    snapshots = {"avbase": avbase, "minnano": ActorMetadata(name="最上ゆら", aliases=[short])}
+    decided = settle_current_name(snapshots, None, "最上ゆら")
+    doubted = decided is not None and bool(decided.doubt)
+    assert doubted is held
+    if held:
+        assert decided is not None
+        assert (decided.name, decided.other) == ("最上ゆら", short)

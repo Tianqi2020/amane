@@ -49,7 +49,7 @@ from ...aggregate.actor_unverified import (
     evidence_digest,
     rules_out,
 )
-from ...aggregate.actor_vote import STORED_SITE
+from ...aggregate.actor_vote import STORED_SITE, heights_apart
 from ...aggregate.birthday_precision import PlaceholderTable, lone_new_year, new_year_reduced
 from ...aggregate.birthday_slip import slipped_placeholders
 from ...crawlers.actor import ActorMetadata
@@ -236,6 +236,8 @@ class ActorFieldRejudger(RowRejudger):
             return RejudgeOutcome.WITHDRAW, "给出候选取值的站点快照都已不在演员资料里", {}
         if row.field in locked_fields_of(actor):
             return RejudgeOutcome.WITHDRAW, "这个字段已被人工锁定, 以锁定值为准", {}
+        if row.field == "height" and heights_apart(row.candidates, self._hot.actor_scraping.height_review_gap_cm):
+            return RejudgeOutcome.KEEP, "各来源给出的身高差到了进审核的门槛, 只能人工定", {}  # (fork, Q587)
         contradiction = (  # (fork) 胜出值出自维基这组时留给人工, 下面两处自动结案前各看一次
             self._group_contradiction(raw, records, placeholders) if row.field == "birthday" else None
         )

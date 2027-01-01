@@ -351,7 +351,8 @@ class StalePlan:
     retained_sites: Collection[str] = ()
     """本次重新请求失败、聚合退回使用旧快照的节点键: 库里的旧快照内容与内部键整份保留, ``_stale`` 换成本次的 ``marks``."""
     frozen_sites: Collection[str] = ()
-    """这次没发请求的站名 (只补抓别的站 / 登录熔断跳过): 库里这些站的快照整份原样保留, 不打标记、不改 ``_stale``."""
+    """这次没发请求的站名 (只补抓别的站 / 登录熔断跳过 / 兜底没触发): 库里这些站的快照整份原样保留, 不打标记、不改 ``_stale``.
+    (fork, Q329) 例外: 原因是 ``not_fetched`` 的标记撤掉 — 没发请求不说明快照旧了, 这种标记是以前把没请求的站当成没取到时打的."""
     exempt_sites: Collection[str] = ()
     """没有明确标记时不打默认标记的站名 (如 ``local_nfo``: 不带文件的刮削没去读 NFO, 它的快照保持原样)."""
     rejudged_sites: Collection[str] = ()
@@ -410,7 +411,7 @@ def merge_raw_keep_stale(kept: Mapping[str, Any], incoming: Mapping[str, Any], p
                 base.pop(IDENTITY_MARK, None)
             if key in frozen_keys:
                 # 没发请求: 本次身份核对叠上来的内容 (``_identity`` / ``_rescue`` 等) 照常生效, 但 ``_stale`` 连原因与时间都不动.
-                if STALE_MARK in snap:
+                if STALE_MARK in snap and stale_reason(snap) != REASON_NOT_FETCHED:  # (fork, Q329)
                     base[STALE_MARK] = snap[STALE_MARK]
                 else:
                     base.pop(STALE_MARK, None)

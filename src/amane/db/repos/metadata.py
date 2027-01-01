@@ -25,13 +25,15 @@ from ...aggregate.stale import (
     IDENTITY_MARK,
     StalePlan,
     clear_released_marks,
+    is_identity_marked,
+    is_stale,
     merge_raw_keep_stale,
     release_identity_marks,
     stale_sites,
 )
 from ...compilation.filters import CompilationFilter  # (fork)
 from ...config.manager import RatingConfig, RatingMode
-from ...enums import ActorGender, CompletenessItem, Language, MetadataField
+from ...enums import ActorGender, CompletenessItem, Language, MetadataField, SiteName
 from ...lineage.guard import (
     annotate_cast_films,
     lineage_entry,
@@ -45,7 +47,7 @@ from ...undo import BATCH_SIZE, Staged, new_batch, recording, staged  # (fork)
 from ...undo.restore import YIELD_SECONDS  # (fork)
 from ...utils.collections import unique_ids
 from ...utils.text import decode_entities, normalize_long_text
-from ..actor_lookup import CREATED_ACTORS_KEY
+from ..actor_lookup import CAST_CREDITS_KEY, CREATED_ACTORS_KEY
 from ..completeness import missing_condition, source_none_condition, stats_columns
 from ..discard import DeletedFilm, DiscardedCountMismatch, DiscardRecord, PackFile
 from ..facet_rules import RulesByKind
@@ -176,6 +178,27 @@ def _write_columns(instance: Metadata, fields: MetadataFields) -> None:
     for key, value in fields.items():
         setattr(instance, key, value)
     _flag_ordered(instance, fields)
+
+
+def _new_cast_names(old: Mapping[str, Any] | None, new: Mapping[str, Any] | None) -> set[str]:
+    """(fork, Q601) 新的网上快照出演名单里、写库前任何快照都没有过的名字 (旧 NFO、带旧数据或身份标记的不算新依据)."""
+    if not new:
+        return set()
+
+    def names(raw: Mapping[str, Any], *, current: bool) -> set[str]:
+        found: set[str] = set()
+        for key, snap in raw.items():
+            if not isinstance(snap, Mapping) or key == SiteName.LOCAL_NFO:
+                continue
+            if current and (is_stale(snap) or is_identity_marked(snap)):
+                continue
+            for actor in snap.get("actors") or ():
+                name = actor.get("name") if isinstance(actor, Mapping) else actor
+                if isinstance(name, str) and name.strip():
+                    found.add(name.strip())
+        return found
+
+    return names(new, current=True) - names(old or {}, current=False)
 
 
 def _without_raw_sites(raw: Mapping[str, Any], sites: Collection[str]) -> dict[str, Any]:
@@ -1140,6 +1163,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
                     drop_sites=drop_raw_sites,
                 )
                 prior_names = film_facet_names(existing)
+                if added := _new_cast_names(existing.raw, fields.get("raw")):  # (fork, Q601)
+                    session.info.setdefault(CAST_CREDITS_KEY, {}).setdefault(existing.id, set()).update(added)
                 _write_columns(existing, fields)
                 existing.content_type = retyped(existing.content_type, existing.number, existing.raw)  # (fork)
                 existing.rating = _derive_rating(existing, self._current_rating_config())

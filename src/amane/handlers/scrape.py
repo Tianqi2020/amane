@@ -1086,6 +1086,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         limited = (
             bool(payload.only_sites) or scope.active or sb is not None or payload.offline
         )  # (fork) 离线: 所有站只用缓存
+        unasked_sites = [str(site) for site in route if str(site) not in only] if limited else []  # (fork, Q329)
         # 没发请求的站 (只补抓别的站 / 登录熔断跳过) 的旧快照: 不论是否用缓存, 都从库里取来参与聚合.
         stored = db_data if db_data is not None else await self._repo.get_metadata_by_number(payload.number, variant)
 
@@ -1258,7 +1259,15 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 await self._repo.mark_raw_stale(
                     payload.number,
                     variant=variant,
-                    plan=self._stale_plan(result, route, rescue, ambiguous, failure_stamp, nfo_attempted=nfo_attempted),
+                    plan=self._stale_plan(
+                        result,
+                        route,
+                        rescue,
+                        ambiguous,
+                        failure_stamp,
+                        nfo_attempted=nfo_attempted,
+                        cache_only=unasked_sites,
+                    ),
                 )
             else:
                 sb.block("mark_raw_stale")
@@ -1923,6 +1932,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             failure_stamp,
             nfo_attempted=nfo_attempted,
             nfo_from_snapshot=snapshot_import is not None,
+            cache_only=unasked_sites,
         )
         # 快照来自库里: 不再原样写回 (保持它的内部标记; 读文件失败时照常标「没找到」), 只在这次的聚合里用过.
         written_raw = {
@@ -3603,6 +3613,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         *,
         nfo_attempted: bool,
         nfo_from_snapshot: bool = False,
+        cache_only: Collection[str] = (),
     ) -> StalePlan:
         """本次没带来新快照的站怎么处理: 失败 / 前缀跳过 / 线索对不上标明确原因; 缓存命中的原样保留; 其余按没查记."""
         outcomes = current().site_outcomes()
@@ -3618,11 +3629,16 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         # local_nfo 不是网站, 不按路由判「没查」: 只有这次确实去读了旧 NFO、却没读到时才标旧; 不带文件的刮削保持原样.
         if nfo_attempted and (NFO_SOURCE not in result.raw or nfo_from_snapshot):
             marks[NFO_SOURCE] = {"at": stamp.isoformat(), "reason": REASON_NFO_NOT_FOUND}
+        # (fork, Q329) 没发请求的兜底站 (兜底没触发) 与只读快照的站 (``cache_only``): 快照原样保留, 不能记成「没抓」
+        asked = {row.site.split(":", 1)[0] for row in outcomes}
+        unasked = (
+            set() if ambiguous else {str(site).split(":", 1)[0] for site in (*rescue, *cache_only)} - asked - set(marks)
+        )
         return StalePlan(
             at=stamp.isoformat(),
             marks=marks,
             retained_sites=set(result.stale_fallback_sites),
-            frozen_sites=set(result.frozen_sites),
+            frozen_sites={*result.frozen_sites, *unasked},
             exempt_sites=() if nfo_attempted else (NFO_SOURCE,),
             rejudged_sites=set(result.rejudged_keys),  # (fork)
             default_reason=REASON_AMBIGUOUS if ambiguous else "not_fetched",
