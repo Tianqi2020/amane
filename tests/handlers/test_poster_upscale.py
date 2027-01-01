@@ -18,6 +18,7 @@ from amane.enums import WatermarkTarget
 from amane.handlers import PosterUpscaleHandler, PosterUpscalePayload, ScrapePayload, find_pending_posters
 from amane.handlers import poster_upscale as mod
 from amane.media import ResourceStore, derived_locator
+from amane.media import resource_store as resource_store_module
 from amane.sr.run import SrResult
 from tests.helpers import finish_task
 
@@ -1169,3 +1170,63 @@ async def test_unverified_legacy_bytes_are_archived_before_overwrite(
     after = await resource_store.get_by_url("https://s/p.jpg")
     assert after is not None and after.meta["sr_legacy"]["verified"] is False
     assert (resource_store.sr_dir / after.meta["sr_legacy"]["file"]["path"]).read_bytes() == odd
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("path", ["restore", "rebuild"])
+@pytest.mark.parametrize("registered", [True, False])
+async def test_kill_between_replace_and_commit_keeps_the_legacy_product(
+    repo: Repository,
+    resource_store: ResourceStore,
+    tmp_path: Path,
+    fake_sr: list[Path],
+    monkeypatch: pytest.MonkeyPatch,
+    path: str,
+    registered: bool,
+) -> None:
+    """(fork) 原文件换上去之后、提交之前被杀, 重跑: 另存的仍是超分结果, 不被换上去的新内容盖掉.
+    ``registered=False``: 旧代码留下的现场 (另存件在盘上、记录里没登记)."""
+    url = "https://s/p.jpg"
+    client, cfg = _Client(), _cfg(enabled=False)
+    await _legacy_overwritten(repo, resource_store, tmp_path, client, cfg, remote=True)
+    replaced = _jpeg(_SMALL, "blue" if path == "restore" else "red")
+
+    async def produce(tmp: Path) -> bool:
+        tmp.write_bytes(replaced)
+        return True
+
+    async def run() -> object:
+        if path == "rebuild":
+            return await resource_store.rebuild_derived(url, produce)
+        record = await resource_store.get_by_url(url)
+        assert record is not None
+        return await resource_store.restore_original(record, client)  # type: ignore[arg-type]
+
+    class Killed(BaseException):
+        pass
+
+    real = resource_store_module._replace_with_retry
+
+    async def replace_then_die(source: Path, dest: Path) -> None:
+        await real(source, dest)
+        raise Killed
+
+    with monkeypatch.context() as patch, pytest.raises(Killed):
+        patch.setattr(resource_store_module, "_replace_with_retry", replace_then_die)
+        await run()
+    record = await resource_store.get_by_url(url)
+    assert record is not None and resource_store.has_legacy_marker(record)  # 事务回滚了
+    assert resource_store.full_path(record).read_bytes() == replaced
+    if not registered:
+        await resource_store.patch_meta(url, remove=["sr_legacy"])
+    else:
+        assert await resource_store.purge_orphan_products(min_age_seconds=0) == (0, 0)  # 有记录指着, 不当孤儿
+
+    assert await run() is None
+
+    record = await resource_store.get_by_url(url)
+    assert record is not None and "sr" not in record.meta
+    assert resource_store.full_path(record).read_bytes() == replaced
+    archived = resource_store.sr_dir / record.meta["sr_legacy"]["file"]["path"]
+    assert archived.read_bytes() == _jpeg(_SR_SIZE, "green")
+    assert record.meta["sr_legacy"]["verified"] is True

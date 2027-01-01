@@ -2179,10 +2179,11 @@ class ResourceStore:
     def _archive_legacy_product(self, record: Resource, current: Path) -> dict | None:
         """旧就地超分资源: 盘上那份 (超分结果) 写回原图 / 重新裁切前复制进 ``resources-sr/legacy/``.
 
-        盘上字节与记录对不上时同样另存, 记 ``verified: False`` (不确定是不是当初那份超分结果, 但覆盖前留一份).
+        盘上字节与记录对不上时同样另存, 记 ``verified: False`` (不确定是不是当初那份超分结果, 但覆盖前留一份);
+        但另存的位置已有文件时沿用它、不覆盖 (上次换上原图后没来得及提交就被杀: 盘上是原图, 已有那份才是超分结果).
         盘上没有文件或不带旧标记时返回 None. 已有另存的不重复做 (返回现有的).
         先写临时文件再改名; 复制失败抛 ``OSError``, 调用方据此不覆盖盘上那份.
-        另存先于写库: 写库失败时这份文件没有记录登记, 到期会被孤儿清理删掉 (此时盘上原文件未动, 下次重做会再另存).
+        调用方先把返回值登记进记录并提交 (``_register_legacy``), 再动盘上原文件: 没登记的另存件会被孤儿清理删掉.
         """
         existing = (record.meta or {}).get(META_SR_LEGACY)
         if isinstance(existing, dict) and self._sr_legacy_path(record) is not None:
@@ -2193,19 +2194,26 @@ class ResourceStore:
         h = _url_hash(record.url)
         target = self.sr_dir / SR_LEGACY_SUBDIR / h[:2] / f"{h}{current.suffix or '.jpg'}"
         target.parent.mkdir(parents=True, exist_ok=True)
-        tmp = target.with_name(f"{target.stem}.{uuid4().hex}.sr_tmp{target.suffix}")
-        try:
-            shutil.copyfile(current, tmp)
-            tmp.replace(target)
-        finally:
-            with suppress(OSError):
-                tmp.unlink(missing_ok=True)
+        if not verified and target.is_file():
+            verified = self._matches_record(target, record)
+        else:
+            tmp = target.with_name(f"{target.stem}.{uuid4().hex}.sr_tmp{target.suffix}")
+            try:
+                shutil.copyfile(current, tmp)
+                tmp.replace(target)
+            finally:
+                with suppress(OSError):
+                    tmp.unlink(missing_ok=True)
         return {
             "file": self._sr_file_info(target, target),
             "params": dict((record.meta or {}).get("sr") or {}),
             "archived_at": datetime.now(UTC).isoformat(),
             "verified": verified,
         }
+
+    async def _register_legacy(self, url: str, archived: dict | None) -> bool:
+        """(fork) 另存件先单独提交进记录, 之后才覆盖盘上原文件: 中途被杀也有记录指着它. 记录不在了返回假."""
+        return archived is None or await self._patch_meta_locked(url, {META_SR_LEGACY: archived}, ())
 
     def is_upscaled(self, record: Resource) -> bool:
         """有有效的超分成品."""
@@ -2422,6 +2430,8 @@ class ResourceStore:
                 archived = self._archive_legacy_product(record, dest)  # 写回原图前另存超分结果 (Q148)
             except OSError as exc:
                 return RestoreFailure(f"另存旧超分结果失败: {exc}")
+            if not await self._register_legacy(url, archived):  # (fork)
+                return RestoreFailure("资源记录已不存在")
             async with self._write_session() as session:
                 row = (await session.exec(select(Resource).where(Resource.url == url))).first()
                 if row is None:
@@ -2432,8 +2442,6 @@ class ResourceStore:
                 row.meta = {
                     k: v for k, v in (row.meta or {}).items() if k not in {"sr", META_RESTORE_FAIL, META_PLACE_PENDING}
                 }
-                if archived is not None:
-                    row.meta[META_SR_LEGACY] = archived
                 session.add(row)
                 await session.flush()
                 try:
@@ -2487,6 +2495,8 @@ class ResourceStore:
                     archived = self._archive_legacy_product(record, dest)  # 旧就地超分的裁切: 重做前另存 (Q148)
                 except OSError as exc:
                     return f"另存旧超分结果失败: {exc}"
+                if not await self._register_legacy(url, archived):  # (fork)
+                    return "资源记录已不存在"
                 async with self._write_session() as session:
                     row = (await session.exec(select(Resource).where(Resource.url == url))).first()
                     if row is None:
@@ -2499,8 +2509,6 @@ class ResourceStore:
                         for k, v in (row.meta or {}).items()
                         if k not in {"sr", META_RESTORE_FAIL, META_PLACE_PENDING, META_RECROP}
                     }
-                    if archived is not None:
-                        row.meta[META_SR_LEGACY] = archived
                     session.add(row)
                     await session.flush()
                     try:
