@@ -35,6 +35,9 @@ class Cloud115FileSortField(StrEnum):
 class Cloud115SourceSortField(StrEnum):
     FOLDER = "folder"
     FILES = "files"
+    RECOGNIZED = "recognized"  # (fork, Q589)
+    SOURCE = "source"
+    TRANSCODED = "transcoded"
 
 
 class Cloud115PlanSortField(StrEnum):
@@ -62,6 +65,8 @@ class Cloud115OriginalSortField(StrEnum):
     VIDEO = "video"
     """画面高度, 再时长."""
     UPDATED_AT = "updated_at"
+    SHA1 = "sha1"  # (fork, Q589)
+    KEY = "key"
 
 
 class Cloud115JobSortField(StrEnum):
@@ -70,6 +75,7 @@ class Cloud115JobSortField(StrEnum):
     STATUS = "status"
     SIZE = "size"
     UPDATED_AT = "updated_at"
+    PLACE = "place"  # (fork, Q589)
 
 
 def file_order(sort: Cloud115FileSortField | None, order: SortOrder | None) -> list[Any]:
@@ -115,6 +121,13 @@ def original_order(sort: Cloud115OriginalSortField | None, order: SortOrder | No
         Cloud115OriginalSortField.SIZE: [col(Cloud115Original.size)],
         Cloud115OriginalSortField.VIDEO: [col(Cloud115Original.height), col(Cloud115Original.duration_s)],
         Cloud115OriginalSortField.UPDATED_AT: [col(Cloud115Original.updated_at)],
+        # (fork, Q589) 与单元格同一取值: 新包的 SHA-1, 没有就是旧文件第一卷的
+        Cloud115OriginalSortField.SHA1: [
+            func.coalesce(
+                col(Cloud115Original.pack_sha1), func.json_extract(col(Cloud115Original.sources), "$[0].sha1")
+            )
+        ],
+        Cloud115OriginalSortField.KEY: [col(Cloud115Original.key_id)],
     }
     default = [col(Cloud115Original.match_key), part, col(Cloud115Original.id)]
     return order_clauses(columns, sort, order, default)
@@ -129,6 +142,16 @@ def job_order(sort: Cloud115JobSortField | None, order: SortOrder | None) -> lis
         # 0 = 还不知道, 单元格是空的
         Cloud115JobSortField.SIZE: [case((size > 0, size))],
         Cloud115JobSortField.UPDATED_AT: [col(Cloud115Job.updated_at)],
+        # (fork, Q589) 单元格显示各文件的上级目录: 按第一个文件的路径排
+        Cloud115JobSortField.PLACE: [
+            func.lower(
+                func.coalesce(
+                    func.json_extract(col(Cloud115Job.plan), "$.cloud_files[0].path"),
+                    func.json_extract(col(Cloud115Job.plan), "$.files[0].cloud_path"),
+                    func.json_extract(col(Cloud115Job.plan), "$.files[0].local_path"),
+                )
+            )
+        ],
     }
     default: list[Any] = [
         case((col(Cloud115Job.status) == Cloud115JobStatus.WORKING, 0), else_=1),

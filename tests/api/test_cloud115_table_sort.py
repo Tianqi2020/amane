@@ -371,3 +371,87 @@ async def test_transcode_jobs(client: AsyncClient, repo: Repository, stop_worker
             "verdict": ([fourth, first, second, third], [first, fourth, second, third]),
         },
     )
+
+
+async def test_sources_by_recognized_source_and_transcoded(client: AsyncClient, repo: Repository) -> None:
+    """(fork, Q589) 来源表的「识别成 / 来源 / 转码」也能按表头排."""
+    fake = FakeCloud115()
+    for index, folder in enumerate(["/片", "/片/B", "/片/a", "/片/c"]):
+        fake.add(f"{folder}/ABC-{index:03}.mp4", size=10, sha1=f"A{index}")
+    rules = [{"path": "/片/c", "version": "破解"}, {"path": "/片/a", "transcoded": True}]
+    await _scan(client, repo, fake, folder_rules=rules)
+    own, upper, lower, last = "/片", "/片/B", "/片/a", "/片/c"
+    default = [own, upper, lower, last]
+    await _check(
+        client,
+        "cloud115/sources",
+        "path",
+        default,
+        {
+            "recognized": (default, default),  # 都没认出版本: 空值保持默认顺序
+            "source": ([last, own, upper, lower], [last, own, upper, lower]),
+            "transcoded": ([own, upper, last, lower], [lower, own, upper, last]),
+        },
+        key="folders",
+        params={"parent": "/片"},
+    )
+
+
+async def test_originals_by_sha1_and_key(client: AsyncClient, repo: Repository) -> None:
+    """(fork, Q589) 原版核实的 SHA-1 与密钥列能排, 空值在最后."""
+    rows: list[tuple[str | None, str | None, str | None]] = [
+        ("C", None, "k3"),
+        (None, "A", None),
+        (None, None, "k1"),
+        ("B", None, "k2"),
+    ]
+    async with repo._write_session() as session:
+        for index, (pack, old, key) in enumerate(rows, start=1):
+            session.add(
+                Cloud115Original(
+                    id=index,
+                    source_id=str(index),
+                    version="DMM",
+                    version_folder="DMM-原版",
+                    origin="/片/x.rar",
+                    path="/片/x.rar",
+                    packing="rar",
+                    sources=[{"sha1": old}] if old else [],
+                    pack_sha1=pack,
+                    key_id=key,
+                )
+            )
+        await session.commit()
+    await _check(
+        client,
+        "cloud115/repack/originals",
+        "id",
+        [1, 2, 3, 4],
+        {"sha1": ([2, 4, 1, 3], [1, 4, 2, 3]), "key": ([3, 4, 1, 2], [1, 4, 3, 2])},
+    )
+
+
+async def test_transfers_by_place(app: FastAPI, client: AsyncClient, repo: Repository, stop_worker: None) -> None:
+    """(fork, Q589) 传输表的「位置」列能排."""
+    await app.state.runtime.cloud115_jobs.aclose()
+    kind, status = Cloud115JobKind, Cloud115JobStatus
+    rows = [
+        (kind.UPLOAD, {"files": [{"name": "x.mp4", "size": 1, "cloud_path": "/c/x.mp4"}]}),
+        (kind.FETCH, {"files": [{"name": "x.mp4", "size": 1, "local_path": "/A/x.mp4"}]}),
+        (kind.CLOUD, {"cloud_files": [{"id": "1", "parent_id": "0", "name": "x.mp4", "size": 1, "path": "/b/x.mp4"}]}),
+        (kind.UPLOAD, {}),
+    ]
+    async with repo._write_session() as session:
+        for index, (what, plan) in enumerate(rows, start=1):
+            session.add(
+                Cloud115Job(
+                    id=index, kind=what, status=status.DONE, match_key=f"k{index}", plan=plan, updated_at=_at(9 - index)
+                )
+            )
+        await session.commit()
+    default = [1, 2, 3, 4]
+    got = [row["id"] for row in (await client.get("cloud115/jobs")).json()["items"]]
+    assert got == default
+    for order, want in (("asc", [2, 3, 1, 4]), ("desc", [1, 3, 2, 4])):
+        response = await client.get("cloud115/jobs", params={"sort": "place", "order": order})
+        assert [row["id"] for row in response.json()["items"]] == want, order
