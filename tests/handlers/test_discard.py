@@ -8,9 +8,10 @@ import hmac
 import json
 import os
 import shutil
+import threading
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -29,17 +30,22 @@ from amane.handlers import (
     TestModeUndoPayload,
 )
 from amane.library import InventoryStore
+from amane.library import discard as discard_files
 from amane.library.journal import ChangeJournal
 from amane.library.outputs import OutputsStore, set_outputs
 from amane.library.rar import password_matches_fingerprint
 from amane.library.rules import TRASH_DIRNAME
 from amane.library.undo import plan_undo, undo_fs_entry
-from tests.helpers import wait_until
+from amane.task_issues import run_collecting
+from tests.helpers import LOAD_TOLERANT_TIMEOUT, wait_until
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
+    from pydantic import BaseModel
+
     from amane.db.repository import Repository
+    from amane.handlers.protocol import TaskHandler, TaskResult
 
 VIDEO = b"video-bytes" * 100
 SUB = b"1\n00:00:01,000 --> 00:00:02,000\nhi\n"
@@ -371,6 +377,87 @@ async def test_discard_cancel_while_packing_leaves_originals(
     assert case.archives() == []
     assert not list(case.root.iterdir())
     assert (await case.refreshed()).discarded_at is None
+
+
+async def _cancel_inside(
+    handler: TaskHandler[Any, Any],
+    payload: BaseModel,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    *,
+    fail: bool = False,
+) -> asyncio.Task[TaskResult[Any]]:
+    """跑一个处理器, 等它进到 ``files.<name>`` (不可打断的最后一段) 时取消, 再放行."""
+    entered, release = threading.Event(), threading.Event()
+    real = getattr(discard_files, name)
+
+    def blocked(*args: Any, **kwargs: Any) -> Any:
+        entered.set()
+        assert release.wait(LOAD_TOLERANT_TIMEOUT)
+        if fail:
+            raise discard_files.DiscardError("放回失败")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(discard_files, name, blocked)
+    task = asyncio.create_task(run_collecting(handler, payload))
+    await wait_until(entered.is_set)
+    task.cancel()
+    await asyncio.sleep(0)
+    release.set()
+    await asyncio.wait({task}, timeout=LOAD_TOLERANT_TIMEOUT)
+    return task
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_discard_cancel_during_commit_is_recorded_done(
+    repo: Repository, tmp_path: Path, fake_rar: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(Q610) 原文件已开始挪走才取消: 做完, 按完成记, 结果里写明取消来晚了."""
+    case = await _make(repo, tmp_path, fake_rar)
+
+    task = await _cancel_inside(case.discard(), case.payload(), monkeypatch, "delete_staged")
+
+    result = task.result()
+    assert result.success, result.error
+    assert [w.code for w in result.warnings] == ["cancel_too_late"]
+    assert (await case.refreshed()).discarded_at is not None
+    assert not case.videos[0].exists()
+
+
+@pytest.mark.parametrize("step", ["place_back", "remove_restore_dir"])
+@pytest.mark.asyncio(loop_scope="function")
+async def test_restore_cancel_during_last_step_is_recorded_done(
+    repo: Repository, tmp_path: Path, fake_rar: str, monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    """(Q610) 放回或清临时目录时取消: 任务记完成, 结果有 restored 和「取消来晚了」."""
+    case = await _make(repo, tmp_path, fake_rar)
+    assert (await case.discard().handle(case.payload())).success
+    assert case.metadata.id is not None
+    payload = DiscardRestorePayload(metadata_id=case.metadata.id)
+
+    task = await _cancel_inside(case.restore(), payload, monkeypatch, step)
+
+    result = task.result()
+    assert result.success, result.error
+    assert result.result is not None and result.result.restored
+    assert [w.code for w in result.warnings] == ["cancel_too_late"]
+    assert (await case.refreshed()).discarded_at is None
+    assert case.videos[0].read_bytes() == VIDEO
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_restore_cancel_with_failing_last_step_stays_cancelled(
+    repo: Repository, tmp_path: Path, fake_rar: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = await _make(repo, tmp_path, fake_rar)
+    assert (await case.discard().handle(case.payload())).success
+    assert case.metadata.id is not None
+    payload = DiscardRestorePayload(metadata_id=case.metadata.id)
+
+    task = await _cancel_inside(case.restore(), payload, monkeypatch, "place_back", fail=True)
+
+    assert task.cancelled()
+    assert (await case.refreshed()).discarded_at is not None
 
 
 @pytest.mark.asyncio(loop_scope="function")

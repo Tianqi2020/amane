@@ -16,8 +16,10 @@ async def test_cancel_during_the_last_step_keeps_the_result() -> None:
         await release.wait()
         return "done"
 
+    dropped: list[bool] = []
+
     async def run() -> str:
-        result = await finish_despite_cancel(write())
+        result = await finish_despite_cancel(write(), on_dropped=lambda: dropped.append(True))
         await asyncio.sleep(0)  # 取消已作罢, 之后的等待不再抛
         return result
 
@@ -28,6 +30,7 @@ async def test_cancel_during_the_last_step_keeps_the_result() -> None:
     release.set()
 
     assert await task == "done"
+    assert dropped == [True]
 
 
 @pytest.mark.asyncio
