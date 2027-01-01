@@ -2789,7 +2789,8 @@ type TranslatableField = Literal[MetadataField.TITLE, MetadataField.PLOT, Metada
 
 
 def _default_translate_fields() -> list[TranslatableField]:
-    return [MetadataField.TITLE, MetadataField.PLOT]
+    # (fork) 默认不翻标题: NFO 标题写番号加日文原名 (要求清单 A-01)
+    return [MetadataField.PLOT, MetadataField.TAGS]
 
 
 _ENV_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
