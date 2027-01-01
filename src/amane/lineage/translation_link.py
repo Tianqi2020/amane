@@ -12,7 +12,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from difflib import SequenceMatcher
 from typing import Literal
 
-from ..llm.term_guard import protect
+from ..llm.term_guard import fewer_term_guards, protect
 from ..utils.text import normalize_long_text, strip_promo_boilerplate
 
 __all__ = ["carried_by", "made_from_voided_text", "successor_row"]
@@ -84,6 +84,12 @@ def made_from_voided_text(
         guarded = protect(form, required, aliases)
         sha = hashlib.sha256(guarded.text.strip().encode("utf-8")).hexdigest()
         output = outputs.get(sha)
+        if output is None:  # (fork, A-04) 术语表加名字之前记的
+            for older in fewer_term_guards(form, required, aliases):
+                old_sha = hashlib.sha256(older.text.strip().encode("utf-8")).hexdigest()
+                if (output := outputs.get(old_sha)) is not None:
+                    sha, guarded = old_sha, older
+                    break
         if output is None:
             return sha, False
         return sha, wanted in (output.strip(), (guarded.restore(output) or "").strip())

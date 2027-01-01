@@ -45,7 +45,7 @@ from .models import (
     ScrapePart,
     ScrapePayload,
 )
-from .translate_terms import KnownNames, actor_terms, film_terms
+from .translate_terms import KnownNames, actor_terms, film_terms, source_credits, split_parenthetical
 from .translation_retry import RETRY_PRIORITY
 
 if TYPE_CHECKING:
@@ -68,7 +68,7 @@ __all__ = [
     "repair_plot_entities",
 ]
 
-REJUDGE_ID = "translation-check-2"
+REJUDGE_ID = "translation-check-4"
 RELINK_ID = "translation-relink-1"
 """没开简介翻译时只补过译文记录; 整库重判 (``REJUDGE_ID``) 留到开了之后."""
 ENTITY_REPAIR_ID = "translation-entities-1"
@@ -91,12 +91,16 @@ def _source_plot(meta: Metadata, unmasked: Sequence[tuple[str, str]]) -> str:
     return text
 
 
-def film_has_problems(meta: Metadata, unmasked: Sequence[tuple[str, str]], target: Language) -> bool:
+def film_has_problems(
+    meta: Metadata, unmasked: Sequence[tuple[str, str]], target: Language, aliases: Sequence[str] = ()
+) -> bool:
+    """``aliases`` 是本片演员在库里的别名 (与刮削时的术语表同口径)."""
     plot = (meta.plot or "").strip()
     if not plot:
         return False
     source = _source_plot(meta, unmasked).strip() or plot
-    required = film_terms([*meta.actors], [*meta.directors], [], [], source)[0]
+    signed = source_credits(meta.raw, (meta.field_sources or {}).get(str(MetadataField.PLOT)))
+    required = film_terms([*meta.actors], [*meta.directors], aliases, [], source, signed=signed)[0]
     return bool(check_translation(plot, source, target, required))
 
 
@@ -166,7 +170,9 @@ async def _mark(store: LineageStore, step: str) -> None:
     await mark_rerun(store, [step], run_id="", task_id=None)
 
 
-def _bad_films(films: Sequence[tuple[Metadata, list[tuple[str, str]]]], target: Language) -> list[ScrapePayload]:
+def _bad_films(
+    films: Sequence[tuple[Metadata, list[tuple[str, str]], list[str]]], target: Language
+) -> list[ScrapePayload]:
     return [
         ScrapePayload(
             number=meta.number,
@@ -177,8 +183,8 @@ def _bad_films(films: Sequence[tuple[Metadata, list[tuple[str, str]]]], target: 
             no_organize=True,
             translation_retry=1,
         )
-        for meta, unmasked in films
-        if film_has_problems(meta, unmasked, target)
+        for meta, unmasked, aliases in films
+        if film_has_problems(meta, unmasked, target, aliases)
     ]
 
 
@@ -189,8 +195,15 @@ async def _queue_films(repo: Repository, store: LineageStore, target: Language, 
     for batch in _batches(ids):
         metas = sorted((m for m in await repo.get_metadata_by_ids(batch) if m.plot), key=lambda m: m.id or 0)
         unmasked = await repo.list_unmask_records_map([m.id for m in metas if m.id is not None])
+        cast = await repo.get_actors_by_names([*{split_parenthetical(a)[0] for m in metas for a in m.actors}])
+        known = await repo.get_actor_aliases_map([a.id for a in cast if a.id is not None]) if cast else {}
+        by_name = {a.name: known.get(a.id or 0, []) for a in cast}
         films = [
-            (m, [(r.original, r.restored) for r in unmasked.get(m.id or 0, []) if r.field == MetadataField.PLOT])
+            (
+                m,
+                [(r.original, r.restored) for r in unmasked.get(m.id or 0, []) if r.field == MetadataField.PLOT],
+                [alias for a in m.actors for alias in by_name.get(split_parenthetical(a)[0], [])],
+            )
             for m in metas
         ]
         payloads = await asyncio.to_thread(_bad_films, films, target)
@@ -233,6 +246,9 @@ async def _queue_actors(repo: Repository, store: LineageStore, target: Language,
             row = rows.get(actor_id)
             if row is None or row.source_hash != source_hash(actor.overview):
                 continue  # 还没译过的由下面的补译处理
+            if _misjudged(actor, row):  # 记成不用译、现在判为另一种语言的
+                bad.append(actor_id)
+                continue
             if row.status is OverviewTranslationStatus.OK:
                 shown = row.translated_text or ""
             elif row.status is OverviewTranslationStatus.SKIPPED and row.source_lang == "zh":
@@ -258,6 +274,9 @@ def _misjudged(actor: Actor, row: ActorOverviewTranslation) -> bool:
     if source is None or source.kind == "manual" or row.status is OverviewTranslationStatus.OK:
         return False
     if row.source_lang != source.lang and source.lang in ("en", "zh"):  # 这次改判只改出这两种
+        return True
+    # (fork) 记成不用译 (中文) 的, 现在判为日文: 页面上是没译的日文
+    if row.status is OverviewTranslationStatus.SKIPPED and row.source_lang == "zh" and source.lang == "ja":
         return True
     return row.status is OverviewTranslationStatus.FAILED and row.error_kind == str(
         TranslationFailureKind.INVALID_OUTPUT

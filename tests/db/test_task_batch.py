@@ -237,6 +237,7 @@ async def test_batch_cancel_queued_running_and_filter(repo: Repository, tmp_path
         "skipped_other_descendants": 0,
         "skipped_retained": 0,
         "skipped_permanent": 0,  # (fork)
+        "skipped_unreviewed": 0,  # (fork, R-94)
         "note": None,
         "missing": 0,
         "submitted": 0,

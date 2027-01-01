@@ -26,6 +26,7 @@ from amane.crawlers.models import SearchQuery
 from amane.crawlers.site_roles import FILM_METADATA_SITES, MULTI_LANGUAGE_SITES
 from amane.crawlers.sites.javtrailers import (
     JavTrailersCrawler,
+    _dmm_trailers,
     parse_payload,
     parse_search_hits,
     parse_video,
@@ -108,6 +109,7 @@ class TestProfile:
             MetadataField.POSTER_URLS,
             MetadataField.THUMB_URLS,
             MetadataField.EXTRAFANART,
+            MetadataField.TRAILER_URLS,  # (fork) 只给 DMM 服务器的原地址
         }
 
     def test_default_rescue_route_ends_with_javtrailers_and_main_route_has_none(self) -> None:
@@ -175,7 +177,7 @@ class TestParse:
         assert meta.poster_urls == ["https://awsimgsrc.dmm.co.jp/pics_dig/digital/video/ssis00001/ssis00001ps.jpg"]
         assert len(meta.extrafanart) == 10
         assert meta.extrafanart[0] == f"{DMM}/ssis00001/ssis00001jp-1.jpg"  # 小样图换成高清副本
-        assert meta.trailer_urls and "media.javtrailers.com" in meta.trailer_urls[0]
+        assert meta.trailer_urls == []  # (fork) 这一页的原地址在 r18.com, 不在 DMM 服务器上; 转发地址不收
         assert "美乳" in meta.tags
 
     def test_now_printing_gives_no_cover_and_no_stills(self) -> None:
@@ -365,3 +367,13 @@ def test_revive_terminates_on_self_referencing_reactive_wrapper() -> None:
     assert _revive([["Reactive", 0]], 0) is None
     assert _revive([["Reactive", 1], ["Ref", 0]], 0) is None  # 两个包装互指
     assert _revive([["Reactive", 1], {"a": 2}, "x"], 0) == {"a": "x"}  # 正常包装照常还原
+
+
+def test_only_dmm_server_trailers_are_taken() -> None:
+    """(fork) 预告只收 DMM 服务器的原地址, HLS 清单换成直链各档."""
+    plain = "https://cc3001.dmm.co.jp/litevideo/freepv/a/abc/abc00001/abc00001_dmb_w.mp4"
+    assert _dmm_trailers(plain) == [plain]
+    derived = _dmm_trailers("https://cc3001.dmm.co.jp/hlsvideo/freepv/a/abc/abc00001/playlist.m3u8")
+    assert derived and all(url.endswith(".mp4") and "/litevideo/" in url for url in derived)
+    assert _dmm_trailers("https://media.javtrailers.com/litevideo/freepv/a/abc/abc00001/x.mp4") == []
+    assert _dmm_trailers("") == []

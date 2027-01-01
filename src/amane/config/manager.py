@@ -2841,6 +2841,16 @@ class LLMConfig(SettingsModel):
 
     local_service: LocalServiceConfig = Field(default_factory=LocalServiceConfig)
 
+    # (fork, E-21) 译后检查与人名保护的阈值
+    check_min_lost_number: int = Field(default=3, ge=1, le=100000)
+    """原文里不小于它的数 (年份除外) 在译文里没了就排重译."""
+
+    check_min_invented_number: int = Field(default=10, ge=1, le=100000)
+    """译文里不小于它、原文推不出的阿拉伯数字算凭空多出, 译文不采用."""
+
+    check_min_hiragana_alias: int = Field(default=4, ge=2, le=20)
+    """演员的全平假名别名至少这么长才要求译文原样保留 (短的多半和普通词同形); 来源署名用这个值减 1 (至少 2)."""
+
     @field_validator("translate_fields")
     @classmethod
     def _dedupe_fields(cls, value: list[TranslatableField]) -> list[TranslatableField]:

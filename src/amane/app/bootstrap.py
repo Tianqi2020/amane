@@ -56,6 +56,7 @@ from ..handlers.actor_site_backfill import (
     queue_avbase_renamed_backfill,
     sync_new_profile_sites,
 )
+from ..handlers.cloud115_stale import cancel_unreviewed_applies
 from ..handlers.discard_keys import backfill_discard_key_ids
 from ..handlers.duration_review import check_durations, restore_held_organize
 from ..handlers.facet_rule_rerun import FacetRuleRerun  # (fork)
@@ -691,6 +692,10 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
             report_partial_backups(cold.data_dir)
     except Exception:
         logger.warning("partial backup check failed", exc_info=True)
+    # (fork, R-94) 升级前排着的 115 整理任务没记用户看过的清单: 取消并告警; 须在放回中断任务之后、worker 启动之前
+    await steps.run(
+        "cloud115_stale_apply", "升级前排着的 115 整理任务没取消成", partial(cancel_unreviewed_applies, repo, alerts), 0
+    )
     await steps.run("organize_intents", "启动时整理中断对账没做成", _reconcile_organize, None)
 
     async def _release_want_writing() -> None:

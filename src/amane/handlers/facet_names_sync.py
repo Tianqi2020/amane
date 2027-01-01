@@ -79,7 +79,7 @@ from ..db.models import FacetKind, TaskType
 from ..db.repository import Repository
 from ..db.sqlite_migrate import BACKUP_DIRNAME, backup_sqlite_database
 from ..enum_text import enum_text  # (fork)
-from ..enums import MetadataField
+from ..enums import MetadataField, SiteName
 from ..lineage.guard import lineage_write
 from ..observability import get_task_id
 from ..utils.name_key import match_key
@@ -485,9 +485,27 @@ async def analyze_kind(
         compare = lookup.compare_of(kind, metadata_id)
         return compare is not None and not compare.r18_sourced and needs_rescrape(plan, compare)
 
+    # (fork, A-08) DMM 页写的名字认得出是某一个牌子时, 这部片按它, r18dev 的牌子编号盖不过它 (AEG-003: DMM 写
+    # バミューダ/妄想族, r18dev 记 Prestige).
+    ruled = {m for m, *_ in await repo.film_rule_states(kind)}
+    official: dict[int, int] = {}
+    dmm_spellings = await repo.film_raw_spellings(
+        kind, ruled | {c.metadata_id for c in by_film.film_changes}, site=SiteName.DMM.value
+    )
+    for metadata_id, spellings in dmm_spellings.items():
+        owners = {index for spelling in spellings for index in plan.owners_of(spelling)}
+        if len(owners) == 1:
+            official[metadata_id] = owners.pop()
+
     kept_changes: list[FilmChange] = []
     for change in by_film.film_changes:
-        if held(change.metadata_id):
+        if (own := official.get(change.metadata_id)) is not None and plan.brand_for_ids(change.ids) != own:
+            out_name = change.old
+            by_film.conflicts[:] = [
+                replace(c, moved=max(0, c.moved - 1)) if out_name in (c.name, c.target) else c
+                for c in by_film.conflicts
+            ]
+        elif held(change.metadata_id):
             by_film.conflicts[:] = [
                 replace(c, moved=max(0, c.moved - 1)) if change.old in (c.name, c.target) else c
                 for c in by_film.conflicts
@@ -505,6 +523,7 @@ async def analyze_kind(
         if held(metadata_id):
             continue  # 要重刮的片: 只列出来, 不动它的结论
         index = plan.brand_index(found.brand_id) if found.in_r18 and found.brand_id is not None else None
+        index = official.get(metadata_id, index)  # 以前写下的逐片结论和 DMM 页对不上的, 改回 DMM 的牌子
         display = plan.display_of(index) if index is not None and index not in reverted else None
         if index is not None and display is not None and display != target:
             by_film.film_changes.append(FilmChange(metadata_id, number, target, display, plan.brand_of(index).ids))

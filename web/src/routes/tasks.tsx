@@ -597,6 +597,7 @@ function TasksPage() {
       const blockedOther = res.skipped_other_descendants ?? 0;
       const retained = res.skipped_retained ?? 0;
       const translationKept = res.skipped_translation_failed ?? 0;
+      const unreviewed = res.skipped_unreviewed ?? 0; // (fork, R-94)
       const base =
         action === "delete" && blockedPending > 0
           ? t("batch.deleteSkipped", { count: res.affected ?? 0, skipped: blockedPending })
@@ -613,6 +614,7 @@ function TasksPage() {
       notifications.show({
         message: [
           base,
+          unreviewed > 0 ? t("batch.skippedUnreviewed", { count: unreviewed }) : null,
           retained > 0 ? t("groups.clearRetained", { count: retained }) : null,
           translationKept > 0
             ? t("groups.clearTranslationFailed", { count: translationKept })

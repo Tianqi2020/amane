@@ -133,14 +133,18 @@ function GroupTasks({ group }: { group: TaskGroupItem }) {
     ...batchTasksMutation(),
     onSuccess: (res, vars) => {
       const action: TaskBatchAction = vars.body.action;
+      const unreviewed = res.skipped_unreviewed ?? 0; // (fork, R-94)
+      const base =
+        action === "retry" && (res.skipped_permanent ?? 0) > 0
+          ? t("batch.retrySkippedPermanent", {
+              count: res.affected ?? 0,
+              skipped: res.skipped_permanent,
+            })
+          : t(`batch.${action}`, { count: res.affected ?? 0 });
       notifications.show({
-        message:
-          action === "retry" && (res.skipped_permanent ?? 0) > 0
-            ? t("batch.retrySkippedPermanent", {
-                count: res.affected ?? 0,
-                skipped: res.skipped_permanent,
-              })
-            : t(`batch.${action}`, { count: res.affected ?? 0 }),
+        message: [base, unreviewed > 0 ? t("batch.skippedUnreviewed", { count: unreviewed }) : null]
+          .filter(Boolean)
+          .join(t("batch.separator")),
         // (fork) 做完了用完成色, 只是排上队 (重试) 用已提交色.
         color: notificationColor(action === "retry" ? "submitted" : "success"),
       });

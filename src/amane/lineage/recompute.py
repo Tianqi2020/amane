@@ -487,6 +487,7 @@ def compare(
     edition_review_fields: Sequence[str] = (),  # (fork)
     materialized: Materialized | None = None,
     settled_hd: Collection[str] = (),
+    restored: Mapping[str, Sequence[str]] | None = None,  # (fork, Q573)
     stored_unmask: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
     stale_costar_names: Sequence[str] = (),
     costar_changes: Sequence[str] = (),
@@ -532,6 +533,10 @@ def compare(
     ).items():  # (fork)
         result.detail[name] = diff
         result.changed.append(name)
+    for name, urls in (restored or {}).items():  # (fork, Q573) 现用网址是占位图, 重做图片时换回记过的那张
+        result.detail[name] = {"stored": next(iter(getattr(stored, name) or []), None), "candidate": urls[0]}
+        if name not in locked_now and name not in result.changed:
+            result.changed.append(name)
     typed = retyped(stored.content_type, stored.number, getattr(outcome, "written_raw", None))  # (fork)
     if typed is not stored.content_type:
         result.detail["content_type"] = {"stored": str(stored.content_type), "candidate": str(typed)}
