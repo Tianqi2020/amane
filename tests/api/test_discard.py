@@ -216,6 +216,7 @@ async def test_list_discarded_filter_combines_with_search_and_paging(
     assert await numbers_of() == (["ABC-001", "ABC-003", "XYZ-001"], 3)
     assert await numbers_of(discarded="true") == (["ABC-002", "XYZ-002"], 2)
     assert await numbers_of(discarded="false") == (["ABC-001", "ABC-003", "XYZ-001"], 3)
+    assert await numbers_of(include_discarded="true") == (sorted(numbers), 5)  # (fork, Q589) 都显示
     # 与搜索组合
     assert await numbers_of(search="ABC") == (["ABC-001", "ABC-002", "ABC-003"], 3)  # (fork) 搜索时弃置片可搜到
     assert await numbers_of(search="ABC", discarded="true") == (["ABC-002"], 1)

@@ -51,6 +51,7 @@ import {
   type FilePhaseFilters,
   type PerformerFlagFilters,
   type PlotTranslationState,
+  type DiscardFilter,
   type HasFilesFilter,
 } from "@/components/media/facet-filter-controls";
 import {
@@ -127,6 +128,11 @@ function triToSearch(value: HasFilesFilter): "true" | "false" | undefined {
   return undefined;
 }
 
+// (fork) 弃置筛选: 默认 / 只显示 / 不显示 / 都显示
+function parseDiscarded(value: "true" | "false" | "all" | undefined): DiscardFilter {
+  return value === "all" ? "all" : parseHasFiles(value);
+}
+
 function MetaIndexPage() {
   const { t } = useTranslation(["metadata", "common", "savedQueries"]);
   const search = Route.useSearch();
@@ -139,7 +145,7 @@ function MetaIndexPage() {
 
   const hasFiles = parseHasFiles(search.has_files);
   const vr = parseHasFiles(search.vr);
-  const discarded = parseHasFiles(search.discarded);
+  const discarded = parseDiscarded(search.discarded);
   const libraryIds = search.library_id ?? [];
   const { data: librariesData } = useQuery(listLibrariesOptions());
   const libraries = librariesData?.items ?? [];
@@ -214,7 +220,8 @@ function MetaIndexPage() {
     library_id: libraryIds.length > 0 ? libraryIds : undefined,
     has_files: hasFiles === null ? undefined : hasFiles,
     vr: vr === null ? undefined : vr,
-    discarded: discarded === null ? undefined : discarded,
+    discarded: typeof discarded === "boolean" ? discarded : undefined,
+    include_discarded: discarded === "all" ? true : undefined,
     has_subtitle: filePhase.has_subtitle === null ? undefined : filePhase.has_subtitle,
     uncensored: filePhase.uncensored === null ? undefined : filePhase.uncensored,
     mosaic: filePhase.mosaic ?? undefined,
@@ -421,11 +428,11 @@ function MetaIndexPage() {
     });
   }
 
-  function setDiscardedFilter(value: HasFilesFilter) {
+  function setDiscardedFilter(value: DiscardFilter) {
     void navigate({
       search: (prev) => ({
         ...prev,
-        discarded: triToSearch(value),
+        discarded: value === "all" ? value : triToSearch(value),
         page: 1,
       }),
     });
@@ -859,7 +866,13 @@ function MetaIndexPage() {
           {discarded !== null && (
             <BrowseFilterChip
               color="yellow"
-              label={t(discarded ? "search.discardedOnly" : "search.discardedExclude")}
+              label={t(
+                discarded === "all"
+                  ? "search.discardedAll"
+                  : discarded
+                    ? "search.discardedOnly"
+                    : "search.discardedExclude",
+              )}
               onRemove={() => setDiscardedFilter(null)}
             />
           )}
