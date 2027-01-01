@@ -51,7 +51,7 @@ from ..aggregate.actor_overview_pick import has_facts, is_thin_overview
 from ..aggregate.actor_pair_settle import page_ref, pages_listing_both
 from ..aggregate.actor_second_evidence import Side, trusted_snapshots
 from ..aggregate.actor_unverified import ChainKind, other_owner_birthday, unbacked_generic_chain
-from ..aggregate.actor_vote import HEIGHT_GAP_CM, holds_level_figure  # (fork)
+from ..aggregate.actor_vote import holds_level_figure  # (fork)
 from ..aggregate.birthday_precision import PlaceholderTable, lone_new_year, table_from_entries
 from ..aggregate.birthday_slip import EARLY_DAY_SITES, SLIP_DAYS, days_apart
 from ..aggregate.cast_counter import MIN_NAME_PART
@@ -2239,21 +2239,39 @@ ACTOR_TARGETS["actor-q522-sougou-add-links"] = _sougou_work_entry_pages
 
 
 async def _q529_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
-    """(fork, Q529) 有 minnano / DMM 女优页快照的 (重读别名与读音), 以及库里女优编号和唯一官方署名编号对不上的演员."""
-    signed = await repo.list_actor_dmm_ids(actor_ids)
+    """(fork, Q529) 有 minnano / DMM 女优页快照的演员 (重读别名与读音)."""
+    return {
+        actor.id
+        for actor in await repo.get_actors(actor_ids)
+        if actor.id is not None and {SiteName.MINNANO, SiteName.DMM} & set(actor.raw or {})
+    }
+
+
+ACTOR_TARGETS["actor-q529-profile-fields"] = _q529_pages
+
+
+async def _q529_doubtful_fanza(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork, Q529) 库里女优编号从没以她本人的名字署过名、而别的官方编号署过的演员: 要取库里编号的 DMM 女优页核对是不是别人的."""
+    accepted: dict[int, set[str]] = {}
+    for row in await repo.list_actor_identity_records():
+        if row.status == SiteStatus.ACCEPTED and row.site != SiteName.DMM:
+            accepted.setdefault(row.actor_id, set()).add(row.site)
     found: set[int] = set()
     for actor in await repo.get_actors(actor_ids):
-        if actor.id is None:
+        if actor.id is None or not (kept := normalize_id("fanza", (actor.provider_ids or {}).get("fanza"))):
             continue
-        official = signed.get(actor.id, frozenset())
-        kept = normalize_id("fanza", (actor.provider_ids or {}).get("fanza"))
-        raw = actor.raw or {}
-        if SiteName.MINNANO in raw or SiteName.DMM in raw or (len(official) == 1 and kept and kept not in official):
+        names = [actor.name, *await repo.get_actor_aliases(actor.id)]
+        for site in accepted.get(actor.id, ()):
+            page = (actor.raw or {}).get(site)
+            if isinstance(page, Mapping) and isinstance(name := page.get("name"), str):
+                names.append(name)
+        credited = await repo.get_actor_credit_ids(actor.id, names)
+        if credited and kept not in credited and kept not in await repo.get_actor_recorded_dmm_ids(actor.id):
             found.add(actor.id)
     return found
 
 
-ACTOR_TARGETS["actor-q529-profile-fields"] = _q529_pages
+ACTOR_TARGETS["actor-q529-fanza-check"] = _q529_doubtful_fanza
 
 
 async def _q535_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
@@ -2334,14 +2352,15 @@ MOVIE_TARGETS["cast-q517-strangers"] = _q517_films
 
 
 async def _q531_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
-    """(fork, Q531) 有资料页简介写明生日改正的, 与各站身高相差 10 厘米以上的演员."""
+    """(fork, Q531) 有资料页简介写明生日改正的, 与各站身高相差到进审核门槛 (设置 ``height_review_gap_cm``) 的演员."""
+    gap = actor_settings().height_review_gap_cm
     found: set[int] = set()
     for actor in await repo.get_actors(actor_ids):
         pages = [page for page in (actor.raw or {}).values() if isinstance(page, Mapping)]
         heights = [h for page in pages if isinstance(h := page.get("height"), int)]
         if actor.id is not None and (
             any(corrected_birthday(str(page.get("overview") or "")) for page in pages)
-            or (heights and max(heights) - min(heights) >= HEIGHT_GAP_CM)
+            or (heights and max(heights) - min(heights) >= gap)
         ):
             found.add(actor.id)
     return found
@@ -2380,8 +2399,8 @@ ACTOR_TARGETS["actor-q595-gender-settled"] = _q595_unchecked
 
 
 async def _q567_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
-    """(fork, Q567) 共演待审因「有反证 / 发行早于出道」挂着的片."""
-    return await repo.costar_films_pending(("page_counter", "before_debut"))
+    """(fork, Q567) 共演待审因「有反证 / 发行早于出道 / 只有镜像站写」挂着的片 (按现行规则重判, 定不定得下由规则决定)."""
+    return await repo.costar_films_pending(("page_counter", "before_debut", "mirror_unchecked"))
 
 
 MOVIE_TARGETS["cast-q567-counter"] = _q567_films

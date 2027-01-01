@@ -860,7 +860,7 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
     ),
     RuleChange(
         id="actor-q529-profile-fields",
-        title="资料页解析: minnano 别名与タグ同名照收, DMM 女优读音收进别名; 女优编号与唯一官方署名编号对不上时按官方署名",
+        title="资料页解析: minnano 别名与タグ同名照收, DMM 女优读音收进别名",
         effective_at=datetime(2026, 12, 31, 23, 0, tzinfo=UTC),
         commit="",
         subject="actor",
@@ -870,6 +870,16 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
             "minnano",
             "dmm",
         ),
+    ),
+    RuleChange(
+        id="actor-q529-fanza-check",
+        title="库里女优编号从没以本人名字署过名的: 取它的 DMM 女优页核对, 页上是别人时换成本人署名的官方号",
+        effective_at=datetime(2026, 12, 31, 23, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+        refetch=("dmm",),
     ),
     RuleChange(
         id="actor-q538-xslist-birthday",

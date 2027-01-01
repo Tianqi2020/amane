@@ -10,8 +10,11 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from ..parsing.actor_name import year_marked_base
+from ..utils.name_key import match_key
 from .actor_dup import normalize_id
 from .actor_identity import source_group
+from .actor_site_ids import credit_parts
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Mapping
@@ -19,7 +22,7 @@ if TYPE_CHECKING:
     from ..crawlers.actor import ActorMetadata
     from .actor import AggregatedActor
 
-__all__ = ["pick_provider_id", "settle_provider_ids", "stored_form", "tie_unadopted"]
+__all__ = ["is_foreign_page", "pick_provider_id", "settle_provider_ids", "stored_form", "tie_unadopted"]
 
 _BARE_KEYS = frozenset({"wikidata", "imdb", "tmdb", "twitter", "instagram"})
 """库里按裸编号 / 用户名存的键. 别的键照页面原样 (minnano 项目里存整条网址; iafd 等的网址最后一段不是编号)."""
@@ -122,6 +125,20 @@ def pick_provider_id(
     return stored_form(key, first[top[0]])
 
 
+def _name_keys(names: Collection[str]) -> set[str]:
+    return {key for name in names for part in credit_parts(year_marked_base(name) or name) if (key := match_key(part))}
+
+
+def is_foreign_page(page: ActorMetadata | None, stored: str | None, own_names: Collection[str]) -> bool:
+    """(fork, Q529) 按库里女优编号 ``stored`` 取到的 DMM 女优页, 页上的名字 (含旧名与读音) 没有一个是她的名字或别名: 这个编号是别人的."""
+    if page is None or (kept := normalize_id("fanza", stored)) is None:
+        return False
+    if normalize_id("fanza", page.provider_ids.get("fanza")) != kept:
+        return False
+    theirs = _name_keys([page.name or "", *page.aliases])
+    return bool(theirs) and not theirs & _name_keys(own_names)
+
+
 def settle_provider_ids(
     merged: AggregatedActor,
     fetched: AggregatedActor,
@@ -129,13 +146,14 @@ def settle_provider_ids(
     adopted: Mapping[str, ActorMetadata | None] | None = None,
     unadopted: set[str] | None = None,
     signed: Collection[str] = (),
-    recorded: Collection[str] = (),
+    fanza_fix: str | None = None,
 ) -> AggregatedActor:
     """按 ``fetched.id_claims`` (本次可写编号的页给的值) 与 ``current`` (库内现值) 定 ``merged.provider_ids``; 只动本次有页面给值的键.
 
     ``adopted`` 是本次全部采用页 (``Resolution.kept``). ``unadopted`` 收下因不同来源组打平而不采用的键 (``fix_profile`` 据此记撤销记录).
     ``signed`` 是她的 DMM 女优编号 (``get_actor_dmm_ids``); 只有一个时, 带着它的名字页不算「只凭名字」.
-    ``recorded`` 是她名下官方站点记录过的全部女优编号 (``get_actor_recorded_dmm_ids``): 库内现值在其中就不按唯一署名改 (Q529).
+    ``fanza_fix``: 已查实库里女优编号是别人的 (``is_foreign_page``) 时换成的号 (Q529). 没查实时一律不因署名对不上而改号:
+    演员改名、重复登记会有几个都是她本人的官方号, 库里存哪一个都不算错.
     """
     ids = dict(merged.provider_ids)
     official = set(signed) if len(signed) == 1 else set()
@@ -157,15 +175,8 @@ def settle_provider_ids(
             continue
         if value := pick_provider_id(key, claims, current.provider_ids.get(key), backing, vouched):
             ids[key] = value
-        # (fork, Q529) 她的官方署名只带一个女优编号, 而各页面给的全不是它 (社区维护的维基常留着旧号或别人的号): 按官方署名 (清单 B-14)
-        # 库内现值是她名下官方记录过的编号 (DMM 一个名义一个号) 时说不出它错在哪, 不改
-        if (
-            key == "fanza"
-            and official
-            and not official & {normalize_id(key, raw) for raw in claims.values()}
-            and normalize_id(key, current.provider_ids.get(key)) not in set(recorded)
-        ):
-            ids[key] = next(iter(official))
+    if fanza_fix:
+        ids["fanza"] = fanza_fix
     for key, value in ids.items():  # 不经计票新写入的 (别的路径带进来的页面原值) 同样按现有写法存
         if value != current.provider_ids.get(key):
             ids[key] = stored_form(key, value)

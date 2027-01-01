@@ -9,7 +9,6 @@ import pytest
 from amane.aggregate.actor_identity import Resolution, SiteStatus
 from amane.config.manager import ActorScrapingConfig
 from amane.db.models import Actor
-from amane.db.repos.actor_field_reviews import AUTO_MAJORITY
 from amane.db.repository import Repository
 from amane.handlers.actor_scrape import _stated_dissent
 from amane.handlers.rule_targets import _q600_labels
@@ -50,7 +49,7 @@ def test_stated_dissent_drafts():
     by_field = {d.field: d for d in drafts}
     assert by_field["birthday"].resolution is None  # 待审
     assert by_field["birthday"].candidates == {"1999-08-07": ["wikipedia"]}
-    assert by_field["height"].resolution == AUTO_MAJORITY
+    assert by_field["height"].resolution is None  # (清单 B-18) 差得这么多: 待审
     assert by_field["height"].candidates["173"] == ["stashdb"]
 
 

@@ -3,7 +3,13 @@
 import pytest
 
 from amane.aggregate.actor import AggregatedActor, merge_actor_metadata, merge_actor_scrape_result
-from amane.aggregate.actor_id_vote import pick_provider_id, settle_provider_ids, stored_form, tie_unadopted
+from amane.aggregate.actor_id_vote import (
+    is_foreign_page,
+    pick_provider_id,
+    settle_provider_ids,
+    stored_form,
+    tie_unadopted,
+)
 from amane.aggregate.actor_withdraw import plan_withdrawal
 from amane.crawlers.actor import ActorMetadata
 from amane.db.models import FacetKind
@@ -181,23 +187,37 @@ def test_name_only_page_with_her_only_dmm_id_backs_the_stored_value(signed: list
     assert ("wikidata" not in merged.provider_ids) is dropped
 
 
-@pytest.mark.parametrize(
-    ("signed", "expected"),
-    [(["1061062"], "1061062"), (["1061062", "7"], "1008718"), (["1008718"], "1008718"), ([], "1008718")],
-)
-def test_q529_the_only_signed_dmm_id_beats_wiki_claims(signed: list[str], expected: str) -> None:
-    """(fork, Q529) 页面给的女优编号与她唯一的官方署名编号都对不上时按官方署名."""
+@pytest.mark.parametrize("signed", [["1061062"], ["1061062", "7"], []])
+def test_q529_a_signed_id_alone_never_replaces_the_stored_one(signed: list[str]) -> None:
+    """(fork, Q529) 改名或重复登记会让她有几个官方号: 只凭「署名号和库里号对不上」不改."""
     fetched = AggregatedActor(provider_ids={"fanza": "1008718"}, id_claims={"fanza": {"wikipedia": "1008718"}})
     current = AggregatedActor(provider_ids={"fanza": "1008718"})
     merged = settle_provider_ids(merge_actor_scrape_result(fetched, current), fetched, current, signed=signed)
-    assert merged.provider_ids["fanza"] == expected
-
-
-def test_q529_a_stored_id_recorded_under_her_is_kept() -> None:
-    """(fork, Q529) 库内现值是她名下官方记录过的编号时, 不按唯一署名改掉."""
-    fetched = AggregatedActor(provider_ids={"fanza": "1008718"}, id_claims={"fanza": {"wikipedia": "1008718"}})
-    current = AggregatedActor(provider_ids={"fanza": "1008718"})
-    merged = settle_provider_ids(
-        merge_actor_scrape_result(fetched, current), fetched, current, signed=["1061062"], recorded=["1008718"]
-    )
     assert merged.provider_ids["fanza"] == "1008718"
+
+
+def test_q529_an_id_proven_to_be_someone_elses_is_replaced_even_without_page_claims() -> None:
+    fetched = AggregatedActor()
+    current = AggregatedActor(provider_ids={"fanza": "1008718"})
+    merged = settle_provider_ids(merge_actor_scrape_result(fetched, current), fetched, current, fanza_fix="1061062")
+    assert merged.provider_ids["fanza"] == "1061062"
+
+
+@pytest.mark.parametrize(
+    ("page_name", "page_aliases", "foreign"),
+    [
+        ("柏木みあ", [], True),  # 别人的名字
+        ("羽月結菜", [], False),  # 展示名
+        ("柏木あみ", [], False),  # 她的别名
+        ("新名", ["柏木あみ"], False),  # 页面把她的旧名写在括号里
+        ("羽月 結菜", [], False),  # 只差空格
+        ("", [], False),  # 页面没有名字: 说明不了
+    ],
+)
+def test_q529_the_dmm_page_proves_the_id_foreign_only_by_name(
+    page_name: str, page_aliases: list[str], foreign: bool
+) -> None:
+    page = ActorMetadata(name=page_name, aliases=page_aliases, provider_ids={"fanza": "1008718"})
+    assert is_foreign_page(page, "1008718", ["羽月結菜(2019)", "柏木あみ"]) is foreign
+    assert is_foreign_page(page, "5", ["羽月結菜"]) is False  # 不是按库里这个号取的页
+    assert is_foreign_page(None, "1008718", ["羽月結菜"]) is False

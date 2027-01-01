@@ -89,7 +89,7 @@ def test_javbus_only_name_needs_the_wiki_and_another_site_as_counter_evidence():
         assert _by_name(kept)["山川三奈"] == ("pending", "mirror_unchecked")
 
 
-def test_page_listing_before_her_first_work_waits_for_review():
+def test_page_listing_before_her_first_work_is_not_added():
     result = _rule(["青空一花"], {"dmm": ["青空一花"]}, pages=[_page("山川三奈", ("javdb", "avbase"), early=True)])
     assert not result.added
     assert _by_name(result)["山川三奈"] == ("withdrawn", "before_debut")
@@ -438,11 +438,12 @@ def test_number_known_to_be_shared_holds_an_undated_page():
     sources = {"dmm": ["青空一花"], "javbus": ["青空一花"]}
     undated = _page("山川三奈", ("avbase",))
     shared = _rule(["青空一花"], sources, pages=[undated], elsewhere=[("白石二葉", "XQ-1 那一条是另一部片")])
-    assert not shared.added and _by_name(shared)["山川三奈"] == ("withdrawn", "page_counter")
+    # (Q567) 分不清是哪部片、分不清哪位是多的, 不是说得死的反证: 仍交人定
+    assert not shared.added and _by_name(shared)["山川三奈"] == ("pending", "page_counter")
     names = ("白石二葉", "黒木四季")
     waiting = [_page(n, ("avwiki_perfect",), unread=("avwiki_perfect",)) for n in names]
     crowded = _rule(["青空一花"], sources, pages=[undated, *waiting])
-    assert not crowded.added and _by_name(crowded) == {"山川三奈": ("withdrawn", "page_counter")}
+    assert not crowded.added and _by_name(crowded) == {"山川三奈": ("pending", "page_counter")}
 
 
 def test_page_added_person_stays_until_shown_wrong():
@@ -554,6 +555,12 @@ def test_agreed_cast_still_takes_two_independent_pages_and_sources_that_write_he
     split = {"dmm": _FOUR[:3], "avbase": _FOUR}
     open_cast = _rule(list(_FOUR), split, pages=[_page("椎名五月", ("avwiki_perfect",))])
     assert [a.name for a, _ in open_cast.added] == ["椎名五月"]
+
+
+def test_q567_a_disproved_newcomer_is_not_added():
+    """(fork, Q567) 条目共演者与名单零交集是反证: 直接不补、留依据 (可能是名单里某人的见 ``test_cast_counter``)."""
+    person = _page("山川三奈", ("javdb",), costars=("白石二葉", "黒木四季"), **_CAREER)
+    assert _by_name(_checked(person))["山川三奈"] == ("withdrawn", "page_counter")
 
 
 _FIVE = ["白雪一花", "若宮二葉", "及川三奈", "椎菜四季", "花澤美玲"]

@@ -692,14 +692,22 @@ def _counter_evidence(
         out.append(f"年代对不上: 本片比她库里别的作品晚 {person.years_after} 年以上")
     if others := _strangers(film, person, listed):
         out.append(f"她页面上本片条目写的共演者是 {'、'.join(others)}, 与现名单没有一个相同")
-    spellings = _spellings(film, person.name)
     out.extend(
         f"可能与名单里的 {name} 是同一人 (名或读音对得上: {found})"
+        for name, found in _same_name_candidates(film, person, listed)
+    )
+    return out
+
+
+def _same_name_candidates(film: _Film, person: PagePerson, listed: Sequence[str]) -> list[tuple[str, str]]:
+    """名单里可能就是她的人 ``(名字, 对得上的写法)`` (归 Q561 判, 这里不当反证)."""
+    spellings = _spellings(film, person.name)
+    return [
+        (name, found)
         for name in listed
         if not _born_apart(film, person, name)
         and (found := may_be_same_name(person.name, spellings, name, _spellings(film, name), writing_key))
-    )
-    return out
+    ]
 
 
 def _film_check(film: _Film, person: PagePerson, facts: PageFilmFacts, listed: Sequence[str]) -> tuple[bool, str]:
@@ -979,18 +987,19 @@ def rule_cast(
     crowded = _crowded(film, on_list, candidates, stated)
     vouched = _vouched(film, on_list, candidates)
 
-    def hold(person: PagePerson, reason: str, why: str) -> None:
+    def hold(person: PagePerson, reason: str, why: str, *, disproved: bool = False) -> None:
         # (fork) 页面核对过、说不出错在哪的不从名单上拿掉. (Q517) 条目写的共演者与名单上别的人一个都对不上是说得出的反证:
         # 库里旧值不是证据, 按新补的人办
         if person.listed and person.confirmed and not _strangers(film, person, on_list):
             doubts[person.name] = why
             add(person.name, person.sites, "actor_pages")
             return
-        pend(person, reason, why)
+        pend(person, reason, why, disproved=disproved)
 
-    def pend(person: PagePerson, reason: str, why: str) -> None:
-        # (fork, Q567, 清单 E-09) 程序自己查到反证的新人直接不补、留依据, 不进待审; 名单上原有的仍交人定
-        status = "withdrawn" if reason == "page_counter" and not person.listed else "pending"
+    def pend(person: PagePerson, reason: str, why: str, *, disproved: bool = False) -> None:
+        # (fork, Q567, 清单 E-09) ``disproved``: 页面条目对不上 (共演者零交集、位置上另有其人)、年代对不上、同番号是另一部片,
+        # 这样的新人直接不补、留依据, 不进待审; 名单上原有的, 「可能是名单里某人」(归 Q561) 与只是分不清哪位多出来的仍交人定
+        status = "withdrawn" if disproved and reason == "page_counter" and not person.listed else "pending"
         entry = _entry(film, person.name, status, reason)
         entry["basis"] = f"本人资料页列了本片的站: {'、'.join(sorted(person.sites))}; {why}"
         groups = list(dict.fromkeys(map(source_group, person.sites)))
@@ -1027,9 +1036,10 @@ def rule_cast(
                 person,
                 "page_counter",
                 f"反证: 列她的只有她本人的资料页 (一个独立来源), 页面上的共演者之外那个位置影片各来源一致写的是别人: {'、'.join(agreed)}",
+                disproved=not _same_name_candidates(film, person, on_list),
             )
         elif gap := _entry_mismatch(film, person, on_list, raw_names, pages, trust_official=not real):  # (fork, Q324)
-            pend(person, "page_counter", f"反证: {gap}")
+            pend(person, "page_counter", f"反证: {gap}", disproved=not _same_name_candidates(film, person, on_list))
         else:
             against = [
                 *_counter_evidence(film, person, on_list, other_film, "" if person.name in vouched else crowded),
@@ -1045,7 +1055,10 @@ def rule_cast(
                 # (Q517) 认不出页面这条是本片, 就没有留在名单里的依据: 撤下记待审, 由用户定
                 pend(person, "page_unmatched_listed", f"库里名单上有她, 待审里定{note}")
             elif against:
-                hold(person, "page_counter", "反证: " + "; ".join(against) + note)
+                disproved = bool(
+                    _strangers(film, person, on_list) or person.years_after or (other_film and not person.same_work)
+                ) and not _same_name_candidates(film, person, on_list)
+                hold(person, "page_counter", "反证: " + "; ".join(against) + note, disproved=disproved)
             elif not person.confirmed:
                 hold(
                     person,

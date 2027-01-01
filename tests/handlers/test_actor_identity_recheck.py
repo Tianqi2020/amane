@@ -24,7 +24,9 @@ from amane.db.models import (
     TaskType,
 )
 from amane.db.repo_types import FacetGroupDraft
+from amane.db.repos.actor_field_reviews import ActorIdentityDraft
 from amane.enums import ActorGender, SiteName
+from amane.handlers import rule_targets
 from amane.handlers.actor_scrape import ActorScrapeHandler
 from amane.handlers.models import ActorScrapePayload
 
@@ -473,3 +475,26 @@ async def test_gender_settled_in_the_same_scrape_rechecks_unchecked_sites(repo: 
     assert actor.gender is ActorGender.FEMALE
     records = {r.site: r.status for r in await repo.list_actor_identity_records(actor_id)}
     assert records.get("javdatabase") not in (None, "unchecked")
+
+
+async def test_registry_rerun_rechecks_unchecked_sites_of_an_actor_whose_gender_is_already_known(
+    repo: Repository,
+) -> None:
+    """(fork, Q595) 已有数据: 性别早已是 female、还有 ``unchecked`` 记录的演员, 按登记挑中后离线重刮一次就重核掉."""
+    actor_id = await _actor(repo, "甲乙", "UC-8", gender=ActorGender.UNKNOWN)
+    factory = _Factory(
+        {
+            "avbase": _Crawler(None),
+            "minnano": _Crawler(ActorMetadata(name="甲乙", film_numbers=["UC-8"], films_complete=True)),
+            "javdatabase": _Crawler(ActorMetadata(name="甲乙")),
+        }
+    )
+    hot = _hot(SiteName.AVBASE, SiteName.MINNANO, SiteName.JAVDATABASE)
+    await _run(repo, factory, hot, ActorScrapePayload(actor_id=actor_id))
+    draft = ActorIdentityDraft("javdatabase", "none", "unchecked", 0, 0, "性别未知, 没有作品佐证", {}, None)
+    await repo.replace_actor_identity_records(actor_id, [draft])
+    await repo.update_actor(actor_id, gender=ActorGender.FEMALE)
+    assert actor_id in await rule_targets.actor_targets(["actor-q595-gender-settled"], repo, [actor_id])
+    await _run(repo, factory, hot, ActorScrapePayload(actor_id=actor_id, offline=True, no_organize=True))
+    records = {r.site: r.status for r in await repo.list_actor_identity_records(actor_id)}
+    assert records["javdatabase"] != "unchecked"

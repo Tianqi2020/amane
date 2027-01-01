@@ -25,7 +25,7 @@ from ..aggregate.actor_avatar import (  # (fork)
 from ..aggregate.actor_conflict_settle import user_decided  # (fork)
 from ..aggregate.actor_dup import normalize_id  # (fork) wikidata 按编号查人
 from ..aggregate.actor_fill_only import apply_fill_only  # (fork)
-from ..aggregate.actor_id_vote import settle_provider_ids  # (fork)
+from ..aggregate.actor_id_vote import is_foreign_page, settle_provider_ids  # (fork)
 from ..aggregate.actor_identity import (
     BIRTHDAY_CONTRADICTION_YEARS,
     PAGE_MIXED,
@@ -470,6 +470,39 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                     reason = "gender settled"
                 _add_followups(result, await self._recheck_offline(payload.actor_id, reason, sync_nfo=payload.sync_nfo))
             return result
+
+    async def _foreign_fanza_fix(
+        self,
+        actor: Actor,
+        by_site: Mapping[str, ActorMetadata | None],
+        resolution: Resolution,
+        aliases: Sequence[str],
+    ) -> str | None:
+        """(fork, Q529) 库里女优编号查实是别人的, 且能唯一确定她本人的号时返回后者.
+
+        查实 = 按库里编号取到的 DMM 女优页, 名字既不是她的展示名 / 别名, 也不是身份核对通过的页面名字. 她的号取她影片里以这些名字署名的
+        官方编号, 不唯一就不改; 库里的号官方站点记录在她名下过的也不改."""
+        page = by_site.get(SiteName.DMM)
+        stored = (actor.provider_ids or {}).get("fanza")
+        verified = [
+            name
+            for site, status in resolution.status.items()
+            if site != SiteName.DMM
+            and status is SiteStatus.ACCEPTED
+            and (meta := by_site.get(site)) is not None
+            and (name := meta.name)
+        ]
+        names = [actor.name, *aliases, *verified]
+        if actor.id is None or not is_foreign_page(page, stored, names):
+            return None
+        kept = normalize_id("fanza", stored)
+        if kept in await self._repo.get_actor_recorded_dmm_ids(actor.id):
+            return None
+        found = await self._repo.get_actor_credit_ids(actor.id, names) - {kept}
+        if len(found) != 1:
+            current().warning("actor fanza id belongs to someone else", actor_id=actor.id, candidates=sorted(found))
+            return None
+        return next(iter(found))
 
     async def _gender_settled(self, before: Actor, after: Actor) -> bool:
         """(fork, Q595) 性别是这次刮削里才定下的, 而有站因为「性别未知、没有作品佐证」没用上: 那次判定记下的输入指纹已是新性别,
@@ -1244,9 +1277,9 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         merged = merge_actor_scrape_result(site_agg, current_agg)
         tied_ids: set[str] = set()  # (fork) 不同来源组打平、不采用的编号键
         signed_ids = await self._repo.get_actor_dmm_ids(payload.actor_id)
-        recorded_ids = await self._repo.get_actor_recorded_dmm_ids(payload.actor_id)  # (fork, Q529)
+        fanza_fix = await self._foreign_fanza_fix(actor, by_site, resolution, existing_aliases)  # (fork, Q529)
         merged = settle_provider_ids(
-            merged, site_agg, current_agg, resolution.kept, tied_ids, signed_ids, recorded_ids
+            merged, site_agg, current_agg, resolution.kept, tied_ids, signed_ids, fanza_fix
         )  # (fork) 编号按来源组计票
         # AUTO 写入: 锁定字段保留库内值; 下载与任务结果同以过滤后集合为准, 不为注定丢弃的新图下载.
         merged = filter_locked_person_data(merged, locked=locked_fields_of(actor), current=actor_to_aggregated(actor))
@@ -2770,8 +2803,8 @@ def _closed(draft: ActorFieldReviewDraft, resolution: Resolution) -> ActorFieldR
 def _stated_dissent(
     actor: Actor, resolution: Resolution, listed: set[str], settings: ActorScrapingConfig
 ) -> list[ActorFieldReviewDraft]:
-    """(fork, Q531) 表决看不见的两种分歧, 只记行、不改值: 资料页简介写明生日改正为另一天 (待审); 只填空来源的身高差到进审核的门槛
-    (多数已定, 记成已结案, 同 ``minority_conflicts``)."""
+    """(fork, Q531) 表决看不见的两种分歧, 只记待审行、不改值: 资料页简介写明生日改正为另一天; 只填空来源的身高差到进审核的门槛
+    (清单 B-18)."""
     raw = actor.raw or {}
     out: list[ActorFieldReviewDraft] = []
     said: dict[str, list[str]] = {}
@@ -2809,7 +2842,7 @@ def _stated_dissent(
                 kept_value=actor.height,
                 reason=f"保留 {actor.height} 厘米; 只填空来源给出的值差得太多: "
                 + "、".join(f"{v} ({'/'.join(sites)})" for v, sites in found.items()),
-                resolution=AUTO_MAJORITY,
+                evidence_digest="stated",  # 按多数结掉的同一组候选要重开
             )
         )
     return out
