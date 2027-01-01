@@ -49,6 +49,7 @@ from ..net.errors import (
 )
 from ..net.exit_errors import ExitsUnavailable  # (fork)
 from ..net.host_exclusive import HostExclusive
+from ..net.http import render_exit  # (fork)
 from ..net.proxy_pool import ExitRouter  # (fork)
 from ..net.recording import bind_page_sink, exit_for, get_page_sink, reset_page_sink
 from ..net.site_accounts import NO_BROWSER_DETAIL, AccountPicker  # (fork) 多账号
@@ -1003,19 +1004,20 @@ class HttpClient:
                 FailureReason.CRAWLER_UNAVAILABLE, url=url, detail="browser backend disabled: form POST needs a solver"
             )
         async with self._render_slot(url):
-            await self._web.acquire(url)
-            with self._paid():
-                result = await self._browser.post_form(
-                    url,
-                    data=data,
-                    cookies=self._merge_cookies(url, cookies),
-                    timeout=timeout,
-                    proxy=self._render_proxy(url),
-                    scope=self._scope(
-                        url
-                    ),  # (fork) JavLibrary 状态同步: 带 cookie 的直连 POST 按站点范围复用 clearance
-                    confirm=confirm,  # (fork)
-                )
+            with self._render_exit(url):  # (fork, Q485)
+                await self._web.acquire(url)
+                with self._paid():
+                    result = await self._browser.post_form(
+                        url,
+                        data=data,
+                        cookies=self._merge_cookies(url, cookies),
+                        timeout=timeout,
+                        proxy=self._render_proxy(url),
+                        scope=self._scope(
+                            url
+                        ),  # (fork) JavLibrary 状态同步: 带 cookie 的直连 POST 按站点范围复用 clearance
+                        confirm=confirm,  # (fork)
+                    )
         # 空正文不判 (写接口成功时可能就是空应答); 有正文先过一遍拦截页判定 (挑战页 / 封禁 / 登录页等).
         reason = classify_block(result.body) if result.body else None
         if reason is not None:
@@ -1110,21 +1112,24 @@ class HttpClient:
         options: dict[str, Any] = {"solver_only": True} if self._solver_only else self._skipped_backends(url)
         # 并发名额先于限速许可 (同直连请求); 渲染也受站点 max_concurrency 约束.
         async with self._render_slot(url):
-            await self._web.acquire(url)
-            with self._paid():
-                html, failure = await self._browser.get_page(
-                    url,
-                    scope=self._scope(url),
-                    backend=self._browser_backend,
-                    cookies=self._merge_cookies(url, cookies),
-                    headers=headers,
-                    wait_for=wait_for,
-                    timeout=timeout if timeout is not None else self._browser_timeout,
-                    # 有选择器时它就是就绪信号; 没有才退回到有上限的网络静默. 探测不必等静默.
-                    network_idle_timeout=None if wait_for is not None or not network_idle else _NETWORK_IDLE_TIMEOUT_MS,
-                    proxy=self._render_proxy(url),
-                    **options,
-                )
+            with self._render_exit(url):  # (fork, Q485)
+                await self._web.acquire(url)
+                with self._paid():
+                    html, failure = await self._browser.get_page(
+                        url,
+                        scope=self._scope(url),
+                        backend=self._browser_backend,
+                        cookies=self._merge_cookies(url, cookies),
+                        headers=headers,
+                        wait_for=wait_for,
+                        timeout=timeout if timeout is not None else self._browser_timeout,
+                        # 有选择器时它就是就绪信号; 没有才退回到有上限的网络静默. 探测不必等静默.
+                        network_idle_timeout=None
+                        if wait_for is not None or not network_idle
+                        else _NETWORK_IDLE_TIMEOUT_MS,
+                        proxy=self._render_proxy(url),
+                        **options,
+                    )
         if html is None:
             raise RequestError(
                 url, failure or RequestFailure(kind=FailureKind.UNEXPECTED, message="browser fetch failed")
@@ -1179,6 +1184,10 @@ class HttpClient:
         finally:
             pause_bypass.reset(token)
         return ConnectivityOutcome.ok(url, None)
+
+    def _render_exit(self, url: str) -> AbstractContextManager[None]:
+        """(fork, Q485) 限速许可按这一页实际走的出口归桶."""
+        return render_exit(self._render_proxy(url) or getattr(self._browser, "default_proxy", None))
 
     def render_proxy(self, url: str) -> str | None:
         """(fork) 本视图取这个网址的页面走哪个代理 (带过盾记录的直连要和它一致, 见 ``crawlers/solver_gate.py``)."""

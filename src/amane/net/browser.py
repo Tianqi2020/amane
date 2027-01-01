@@ -469,7 +469,12 @@ class BrowserPool:
     @property
     def has_default_proxy(self) -> bool:
         """(fork) 没有逐请求指定代理时会不会经别的代理发出 (全局代理 / solver 复用的代理)."""
-        return bool(self._proxy or self._solver_reuse_proxy)
+        return bool(self.default_proxy)
+
+    @property
+    def default_proxy(self) -> str | None:
+        """(fork, Q485) 没有逐请求指定代理时的出口 (限速按它归桶)."""
+        return self._proxy or self._solver_reuse_proxy
 
     def resolve(self, site_backends: Sequence[BrowserBackendName] | None = None) -> tuple[BrowserBackendName, ...]:
         """按尝试顺序给出后端: 全局非空用全局, 否则用网站自己的, 都没有用默认顺序."""
