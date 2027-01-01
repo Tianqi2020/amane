@@ -8,6 +8,7 @@
 import hashlib
 import os
 import re
+import stat
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
@@ -41,6 +42,20 @@ class NfoBackupOutcome(StrEnum):
     """已有的备份 (或同哈希的额外备份) 与现有 NFO 内容相同, 不另存."""
     EXTRA_BACKUP = "extra_backup"
     """已有备份但内容不同, 现有 NFO 另存成了 ``X.nfo.<sha>.bak``."""
+
+
+def read_only_refusal(nfo_path: Path) -> str | None:
+    """(fork, Q607) 只读的 NFO 一律不覆盖 (开着备份时改名顶替也不行, 只读挡不住改名): 返回写不了的原因, 可写或不存在为 ``None``.
+    同步调用, 异步里用 ``nfo_read_only``."""
+    if nfo_path.is_file() and not nfo_path.stat().st_mode & stat.S_IWRITE:
+        return f"NFO 是只读的, 不覆盖: {nfo_path}"
+    return None
+
+
+@in_thread
+def nfo_read_only(nfo_path: Path) -> str | None:
+    """(fork) ``read_only_refusal`` 的线程版."""
+    return read_only_refusal(nfo_path)
 
 
 def _sha256(path: Path) -> str | None:

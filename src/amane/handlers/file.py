@@ -57,7 +57,7 @@ from ..media import (
 )
 from ..media import write_nfo as write_nfo_file
 from ..media.archive_still import archive_refs  # (fork) 下架片剧照存档兜底
-from ..media.nfo_backup import NfoBackup, NfoBackupOutcome, backup_nfo
+from ..media.nfo_backup import NfoBackup, NfoBackupOutcome, backup_nfo, nfo_read_only
 from ..media.nfo_failure import nfo_backup_failed, undo_failed_nfo
 from ..media.pipeline import TRAILER_MAX_BYTES
 from ..media.placeholders import size_policy_from_config
@@ -914,10 +914,10 @@ async def _place_nfo(
 ) -> tuple[bool, str | None]:
     """按设置备份旧 NFO 再写; 返回 (是不是另存了一份备份, 没写成的原因)."""
     nfo_options = config.nfo if config is not None else NfoConfig()
-    nfo_error: str | None = None
+    nfo_error: str | None = await nfo_read_only(paths.nfo)  # (fork, Q607) 只读的不改名顶替、不覆盖
     nfo_extra_backup = False
     nfo_backup = NfoBackup(NfoBackupOutcome.NONE)
-    if nfo_options.backup_existing:
+    if nfo_error is None and nfo_options.backup_existing:
         try:
             nfo_backup = await backup_nfo(
                 paths.nfo, library_root=library_root, is_amane_output=outputs.is_recorded_file
