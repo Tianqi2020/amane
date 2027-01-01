@@ -13,7 +13,6 @@ from typing import TYPE_CHECKING, Any
 from weakref import WeakKeyDictionary
 
 from ..concurrency.priority import PrioritySemaphore
-from ..live_setting import live
 from ..net.errors import RequestError
 from ..net.proxy_pool import EXIT_PACED_HOSTS, ExitRouter, host_interval
 from .archive import COOLDOWN_DEFAULT, COOLDOWN_MAX, ArchiveGate, gate_scope
@@ -162,14 +161,12 @@ async def paced[T](client: HttpClient, host: str, interval: float, call: Callabl
                     retry_after = exc.failure.retry_after if exc.failure else None
                     gate.cool_down(
                         min(
-                            retry_after
-                            if retry_after is not None
-                            else live("network.archive_cooldown_seconds", COOLDOWN_DEFAULT),
-                            live("network.archive_cooldown_max_seconds", COOLDOWN_MAX),
+                            retry_after if retry_after is not None else COOLDOWN_DEFAULT,
+                            COOLDOWN_MAX,
                         )
                     )
                 elif left > 0:  # (fork) 全部 IP 都不能用: 门停到最早恢复的一个, 不另外计时
-                    gate.cool_down(min(left, live("network.archive_cooldown_max_seconds", COOLDOWN_MAX)))
+                    gate.cool_down(min(left, COOLDOWN_MAX))
             raise
 
     lanes = _lanes(client, host)  # (fork)

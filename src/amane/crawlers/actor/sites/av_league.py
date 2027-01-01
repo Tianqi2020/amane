@@ -37,7 +37,6 @@ from amane.parsing.actor_name import split_outside_brackets
 from amane.plugins.models import SourceCapability
 from amane.utils.dates import normalize_calendar_date
 
-from ....live_setting import live
 from ...archive import COOLDOWN_DEFAULT, COOLDOWN_MAX
 from ...base import CrawlerProfile
 from ...host_gate import cool_host, gate_for, one_visit, paced, site_interval, visits_waiting
@@ -247,8 +246,8 @@ class AvLeagueActorCrawler(ActorCrawler):
             # 过一阵再试 (到时按出口选择可能换到没被质询的出口); 不当「站内没有」.
             # (fork, Q374) 限速在 IP 层: 还有别的 IP 时只让被质询的那个休息, 没有才冷却整门
             seconds = min(
-                live("network.archive_cooldown_seconds", COOLDOWN_DEFAULT),
-                live("network.archive_cooldown_max_seconds", COOLDOWN_MAX),
+                COOLDOWN_DEFAULT,
+                COOLDOWN_MAX,
             )
             if not rest_challenged_exit(HOST, seconds):
                 gate_for(self.client, HOST).cool_down(seconds)
@@ -277,10 +276,8 @@ class AvLeagueActorCrawler(ActorCrawler):
                     self.client,
                     HOST,
                     min(
-                        retry_after
-                        if retry_after is not None
-                        else live("network.archive_cooldown_seconds", COOLDOWN_DEFAULT),
-                        live("network.archive_cooldown_max_seconds", COOLDOWN_MAX),
+                        retry_after if retry_after is not None else COOLDOWN_DEFAULT,
+                        COOLDOWN_MAX,
                     ),
                 )
             raise
