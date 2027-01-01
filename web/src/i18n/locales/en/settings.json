@@ -4183,7 +4183,7 @@
         }
       },
       "post_order": {
-        "label": "Post order of links on the Downloads page",
+        "label": "Post order (Downloads page links and auto-download order)",
         "description": "quality_first: higher quality first (per the quality priority below), subtitles first among equal quality (default); subtitle_first: posts with subtitle files first. \"Show only the first source with results\" always keeps the subtitle files",
         "options": {
           "subtitle_first": "Subtitles first",
