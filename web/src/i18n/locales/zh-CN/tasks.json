@@ -67,6 +67,10 @@
     "itemNoSubject": "{{step}}: {{reason}} × {{times}}",
     "redoFailed": "重试失败项",
     "redoSubmitted": "已提交重试",
+    "cancelTooLate": {
+      "step": "取消来晚了",
+      "reason": "取消来时已在最后一段, 已经做完"
+    },
     "emptyRoot": {
       "step": "没有删除",
       "reason": "库文件夹为空 (盘可能没挂上); 请先确认盘已挂上, 再看里面是不是确实清空了; 确实清空了的, 往里放任意一个文件, 再改用「清理失效记录」"

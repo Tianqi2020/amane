@@ -4,7 +4,7 @@ import os
 import sys
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePath
 from typing import TYPE_CHECKING
@@ -144,12 +144,16 @@ class _Handler(FileSystemEventHandler):
     def _matches(self, path: Path) -> bool:
         return self._scan.classify(path) is LibraryFileKind.MEDIA
 
-    def get_ready_files(self) -> list[Path]:
+    def get_ready_files(self, also_names: Collection[str] = ()) -> list[Path]:
+        """``also_names`` (fork, Q506): 这一轮有同名文件报了删除, 没过防抖窗口的同名新文件也一起交出 —— 移动的「删」与「建」
+        要在同一轮处理, 否则核对删除可能赶在认出移动之前删掉原来的行."""
         now = time.time()
         ready = []
         remaining = {}
         for path_str, timestamp in self._pending.items():
-            if now - timestamp >= self._debounce_seconds:
+            if now - timestamp >= self._debounce_seconds or (
+                also_names and Path(path_str).name.casefold() in also_names
+            ):
                 ready.append(Path(path_str))
             else:
                 remaining[path_str] = timestamp
@@ -425,7 +429,7 @@ class FileWatcher:
                 dir_deletes = handler.get_ready_dir_deletes() if self._on_dir_deleted else []
                 deletes = handler.get_ready_deletes() if self._on_file_deleted else []
                 moves = handler.get_ready_moves() if self._on_file_moved else []
-                files = handler.get_ready_files()
+                files = handler.get_ready_files({path.name.casefold() for path in deletes})
             # 目录前缀删除须先于创建: 同窗口内重建的文件应在清索引之后重新登记.
             if self._on_dir_deleted:
                 for path in dir_deletes:

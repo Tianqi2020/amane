@@ -209,6 +209,7 @@ from .identity import (
     build_views,
     compare_views,
     decision_basis,
+    dispute_by_witness,
     duration_screen,
     exclude_by_witness,
     exclusions_by_key,
@@ -713,6 +714,7 @@ async def aggregate(
         evidence_fill_sites=_evidence_fill_sites(graph, state),
         rule_reviews=_rule_reviews(state),
         identity_disputes=[exclusion.to_dict() for exclusion in state.disputed.values()],
+        unverified_keys=sorted(state.unverified),  # (fork, Q579)
         demoted_sources=[exclusion.to_dict() for exclusion in _unique_exclusions(state.demoted)],
         duration_relations={site: str(rel) for site, rel in state.duration.items()},
         released_invalid=dict(state.released_invalid),
@@ -1147,6 +1149,9 @@ class ExecutionState:
     rescue_accepted: list[SourceKey] = _f(default_factory=list)
     """第三段里通过身份核对且确实补上了字段的节点."""
     rescue_candidates: list[RescueCandidate] = _f(default_factory=list)
+    unverified: dict[SourceKey, tuple[FetchNode, MediaMetadata]] = _f(default_factory=dict)
+    """(fork, Q579) 没有参照、也没凑够独立佐证的兜底结果: 任何字段都不取它 (``usable``), 只留快照等身份待审;
+    后一轮取到能与它互相印证的结果时重新一起核对."""
     """第三段里通过身份核对、等交叉验证后采用的兜底结果 (按请求顺序)."""
     rescue_reports: dict[SourceKey, RescueSiteReport] = _f(default_factory=dict)
     """每个兜底站这一次的结果 (采用 / 丢弃原因 / 没查到 / 跳过原因)."""
@@ -1211,7 +1216,8 @@ class ExecutionState:
     def usable(self) -> dict[SourceKey, MediaMetadata | None]:
         """取值用的结果视图: 被排除与 held 的节点记成空结果 (键仍在, 不会中断字段链)."""
         views = {
-            key: (None if key in self.excluded or key in self.held else data) for key, data in self.fetched.items()
+            key: (None if key in self.excluded or key in self.held or key in self.unverified else data)
+            for key, data in self.fetched.items()
         }
         return _without_mixed_credits(views, self.mixed_credits)
 
@@ -2104,8 +2110,14 @@ def _check_identity_scoped(
         views = rest
     elif state.witness is not None and state.main_sites:
         # 第一段没有对立站 (证据没出过手): 第二段新站里用户本人的判断 / 文件时长足以排除的, 照排.
-        forced.update(witness_excludes_new_sites(views, state.witness, state.main_sites))
-        views = [v for v in views if v.site not in forced]
+        opposed = witness_excludes_new_sites(views, state.witness, state.main_sites)
+        if state.witness_report is not None and state.witness_report.decision is WitnessDecision.UNMATCHED:
+            # (fork, Q591) 第一段已定「手改值与所有来源都对不上」: 新站同样只记存疑
+            by_site = {v.site: v for v in views}
+            witness_disputed.update({s_: dispute_by_witness(by_site[s_], state.witness) for s_ in opposed})
+        else:
+            forced.update(opposed)
+            views = [v for v in views if v.site not in forced]
     found: dict[str, SiteExclusion] = {}
     disputed: dict[str, SiteExclusion] = {}
     reopened = False
@@ -4813,7 +4825,10 @@ async def _fetch_one(
                 )
             )
 
+    request_failed = False  # (fork, Q594) 请求没做成 (不含「没有这部片」)
+
     async def _fetch() -> MediaMetadata | None:
+        nonlocal request_failed
         # (fork) 上次明确答复「没有」且还在有效期内: 直接沿用, 不发请求也不记尝试 (``sources.answered``)
         if (
             pin is None
@@ -4838,6 +4853,7 @@ async def _fetch_one(
                     notes.extend(collector.notes)  # (fork)
                     probe_errors.extend(collector.probe_errors)
         except SourceError as exc:
+            request_failed = exc.reason is not FailureReason.NOT_FOUND
             if failures is not None:
                 failures[node.cache_key] = exc.reason
             if exc.detail == BROWSER_PAUSED_DETAIL:
@@ -4866,6 +4882,7 @@ async def _fetch_one(
             )
             raise
         except Exception as exc:
+            request_failed = True
             _attempt("error", type(exc).__name__)
             raise
         if found is None:
@@ -4898,6 +4915,13 @@ async def _fetch_one(
             and (reused := _use_cached(hit=False)) is not None
         ):
             return reused
+        # (fork, Q594) 强制刷新 (这次没带缓存) 时站点请求失败: 退回库里它自己的旧快照 (同点名重刮), 不让它整票缺席、字段临时改取别的站.
+        if request_failed and raw_cached is None and pin is None and node.cache_key not in (clue_mismatch or ()):
+            old = _find_snapshot(_FROZEN_RAW.get(), site, lang)
+            if old and retry_decision(old) not in ("skip", "refetch"):
+                cached = dict(old)
+                if (reused := _use_cached(hit=False)) is not None:
+                    return reused
         return node, None
     normalized = _normalize_source_text(fetched, site)
     _keep_full_cast(normalized, raw_cached or _find_snapshot(_FROZEN_RAW.get(), site, lang))  # (fork)
@@ -5587,9 +5611,11 @@ def _judge_without_reference(
 ) -> set[SourceKey]:
     """没有参照时的兜底身份核对 (``rescue.judge_without_reference``): 互相印证通过的进 ``rescue_candidates``, 其余记成身份待审.
 
-    没通过的不写入任何影片字段: 快照留在 ``state.fetched`` (落库时带 ``_identity`` 存疑标记, 见 ``aggregate`` 尾部), 站级存疑记进
-    ``state.disputed`` (维度 ``RESCUE_UNVERIFIED_DIMENSION``), 任务结果的 ``identity_disputes`` 与身份待审据此生成. 返回处理过的节点键.
+    没通过的不写入任何影片字段: 记进 ``state.unverified`` (按需站在字段链上, 靠它挡住取值); 快照留在 ``state.fetched`` (落库时带
+    ``_identity`` 存疑标记, 见 ``aggregate`` 尾部), 站级存疑记进 ``state.disputed`` (维度 ``RESCUE_UNVERIFIED_DIMENSION``), 任务结果的
+    ``identity_disputes`` 与身份待审据此生成. 前几轮没通过的和这一轮的一起核对, 这次凑够了就撤掉存疑. 返回处理过的节点键.
     """
+    pending = [*state.unverified.values(), *pending]
     male = known_male_keys(state.result.actors, *(data.actors for _, data in pending))
     verdicts = judge_without_reference(
         [(node.cache_key, node.site, data) for node, data in pending],
@@ -5601,6 +5627,9 @@ def _judge_without_reference(
         key = node.cache_key
         verdict = verdicts[key]
         if verdict.accepted:
+            earlier = state.disputed.get(node.site) if state.unverified.pop(key, None) is not None else None
+            if earlier is not None and earlier.cache_keys == [key]:  # (fork, Q579) 前一轮没通过, 这一轮有佐证了
+                del state.disputed[node.site]
             state.rescue_reports[key] = RescueSiteReport(node.site, key, RescueStatus.UNUSED)
             state.rescue_candidates.append(RescueCandidate(node, data, wanted_by_key[key], allowed_by_key[key]))
             current().info(
@@ -5612,6 +5641,7 @@ def _judge_without_reference(
                 agree=[str(d) for d in verdict.agree],
             )
             continue
+        state.unverified[key] = (node, data)
         state.rescue_reports[key] = RescueSiteReport(
             node.site, key, RescueStatus.DISCARDED, str(RescueReason.UNVERIFIED)
         )

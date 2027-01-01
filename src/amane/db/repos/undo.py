@@ -240,6 +240,21 @@ class UndoRepoMixin(RepositoryMixinBase):
                 title = f"封面待审: {film.number if film else metadata_id}"
                 await keep.commit(title, "metadata", metadata_id)
 
+    @asynccontextmanager
+    async def series_folder_review_record(self, review_id: int, metadata_id: int) -> AsyncGenerator[None]:
+        """(fork, Q592) 系列文件夹待审的处理: 改系列和改待审状态分两个事务, 前后各取一次像, 处理成功才记; 放回后系列、锁、待审一起还原."""
+        async with self._session() as session, reviewing(session, "review_series_folder") as keep:
+            await keep.watch("metadata", metadata_id)
+            await keep.watch("series_folder_reviews", review_id)
+            await session.commit()  # 结束读事务: 中间的处理在别的事务里写
+            yield
+            async with self._write_session() as after:
+                await acquire_write_lock(after)
+                keep.bind(after)
+                film = await after.get(Metadata, metadata_id)
+                title = f"系列文件夹待审: {film.number if film else metadata_id}"
+                await keep.commit(title, "metadata", metadata_id)
+
     async def _restore_merge(self, record: UndoRecord) -> RestoreResult:
         """合并记录的放回走查重合并的撤销 (它自己开写事务)."""
         if record.restored_at is not None:

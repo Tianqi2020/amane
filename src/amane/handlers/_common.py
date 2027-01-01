@@ -19,6 +19,7 @@ from ..library import (
     judge_subtitle_files,
     list_companion_subtitles,
 )
+from ..library.presence import confirm_missing
 from ..library.rules import media_file_size
 from ..media.video_probe import VideoSize, probe_video_size
 from ..observability import current, get_task_id
@@ -26,6 +27,7 @@ from ..observability.provenance import ProvenanceStage, snapshots
 from ..parsing import StereoFormat, effective_definition, effective_stereo_format, file_phase_from_path, parse_file_info
 from ..parsing.subtitle_language import SubtitleVerdict
 from ..utils.oshash import compute_oshash
+from ..utils.path import nfc_path
 from ..utils.threads import existing_disk_path, in_thread
 from .duration_review import check_durations
 
@@ -170,6 +172,35 @@ async def register_media_file(
         chinese_subtitle=state.chinese_subtitle if state is not None else None,
         subtitle_judgement=state.judgement if state is not None else None,
     )
+
+
+async def find_moved_row(repo: Repository, library: Library, path: Path, size: int | None) -> MediaFile | None:
+    """(fork, Q506) ``path`` 上这个还没登记的文件是不是库里某一行的文件移过来的 (换了目录): 是就返回那一行, 调用方只改它的路径,
+    行上的影片关联、手改番号、立体排布、整理记录等照旧.
+
+    监视、扫描、启动补登记都可能把一次移动看成「删一个、多一个」. 认定要求: 同库、大小相同、文件名相同 (不分大小写)、按两个路径解析出的
+    番号相同、原路径确认不在了、行上记过指纹的指纹也相同, 且只有一行符合. 换目录同时改了名的不认.
+    """
+    if library.id is None or not size:
+        return None
+    name, number = path.name.casefold(), path_number(path)
+    found: list[MediaFile] = []
+    for row in await repo.list_media_files_by_size(library.id, size):
+        old = Path(row.path)
+        if (
+            row.id is None
+            or nfc_path(row.path) == nfc_path(str(path))
+            or old.name.casefold() != name
+            or path_number(old) != number
+            or await repo.has_unfinished_move(row.id)
+        ):
+            continue
+        if not (await confirm_missing({0: row.path}, library.root_for(row.path))).absent:
+            continue
+        if row.oshash is not None and row.oshash != await compute_oshash(path):
+            continue
+        found.append(row)
+    return found[0] if len(found) == 1 else None
 
 
 def effective_stereo(media: MediaFile, *, is_vr: bool) -> StereoFormat | None:

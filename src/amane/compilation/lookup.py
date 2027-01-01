@@ -15,6 +15,7 @@ from urllib.parse import quote
 
 from ..crawlers.host_gate import paced
 from ..net.errors import FailureReason, SourceError
+from ..net.reason_text import REASON_TEXT
 from .avbase import AvbaseWork, parse_works, pick_work
 from .models import LibraryFilm
 from .numbers import number_key, split_label
@@ -251,7 +252,7 @@ async def run_lookups(
             except SourceError as exc:
                 if exc.reason is FailureReason.NOT_FOUND:
                     break
-                report.stopped = f"{exc.reason}: {query.term}"
+                report.stopped = f"{REASON_TEXT[exc.reason]}: {query.term}"  # (fork, Q609) 中文原因
                 return report
             found = parse_works(html)
             if found is None:

@@ -30,7 +30,9 @@
     "thumb_urls": "Thumb URLs",
     "trailer_urls": "Trailer URLs",
     "extrafanart": "Extrafanart",
-    "score": "Score"
+    "score": "Score",
+    "fallback_route": "Fallback source allowed",
+    "rescue_unverified": "Unverified fallback result"
   },
   "choice": {
     "nfo": "NFO",

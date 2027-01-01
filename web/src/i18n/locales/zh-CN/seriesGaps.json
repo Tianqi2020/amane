@@ -28,7 +28,7 @@
   "new": "新",
   "deliveryStart": "配信开始 {{date}}",
   "notInSource": "来源已无",
-  "unlisted": "DMM 清单里没有",
+  "unlisted": "网站清单里都没有",
   "actorHints": {
     "agreed": "演员库: {{names}}",
     "single": "仅 {{sites}}: {{names}}",

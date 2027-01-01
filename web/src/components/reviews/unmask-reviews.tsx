@@ -387,7 +387,9 @@ export function UnmaskGroupRow({
       ? picked
       : states.includes("pending")
         ? "pending"
-        : "films";
+        : byWord
+          ? "films"
+          : (states[0] ?? "pending");
   const disabled = scope === "films" && chosen.length === 0;
   const submit = (action: UnmaskDecisionAction | null, fill?: string) =>
     onResolve(
@@ -430,7 +432,7 @@ export function UnmaskGroupRow({
           </Badge>
         )}
       </Group>
-      {byWord && (
+      {(byWord || scopes.length > 1) && (
         <EnumToggle
           options={scopes}
           value={scope}

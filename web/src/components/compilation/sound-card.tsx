@@ -22,9 +22,20 @@ export function SoundCard() {
       t("compilation.sound.taken", { count: data.films, size: formatFileSize(data.size) }),
     );
   }
+  const failed = data.failed ?? [];
   return (
-    <Text size="sm" c="dimmed" mb="xs" data-testid="sound-status">
+    <Text size="sm" c="dimmed" mb="xs" data-testid="sound-status" component="div">
       {parts.join(" · ")}
+      {failed.length > 0 && (
+        <details>
+          <summary>{t("compilation.sound.failed", { count: failed.length })}</summary>
+          {failed.map((item) => (
+            <div key={`${item.number}-${item.part}`}>
+              {item.number}: {item.reason}
+            </div>
+          ))}
+        </details>
+      )}
     </Text>
   );
 }

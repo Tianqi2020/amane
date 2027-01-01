@@ -1431,6 +1431,9 @@ class WitnessDecision(StrEnum):
     """文件时长与某些站差很远、与其余站吻合, 且与吻合的站判为不同片: 对立站排除, 不留待审."""
     HELD = "held"
     """(已弃用, 只为读旧记录; 旧 NFO 不再当一方, 不会再产生) 定不下: 不排除, 对立站 held (不供值), 记身份待审 ``witness_conflict``."""
+    UNMATCHED = "unmatched"
+    """(fork, Q591) 用户手改的值与所有来源都对不上 (没有一个支持方): 定不下是哪部片 (用户也可能只是纠正了几个字段), 一个站也不排除,
+    对立站记存疑、出身份待审, 取值照旧."""
 
 
 OVERRIDE_DECISIONS = frozenset(
@@ -1710,6 +1713,13 @@ def exclude_by_witness(
     return cand
 
 
+def dispute_by_witness(view: SiteView, witness: FileWitness) -> SiteExclusion:
+    """(fork, Q591) 与用户定的值对不上、但没有一个来源支持用户那一边: 记存疑 (身份待审), 不排除."""
+    cand = exclude_by_witness(view, witness, (), WitnessDecision.USER)
+    cand.needs_review = True
+    return cand
+
+
 def witness_excludes_new_sites(
     views: Sequence[SiteView], witness: FileWitness, main_sites: Iterable[str] = ()
 ) -> dict[str, SiteExclusion]:
@@ -1896,6 +1906,11 @@ def _judge_with_witness(
         plain.witness = report
         return plain
     opposing = {v.site for v in plan.opp}
+    if all(v.site in opposing or v.site in plain.excluded for v in views):  # (fork, Q591) 支持方为空
+        for v in plan.opp:
+            plain.disputed[v.site] = dispute_by_witness(v, witness)
+        plain.witness = dataclasses.replace(report, decision=WitnessDecision.UNMATCHED, supporting=[])
+        return plain
     excluded = {v.site: exclude_by_witness(v, witness, (u.site for u in plan.sup), report.decision) for v in plan.opp}
     main_views = list(plan.sup)
     sup_sites = {v.site for v in main_views}

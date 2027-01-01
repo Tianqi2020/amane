@@ -643,3 +643,33 @@ async def test_unrecorded_decision_alerts_on_first_failure(monkeypatch: pytest.M
         MagicMock(), MagicMock(variant=""), "same", released=[], note="", decided_by="ui"
     )
     assert len(shown) == 1 and failures.AUTO_RETRY not in shown[0]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("field", ["rescue_unverified", "fallback_route"])
+async def test_site_note_rows_list_and_resolve(
+    client: AsyncClient, repo: Repository, stop_worker: None, field: str
+) -> None:
+    """Q581: 差异项不是元数据字段时整页照常列出、能裁决; 认不出的一行只跳过这一行."""
+    review_id, media_id = await _seed(repo, auto_organize=False)
+    review = await repo.get_identity_review(review_id)
+    assert review is not None
+    await repo.hold_identity(
+        media_id,
+        review.metadata_id,
+        verdict=IdentityVerdict.NO,
+        confidence=None,
+        reason="兜底来源给出了结果",
+        file_duration=None,
+        difference_reasons=[],
+        differences=[
+            {"site": "javlibrary", "field": field, "nfo": None, "online": NUMBER},
+            {"field": "no_such_field", "nfo": None, "online": None},
+        ],
+    )
+    resp = await client.get("identity-reviews")
+    assert resp.status_code == 200, resp.text
+    [item] = resp.json()["items"]
+    assert item["differences"] == [{"field": field, "nfo": None, "online": NUMBER, "site": "javlibrary"}]
+    resp = await client.post(f"identity-reviews/{review_id}/resolve", json={"action": "same"})
+    assert resp.status_code == 200, resp.text

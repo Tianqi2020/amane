@@ -179,6 +179,7 @@
       "unheard": "声纹没有对上",
       "taken": "取过 {{count}} 部, 占 {{size}}",
       "waiting": "还要补取 {{count}} 个文件",
+      "failed": "{{count}} 个文件取不出声音 (点开看原因)",
       "phase": {
         "off": "合集识别没有启用",
         "idle": "没有要做的",

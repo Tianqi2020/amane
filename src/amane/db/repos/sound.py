@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from sqlmodel import col, func, select
 
@@ -25,6 +25,8 @@ class SoundFile:
     path: str
     size: int = 0
     seconds: float | None = None
+    fallbacks: tuple[SoundFile, ...] = ()
+    """(fork, Q611) 同一分集的其他视频, 大的在前: 这一份不在时换它们."""
 
 
 class SoundRepoMixin(RepositoryMixinBase):
@@ -79,12 +81,17 @@ class SoundRepoMixin(RepositoryMixinBase):
 
 def _largest(rows: Iterable[tuple[str, MediaFile]]) -> dict[int, list[SoundFile]]:
     """(同步, 全库约几秒)"""
-    best: dict[int, dict[int, SoundFile]] = {}
+    found_parts: dict[int, dict[int, list[SoundFile]]] = {}
     for number, media in rows:
         if media.metadata_id is None:
             continue
         found = SoundFile(number, parse_file_info(media.path).cd or 0, media.path, media.size or 0, media.duration)
-        parts = best.setdefault(media.metadata_id, {})
-        if found.part not in parts or parts[found.part].size < found.size:
-            parts[found.part] = found
-    return {metadata_id: [parts[part] for part in sorted(parts)] for metadata_id, parts in best.items()}
+        found_parts.setdefault(media.metadata_id, {}).setdefault(found.part, []).append(found)
+    return {
+        metadata_id: [_preferred(parts[part]) for part in sorted(parts)] for metadata_id, parts in found_parts.items()
+    }
+
+
+def _preferred(files: list[SoundFile]) -> SoundFile:
+    first, *others = sorted(files, key=lambda f: -f.size)
+    return replace(first, fallbacks=tuple(others))

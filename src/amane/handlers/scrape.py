@@ -53,6 +53,7 @@ from ..aggregate.engine import (
     void_rule_marks,
 )
 from ..aggregate.identity import (
+    RESCUE_UNVERIFIED_DIMENSION,
     WitnessDecision,
     build_views,
     is_legacy_mark,
@@ -643,6 +644,11 @@ def _edition_review(review: NfoFieldReview) -> bool:
 _ANGLE_WORD = re.compile(r"<[A-Za-z][^<>]{0,30}>")  # (fork, Q528)
 
 
+NFO_UNREADABLE = "旧 NFO 读不出"
+"""(fork) ``_import_legacy_nfo`` 返回的失败原因开头: 读文件出错 / 解析不了."""
+NFO_UNPARSABLE = "旧 NFO 无法解析"
+
+
 class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
     """不移动库内文件; 库目录落盘由 ORGANIZE 负责."""
 
@@ -1207,6 +1213,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 if isinstance(imported, str):
                     # 自动读取只是顺带: 没有 / 读不了旧 NFO 时按普通刮削处理, 失败原因不进错误信息.
                     legacy_failure = imported if payload.legacy_nfo else None
+                    # (fork, Q580) 用户点名要导入而 NFO 读不出: 刮削成功时任务上也要说出来.
+                    if legacy_failure is not None and imported.startswith((NFO_UNREADABLE, NFO_UNPARSABLE)):
+                        result.warnings.append(f"旧 NFO 读不出, 已按普通刮削 ({imported})")
                 else:
                     legacy = imported
             if legacy is None and not ambiguous and result.raw and NFO_SOURCE not in result.raw and scope.reads_text:
@@ -1233,7 +1242,15 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         )
 
         # 标量可以全空: 只要有来源返回结果, 海报 / 评分 / external_id 仍可入库.
-        if not result.raw and not result.identity_raw:
+        # (fork, Q594) 强制刷新时拿到的全是退回的旧快照 = 这次一个站也没取到: 与没有快照时一样记失败, 库里原值不动.
+        nothing_new = (
+            db_data is None
+            and stored is not None
+            and sb is None
+            and bool(result.stale_fallback_keys)
+            and {*result.raw, *result.identity_raw} <= set(result.stale_fallback_keys)
+        )
+        if nothing_new or (not result.raw and not result.identity_raw):
             current().warning("no data found from any source", failed_sites=result.failed_sites)
             # 全部失败也不能让库里的旧快照没有交代: 条目已存在时给它们标 _stale (只写 raw 一列).
             if sb is None:
@@ -2377,7 +2394,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 translation_ran=translator is not None and bool(translate_hot.llm.translate_fields),
                 translation_failures=translation_failures,
                 plot_outcome=plot_result,
-                warnings=[*result.warnings, *(cast_record.warnings() if cast_record is not None else [])],
+                warnings=[
+                    *result.warnings,
+                    *_unmatched_user_warnings(result),  # (fork, Q591)
+                    *(cast_record.warnings() if cast_record is not None else []),
+                ],
                 actor_sources={name: list(keys) for name, keys in result.actor_sources.items()},
                 duration_check_failed=not duration_checked,
                 excluded_sources=[ExcludedSource.model_validate(item) for item in result.excluded_sources],
@@ -3627,7 +3648,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     FetchAttempt(key=NFO_SOURCE, outcome="error", fetched_at=read_at, reason="nfo_unreadable")
                 )
             failures.note("legacy_nfo_read", "旧 NFO 读不出, 相关影片这次没导入", exc, hint="重刮时会再读")
-            return f"旧 NFO 读不出: {failures.reason_of(exc)}"
+            return f"{NFO_UNREADABLE}: {failures.reason_of(exc)}"
         failures.ok("legacy_nfo_read")
         if found is None:
             rec.info("legacy nfo not found", video=video_path)
@@ -3657,7 +3678,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         pages=[nfo_source_page(found, fetched_at=read_at)],
                     )
                 )
-            return f"旧 NFO 无法解析: {nfo_path}"
+            return f"{NFO_UNPARSABLE}: {nfo_path}"
         nfo_payload = nfo.model_dump()
         if collector is not None:
             collector.add_observation(
@@ -3671,7 +3692,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             )
 
         online_found = bool(result.raw)
-        comparisons, outcome = await self._fallback_from_nfo(
+        _, outcome = await self._fallback_from_nfo(
             nfo,
             result.metadata,
             self._evidence(result),
@@ -3686,7 +3707,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         summary = LegacyNfoSummary(
             nfo_path=str(nfo_path),
             online_found=online_found,
-            filled_from_nfo=[str(c.field) for c in comparisons if c.verdict is Verdict.NFO_ONLY],
+            filled_from_nfo=[str(f) for f in outcome.filled],  # (fork, Q580) 只列真写进去的
         )
         rec.info(
             "legacy nfo imported",
@@ -5252,6 +5273,23 @@ UNSUPPLIED_KEEP_FIELDS: tuple[MetadataField, ...] = (
 系列 (网上没有就留空, 用户 12-16 定) 有自己的口径, 不在其内."""
 
 
+def _written_unverified(result: AggregateResult, source: str, snapshot: Any) -> bool:
+    """(fork, Q579) 库里的值是不是以前把没核实的兜底结果写进去的: 这次它仍没核实, 库里的快照也带着「兜底结果没印证」的存疑标记
+    (以前通过过核对的值不算: 主链一时取不到时它也会落到没参照, 不能因此清掉)."""
+    if source.split(",")[0] not in result.unverified_keys or not isinstance(snapshot, Mapping):
+        return False
+    mark = snapshot.get(IDENTITY_MARK)
+    return isinstance(mark, Mapping) and RESCUE_UNVERIFIED_DIMENSION in (mark.get("dimensions") or ())
+
+
+def _unmatched_user_warnings(result: AggregateResult) -> list[str]:
+    """(fork, Q591) 手改锁定的值与所有来源都对不上: 任务上说出来."""
+    if result.witness is None or result.witness.get("decision") != str(WitnessDecision.UNMATCHED):
+        return []
+    sites = "、".join(result.witness.get("opposing") or [])
+    return [f"你手改锁定的值与所有来源都对不上 ({sites}), 已记身份待审: 是同一部就选「是网上那部」, 不是就改番号"]
+
+
 def _unsupplied_kept_fields(
     result: AggregateResult,
     prior: Metadata | None,
@@ -5271,6 +5309,7 @@ def _unsupplied_kept_fields(
         (key.split(":", 1)[0], snapshot)
         for key, snapshot in result.raw.items()
         if key.split(":", 1)[0] != NFO_SOURCE
+        and key not in result.unverified_keys  # (fork, Q579) 没核实的兜底结果不算「给了值」
         and key.split(":", 1)[0] not in barred
         and key not in barred
         and site_state(snapshot) not in BARRED_STATES
@@ -5295,6 +5334,8 @@ def _unsupplied_kept_fields(
             snapshot = (prior.raw or {}).get(source) or (prior.raw or {}).get(site)
             if site in barred or source in barred or site_state(snapshot) in BARRED_STATES or conflict_barred(snapshot):
                 continue  # 库里的值取自这次判为另一部片的站: 不保持
+            if _written_unverified(result, source, snapshot):  # (fork, Q579)
+                continue
             result.field_sources[name] = source
         setattr(result.metadata, name, list(stored) if isinstance(stored, list) else stored)
         if field is MetadataField.RELEASE:  # 实体日 / 配信日跟着发售日一起保持 (它们没有单独的锁, 写库照写这里的值)
@@ -5318,7 +5359,7 @@ def _keep_stored_series(result: AggregateResult, prior: Metadata | None, skip: C
         site = source.split(",")[0].split(":", 1)[0]
         barred = {str(item["site"]) for item in (*result.excluded_sources, *result.held_sources)}
         snapshot = (prior.raw or {}).get(source) or (prior.raw or {}).get(site)
-        if site == NFO_SOURCE or site in barred or source in barred:
+        if site == NFO_SOURCE or site in barred or source in barred or _written_unverified(result, source, snapshot):
             return False
         if site_state(snapshot) in BARRED_STATES or conflict_barred(snapshot):
             return False

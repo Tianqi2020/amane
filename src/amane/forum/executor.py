@@ -23,6 +23,7 @@ import structlog
 
 from .. import task_issues  # (fork)
 from ..db.repos import LinkRow, ResourceRow, TrackingRow
+from ..enums import ForumPostOrder
 from .backfill import MARKER_NAME, backfill_local
 from .codes import number_key, safe_dir_name, title_matches_number
 from .errors import ForumStopped, ItemFailed, StopReason
@@ -42,6 +43,7 @@ from .plan import (
     initial_schedule,
     next_after_search,
 )
+from .quality import parse_quality
 from .target import links_meet_target
 
 if TYPE_CHECKING:
@@ -66,12 +68,20 @@ type Progress = Callable[[int, int, str], Awaitable[None]]
 
 
 SUBTITLE_BOARD_MARKS = ("外挂字幕", "外掛字幕")
-"""板块名含这些词的是「外挂字幕」板块 (只认这个全名, 免得别的含「字幕」的板块也被提前), 那里的帖附件 zip 里有字幕文件: 优先下载 (用户 12-16: 有外挂字幕的版本优先)."""
+"""板块名含这些词的是「外挂字幕」板块 (只认这个全名, 免得别的含「字幕」的板块也被提前), 那里的帖附件 zip 里有字幕文件 (用户 12-16: 有外挂字幕的版本优先)."""
 
 
-def subtitle_first(hits: Sequence[SearchHit]) -> list[SearchHit]:
-    """候选帖排序: 板块名含「外挂字幕」的在前, 其余保持原顺序 (稳定排序); 次数不够时优先把次数花在字幕帖上."""
-    return sorted(hits, key=lambda hit: not any(mark in (hit.board_name or "") for mark in SUBTITLE_BOARD_MARKS))
+def order_hits(hits: Sequence[SearchHit], cfg: ForumConfig) -> list[SearchHit]:
+    """候选帖的下载次序 (稳定排序), 与链接清单同一套设置 (``forum.post_order`` / ``quality_priority``, 用户 12-17): 次数不够时花在排前面的帖上.
+    下载前只看得到标题和板块名: 清晰度从标题认, 有没有外挂字幕按板块名认."""
+    rank = {quality: index for index, quality in enumerate(cfg.ordered_qualities())}
+
+    def key(hit: SearchHit) -> tuple[int, int]:
+        quality = rank[parse_quality(hit.title)]
+        no_subtitle = int(not any(mark in (hit.board_name or "") for mark in SUBTITLE_BOARD_MARKS))
+        return (no_subtitle, quality) if cfg.post_order is ForumPostOrder.SUBTITLE_FIRST else (quality, no_subtitle)
+
+    return sorted(hits, key=key)
 
 
 @dataclass(frozen=True, slots=True)
@@ -385,7 +395,7 @@ class ForumExecutor:
         await self._pace()
         hits = await self._gateway.search(number)
         self.report.searched += 1
-        candidates = subtitle_first([hit for hit in hits if title_matches_number(hit.title, number)])
+        candidates = order_hits([hit for hit in hits if title_matches_number(hit.title, number)], self._cfg)
         self.report.candidates += len(candidates)
         logger.info("forum searched", number=number, hits=len(hits), candidates=len(candidates))
         if not candidates:

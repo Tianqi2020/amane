@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 
 from ...concurrency.detached import start_detached
 from ...transcode.process import ToolFailed, Watched
-from .prints import RATE, PrintBuilder
+from .prints import RATE, NoSound, PrintBuilder
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -32,6 +32,14 @@ _LEAVE_S = 10.0
 _LOOK_S = 0.5
 _THERE_S = 30.0
 _TAIL = 300
+_COMPLAINTS = (  # (fork, Q422) ffmpeg 常见报错原话 -> 中文原因
+    ("moov atom not found", "视频文件不完整 (缺少索引)"),
+    ("invalid data found", "文件内容损坏或不是认得的视频"),
+    ("permission denied", "没有读取权限"),
+    ("no such file", "视频文件不存在"),
+    ("input/output error", "读盘出错 (硬盘或网络)"),
+    ("i/o error", "读盘出错 (硬盘或网络)"),
+)
 
 
 class ReadStalled(Exception):
@@ -45,6 +53,13 @@ def _flags() -> int:
 def _command(ffmpeg: Path, video: Path) -> list[str]:
     quiet = [str(ffmpeg), "-nostdin", "-v", "error", "-threads", "1"]
     return [*quiet, *["-vn", "-sn", "-dn", "-i"], str(video), *f"-map 0:a:0 -ac 1 -ar {RATE} -f s16le -".split()]
+
+
+def _why(complaint: str, code: int) -> str:
+    """(fork, Q422) ffmpeg 失败的中文原因, 后面附它的原话备查."""
+    low = complaint.lower()
+    reason = next((zh for mark, zh in _COMPLAINTS if mark in low), f"ffmpeg 读不出声音 (返回错误 {code})")
+    return f"{reason}: {complaint[-_TAIL:]}" if complaint else reason
 
 
 def _take(command: list[str], watched: Watched) -> SoundPrint:
@@ -76,8 +91,10 @@ def _take(command: list[str], watched: Watched) -> SoundPrint:
         complaint = errors.read().decode("utf-8", errors="replace").strip()
     if watched.stuck.is_set():
         raise ReadStalled
+    if code != 0 and "matches no streams" in complaint:  # (fork, Q422) 没有音轨: 不是工具出错
+        raise NoSound("视频里没有音轨")
     if code != 0 and not watched.stop.is_set():
-        raise ToolFailed(complaint[-_TAIL:] or f"返回错误 {code}")
+        raise ToolFailed(_why(complaint, code))  # (fork)
     return builder.finish()
 
 
