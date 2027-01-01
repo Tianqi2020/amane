@@ -323,7 +323,9 @@ async def test_unmask_answer_missing_a_candidate_is_not_kept(store: RulingStore)
     second = await adjudicator.adjudicate_unmask("ABC-123", "片名", questions)
     third = await adjudicator.adjudicate_unmask("ABC-123", "片名", questions)
 
-    assert first == {} and second is not None and second[1].scores == full
+    # 女子●生 属 minor 类: 少打分的答复当没作答 (留给用户, 不留存), 下次照样重问
+    assert first is not None and first[1].unanswered and first[1].scores == {}
+    assert second is not None and second[1].scores == full
     # (fork) 复用留存答复时型号跟着走.
     assert second[1].model and third is not None and third[1].model == second[1].model
     assert third == second and scripted.calls == 2

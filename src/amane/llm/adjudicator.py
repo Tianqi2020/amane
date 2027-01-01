@@ -565,9 +565,9 @@ class _BaseAdjudicator:
         """打码还原的裁决 (``aggregate/unmask_llm.py``): 每题给各候选打分; 请求失败或答复不是约定的 JSON 返回 None.
 
         (fork, 用户 12-31) 涉及词表 ``minor`` 类的题 (``UnmaskQuestion.minor``) 一题一问: 主用没作答时不问备用型号,
-        返回一条 ``unanswered`` 的记号; 超时、格式错等照旧交备用. 其余题一批问 (见下).
+        返回一条 ``unanswered`` 的记号 (答复是合规 JSON 却没有这一题、没给分数也算没作答); 超时、格式错等照旧交备用. 其余题一批问 (见下).
 
-        有题没打分时同一批原样问备用型号; 备用答全就用备用的, 没答全时主用答过的题用主用的, 其余用备用答出的.
+        有题没打分时同一批原样问备用型号; 主用答过的题一律用主用的, 只有主用没答的题用备用答出的.
         每条 ruling 的 ``model`` 是实际答这一题的型号.
         """
         if not questions:
@@ -592,6 +592,8 @@ class _BaseAdjudicator:
             parsed = parse_unmask_rulings(text, questions)
             if minor and not parsed and unmask_refused(text):
                 return FailureCause.REFUSAL
+            if minor and parsed is not None and not parsed:
+                return FailureCause.REFUSAL  # 合规 JSON 却没有这一题 (或没给分数): 悄悄没作答, 留给用户, 不交备用型号
             if parsed is None:
                 return _unusable(text)
             return None if len(parsed) == len(questions) else FailureCause.INCOMPLETE
@@ -620,7 +622,7 @@ class _BaseAdjudicator:
         if minor and any(role == "主用" and cause in _DECLINED_CAUSES for role, _, cause, _ in asked.failed):
             return {questions[0].id: UnmaskRuling(id=questions[0].id, unanswered=True)}
         answered = _unmask_by(asked.text, questions, asked.model)
-        if asked.failure is None or asked.primary is None:
+        if asked.primary is None:
             return answered
         first = _unmask_by(asked.primary[0], questions, asked.primary[1])
         if first is None:
