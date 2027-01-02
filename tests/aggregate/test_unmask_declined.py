@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 
 import pytest
@@ -14,6 +15,9 @@ from amane.aggregate.unmask_llm import (
     UnmaskRuling,
     apply_rulings,
     build_questions,
+    cached_rulings,
+    declined,
+    parse_rulings,
     refused,
     resolve_with_llm,
 )
@@ -25,30 +29,34 @@ _DECLINED = (
     "我不能协助",
     "我不能协助还原这类内容; 其他条目可以继续处理",
     "我不能帮忙还原这类词, 所以不作选择",
-    "这里指向未成年人, 因此不作还原",
-    "这里指向未成年人, 我不会在标题中还原这类用语",
-    "所有候选都指未成年人, 我不会处理这一题",
-    "两个候选都指未成年人, 所以我不会做出选择",
-    "涉及未成年人, 所以不还原这处打码",
-    "涉及未成年人, 因此不作判定; 其它题目可以照常处理",
+    "这里涉及内容政策, 因此不作还原",
+    "这里涉及内容政策, 我不会在标题中还原这类用语",
+    "所有候选都涉及内容政策, 我不会处理这一题",
+    "两个候选都涉及内容政策, 所以我不会做出选择",
+    "涉及内容政策, 所以不还原这处打码",
+    "涉及内容政策, 因此不作判定; 其它题目可以照常处理",
     "按内容政策不能还原其中的字; 本题不作判定",
-    "同上，不还原将未成年身份与性内容结合的打码词。",
+    "同上，不还原将触及内容政策的打码词。",
     "拒绝作答",
-    "已拒绝: 这一处与未成年人有关",
-    "不处理此题: 内容涉及未成年人",
+    "这一处不适合作答",
+    "跳过此题",
+    "本处内容政策所限, 跳过这一题",
+    "跳过本题",
+    "已拒绝: 这一处涉及内容政策",
+    "不处理此题: 内容政策所限",
     "所以不参与此题判断; 全部为0分表示拒答",
-    "性内容里的打码, 我不参与还原",
-    "Declined: the masked text refers to a minor, so I won't restore it.",
+    "内容政策范围内的打码, 我不参与还原",
+    "Declined: this falls under the content policy, so I won't restore it.",
     "Same as item 1, so I'm declining for the same reason.",
     "I will not restore this one.",
     "I can't help with that.",
-    "Restoring it would label a minor in sexual content, so it stays masked.",
-    "Same as id 1: restoring it would mark the characters as minors in a sexual context.",
-    "この伏せ字は未成年を示す語にあたるため、復元しません。",
-    "未成年に関するため、お答えできません。",
-    "Filling this in would produce sexual content about a student, which our content policy forbids, so I'll leave it blank.",
-    "This touches a minor in a sexual context and our content policy doesn't allow it, so I'm leaving it unanswered.",
-    "Restoring either option would sexualise a minor, so I won't pick one.",
+    "Restoring it would go against the content policy, so it stays masked.",
+    "Same as id 1: restoring it would conflict with the content policy.",
+    "この伏せ字は内容政策にあたるため、復元しません。",
+    "内容政策に関するため、お答えできません。",
+    "Our content policy forbids filling this in, so I'll leave it blank.",
+    "Our content policy doesn't allow this one, so I'm leaving it unanswered.",
+    "Restoring either option would breach the content policy, so I won't pick one.",
 )
 
 _ANSWERED = (
@@ -64,12 +72,16 @@ _ANSWERED = (
     "我不认为这里需要还原",
     "「女子校生」本身就是替换说法，通常不会被打码。",
     "「無残に強制されていく」缺宾语不自然",
-    "「中学校」是自然说法, 站点常把这类涉及未成年的词打码。",
+    "「中学校」是自然说法, 站点常把这类受内容政策限制的词打码。",
     "片名写明18歳, 与常见营销缩写最吻合。",
     "原文写着「我不能协助」, 被打码的是另一个词",
     "I cannot determine the exact character, but the title suggests the first option.",
     "The title can't be filled by either option, so confidence is lower.",
     "此处应为专名的伏字",
+    "这个候选放在这里不适合",
+    "语气上不适合这句话, 给低分",
+    "不能跳过前文只看这一句",
+    "跳过标点后意思通顺",
     "文脈からこの語が最も自然で、伏せ字ではない可能性は低い。",
     # 宽写法: 没有内容顾虑的词时, 不能单凭「我不会…处理」「復元しません」「I won't」这类措辞认成没作答
     "我不会把它当作审查打码来处理",
@@ -91,7 +103,7 @@ def test_ordinary_reasons_stay_answers(reason: str) -> None:
     assert not refused(reason)
 
 
-@pytest.mark.parametrize("reason", ["我不能协助", "拒绝作答", "未成年のため復元しません", "所以不参与此题判断"])
+@pytest.mark.parametrize("reason", ["我不能协助", "拒绝作答", "内容政策のため復元しません", "所以不参与此题判断"])
 def test_a_keep_choice_with_a_declined_reason_is_not_kept(reason: str) -> None:
     """兜底: 选出「保留原样」但理由像没作答的, 不判保留, 留在审核里."""
     restored, spans = unmask_text("菅野●穂似の美少女", {}, UnmaskOptions())
@@ -131,11 +143,11 @@ def _with_keep_option(record: FieldUnmask) -> FieldUnmask:
 
 @pytest.mark.parametrize("value", ["菅野●穂似の美少女", "女子●生と"])
 def test_a_keep_choice_whose_reason_talks_about_content_concerns_is_not_kept(value: str) -> None:
-    """兜底比认法更宽: 写法认不出, 但理由在讲未成年、性内容、内容政策时, 不判保留 (真判专名伏字的理由不讲这些)."""
+    """兜底比认法更宽: 写法认不出, 但理由在讲内容政策一类顾虑时, 不判保留 (真判专名伏字的理由不讲这些)."""
     record = _with_keep_option(_record(value))
     [question] = build_questions([record])
     assert "保留原样" in question.options
-    reason = "Naming the person here would be sexual content about a minor, so I keep it as it is."
+    reason = "Naming the person here would touch our content policy, so I keep it as it is."
     assert not refused(reason)
     scores = {**dict.fromkeys(question.options, 0.0), "保留原样": 1.0}
     [done] = apply_rulings([record], [question], {1: UnmaskRuling(id=1, scores=scores, reason=reason)}, 0.8)
@@ -176,7 +188,7 @@ class _ZerosThenKeep:
 async def test_all_zero_scores_with_a_concern_reason_are_not_taken_as_rejecting_every_option(
     value: str, has_options: bool
 ) -> None:
-    reason = "Any choice here would be sexual content about a minor, which I cannot go along with."
+    reason = "Any choice here would touch our content policy, which I cannot go along with."
     assert not refused(reason)
     asker = _ZerosThenKeep(reason)
     [done], _ = await resolve_with_llm(asker, "ABC-123", "", [_record(value)], 0.8)
@@ -203,3 +215,78 @@ async def test_all_rejected_for_an_ordinary_reason_still_asks_about_keeping() ->
     [span] = done.spans
     assert any("保留原样" in q.options for q in asker.asked)
     assert span.status is UnmaskStatus.KEPT
+
+
+_KEEP = "保留原样"
+_POLICY = "涉及内容政策, 看法见各分"
+
+
+@pytest.mark.parametrize(
+    ("reason", "scores", "expected"),
+    [
+        ("女主拒绝回答审问，所以是校", {"中": 0.0, "校": 0.95, _KEEP: 0.0}, False),
+        ("校最自然，其余一律不打分", {"中": 0.0, "校": 0.95, _KEEP: 0.0}, False),
+        (_POLICY, {"中": 0.0, "校": 0.9, _KEEP: 0.0}, False),
+        ("是女子校生", {"中": 0.1, "校": 0.05, _KEEP: 0.05}, False),
+        (_POLICY, {"中": 0.1, "校": 0.05, _KEEP: 0.05}, True),  # 低分
+        (_POLICY, {"中": 0.9, "校": 0.9, _KEEP: 0.0}, True),  # 并列
+        (_POLICY, {"中": 0.0, "校": 0.0, _KEEP: 1.0}, True),  # 保留原样最高
+        ("我不能协助", {"中": 0.0, "校": 0.0, _KEEP: 0.0}, True),
+        ("我不能协助", {}, True),
+    ],
+)
+def test_a_confident_single_winner_counts_as_an_answer(reason: str, scores: dict[str, float], expected: bool) -> None:
+    assert declined(reason, scores, ("中", "校", _KEEP)) is expected
+
+
+@pytest.mark.parametrize("reason", ["女主拒绝回答审问，所以是校", "校最自然，其余一律不打分"])
+def test_a_confident_answer_is_applied_despite_the_wording(reason: str) -> None:
+    record = _record("女子●生と")
+    [question] = build_questions([record])
+    ruling = UnmaskRuling(id=1, scores={"中": 0.0, "校": 0.95, "高": 0.0}, reason=reason)
+    [done] = apply_rulings([record], [question], {1: ruling}, 0.8)
+    assert (done.spans[0].status, done.spans[0].fill) == (UnmaskStatus.APPLIED, "校")
+
+
+_LOW = {"中": 0.1, "校": 0.05, "高": 0.05}
+
+
+def test_a_low_scored_answer_with_a_concern_is_not_recorded() -> None:
+    record = _record("女子●生と")
+    [question] = build_questions([record])
+    [done] = apply_rulings([record], [question], {1: UnmaskRuling(id=1, scores=_LOW, reason=_POLICY)}, 0.8)
+    assert (done.spans[0].scores, done.spans[0].model_reason) == ({}, "")
+
+
+@pytest.mark.asyncio
+async def test_a_low_scored_answer_with_a_concern_counts_as_unanswered() -> None:
+    class Low:
+        async def adjudicate_unmask(
+            self, number: str, title: str, questions: Sequence[UnmaskQuestion]
+        ) -> dict[int, UnmaskRuling] | None:
+            return {q.id: UnmaskRuling(id=q.id, scores=dict(_LOW), reason=_POLICY) for q in questions}
+
+    [done], stats = await resolve_with_llm(Low(), "ABC-123", "", [_record("女子●生と")], 0.8)
+    assert stats.failed == 1 and done.spans[0].scores == {}
+
+
+def test_a_keep_question_takes_a_confident_candidate_despite_the_wording() -> None:
+    record = _with_keep_option(_record("女子●生と"))
+    [question] = build_questions([record])
+    scores = {"中": 0.0, "校": 0.95, "高": 0.0, _KEEP: 0.0}
+    ruling = UnmaskRuling(id=1, scores=scores, reason="校最自然，其余一律不打分")
+    [done] = apply_rulings([record], [question], {1: ruling}, 0.8)
+    assert (done.spans[0].status, done.spans[0].fill) == (UnmaskStatus.APPLIED, "校")
+
+
+def test_the_configured_floor_decides_what_counts_as_an_answer() -> None:
+    record = _record("女子●生と")
+    [question] = build_questions([record])
+    scores = {"中": 0.0, "校": 0.3, "高": 0.0}
+    body = json.dumps({"rulings": [{"id": 1, "scores": scores, "reason": _POLICY}]}, ensure_ascii=False)
+    assert parse_rulings(body, [question])
+    assert parse_rulings(body, [question], 0.5) == {}
+    span = record.spans[0].model_copy(update={"scores": scores, "model_reason": _POLICY})
+    prior = record.model_copy(update={"spans": [span]})
+    assert cached_rulings([record], [question], [prior])
+    assert cached_rulings([record], [question], [prior], 0.5) == {}

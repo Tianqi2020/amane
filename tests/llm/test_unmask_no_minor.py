@@ -51,6 +51,13 @@ def _asked_ids(raw: bytes) -> list[int]:
     return [row["id"] for row in json.loads(text[text.index("[") :])]
 
 
+def _overwrite(tmp_path: Path, ruling_id: int, response: str) -> None:
+    connection = sqlite3.connect(tmp_path / "llm_rulings.db")
+    connection.execute("UPDATE rulings SET response=? WHERE id=?", (response, ruling_id))
+    connection.commit()
+    connection.close()
+
+
 @pytest.mark.asyncio(loop_scope="function")
 async def test_declined_item_is_answered_by_the_backup(claude: Any, tmp_path: Path) -> None:
     normal = _item(2, _options_of_second(), "人名")
@@ -99,13 +106,52 @@ async def test_kept_answer_that_fails_the_check_is_dropped_and_asked_again(
     adjudicator = _unmask_adjudicator(tmp_path, store)
     await resolve_with_llm(adjudicator, "ABC-123", "", records, 0.8)
     [kept] = _rows(tmp_path, "rulings")
-    connection = sqlite3.connect(tmp_path / "llm_rulings.db")
-    connection.execute("UPDATE rulings SET response=? WHERE id=?", (_reply(_DECLINED), kept["id"]))
-    connection.commit()
-    connection.close()
+    _overwrite(tmp_path, kept["id"], _reply(_DECLINED))
 
     done, _ = await resolve_with_llm(adjudicator, "ABC-123", "", records, 0.8)
 
     assert done[0].spans[0].fill == "K" and len(fake.calls) == 2
     [fresh] = _rows(tmp_path, "rulings")
     assert fresh["id"] != kept["id"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_kept_answer_that_cannot_be_parsed_is_not_deleted(
+    claude: Any, store: RulingStore, tmp_path: Path
+) -> None:
+    good = _item(1, {"C": 0.0, "K": 0.9, "S": 0.0}, "是 JK")
+    fake = claude(claude_opus_5_5=_ok(_reply(good), _PRIMARY), claude_sonnet_5_5=_ok(_reply(good), _BACKUP))
+    records = _records()[:1]
+    adjudicator = _unmask_adjudicator(tmp_path, store)
+    await resolve_with_llm(adjudicator, "ABC-123", "", records, 0.8)
+    [kept] = _rows(tmp_path, "rulings")
+    _overwrite(tmp_path, kept["id"], "好的, 第一题选第二个")
+
+    done, _ = await resolve_with_llm(adjudicator, "ABC-123", "", records, 0.8)
+
+    assert done[0].spans[0].fill == "K" and len(fake.calls) == 2
+    old, fresh = _rows(tmp_path, "rulings")
+    assert old["id"] == kept["id"] and old["superseded_by"] == fresh["id"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    ("response", "deleted"), [(_reply(_DECLINED), True), ("好的, 第一题选第二个", False)], ids=["没作答", "解析不了"]
+)
+async def test_kept_backup_answer_that_fails_the_check(
+    claude: Any, store: RulingStore, tmp_path: Path, response: str, deleted: bool
+) -> None:
+    good = _item(1, {"C": 0.0, "K": 0.9, "S": 0.0}, "是 JK")
+    fake = claude(claude_opus_5_5=_ok(_reply(_DECLINED), _PRIMARY), claude_sonnet_5_5=_ok(_reply(good), _BACKUP))
+    records = _records()[:1]
+    adjudicator = _unmask_adjudicator(tmp_path, store)
+    await resolve_with_llm(adjudicator, "ABC-123", "", records, 0.8)
+    [kept] = _rows(tmp_path, "rulings")
+    assert kept["model_resolved"] == _BACKUP
+    _overwrite(tmp_path, kept["id"], response)
+    calls = len(fake.calls)
+
+    done, _ = await resolve_with_llm(adjudicator, "ABC-123", "", records, 0.8)
+
+    assert done[0].spans[0].fill == "K" and len(fake.calls) > calls
+    assert (kept["id"] not in [row["id"] for row in _rows(tmp_path, "rulings")]) is deleted

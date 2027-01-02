@@ -34,11 +34,12 @@ from ..aggregate.review_suggest import build_user_prompt as build_review_prompt
 from ..aggregate.review_suggest import parse_rulings as parse_review_rulings
 from ..aggregate.review_suggest import system_prompt as review_system_prompt
 from ..aggregate.unmask_llm import (
-    SYSTEM_PROMPT as UNMASK_SYSTEM_PROMPT,
-)
-from ..aggregate.unmask_llm import (
+    DEFAULT_MIN_FILL,
     UnmaskQuestion,
     UnmaskRuling,
+)
+from ..aggregate.unmask_llm import (
+    SYSTEM_PROMPT as UNMASK_SYSTEM_PROMPT,
 )
 from ..aggregate.unmask_llm import build_user_prompt as build_unmask_prompt
 from ..aggregate.unmask_llm import parse_rulings as parse_unmask_rulings
@@ -66,7 +67,15 @@ from .router import (
     usable,
     with_unmask_fallback,
 )
-from .rulings import CallSignature, KeptRuling, RulingRecord, RulingStore, current_scope, current_task_id
+from .rulings import (
+    CallSignature,
+    KeptRuling,
+    RulingRecord,
+    RulingStore,
+    current_scope,
+    current_task_id,
+    declined_answer,
+)
 
 logger = structlog.get_logger()
 
@@ -347,6 +356,7 @@ class _BaseAdjudicator:
     """
 
     unmask_system: str = UNMASK_SYSTEM_PROMPT
+    unmask_min_fill: float = DEFAULT_MIN_FILL  # (fork) unmask.min_fill_confidence: 认没作答时用
     """(fork) 打码还原的提示词; 下限设置改过时由 ``build_adjudicator`` 换上."""
     _store: RulingStore | None = None
     _signature: CallSignature | None = None
@@ -383,7 +393,8 @@ class _BaseAdjudicator:
     async def _kept(
         self, route: TaskRoute, system: str, user: str, number: str, kind: str, check: AnswerCheck
     ) -> KeptRuling | None:
-        """留存里现成的答复: 主用的优先, 没有再找备用型号的. 这次的 ``check`` 通不过的 (拒答、少答、解析不了) 不沿用, 并删掉."""
+        """留存里现成的答复: 主用的优先, 没有再找备用型号的. 这次的 ``check`` 通不过的不沿用; 其中判为没作答的删掉,
+        解析不了、少答的留着 (重问后的新答复照常标取代)."""
         store, signature = self._store, route.primary.signature or self._signature
         if store is None or signature is None:
             return None
@@ -394,8 +405,9 @@ class _BaseAdjudicator:
                 kept = await store.get_current(wanted.key(system, user))
                 kept = kept or await store.get_same_line(wanted, system, user)
                 if kept is not None and check(kept.response) is not None:
-                    await store.discard(kept.id)
-                    logger.info("adjudicator dropped unusable kept ruling", number=number, kind=kind, ruling_id=kept.id)
+                    if declined_answer(kind, kept.response, self.unmask_min_fill):
+                        await store.discard(kept.id)
+                        logger.info("adjudicator dropped declined ruling", number=number, kind=kind, ruling_id=kept.id)
                     continue
                 if kept is not None:
                     logger.info("adjudicator reused kept ruling", number=number, kind=kind, ruling_id=kept.id)
@@ -566,7 +578,7 @@ class _BaseAdjudicator:
             return {}
 
         def check(text: str) -> FailureCause | None:
-            parsed = parse_unmask_rulings(text, questions)
+            parsed = parse_unmask_rulings(text, questions, self.unmask_min_fill)
             if parsed is None:
                 return _unusable(text)
             return None if len(parsed) == len(questions) else FailureCause.INCOMPLETE
@@ -581,7 +593,7 @@ class _BaseAdjudicator:
             check=check,  # (fork) 有题没答全的答复不留存, 下次重问
         )
         for role, model, cause, text in asked.failed:  # (fork, Q540) 只记短类别与题号, 不记提示词与答复原文
-            parsed = parse_unmask_rulings(text, questions) or {}
+            parsed = parse_unmask_rulings(text, questions, self.unmask_min_fill) or {}
             missing = [q.id for q in questions if q.id not in parsed]
             logger.warning(
                 "打码还原裁决答复没通过检查",
@@ -591,10 +603,10 @@ class _BaseAdjudicator:
                 cause=f"少答 {len(missing)} 题" if cause is FailureCause.INCOMPLETE else str(cause),
                 questions=missing,
             )
-        answered = _unmask_by(asked.text, questions, asked.model)
+        answered = _unmask_by(asked.text, questions, asked.model, self.unmask_min_fill)
         if asked.primary is None:
             return answered
-        first = _unmask_by(asked.primary[0], questions, asked.primary[1])
+        first = _unmask_by(asked.primary[0], questions, asked.primary[1], self.unmask_min_fill)
         if first is None:
             return answered
         return {**(answered or {}), **first}
@@ -626,9 +638,11 @@ def _answered_by(attempt: Attempt, signature: CallSignature | None) -> str:
     return attempt.model or (signature.model.partition("/")[2] if signature is not None else "")
 
 
-def _unmask_by(text: str | None, questions: Sequence[UnmaskQuestion], model: str) -> dict[int, UnmaskRuling] | None:
+def _unmask_by(
+    text: str | None, questions: Sequence[UnmaskQuestion], model: str, min_fill: float
+) -> dict[int, UnmaskRuling] | None:
     """解析打码答复, 各条记上作答的型号."""
-    rulings = parse_unmask_rulings(text, questions)
+    rulings = parse_unmask_rulings(text, questions, min_fill)
     if rulings is None:
         return None
     return {i: ruling.model_copy(update={"model": model}) for i, ruling in rulings.items()}
@@ -731,5 +745,6 @@ def build_adjudicator(
     adjudicator.use_routes(routes, router.cli_client)
     if unmask_min_fill is not None:  # (fork) 提示词里写的下限跟着设置走
         adjudicator.unmask_system = unmask_system_prompt(unmask_min_fill)
+        adjudicator.unmask_min_fill = unmask_min_fill
     adjudicator.keep_rulings(store, call_signature(config))
     return adjudicator

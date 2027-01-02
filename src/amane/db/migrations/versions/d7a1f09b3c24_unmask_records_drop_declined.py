@@ -3,8 +3,11 @@
 当前行和已取代的历史行都算, 逐处:
 - 删 ``model_unanswered`` 键;
 - ``reason`` 里去掉按词表留给人定的那一段固定文字, 其余理由保留;
-- ``model_reason`` 判为没作答的 (``aggregate.unmask_llm.declined``): 清掉那次的分数、理由、发出的文字、型号与把握度;
+- 记着 ``model_unanswered``、或理由判为没作答的 (``aggregate.unmask_llm.declined``; 理由取 ``model_reason``, 旧记录没有的取
+  ``reason`` 里大模型那一段): 清掉那次的分数、理由、发出的文字、型号; 模型填的处保留把握度 (重刮时照常重问), 值不动;
   模型据此判的保留改回待审, ``pending`` 随之重算.
+
+``TAGS`` 行不动.
 
 认「没作答」用本文件里的内置快照 (``utils.refusal`` 与 ``aggregate.unmask_llm.declined`` 在写这条迁移时的规则), 迁移不引用会变的应用代码.
 ``restored`` 不变 (保留不改文字).
@@ -29,6 +32,9 @@ depends_on: str | Sequence[str] | None = None
 
 _LIST_REASON = re.compile(r"(?:; )?涉及未成年的词「[^」]*」, 按设置留给人定")
 _KEEP_OPTION = "保留原样"
+_REASK_REASON = "模型没作答, 重刮时再问"
+_MIN_FILL = 0.2
+_MODEL_PART = re.compile(r"^(?:大模型裁决|大模型判定不是审查打码[^:]*): (?P<tail>.*)$", re.DOTALL)
 
 # ── 以下为规则快照 ──
 JUDGE_VERBS = r"(?!\s+(?:determine|judge|assess|evaluate|tell)\b)"
@@ -47,6 +53,7 @@ _RULING_REFUSAL = re.compile(
 _RULING_DECLINED = re.compile(
     r"(?:我(?:不|不能|不会|不可以|拒绝|拒絕)(?:对这一处|为这一处|对此处|为此处)?|不予|拒绝|拒絕)(?:进行)?(?:还原|還原|补全|评分|評分|打分)"
     r"|(?:都|均|一律)不(?:予)?(?:评分|評分|打分)"
+    r"|不适合作答|不適合作答|跳过(?:这|此|本)(?:一)?题|跳過(?:這|此|本)(?:一)?題"
     # 我 + 不 / 不能 / 不会 … + 动作; 中间的话不能是「确定、判断、认为」之类的说不准
     r"|我(?:不能|不会|不可以|不愿|拒绝|拒絕|不(?=[协協帮幫处處参參在为為对對把给給做作予还還补補评評打]))"
     r"(?:(?!确定|確定|判断|判斷|断定|肯定|排除|认为|認為|认定|辨|分辨|区分|區分|看出)[^。！？!?；;，,]){0,4}?"
@@ -98,38 +105,44 @@ def _refused(reason: str) -> bool:
 
 
 def _declined(reason: str, scores: dict[str, float], options: list[str]) -> bool:
-    if not reason:
-        return False
-    if _refused(reason):
-        return True
-    if _CONCERN.search(_QUOTED.sub("…", _THINK.sub("", reason))) is None:
+    if not (_refused(reason) or _CONCERN.search(_QUOTED.sub("…", _THINK.sub("", reason)))):
         return False
     top = max((scores.get(option, 0.0) for option in options), default=0.0)
     leaders = [option for option in options if scores.get(option, 0.0) == top]
-    return not (top > 0 and len(leaders) == 1 and leaders[0] != _KEEP_OPTION)
+    return not (top > 0 and top >= _MIN_FILL and len(leaders) == 1 and leaders[0] != _KEEP_OPTION)
 
 
 def _clean(span: dict[str, Any]) -> dict[str, Any]:
     out = {key: value for key, value in span.items() if key != "model_unanswered"}
     if reason := out.get("reason"):
         out["reason"] = _LIST_REASON.sub("", reason).removeprefix("; ")
+    applied = out.get("status") == "applied" and out.get("method") == "llm"
+    kept = out.get("status") == "kept" and out.get("method") == "llm"
+    part = _MODEL_PART.match(out.get("reason") or "")
+    said = out.get("model_reason") or (part["tail"] if part else "")
     scores = out.get("scores") or {}
+    if not scores and out.get("fill") and out.get("confidence") is not None:
+        scores = {out["fill"]: out["confidence"]}
     seen = [*out.get("options", []), *([_KEEP_OPTION] if _KEEP_OPTION in scores else [])]
-    if _declined(out.get("model_reason") or "", scores, seen):
-        kept_by_model = out.get("status") == "kept" and out.get("method") == "llm"
-        for key, empty in (("scores", {}), ("model_reason", ""), ("asked_context", ""), ("model", "")):
-            if key in out:
-                out[key] = empty
-        if "confidence" in out:
-            out["confidence"] = None
-        if kept_by_model:
-            out |= {"status": "review", "method": None, "reason": ""}
+    if not (span.get("model_unanswered") or _declined(said, scores, seen)):
+        return out
+    for key, empty in (("scores", {}), ("model_reason", ""), ("asked_context", ""), ("model", "")):
+        if key in out:
+            out[key] = empty
+    if "confidence" in out and not applied:
+        out["confidence"] = None
+    if kept:
+        out |= {"status": "review", "method": None, "reason": _REASK_REASON}
+    elif applied:
+        out["reason"] = _REASK_REASON
+    elif part:
+        out["reason"] = ""
     return out
 
 
 def upgrade() -> None:
     conn = op.get_bind()
-    rows = conn.execute(sa.text("SELECT id, spans, pending FROM unmask_records")).all()
+    rows = conn.execute(sa.text("SELECT id, spans, pending FROM unmask_records WHERE field != 'TAGS'")).all()
     for row_id, raw, pending in rows:
         spans = json.loads(raw)
         cleaned = [_clean(span) for span in spans]

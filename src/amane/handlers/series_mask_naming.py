@@ -4,7 +4,7 @@
 (a) 泛指写法, 用打码写法: 各片网上片名里打码处填的字多数各不相同 (「僕と○○の異世界性活」里是みおん、りょう...), ○○ 是泛指;
 (b) 后来才打码, 用老的完整写法: 填的字一致, 且用完整写法的片发售都不晚于用打码写法的片, 并且网上片名里出现过完整的字 (只来自旧 NFO 的写法没有这个佐证, 不算);
 (c) 都判不出, 用 DMM 写法.
-还原开关关着, 或还原出涉及未成年的词而设置不让还原时, (b) 不用, 退到 (c). 只用网上来源的片名, 旧 NFO 不当依据."""
+还原开关关着时, (b) 不用, 退到 (c). 只用网上来源的片名, 旧 NFO 不当依据."""
 
 import re
 from collections import Counter
@@ -60,7 +60,7 @@ def _fill(pattern: re.Pattern[str], text: str) -> str | None:
 def decide_name(
     masked: Sequence[str], full: str, dmm_name: str, films: FilmTitles, *, restore_block: str = ""
 ) -> NamingVerdict:
-    """``masked``: 组里的打码写法; ``full``: 唯一的完整写法; ``dmm_name``: DMM 的打码写法; ``restore_block``: 开关 / 未成年词挡住还原的原因."""
+    """``masked``: 组里的打码写法; ``full``: 唯一的完整写法; ``dmm_name``: DMM 的打码写法; ``restore_block``: 还原开关关着时的原因."""
     pattern = _fill_pattern(dmm_name)
     if pattern is None:
         return NamingVerdict(dmm_name, "c", f"打码处取不到上下文, 取 DMM 写法「{dmm_name}」")
