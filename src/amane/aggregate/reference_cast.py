@@ -18,7 +18,7 @@ from ..enums import ActorGender
 from .actor_merge import NON_INDEPENDENT_SITES, costar_matcher, site_group
 from .cast_count import count_matches
 from .costar_gate import COMPLETE_CAST_SITES
-from .rescue import MIN_COSTAR_GROUPS, REFERENCE_ONLY_GROUPS
+from .rescue import MIN_COSTAR_GROUPS, NOT_ENOUGH_ALONE_GROUPS, REFERENCE_ONLY_GROUPS
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Mapping, Sequence
@@ -59,7 +59,8 @@ def unbacked_reference_names(
         )
 
     listed_now = _non_male(current)
-    weak = [name for name in listed_now if (g := groups(name)) and g <= REFERENCE_ONLY_GROUPS]
+    # (Q408) 参考站与佐证站彼此不算数, 与 ``rescue.judge_costar`` 同一口径; 只有佐证站的人进不了主名单, 这里要求带参考站
+    weak = [name for name in listed_now if (g := groups(name)) <= NOT_ENOUGH_ALONE_GROUPS and g & REFERENCE_ONLY_GROUPS]
     fits = stated is not None and count_matches(stated, non_male=len(listed_now), total=len(current))
 
     def vouches(actors: Sequence[FilmActor]) -> bool:

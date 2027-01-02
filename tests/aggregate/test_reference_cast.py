@@ -46,6 +46,13 @@ LACKING: Lists = [(JL, _f(A, C)), (AVB, _f(A)), (SGW, _f(A))]
         pytest.param(_f(C), [(JL, _f(C)), (AVB, _f(A)), (SGW, _f(A))], [], id="名单只有她: 不会清空名单"),
         pytest.param(_f(A, C), [("local_nfo", _f(A, C)), (AVB, _f(A)), (SGW, _f(A))], [], id="没有任何网上来源列了她"),
         pytest.param([], LACKING, [], id="名单是空的"),
+        pytest.param(
+            _f(A, C),
+            [(JL, _f(A, C)), ("hmv", _f(A, C)), (AVB, _f(A)), (SGW, _f(A))],
+            [C],
+            id="参考站加佐证站凑不成两组",
+        ),
+        pytest.param(_f(A, C), [("hmv", _f(A, C)), (AVB, _f(A)), (SGW, _f(A))], [], id="只有佐证站: 不归这里"),
     ],
 )
 def test_unbacked_reference_names(current: list[FilmActor], sources: Lists, expected: list[str]) -> None:

@@ -2343,6 +2343,7 @@ async def _hmv_cast_films(repo: Repository, lineage: LineageStore, sources: Sour
 
 
 MOVIE_TARGETS["costar-hmv-corroborate"] = _hmv_cast_films
+MOVIE_TARGETS["cast-hmv-javlibrary-pair"] = _hmv_cast_films
 
 
 async def _sougou_work_entry_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
