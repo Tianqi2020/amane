@@ -2988,7 +2988,7 @@ def _correct_maker_title_typo(
         group = site_group(node.cache_key)
         if group == site_group(chosen):
             continue
-        other = strip_number_prefix(strip_title_noise(data.title, _TITLE_NOISE.get()), data.number)
+        other = strip_number_prefix(strip_title_noise(data.title, _TITLE_NOISE.get()), data.number) or ""
         if len(other) < len(title) or other[len(title) : len(title) + 1].strip():
             continue
         diff = [i for i, (a, b) in enumerate(zip(title, other, strict=False)) if a != b]

@@ -1,5 +1,7 @@
 """Q628: 版本判定照 A-37 (D1256、D1265、D1268、D1275、D1279), 整理查重与 115 归档用同一套规则."""
 
+from typing import Literal
+
 import pytest
 
 from amane.cloud115.versions import Versions
@@ -7,11 +9,11 @@ from amane.config.manager import Cloud115Config
 from amane.db.models import MediaFile
 from amane.organize.duplicates import DuplicateVersion as V
 from amane.organize.duplicates import FileVersion, are_duplicates, file_version
-from amane.parsing import ContentType, file_phase_from_path, version_folders
+from amane.parsing import ContentType, Mosaic, file_phase_from_path, version_folders
 
 
-def _version(path: str, *, mosaic: str | None = "parse") -> FileVersion:
-    stored = file_phase_from_path(path)["mosaic"] if mosaic == "parse" else mosaic
+def _version(path: str, *, mosaic: Mosaic | Literal["parse"] | None = "parse") -> FileVersion:
+    stored: Mosaic | None = file_phase_from_path(path)["mosaic"] if mosaic == "parse" else mosaic
     media = MediaFile(id=1, path=path, path_key=path, library_id=1, metadata_id=1, mosaic=stored)
     return file_version(media, ContentType.CENSORED, disk=False)
 
@@ -47,7 +49,7 @@ def test_q628_other_folders_are_not_marks(folder):
 def test_q628_cracked_and_leaked_is_cracked(path):
     """D1279: 破解和流出并存算破解."""
     assert _version(path).version is V.CRACKED
-    assert _version(path, mosaic="leaked").version is V.CRACKED
+    assert _version(path, mosaic=Mosaic.LEAKED).version is V.CRACKED
 
 
 @pytest.mark.parametrize(
