@@ -2906,7 +2906,11 @@
       },
       "provider": {
         "label": "Translation provider",
-        "description": "API (the local model, default) or your Claude subscription through Claude Code; switching does not retranslate. The API key must still be non-empty (a placeholder for a local service is fine)"
+        "description": "API (the local model, default) or your Claude subscription through Claude Code; switching does not retranslate. The API key must still be non-empty (a placeholder for a local service is fine)",
+        "options": {
+          "api": "API",
+          "claude_cli": "Claude subscription"
+        }
       },
       "cli_model": {
         "label": "Subscription model",
