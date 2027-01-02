@@ -23,7 +23,6 @@ from ..concurrency.detached import LingeringWrites, SharedReads  # (fork)
 from ..concurrency.single_run import SingleRun  # (fork)
 from ..config import NfoConfig, R18Config, RatingConfig, VideoInfoConfig
 from ..config.manager import TranslationProvider  # (fork, Q586)
-from ..config.manager import TranslationProvider  # (fork, Q586)
 from ..crawlers import actor_registry, registry
 from ..crawlers.base import CrawlerProfile
 from ..crawlers.factory import CrawlerFactory

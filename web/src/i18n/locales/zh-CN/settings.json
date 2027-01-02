@@ -2931,14 +2931,6 @@
         "label": "订阅方式的型号",
         "description": "翻译方式选订阅时用的型号; 可写 claude-sonnet-latest 这类写法。程序位置与超时用「裁决」里的 Claude Code 设置"
       },
-      "provider": {
-        "label": "翻译方式",
-        "description": "走接口 (本机模型, 默认) 还是 Claude 订阅 (本机已登录的 Claude Code, 不走 API); 改了不会整体重译。接口密钥仍要非空 (本机服务的占位密钥即可)"
-      },
-      "cli_model": {
-        "label": "订阅方式的型号",
-        "description": "翻译方式选订阅时用的型号; 可写 claude-sonnet-latest 这类写法。程序位置与超时用「裁决」里的 Claude Code 设置"
-      },
       "refusal_english_max_chars": {
         "label": "英文拒答长度上限（字符）",
         "description": "开头像拒绝翻译的英文答复, 不超过这么多字符且不超过 4 句才认作拒答 (不写入); 超过它的真英文拒答会被当成译文写入; 调高会把更长的正常英文也当成拒答. 改值立刻影响已存译文的判定 (演员简介显示、简介筛选、标签译名是否过期)"
