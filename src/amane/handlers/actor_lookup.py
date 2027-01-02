@@ -54,6 +54,9 @@ async def lookup_names(crawlers: Mapping[str, ActorFetcher], names: Sequence[str
             except SourceError as error:
                 errors.append(f"{site}: {error.reason.value}")
                 continue
+            except Exception as error:  # 一站的意外错误不丢掉别的名字; 只记类型名
+                errors.append(f"{site}: {type(error).__name__}")
+                continue
             if page is None or not _lists_name(page, name):
                 continue
             gender = page.gender.value if page.gender else ""
