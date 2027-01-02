@@ -48,7 +48,7 @@ class PurgeSummary:
 
 def _remove_batch(batch_dir: Path) -> None:
     """永久删除一个批次 (改名、删内容、最后删清单, 见 ``recycle.remove_batch``)."""
-    remove_batch(batch_dir, fsops.rmtree_nofollow)
+    remove_batch(batch_dir, fsops.rmtree_nofollow, check_child=fsops.refuse_mounts)  # (fork)
 
 
 def _expired(batch_dir: Path, started_at: datetime, *, now: datetime, retention_days: int) -> bool:

@@ -2682,7 +2682,7 @@ class BackupConfig(SettingsModel):
         le=1_000_000,
         allow_inf_nan=False,
         description=(
-            "默认 0 = 关. 设成大于 0 后, 主库以外不超过这么大 (GB) 的库 (sources.db 等) 也每天备份, 每天新增的量约等于"
+            "默认 0 = 关 (译文、合集、声纹三个库不受这项管, 总是每天备份). 设成大于 0 后, 主库以外不超过这么大 (GB) 的库 (sources.db 等) 也每天备份, 每天新增的量约等于"
             "这些库的大小之和 (设 2 时大约 1~4 GB). 不管这项怎么设, 升级结构前都会备份"
         ),
     )
@@ -2691,7 +2691,7 @@ class BackupConfig(SettingsModel):
         ge=0,
         le=100,
         description=(
-            "默认 0 = 不删, 其它库的每日备份只增不删. 设成 N 后每个库只留最近 N 份, 更早的每日备份直接删除 "
+            "默认 0 = 不删, 其它库的每日备份只增不删 (译文、合集、声纹三个库例外: 和主库一套分层保留, 最近 3 份、前 4 天每天 1 份、前 3 周每周 1 份, 超备份总量上限时只留最近 3 份). 设成 N 后每个库只留最近 N 份, 更早的每日备份直接删除 "
             "(只删这项功能做的每日副本, 不碰主库的备份和升级前备份)"
         ),
     )
@@ -2735,7 +2735,7 @@ class BackupConfig(SettingsModel):
         default=2,
         ge=0,
         le=366,
-        description="超过总量上限要减主库备份时, 最近这么多份每日备份不删",
+        description="超过总量上限要减主库备份时, 最近这么多份每日备份不删 (最多到按天保留的份数)",
         json_schema_extra={"x-hidden": True},
     )
     over_keep_weeks: int = Field(
@@ -2856,7 +2856,8 @@ type TranslatableField = Literal[MetadataField.TITLE, MetadataField.PLOT, Metada
 
 
 def _default_translate_fields() -> list[TranslatableField]:
-    return [MetadataField.TITLE, MetadataField.PLOT]
+    # (fork) 默认不翻标题: NFO 标题写番号加日文原名 (要求清单 A-01)
+    return [MetadataField.PLOT, MetadataField.TAGS]
 
 
 _ENV_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -4636,6 +4637,12 @@ class PerformerFlagConfig(SettingsModel):
         le=1440,
         description="刮削 / 改别名之后重算标记的最短间隔 (分钟): 期间的变动只记「待重算」, 到点合成一次全量重算",
     )
+    recompute_max_wait_hours: int = Field(
+        default=72,
+        ge=1,
+        le=720,
+        description="有刮削在排队或运行时重算先等着; 等超过这么多小时就照样重算",
+    )
     min_common_works: int = Field(
         default=2,
         ge=1,
@@ -4858,7 +4865,11 @@ class ForumConfig(SettingsModel):
     )
     cron: str = Field(
         default="10 16 * * *",
-        description="定时搜索的 cron (UTC, 5 段); 默认 UTC 16:10 = 北京时间每天 0:10 (站方每日次数 0 点重置, 晚 10 分钟). 总开关关闭时不触发",
+        description="定时搜索的 cron (5 段); 按本机时间还是 UTC 看 cron_local. 总开关关闭时不触发",
+    )
+    cron_local: bool = Field(
+        default=False,
+        description="定时搜索的 cron 按本机时间写 (跟随夏令时); 关 = 按 UTC. 新装默认开, 每天 04:00",
     )
     request_gap_min_s: int = Field(default=15, ge=5, le=3600, description="两次页面请求之间间隔的下限 (秒, 随机取值)")
     request_gap_max_s: int = Field(default=30, ge=5, le=3600, description="两次页面请求之间间隔的上限 (秒, 随机取值)")
@@ -4927,10 +4938,25 @@ class ForumConfig(SettingsModel):
         description="后台任务的浏览器窗口: offscreen = 有窗口但放在屏幕外 (站点的人机验证在无头模式下过不去); visible = 显示在屏幕上; headless = 无头",
     )
     idle_minutes: int = Field(
-        default=10,
+        default=0,  # (fork, Q588) 搜索由点击 / 定时触发, 不按「离开电脑」
         ge=0,
         le=240,
-        description="Windows 上「屏外」模式的后台任务只在你离开电脑这么多分钟之后才启动浏览器 (启动与过人机验证的十几秒里窗口会出现在屏幕右下角并抢走前台); 没到就推迟, 15 分钟后自动再试 (手动「立即搜索」也一样). 0 = 不要求离开多久 (锁屏或全屏时仍然推迟)",
+        description="Windows 上「屏外」模式的后台任务只在你离开电脑这么多分钟之后才启动浏览器 (启动与过人机验证的十几秒里窗口会出现在屏幕右下角并抢走前台); 默认 0 = 搜索由点击或定时触发, 不要求离开电脑 (锁屏或全屏时仍然推迟). 大于 0 时没到就推迟, 15 分钟后自动再试 (手动「立即搜索」也一样)",
+    )
+    keepalive_hours: int = Field(
+        default=24,
+        ge=0,
+        le=720,
+        description="保持登录: 登录着、超过这么多小时没用过论坛时, 开一次会员页续期 (不搜不下). 0 = 不续期",
+    )
+    keepalive_idle_minutes: int = Field(
+        default=10,
+        ge=1,
+        le=240,
+        description="保持登录续期只在你离开电脑这么多分钟之后才做 (续期会开浏览器窗口); 与上面「离开电脑多久后才跑」取较长者, 锁屏或全屏时照常推迟; 屏幕上可见的窗口模式下续期也改用屏外窗口",
+    )
+    keepalive_retry_minutes: int = Field(
+        default=60, ge=5, le=1440, description="保持登录续期没做成时, 隔这么多分钟再试"
     )
     proxy: str | None = Field(
         default=None,
@@ -6091,6 +6117,13 @@ class ConfigSnapshot:
     file_bytes: bytes | None
 
 
+_NEW_INSTALL_SETTINGS: dict[str, Any] = {
+    "worker": {"held_types": [TaskType.ORGANIZE.value]},  # 整理只由用户本人在软件里发起 (放行)
+    "forum": {"cron": "0 4 * * *", "cron_local": True},  # 论坛每天当地 04:00 搜
+}
+"""(fork) 只在新装 (还没有配置文件) 时明写进去的设置. 不改字段默认值: 已有的配置文件里与默认相同的项是省略的, 改默认值会改变它们的含义."""
+
+
 class ConfigManager:
     """热重载配置. 加载优先级: TOML 文件值 > 代码默认值."""
 
@@ -6137,7 +6170,9 @@ class ConfigManager:
             toml_data = {}
             config_path.parent.mkdir(parents=True, exist_ok=True)
             default_content = HotSettings().model_dump(mode="json", exclude_none=True, exclude_defaults=True)
+            default_content |= _NEW_INSTALL_SETTINGS
             cls._write_toml(config_path, default_content)
+            toml_data = default_content
 
         hot = HotSettings.load_lenient(toml_data)
 

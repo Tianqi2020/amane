@@ -262,7 +262,13 @@ def archive_snapshot(
     except Exception as exc:  # 哈希 / 序列化出错不能让刮削写入失败 (重试也一样)
         _unarchivable(exc)
         logger.error(
-            "archive snapshot failed", kind=kind, subject_id=subject_id, site=site, reason=reason, error=str(exc)
+            "archive snapshot failed",
+            kind=kind,
+            subject_id=subject_id,
+            site=site,
+            reason=reason,
+            error=str(exc),
+            exc_info=True,
         )
         return False
 
@@ -343,7 +349,7 @@ def archive_raw_changes(
         raise
     except Exception as exc:
         _unarchivable(exc)
-        logger.error("archive raw changes failed", kind=kind, subject_id=subject_id, error=str(exc))
+        logger.error("archive raw changes failed", kind=kind, subject_id=subject_id, error=str(exc), exc_info=True)
         return 0
 
 
@@ -437,7 +443,9 @@ def record_field_changes(
         ]
     except Exception as exc:
         _unarchivable(exc)
-        logger.error("archive field change failed", kind=kind, field=field, source=source, error=str(exc))
+        logger.error(
+            "archive field change failed", kind=kind, field=field, source=source, error=str(exc), exc_info=True
+        )
         return 0
     return len(rows) if _append_many("field-changes", rows, now=now) else 0
 

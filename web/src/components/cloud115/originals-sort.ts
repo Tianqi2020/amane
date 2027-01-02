@@ -9,6 +9,8 @@ const SORT_FIELDS = [
   "size",
   "video",
   "updated_at",
+  "sha1",
+  "key",
 ] as const satisfies readonly Cloud115OriginalSortField[];
 
 export const useOriginalsSort = () => useUrlSort(SORT_FIELDS);

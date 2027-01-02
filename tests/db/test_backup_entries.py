@@ -804,7 +804,17 @@ def test_main_database_is_trimmed_only_a_day_after_the_notice(tmp_path: Path) ->
     assert notice.deleted == again.deleted == []
     (warning,) = [w for w in again.warnings if w.code is br.WarningCode.MAIN_OVER]
     assert warning.at == FIRST + timedelta(days=9, hours=1)
+    # (Q618) 「至少需要」= 清到底也留着的: 最新一份和另外最近 2 份每日备份
+    kept = sum(made[day].stat().st_size for day in (5, 6, 7))
+    assert warning.after == kept
     assert _clean_on(data, 9, policy).deleted == list(reversed(made[:4]))
+    tight = replace(policy, max_total_gb=1e-9)
+    (over,) = [
+        w
+        for w in apply_retention(data, tight, now=FIRST + timedelta(days=11), tz=UTC).warnings
+        if w.code is br.WarningCode.OVER_LIMIT
+    ]
+    assert over.after == kept
 
 
 # ---- 回收文件夹 ----

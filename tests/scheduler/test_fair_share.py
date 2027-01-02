@@ -35,7 +35,9 @@ class _Gate(TaskHandler):
 
 def _config(tmp_path: Path, **worker: object) -> ConfigManager:
     config = ConfigManager.with_cold(ColdSettings(data_dir=tmp_path / "data", log_dir=tmp_path / "logs"))
-    config.update({"worker": {"concurrency": 3, "fair_share_slots": 1, **worker}})
+    config.update(
+        {"worker": {"concurrency": 3, "fair_share_slots": 1, "held_types": [], **worker}}
+    )  # 新装默认扣住整理 (D-01), 这里的用例要它能认领
     return config
 
 

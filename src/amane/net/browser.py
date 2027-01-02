@@ -882,12 +882,12 @@ class BrowserPool:
         except SourceError as exc:  # (fork) Q412: 账号停用 / 预算用完是「跳过」, 不当引擎出错
             if exc.detail in SKIP_DETAILS:
                 raise
-            logger.error("browser backend raised", scope=scope, backend=str(name), error=str(exc))
+            logger.error("browser backend raised", scope=scope, backend=str(name), error=str(exc), exc_info=True)
             return None, RequestFailure(
                 kind=FailureKind.UNEXPECTED, message=f"browser backend error: {type(exc).__name__}: {exc}"
             )
         except Exception as exc:
-            logger.error("browser backend raised", scope=scope, backend=str(name), error=str(exc))
+            logger.error("browser backend raised", scope=scope, backend=str(name), error=str(exc), exc_info=True)
             return None, RequestFailure(
                 kind=FailureKind.UNEXPECTED, message=f"browser backend error: {type(exc).__name__}: {exc}"
             )
@@ -1150,7 +1150,7 @@ class _LocalBackend(ABC):
         except Exception as exc:
             if _is_timeout(exc):
                 return None, RequestFailure(kind=FailureKind.TIMEOUT, message=f"browser timeout: {url}")
-            logger.error("browser page fetch failed", url=url, error=str(exc))
+            logger.error("browser page fetch failed", url=url, error=str(exc), exc_info=True)
             return None, RequestFailure(
                 kind=FailureKind.UNEXPECTED,
                 message=f"browser error: {type(exc).__name__}: {exc}",

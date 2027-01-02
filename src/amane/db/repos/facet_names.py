@@ -7,7 +7,7 @@ from sqlalchemy import bindparam, func, text
 from sqlalchemy import select as sa_select
 from sqlmodel import col, select
 
-from ...undo import staged  # (fork)
+from ...undo import recording, staged  # (fork)
 from ...utils.name_key import match_key
 from ..facet_names import FilmRef, RuleDiff, SitedName, SnapshotBrandId, diff_rules, evidence_identity
 from ..facet_rules import BRAND_ID_KEYS, PRIMARY_NAME_SITES, RuleEntry
@@ -858,11 +858,20 @@ class FacetNamesRepoMixin(RepositoryMixinBase):
 
     async def clear_revert(self, revert_id: int) -> bool:
         """清掉一个「撤销过」标记 (之后的同步重新按规则处理这些牌子); 没有这个标记返回 ``False``."""
-        async with self._write_session() as session:
+        async with (
+            self._write_session() as session,
+            recording(  # (fork) 清掉的标记能在修改记录里放回
+                session,
+                kind="facet_name_revert_clear",
+                title=f"清掉「撤销过」标记 #{revert_id}",
+                action="delete",
+            ) as rec,
+        ):
             await acquire_write_lock(session)
             row = await session.get(FacetNameRevert, revert_id)
             if row is None:
                 return False
+            await rec.capture(str(FacetNameRevert.__tablename__), [revert_id])
             await session.delete(row)
-            await session.commit()
+            await rec.commit()
         return True

@@ -618,6 +618,38 @@ async def _queued_overview_translate(session: AsyncSession, payload: Mapping[str
     return next((t for t in (await session.exec(stmt)).all() if t.payload == payload), None)
 
 
+def _adopt_identity(payload: Mapping[str, object]) -> str | None:
+    """(fork, Q337) 离线采用刮削的同一性: 除来源 (``adopt_run_id`` / ``adopt_also``) 以外的载荷; 不是离线采用返回 ``None``."""
+    if payload.get("offline") is not True or not payload.get("number"):
+        return None
+    rest = {k: v for k, v in payload.items() if k not in ("adopt_run_id", "adopt_also")}
+    return json.dumps(rest, sort_keys=True, ensure_ascii=False)
+
+
+def _add_adopt_source(task: Task, payload: Mapping[str, object], source: str | None = None) -> None:
+    """(fork, Q337) 并进排着的采用时记下这次的来源 (重算运行编号, 没有的用 ``source``), 演员表改动的触发归因据此读."""
+    new = payload.get("adopt_run_id") or source
+    merged = dict(task.payload or {})
+    also = list(merged.get("adopt_also") or [])
+    if new and new != merged.get("adopt_run_id") and new not in also:
+        merged["adopt_also"] = [*also, new]
+        task.payload = merged
+
+
+async def _queued_adopt_scrapes(session: AsyncSession) -> dict[str, Task]:
+    """(fork, Q337) 还在排队的离线采用刮削 (已经在跑的可能读过旧的输入, 不算)."""
+    stmt = (
+        select(Task)
+        .where(
+            col(Task.type) == TaskType.SCRAPE,
+            col(Task.status) == TaskStatus.QUEUED,
+            func.json_extract(col(Task.payload), "$.offline") == 1,
+        )
+        .order_by(col(Task.id).desc())
+    )
+    return {key: task for task in (await session.exec(stmt)).all() if (key := _adopt_identity(task.payload))}
+
+
 async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) -> list[Task]:
     """一批入队, 返回值与 ``pending`` 同序.
 
@@ -1413,24 +1445,59 @@ class TasksRepoMixin(RepositoryMixinBase):
         *,
         group_id: int | None = None,
     ) -> Task | None:
-        """同类型任务没有排队 / 运行中的才新建, 否则返回 ``None``. 查与建在同一个 ``BEGIN IMMEDIATE`` 事务里, 两个并发请求不会都建出来."""
+        """同类型任务没有排队 / 运行中的才新建, 否则返回 ``None``. 查与建在同一个 ``BEGIN IMMEDIATE`` 事务里, 两个并发请求不会都建出来.
+
+        (fork, Q588) 论坛的续登录任务 (``keepalive``) 不挡论坛搜索: 排着的那条直接改成这次搜索 (合并), 在跑的不算, 搜索另排一条等它跑完
+        (该类型并发上限 1)."""
+        data = _payload_dict(payload)
+        search = task_type == TaskType.FORUM_SEARCH and not data.get("keepalive")
         async with self._write_session() as session:
             connection = await session.connection()
             await connection.exec_driver_sql("BEGIN IMMEDIATE")
             active = (
                 await session.exec(
-                    select(Task.id).where(col(Task.type) == task_type, col(Task.status).in_(_ACTIVE_STATUSES)).limit(1)
+                    select(Task).where(col(Task.type) == task_type, col(Task.status).in_(_ACTIVE_STATUSES))
                 )
-            ).first()
-            if active is not None:
+            ).all()
+            if any(not (search and row.payload.get("keepalive")) for row in active):
                 return None
             group = await _resolve_group_id(session, group_id)
-            (task,) = await _insert_tasks(
-                session, [_PendingTask(task_type, _payload_dict(payload), priority, None, group)]
-            )
+            queued = next((row for row in active if row.status == TaskStatus.QUEUED), None)
+            if queued is None:
+                (task,) = await _insert_tasks(session, [_PendingTask(task_type, data, priority, None, group)])
+                groups = [group]
+            else:
+                groups = [queued.group_id, group]
+                queued.payload, queued.priority, queued.group_id = data, priority, group
+                session.add(queued)
+                task = queued
             await session.commit()
-        self._notify_groups([group])
+        self._notify_groups(groups)
         return task
+
+    async def has_active_scrapes(self) -> bool:
+        """(fork, Q589) 有没有刮削还在排队或运行."""
+        async with self._session() as session:
+            found = await session.exec(
+                select(Task.id)
+                .where(col(Task.type) == TaskType.SCRAPE, col(Task.status).in_(_ACTIVE_STATUSES))
+                .limit(1)
+            )
+            return found.first() is not None
+
+    async def has_active_adopt_scrapes(self) -> bool:
+        """(fork, Q337) 有没有重算排出的离线采用刮削还在排队或运行."""
+        async with self._session() as session:
+            found = await session.exec(
+                select(Task.id)
+                .where(
+                    col(Task.type) == TaskType.SCRAPE,
+                    col(Task.status).in_(_ACTIVE_STATUSES),
+                    func.json_extract(col(Task.payload), "$.adopt_run_id").is_not(None),
+                )
+                .limit(1)
+            )
+            return found.first() is not None
 
     async def create_task_unless_same_active(
         self,
@@ -1513,6 +1580,38 @@ class TasksRepoMixin(RepositoryMixinBase):
             group = await _resolve_group_id(session, group_id)
             pending = [_PendingTask(task_type, _payload_dict(payload), priority, None, group) for payload in payloads]
             tasks = await _insert_tasks(session, pending)
+            await session.commit()
+        self._notify_groups([group])
+        return tasks
+
+    async def submit_adopt_scrapes(
+        self, payloads: Sequence[BaseModel], *, group_id: int | None = None, source: str | None = None
+    ) -> list[Task]:
+        """(fork, Q337) 离线采用刮削入队: 同一部片的采用还排着就并进去, 不另排; 给了 ``group_id`` 时并进的任务改归这个组,
+        没给时留在原组. ``source`` 是没有重算运行编号的来源名. 返回与 ``payloads`` 同序的任务; 查找与新建在同一个
+        ``BEGIN IMMEDIATE`` 事务里."""
+        if not payloads:
+            return []
+        async with self._write_session() as session:
+            connection = await session.connection()
+            await connection.exec_driver_sql("BEGIN IMMEDIATE")
+            group = await _resolve_group_id(session, group_id)
+            queued = await _queued_adopt_scrapes(session)
+            reused: dict[int, Task] = {}
+            pending: list[_PendingTask] = []
+            for index, payload in enumerate(payloads):
+                data = _payload_dict(payload)
+                identity = _adopt_identity(data)
+                if identity is not None and (task := queued.get(identity)) is not None:
+                    if group_id is not None:
+                        task.group_id = group
+                    _add_adopt_source(task, data, source)
+                    session.add(task)
+                    reused[index] = task
+                    continue
+                pending.append(_PendingTask(TaskType.SCRAPE, data, 0, None, group))
+            fresh = iter(await _insert_tasks(session, pending))
+            tasks = [reused[i] if i in reused else next(fresh) for i in range(len(payloads))]
             await session.commit()
         self._notify_groups([group])
         return tasks
@@ -1990,6 +2089,7 @@ class TasksRepoMixin(RepositoryMixinBase):
             # 位置 -> 复用的既有排队任务 (Q07: 同一文件已有排队整理时不再新建; 补译简介同理).
             reused: dict[int, Task] = {}
             claimed_reuse: set[int] = set()
+            queued_adopts: dict[str, Task] | None = None  # (fork, Q337) 用到时读一次
             for key, task_type, payload, priority in followups:
                 if key in seen_keys:
                     continue
@@ -2002,6 +2102,17 @@ class TasksRepoMixin(RepositoryMixinBase):
                         _retarget_organize(existing, payload, priority, root_id, group)
                         session.add(existing)
                         reused[len(keys)] = existing
+                        keys.append(key)
+                        continue
+                elif task_type is TaskType.SCRAPE and (identity := _adopt_identity(payload)) is not None:
+                    # (fork, Q337) 同一部片的离线采用还排着就并进去: 它开跑时才读快照, 一次够用
+                    if queued_adopts is None:
+                        queued_adopts = await _queued_adopt_scrapes(session)
+                    if (queued := queued_adopts.get(identity)) is not None:
+                        queued.priority = max(queued.priority, priority)
+                        _add_adopt_source(queued, payload)
+                        session.add(queued)
+                        reused[len(keys)] = queued
                         keys.append(key)
                         continue
                 elif task_type is TaskType.ACTOR_OVERVIEW_TRANSLATE:

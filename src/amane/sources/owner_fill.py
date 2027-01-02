@@ -19,6 +19,7 @@ import structlog
 
 from ..db import raw_archive
 from ..lineage import append_only as ao
+from .backfill import read_archive_rows
 from .store import SNAPSHOTS
 
 if TYPE_CHECKING:
@@ -29,6 +30,7 @@ if TYPE_CHECKING:
 logger = structlog.get_logger(__name__)
 
 REPAIR_NAME = "snapshot_owner_v1"
+FILL_KIND = "snapshot_owner:v1"  # (fork) 归档里补归属清单的 kind
 NO_FILM = "no_film"
 """库里没有这个番号的条目."""
 SIBLINGS = "siblings"
@@ -89,7 +91,7 @@ async def fill_unowned_owners(store: SourcesStore, films: Sequence[tuple[int, st
         if updates:
             backup = {
                 "archived_at": ao.now_iso(),
-                "kind": "snapshot_owner:v1",
+                "kind": FILL_KIND,
                 "reason": "snapshot_owner",
                 "pairs": [[row_id, film_id] for film_id, row_id in updates],
             }
@@ -104,6 +106,33 @@ async def fill_unowned_owners(store: SourcesStore, films: Sequence[tuple[int, st
             await conn.rollback()
             raise
     return out
+
+
+async def revert_owner_fill(store: SourcesStore, archive_dir: Path, *, apply: bool = True) -> list[int]:
+    """(fork, Q546) 按归档里最后一条补归属清单退回: 只清现值仍等于清单里片 id 的行, 返回这些行 id. ``apply`` 为假时只查不改.
+
+    只看最后一条: 提交失败那次留下的清单没生效, 其后成功的那次另记了一条."""
+    listed = await asyncio.to_thread(
+        lambda: [row for _, _, row in read_archive_rows(archive_dir) if row.get("kind") == FILL_KIND]
+    )
+    if not listed:
+        return []
+    pairs = [(int(row_id), int(film_id)) for row_id, film_id in listed[-1]["pairs"]]
+    conn = await store.connection()
+    reverted: list[int] = []
+    async with store.write_lock:
+        try:
+            for row_id, film_id in pairs:
+                async with conn.execute(
+                    f"UPDATE {SNAPSHOTS} SET metadata_id = NULL WHERE id = ? AND metadata_id = ? RETURNING id",
+                    (row_id, film_id),
+                ) as cur:
+                    reverted.extend(int(found) for (found,) in await cur.fetchall())
+            await (conn.commit() if apply else conn.rollback())
+        except BaseException:
+            await conn.rollback()
+            raise
+    return reverted
 
 
 async def fill_snapshot_owners(repo: Repository, store: SourcesStore, lineage: LineageStore) -> OwnerFill | None:

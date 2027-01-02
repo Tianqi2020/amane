@@ -47,7 +47,7 @@ async def _validate_saved_query(service: AgentService, sql: str, entity: SavedQu
     try:
         await service.executor.validate_saved_query(sql, entity=entity, timeout_ms=service.config.sql_timeout_ms)
     except ValueError as exc:
-        raise HTTPException(400, detail=f"{enum_text(entity)}预设的 SQL 必须返回 id 列") from exc
+        raise HTTPException(400, detail=f"{enum_text(entity)}预设的 SQL 必须返回 id 列") from exc  # (fork)
     except SqlSandboxError as exc:
         raise HTTPException(400, detail=f"SQL 校验失败: {exc}") from exc
 
@@ -145,7 +145,7 @@ async def get_saved_query_result(
     return SavedQueryResultResponse(
         saved_query_id=query_id,
         columns=cached.columns,
-        rows=rows[offset : offset + limit],
+        rows=rows[offset : offset + limit],  # (fork)
         offset=offset,
         limit=limit,
         total=len(cached.rows),

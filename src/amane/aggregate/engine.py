@@ -4757,7 +4757,7 @@ async def _fetch_one(
         try:
             meta = MediaMetadata(**cached or {})
         except TypeError:
-            current().warning("reuse snapshot failed, refetch", site=site, lang=lang)
+            current().warning("reuse snapshot failed, refetch", site=site, lang=lang, exc_info=True)
             return None
         # 线索判定先于缓存命中记账: 对不上的快照不算命中 (库里按线索对不上标旧, 不是原样保留).
         if _contradicts_hint(site, meta, query):

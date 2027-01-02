@@ -781,8 +781,8 @@ async def cloud115_sources(
     folders = source_folders(files, scope.archive, scope.include, parent)
     if undecided_only:
         folders = [folder for folder in folders if folder.undecided > 0]
-    folders = sort_sources(folders, parent, sort, order)
     rules = {rule.path: rule for rule in cfg.folder_rules}
+    folders = sort_sources(folders, parent, sort, order, rules)
     return Cloud115Sources(
         ready=await repo.cloud115_latest_scan() is not None,
         choices=[

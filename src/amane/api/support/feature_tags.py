@@ -6,12 +6,12 @@ repository 写入或查询, 因此调用方不读配置, 也不缓存名称: 改
 
 from collections.abc import Sequence
 
-from sqlalchemy import false
+from sqlalchemy import false  # (fork)
 from sqlalchemy.dialects import sqlite
 from sqlmodel import col, select
 
 from ...config.manager import HotSettings
-from ...db.models import ActorUserTag, MetadataUserTag
+from ...db.models import ActorUserTag, MetadataUserTag  # (fork)
 from ...db.repo_types import UserTagScope
 from ...db.repository import Repository
 

@@ -1,6 +1,7 @@
 """Kodi ``<movie>`` NFO, 供 Emby / Jellyfin / Kodi 读取."""
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import os
@@ -457,7 +458,16 @@ async def write_nfo(
                 # 判断「原来有没有」、写入、补记成果清单放在同一个线程里: 写完与记录之间被取消也不会漏记.
                 existed = os.path.lexists(nfo_path)
                 fsops.write_text_atomic(nfo_path, text)  # (fork)
-                outputs.record_write(nfo_path, kind=outputs.OutputKind.NFO, library_root=library_root, existed=existed)
+                digest = None  # (fork, Q554) 记不进清单时备忘行带上内容哈希, 重启后还认得出是自己写的
+                with contextlib.suppress(OSError):
+                    digest = hashlib.sha256(nfo_path.read_bytes()).hexdigest()
+                outputs.record_write(
+                    nfo_path,
+                    kind=outputs.OutputKind.NFO,
+                    library_root=library_root,
+                    existed=existed,
+                    content_sha256=digest,
+                )
 
             await asyncio.to_thread(write_and_record)
 

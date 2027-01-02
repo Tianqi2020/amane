@@ -1,7 +1,7 @@
 from typing import Annotated
 
 import structlog
-from fastapi import APIRouter, HTTPException, Query, Response
+from fastapi import APIRouter, HTTPException, Query, Response  # (fork)
 
 from ...crawlers.r18dev.database import R18Unavailable  # (fork)
 from ...crawlers.r18dev_version import imported_at
@@ -28,11 +28,11 @@ from ..models import (
     FacetBatchAction,
     FacetBatchRequest,
     FacetBatchResponse,
-    FacetFilmRuleListResponse,
+    FacetFilmRuleListResponse,  # (fork)
     FacetFilmRuleResponse,
     FacetListResponse,
     FacetMergeRequest,
-    FacetNameRevertListResponse,
+    FacetNameRevertListResponse,  # (fork)
     FacetNameRevertResponse,
     FacetRenameRequest,
     FacetResponse,
@@ -40,7 +40,7 @@ from ..models import (
     FacetRuleBatchResponse,
     FacetRuleListResponse,
     FacetRuleResponse,
-    LockedPendingApplyRequest,
+    LockedPendingApplyRequest,  # (fork)
     LockedPendingApplyResponse,
     LockedPendingItem,
     LockedPendingResponse,
@@ -259,7 +259,7 @@ async def apply_locked_pending(
 
 
 @router.get("/{kind}/rules")
-async def list_facet_rules(
+async def list_facet_rules(  # (fork)
     kind: FacetKind,
     repo: RepoDep,
     origin: Annotated[
@@ -276,6 +276,7 @@ async def list_facet_rules(
     if kind not in SCRAPE_FACET_KINDS:
         raise HTTPException(status_code=400, detail="该分类不支持规则")
     try:
+        # (fork)
         rules, total = await repo.list_facet_rules_page(kind, origin=origin, query=q, offset=offset, limit=limit)
         counts = await repo.count_facet_rules_by_origin(kind)
     except ValueError as e:
@@ -288,13 +289,13 @@ async def list_facet_rules(
                 source_name=r.source_name,
                 action=str(r.action),
                 target_name=r.target_name,
-                origin=str(r.origin),
+                origin=str(r.origin),  # (fork)
                 evidence=r.evidence,
                 created_at=r.created_at,
                 updated_at=r.updated_at,
             )
             for r in rules
-        ],
+        ],  # (fork)
         total=total,
         counts={str(o): n for o, n in counts.items()},
     )
@@ -317,7 +318,7 @@ async def batch_delete_facet_rules(
 
 
 @router.post("/{kind}/batch")
-async def batch_facets(
+async def batch_facets(  # (fork)
     kind: FacetKind, req: FacetBatchRequest, repo: RepoDep, response: Response, config: ConfigDep
 ) -> FacetBatchResponse:
     """对一批分类执行同一个动作, 单个事务.
@@ -348,7 +349,7 @@ async def batch_facets(
         unchanged=result.unchanged,
         missing=result.missing,
     )
-    if req.action is not FacetBatchAction.DELETE:
+    if req.action is not FacetBatchAction.DELETE:  # (fork)
         offer_undo(response, batch, result.changed)
     return FacetBatchResponse(
         changed=result.changed,
@@ -362,7 +363,7 @@ async def get_facet(kind: FacetKind, facet_id: int, repo: RepoDep) -> FacetRespo
     item = await repo.get_facet(kind, facet_id)
     if item is None:
         raise HTTPException(status_code=404, detail="分类不存在")
-    return _facet_response(item, (await _series_progress(repo, kind, [item.id])).get(item.id))
+    return _facet_response(item, (await _series_progress(repo, kind, [item.id])).get(item.id))  # (fork)
 
 
 @router.post("/{kind}/merge")
@@ -377,9 +378,9 @@ async def merge_facets(kind: FacetKind, req: FacetMergeRequest, repo: RepoDep, c
         change = await repo.merge_facets_change(kind, req.target_id, req.source_ids)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
-    if change.item is None:
+    if change.item is None:  # (fork)
         raise HTTPException(status_code=404, detail="分类不存在")
-    await follow_tag_translations(repo, kind, change)
+    await follow_tag_translations(repo, kind, change)  # (fork)
     sync = await submit_change_sync(repo, config, kind, change, reorganize=req.reorganize)
     logger.info("facets merged", kind=kind, target_id=req.target_id, source_ids=req.source_ids, nfo_sync_tasks=sync)
     return _facet_response(change.item)
@@ -396,12 +397,12 @@ async def rename_facet(
     if not name:
         raise HTTPException(status_code=400, detail="名称不能为空")
     try:
-        change = await repo.rename_facet_change(kind, facet_id, name)
+        change = await repo.rename_facet_change(kind, facet_id, name)  # (fork)
     except ValueError as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
-    if change.item is None:
+    if change.item is None:  # (fork)
         raise HTTPException(status_code=404, detail="分类不存在")
-    await follow_tag_translations(repo, kind, change)
+    await follow_tag_translations(repo, kind, change)  # (fork)
     sync = await submit_change_sync(repo, config, kind, change, reorganize=req.reorganize)
     logger.info("facet renamed", kind=kind, facet_id=facet_id, name=name, nfo_sync_tasks=sync)
     return _facet_response(change.item)

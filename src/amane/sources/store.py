@@ -255,6 +255,8 @@ class SourcesStore:
         self._backoff = OpenBackoff(SOURCES_DB_NAME)
         self._pending: deque[dict[str, Any]] = deque()
         self._drain_task: asyncio.Task[None] | None = None
+        # (fork, Q545) 首刮交出去、还没认领的没归属行 → 交给了哪个任务; 别的任务看到同一行时不再交出去
+        self._first_rows: dict[int, int | None] = {}
         self._dropped = 0
         self._closed = False
 
@@ -1385,8 +1387,10 @@ class SourcesStore:
                         )
                         if subject_kind == "movie" and current[0]["metadata_id"] is None:  # (fork)
                             if metadata_id is None:
-                                if not siblings:  # 有同号片时这行可能是旧片的, 不认给这次的新条目
-                                    written_unowned.append(int(current[0]["id"]))
+                                row_id = int(current[0]["id"])
+                                # 有同号片时这行可能是旧片的, 不认给这次的新条目; (Q545) 同号两部同时首刮时不抢对方写下的行
+                                if not siblings and self._first_rows.get(row_id, task_id) == task_id:
+                                    written_unowned.append(row_id)
                             elif siblings is False:  # 番号只有这一部片: 又看到同一份内容, 归属补上
                                 claimed += await self._claim(conn, metadata_id, [int(current[0]["id"])])
                         await write_pages(
@@ -1418,6 +1422,8 @@ class SourcesStore:
                             note=note,
                             commit=False,
                         )
+                        if metadata_id is None:  # (fork, Q545) 交给了别的任务、还没认领的行是那部片的, 不取代
+                            replaced = [i for i in replaced if self._first_rows.get(i, task_id) == task_id]
                         await conn.executemany(  # (fork) 只取代同一归属的行 (见 ``_current_of_owner``)
                             f"UPDATE {SNAPSHOTS} SET superseded_at = ?, superseded_by = ? WHERE id = ?",
                             [(ao.now_iso(), snapshot_id, old_id) for old_id in replaced],
@@ -1458,6 +1464,7 @@ class SourcesStore:
                 raise
         if unowned is not None:
             unowned.extend(written_unowned)
+            self._first_rows.update(dict.fromkeys(written_unowned, task_id))  # (fork, Q545)
         if metadata_id is not None:
             self._log_claimed(metadata_id, claimed)
         return hashes
@@ -1487,6 +1494,8 @@ class SourcesStore:
         """
         if not ids:
             return
+        for row_id in ids:  # (fork, Q545)
+            self._first_rows.pop(row_id, None)
         try:
             conn = await self.connection()
             async with self._lock:

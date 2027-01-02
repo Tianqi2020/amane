@@ -57,8 +57,9 @@ async def settle[R](
             warned = True
             logger.warning("cancelled but still waiting for a write to finish", what=what, at=_caller())
     if cancelled is not None:
-        if not task.cancelled():
-            task.exception()  # 已按取消抛出, 标记异常取过
+        if not task.cancelled() and (failed := task.exception()) is not None:
+            # (fork, Q610) 按取消抛出, 这里不记就再没有地方看得到了
+            logger.warning("write failed after cancel", what=what, at=_caller(), exc_info=failed)
         raise cancelled
     return task.result()
 

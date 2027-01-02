@@ -3904,6 +3904,10 @@
         "label": "Minimum recompute interval (minutes)",
         "description": "Shortest gap between flag recomputes after scrapes or alias edits: changes in between are only marked pending and merged into one full recompute (raise it for very large libraries)"
       },
+      "recompute_max_wait_hours": {
+        "label": "Longest wait for scrapes (hours)",
+        "description": "Recompute waits while scrapes are queued or running; after this many hours it runs anyway"
+      },
       "min_common_works": {
         "label": "Minimum shared works to confirm",
         "description": "When confirming an actor by works, the list entry and the actor must share at least this many works (a single shared work is usually just a co-star)"
@@ -4387,17 +4391,33 @@
           "headless": "Headless"
         }
       },
+      "keepalive_hours": {
+        "label": "Keep-alive interval (hours)",
+        "description": "While logged in, if the forum has not been used for this many hours, open a member page once to renew the session (no search, no download). 0 = off"
+      },
+      "keepalive_idle_minutes": {
+        "label": "Minutes away before keep-alive",
+        "description": "A keep-alive run (it opens a browser window) only happens after you have been away from the computer this many minutes; the longer of this and \"Minutes away before running\" applies, and a locked or full-screen desktop still postpones. With the visible window mode, keep-alive uses an off-screen window"
+      },
+      "keepalive_retry_minutes": {
+        "label": "Keep-alive retry (minutes)",
+        "description": "If a keep-alive run does not succeed, try again after this many minutes"
+      },
       "idle_minutes": {
         "label": "Minutes away before running",
-        "description": "On Windows, Off-screen background tasks only start the browser after you have been away from the computer this many minutes: while it starts and passes the human check (about ten seconds) its window shows at the bottom-right of the screen and takes the foreground. If you are not away yet the run is postponed and retried every 15 minutes (until the next scheduled run; a manual search waits too). 0 = no minimum away time (a locked or full-screen desktop still postpones)"
+        "description": "On Windows, Off-screen background tasks only start the browser after you have been away from the computer this many minutes: while it starts and passes the human check (about ten seconds) its window shows at the bottom-right of the screen and takes the foreground. The default 0 = searches run when clicked or scheduled, without waiting for you to leave (a locked or full-screen desktop still postpones). Above 0, if you are not away yet the run is postponed and retried every 15 minutes (until the next scheduled run; a manual search waits too)"
       },
       "proxy": {
         "label": "Forum-only proxy",
         "description": "Empty = direct connection (this site is normally browsed directly)"
       },
       "cron": {
-        "label": "Scheduled search time (cron, UTC)",
-        "description": "5-field cron in UTC; the default 10 16 * * * is 00:10 Beijing time every day (the site's quota resets at 00:00 Beijing time). Not triggered while the master switch is off; changes apply immediately"
+        "label": "Scheduled search time (cron)",
+        "description": "5-field cron; whether it is local time or UTC is set by the switch below. Not triggered while the master switch is off; changes apply immediately"
+      },
+      "cron_local": {
+        "label": "Schedule in local time",
+        "description": "On: the cron is in this computer's time (follows daylight saving). Off: UTC. New installs have it on, daily at 04:00"
       },
       "stop_min_quality": {
         "label": "Minimum quality to stop tracking",
@@ -5266,6 +5286,7 @@
     "stateOn": "On",
     "stateOff": "Off",
     "undoRunning": "Undo running",
+    "undoHeld": "Undo is queued and held back",
     "disabledWithEntries": "Test mode is off, but unresolved records remain. You can still restore or clear them.",
     "summary": "{{value}} changes recorded, .amane_undo uses {{size}}",
     "libraryRow": "{{name}}: {{value}}",
@@ -5317,6 +5338,7 @@
     "cancel": "Cancel"
   },
   "secretField": {
+    "dsnMasked": "*** in the connection string stands for the saved password: it is kept if you only change the database name. If you change the scheme, host, port, user name or parameters, replace *** with the real password.",
     "set": "Set (leave empty to keep)",
     "unset": "Not set",
     "rebind": "Address changed: enter the key again, otherwise saving is rejected",

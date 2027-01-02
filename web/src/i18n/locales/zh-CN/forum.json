@@ -239,6 +239,7 @@
       "body": "论坛定时任务现在是关着的. 开启后「马上开始」会立刻搜索, 定时任务会按下面的时间每天搜索一次 (没找到的每周再搜).",
       "cronLabel": "定时搜索时间 (cron, UTC)",
       "cronHint": "5 段 cron, 按 UTC 写",
+      "localCronHint": "5 段 cron, 按本机时间写",
       "confirm": "开启并继续",
       "timeLabel": "定时搜索时间 (本机时间)"
     }

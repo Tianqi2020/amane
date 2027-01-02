@@ -169,7 +169,7 @@ export function emptyLibraryForm(
     video_template:
       saved?.video_template ??
       schema?.video_default ??
-      "{studio}/{number}/{number}[-CD{cd?}][-{sub?}].{ext}",
+      "{studio}/{number}/{number}[-CD{cd?}].{ext}",
     thumb_template: pick("thumb_template"),
     poster_template: pick("poster_template"),
     fanart_template: pick("fanart_template"),

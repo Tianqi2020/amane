@@ -31,7 +31,9 @@ def _worker(repo: Repository, config: ConfigManager, tracker: Tracker) -> AsyncW
 
 
 def _config(tmp_path: Path) -> ConfigManager:
-    return ConfigManager.with_cold(ColdSettings(data_dir=tmp_path / "data", log_dir=tmp_path / "logs"))
+    config = ConfigManager.with_cold(ColdSettings(data_dir=tmp_path / "data", log_dir=tmp_path / "logs"))
+    config.update({"worker": {"held_types": []}})  # 新装默认扣住整理 (D-01), 这里的用例要它能认领
+    return config
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -98,7 +100,7 @@ async def test_held_types_survive_restart(repo: Repository, tmp_path: Path) -> N
     config = _config(tmp_path)
     config.update({"worker": {"held_types": ["organize", "actor_scrape"]}})
     # 模拟重启: 从磁盘重新加载配置, 新建 worker
-    reloaded = _config(tmp_path)
+    reloaded = ConfigManager.with_cold(config.cold)
     assert reloaded.hot.worker.held_types == [TaskType.ORGANIZE, TaskType.ACTOR_SCRAPE]
     assert "held_types" in (tmp_path / "data" / "config.toml").read_text(encoding="utf-8")
     tracker = Tracker()

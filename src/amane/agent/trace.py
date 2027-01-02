@@ -134,6 +134,7 @@ class SessionStore:
                         "回放行无法解析, 已丢弃",
                         path=str(self._events_path),
                         line=line[:200].decode(errors="replace"),
+                        exc_info=True,
                     )
         return self._rows_cache
 

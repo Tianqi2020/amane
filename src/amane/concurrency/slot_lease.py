@@ -48,7 +48,8 @@ class SlotLease:
             return False
         self.parked = True
         self._parked_at = self._clock()
-        current().info("task slot parked", task_id=self.task_id, parked=self._registry.count)
+        # (fork, Q492) 进出很频繁, 只在 DEBUG 记; 一个任务让位的累计秒数写在它结束那一条里
+        current().debug("task slot parked", task_id=self.task_id, parked=self._registry.count)
         return True
 
     def unpark(self) -> None:
@@ -57,4 +58,4 @@ class SlotLease:
         self._parked_total += self._clock() - self._parked_at
         self.parked = False
         self._registry.unpark(self.task_id)
-        current().info("task slot resumed", task_id=self.task_id, parked=self._registry.count)
+        current().debug("task slot resumed", task_id=self.task_id, parked=self._registry.count)

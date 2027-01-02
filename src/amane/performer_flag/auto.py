@@ -63,6 +63,8 @@ class PerformerFlagAutoSync:
         self._path = data_dir / STORE_FILENAME
         self._last_recompute: float | None = None
         """上次排标记重算的 ``time.monotonic()`` (进程内; 重启后第一次不受限)."""
+        self._held_since: float | None = None
+        """(fork, Q589) 因为有刮削在排队 / 运行而推迟重算, 从何时 (``time.monotonic()``) 起."""
         self._was_enabled: bool | None = None
         """上一轮看到的「启用」开关 (进程内); 从关变开时记一次「待重算」."""
 
@@ -102,12 +104,20 @@ class PerformerFlagAutoSync:
         if was_enabled is False:
             self._repo.mark_performer_flags_pending()
         if not self._repo.performer_flags_pending():
+            self._held_since = None
             return False
         now = time.monotonic() if now is None else now
+        # (fork, Q589) 一批刮削做完再一次重算, 不边取边算; 队列暂停等会让刮削一直排着, 最多等这么久
+        if await self._repo.has_active_scrapes():
+            if self._held_since is None:
+                self._held_since = now
+            if now - self._held_since < cfg.recompute_max_wait_hours * 3600:
+                return False
         if self._last_recompute is not None and now - self._last_recompute < cfg.recompute_min_interval_minutes * 60:
             return False
         group = await self._repo.queue_performer_flag_recompute()
         self._last_recompute = now
+        self._held_since = None
         return group is not None
 
     async def run_forever(self) -> None:

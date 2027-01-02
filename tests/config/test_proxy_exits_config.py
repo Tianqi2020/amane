@@ -141,7 +141,7 @@ class TestSecrets:
         moved["network"]["proxy_exits"]["jp1"]["url"] = "http://evil.pool.test:3128"
         with pytest.raises(SecretConfigError) as err:
             check_cross_bindings(HotSettings, moved, current, frozenset())
-        assert "network.proxy_exits.jp1.url" in str(err.value)
+        assert err.value.path == ["network", "proxy_exits", "jp1", "url"]
         assert "FAKE-COOKIE-VALUE-7" not in str(err.value) and "FAKE-POOL-PW-1" not in str(err.value)
         check_cross_bindings(HotSettings, moved, current, frozenset({"/network.proxy_exits.jp1.url"}))
 

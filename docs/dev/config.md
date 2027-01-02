@@ -297,6 +297,9 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 | `cloud115.read_retry_waits` | `5,15,45,90,180,300` | 后台任务读 115 连不上时的重发等待 |
 | `cloud115.repack_parallel` | 1 | 同时解压打包份数 |
 | `forum.window_check_seconds` | 0.25 | 论坛浏览器窗口稳定在屏外后的检查间隔 |
+| `forum.keepalive_hours` | 24 | 登录着超过这么多小时没用过论坛时开一次会员页续期; 0 = 不续 |
+| `forum.keepalive_idle_minutes` | 10 | 续期只在离开电脑这么多分钟之后才做 |
+| `forum.keepalive_retry_minutes` | 60 | 续期没成隔这么多分钟再试 |
 | `actor_scraping.xslist_concurrent_actors` | 2 | 同时用 xslist 查询的演员任务数 |
 | `series_shelf.min_films` | 2 | 系列启用门槛 (已启用的不因调高而停用; 调低后下次启动才生效, 只升不降) |
 

@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from amane.library import DeleteTally, ancestor_dirs, delete_target, prune_empty_dirs
+from amane.library import TRASH_DIRNAME, DeleteTally, ancestor_dirs, delete_target, prune_empty_dirs
 from amane.library import delete as delete_module
 from tests.helpers import requires_symlink
 
@@ -393,3 +393,15 @@ class TestTrashSubtreeGuard:
         assert (tally.deleted, tally.failed) == (0, 1)
         assert (trash / "old.mkv").read_bytes() == b"old"
         assert work.is_dir()
+
+
+def test_directory_with_a_protected_subtree_deletes_nothing(tmp_path: Path) -> None:
+    """Q553: 要拒绝的子树排在后面时, 前面的文件也不删 (先整棵过一遍再删)."""
+    target = tmp_path / "film"
+    (target / "z" / TRASH_DIRNAME).mkdir(parents=True)
+    (target / "a.mp4").write_bytes(b"a")
+
+    with pytest.raises(delete_module._BoundaryRefusal):
+        delete_module._remove_tree(target, [])
+
+    assert (target / "a.mp4").exists()

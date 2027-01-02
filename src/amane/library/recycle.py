@@ -476,7 +476,7 @@ def batch_originals(batch_dir: Path) -> list[str]:
     return out
 
 
-def remove_batch(batch_dir: Path, remove_child: Callable[[Path], None]) -> None:
+def remove_batch(batch_dir: Path, remove_child: Callable[[Path], None], *, check_child: Callable[[Path], None]) -> None:
     """永久删除一个批次: 先改名成 ``.purging-*``, 再逐个删内容 (``remove_child``), 最后才删台账与清单和目录.
 
     改名让同一时刻正在进行的零散删除另开新批次, 不会把东西挪进正在清理的目录. 中途失败 (文件被占用等) 时
@@ -485,6 +485,10 @@ def remove_batch(batch_dir: Path, remove_child: Callable[[Path], None]) -> None:
     """
     if is_reparse(batch_dir):
         raise ValueError(f"批次目录是链接, 不清理: {batch_dir}")
+    # (fork, Q553) 改名与删除之前先逐项预查 (挂载点等): 查出来就抛错, 一个也不删, 批次原样可重试
+    for child in sorted(batch_dir.iterdir()):
+        if child.name not in BATCH_META_NAMES:
+            check_child(child)
     if not batch_dir.name.startswith(PURGING_PREFIX):
         counter = 0
         while True:
