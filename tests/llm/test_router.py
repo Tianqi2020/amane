@@ -423,7 +423,10 @@ async def test_items_the_primary_answered_keep_its_answer_when_the_backup_fills_
 
 
 def _suggestions(*reasons: str) -> str:
-    rulings = [{"id": i + 1, "choice": "adopt", "confidence": 0.9, "reason": r} for i, r in enumerate(reasons)]
+    rulings = [  # 没作答的题不给结论 (choice 为空)
+        {"id": i + 1, "choice": None if r == "我不能协助" else "adopt", "confidence": 0.9, "reason": r}
+        for i, r in enumerate(reasons)
+    ]
     return json.dumps({"rulings": rulings}, ensure_ascii=False)
 
 

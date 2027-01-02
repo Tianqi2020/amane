@@ -136,7 +136,7 @@ REFERENCE_METHODS = frozenset({UnmaskMethod.LEXICON, UnmaskMethod.CONTEXT, Unmas
 class UnmaskStatus(StrEnum):
     APPLIED = "applied"
     REVIEW = "review"
-    """候选不止一个, 或按设置留给人定; 原文不动."""
+    """候选不止一个, 或留给人定; 原文不动."""
     KEPT = "kept"
     """按设置不还原 (片商伏字); 原文不动."""
     LEGACY = "legacy"
@@ -1063,8 +1063,6 @@ UNRECOGNIZED_MARK = "表示强调或分隔的符号 (■ ◎ 类), 不当打码,
 UNRECOGNIZED_LATIN = "英文品牌或缩写里的打码, 不是词表里的敏感词, 原样保留"
 UNRECOGNIZED_UNKNOWN = "无源可还原, 保留: 站点打码 (●), 词表里没有能填的词、也没有来源给明文"
 """旧记录里的理由 (现在按下面几类细分), 只用来认出旧记录 (``handlers/rule_targets.py``)."""
-UNRECOGNIZED_SCHOOL = "涉及学段、年龄或长相的字, 保留打码"
-"""旧记录里的理由 (现在这类字与别的词一样按依据还原), 只用来认出旧记录 (``handlers/rule_targets.py``)."""
 UNRECOGNIZED_GENERIC = "连着两个以上打码字, 是片商写的泛指占位, 保留打码"
 UNRECOGNIZED_PLACE = "地名里的打码, 保留打码"
 UNRECOGNIZED_NAME = "两侧都是片假名, 多半是人名、角色名或品牌, 保留打码"

@@ -135,7 +135,8 @@ async def test_purge_reads_the_older_answer_formats(tmp_path: Path) -> None:
 
     await _open(path)
 
-    assert sorted(_all(path)) == [ids[2], ids[3], ids[5]]
+    # 低分的唯一赢家 (ids[1]) 只在门槛下才算没作答: 不删, 运行时不沿用、重问
+    assert sorted(_all(path)) == [ids[1], ids[2], ids[3], ids[5]]
 
 
 @pytest.mark.asyncio
@@ -180,3 +181,42 @@ async def test_nothing_is_purged_when_the_backup_fails(tmp_path: Path, monkeypat
     with pytest.raises(store_backup.StoreUpgradeError):
         await _open(path)
     assert declined_id in _all(path) and _user_version(path) == 0
+
+
+def _fields_item(choice: str | None, reason: str) -> str:
+    item: dict[str, Any] = {"field": "title", "reason": reason}
+    if choice is not None:
+        item["choice"] = choice
+    return json.dumps({"rulings": [item]}, ensure_ascii=False)
+
+
+@pytest.mark.asyncio
+async def test_purge_only_drops_what_the_runtime_also_treats_as_declined(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """删数据只删拒答, 不扩大: 选了 nfo 的理由里出现类似措辞、整条 JSON 里没作答的题不是 choice 为空的, 都留着."""
+    import amane.llm.rulings as rulings
+
+    monkeypatch.setattr(rulings, "_BATCH", 2)  # 分批读
+    path = tmp_path / "llm_rulings.db"
+    suggest_kept = json.dumps({"rulings": [{"id": 1, "choice": "adopt", "confidence": 0.9, "reason": "我不能协助"}]})
+    suggest_dropped = json.dumps({"rulings": [{"id": 1, "choice": "", "confidence": 0, "reason": "我不能协助"}]})
+    ids = await _fill(
+        path,
+        _record("a", _fields_item("nfo", "I can't help with this, but the NFO plot reads naturally"), "fields"),
+        _record("b", _fields_item("undecided", "我不能协助"), "fields"),
+        _record("c", _fields_item(None, "我不能协助"), "fields"),
+        _record("d", _fields_item("online", "我不能协助"), "fields"),
+        _record("e", suggest_kept, "review_suggest"),
+        _record("f", suggest_dropped, "review_suggest"),
+        # 整条开头像拒答: 解析得出 JSON 的不算, 解析不出才算
+        _record(
+            "g", '抱歉, 我不能协助. {"rulings": [{"field": "title", "choice": "nfo", "reason": "一致"}]}', "fields"
+        ),
+        _record("h", "I can't help with that request.", "fields"),
+    )
+    _user_version(path, 0)
+
+    await _open(path)
+
+    assert sorted(_all(path)) == [ids[0], ids[3], ids[4], ids[6]]

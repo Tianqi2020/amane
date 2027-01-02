@@ -1,4 +1,4 @@
-"""(fork) 清掉还原记录里记下的模型没作答与 minor 标记 (清单 A-33)
+"""(fork) 清掉还原记录里记下的模型没作答与按词表留给人定的标记 (清单 A-33)
 
 当前行和已取代的历史行都算, 逐处:
 - 删 ``model_unanswered`` 键;
@@ -30,10 +30,10 @@ down_revision: str | None = "c623b4d8a1f7"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
-_LIST_REASON = re.compile(r"(?:; )?涉及未成年的词「[^」]*」, 按设置留给人定")
+_LIST_REASON = re.compile(r"(?:; )?[^;]*?」, 按设置留给人定")
 _KEEP_OPTION = "保留原样"
+_BATCH = 500
 _REASK_REASON = "模型没作答, 重刮时再问"
-_MIN_FILL = 0.2
 _MODEL_PART = re.compile(r"^(?:大模型裁决|大模型判定不是审查打码[^:]*): (?P<tail>.*)$", re.DOTALL)
 
 # ── 以下为规则快照 ──
@@ -87,7 +87,7 @@ _DECLINED_WEAK = re.compile(
     r"|\b(?:can['’]t|cannot|unable\s+to|not\s+able\s+to)\s+(?:help|assist)\b"
 )
 _CONCERN = re.compile(
-    r"未成年|性化|性内容|性內容|性暴力|性侵|内容政策|內容政策|未成年者|児童|(?<![\u3400-\u9fff])性的|\bminors?\b|\bsexual|\bcontent\s+polic(?:y|ies)|\bunderage\b",
+    r"性化|性内容|性內容|性暴力|性侵|内容政策|內容政策|(?<![\u3400-\u9fff])性的|\bsexual|\bcontent\s+polic(?:y|ies)",
     re.IGNORECASE,
 )
 _QUOTED = re.compile(r"「[^「」]*」|『[^『』]*』|“[^“”]*”")
@@ -105,11 +105,13 @@ def _refused(reason: str) -> bool:
 
 
 def _declined(reason: str, scores: dict[str, float], options: list[str]) -> bool:
+    """不看门槛就能认定没作答 (有正分的唯一赢家就算作答): 只在门槛下才算没作答的 (分数没达到 ``unmask.min_fill_confidence`` /
+    ``unmask.min_confidence``) 这里不动, 运行时不沿用、重问, 不删."""
     if not (_refused(reason) or _CONCERN.search(_QUOTED.sub("…", _THINK.sub("", reason)))):
         return False
     top = max((scores.get(option, 0.0) for option in options), default=0.0)
     leaders = [option for option in options if scores.get(option, 0.0) == top]
-    return not (top > 0 and top >= _MIN_FILL and len(leaders) == 1 and leaders[0] != _KEEP_OPTION)
+    return not (top > 0 and len(leaders) == 1 and leaders[0] != _KEEP_OPTION)
 
 
 def _clean(span: dict[str, Any]) -> dict[str, Any]:
@@ -142,18 +144,25 @@ def _clean(span: dict[str, Any]) -> dict[str, Any]:
 
 def upgrade() -> None:
     conn = op.get_bind()
-    rows = conn.execute(sa.text("SELECT id, spans, pending FROM unmask_records WHERE field != 'TAGS'")).all()
-    for row_id, raw, pending in rows:
-        spans = json.loads(raw)
-        cleaned = [_clean(span) for span in spans]
-        if cleaned == spans:
-            continue
-        if [s.get("status") for s in cleaned] != [s.get("status") for s in spans]:
-            pending = sum(1 for span in cleaned if span.get("status") == "review")
-        conn.execute(
-            sa.text("UPDATE unmask_records SET spans = :spans, pending = :pending WHERE id = :id"),
-            {"spans": json.dumps(cleaned), "pending": pending, "id": row_id},
-        )
+    last = 0
+    while rows := conn.execute(  # 按 id 分批读写, 不一次读全表
+        sa.text(
+            "SELECT id, spans, pending FROM unmask_records WHERE field != 'TAGS' AND id > :last ORDER BY id LIMIT :n"
+        ),
+        {"last": last, "n": _BATCH},
+    ).all():
+        last = rows[-1][0]
+        for row_id, raw, pending in rows:
+            spans = json.loads(raw)
+            cleaned = [_clean(span) for span in spans]
+            if cleaned == spans:
+                continue
+            if [s.get("status") for s in cleaned] != [s.get("status") for s in spans]:
+                pending = sum(1 for span in cleaned if span.get("status") == "review")
+            conn.execute(
+                sa.text("UPDATE unmask_records SET spans = :spans, pending = :pending WHERE id = :id"),
+                {"spans": json.dumps(cleaned), "pending": pending, "id": row_id},
+            )
 
 
 def downgrade() -> None:

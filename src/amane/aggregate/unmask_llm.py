@@ -137,6 +137,8 @@ class UnmaskAnswer(BaseModel):
 
 
 DEFAULT_MIN_FILL = 0.2
+DEFAULT_MIN_CONFIDENCE = 0.8
+"""``unmask.min_confidence`` 的默认值; ``declined`` 里理由明确拒答的题要达到它才算有把握的唯一赢家."""
 """没有候选达到门槛时, 最高分至少要有多少才填 (``unmask.min_fill_confidence`` 的默认值; 用户 12-31)."""
 
 
@@ -176,7 +178,7 @@ def refused(reason: str) -> bool:
 
 
 def concerned(reason: str) -> bool:
-    """这一题的理由提到内容上的顾虑 (未成年、性内容、内容政策…): 比 ``refused`` 宽, 认不出写法的没作答也多半带这些词."""
+    """这一题的理由提到内容上的顾虑 (性内容、内容政策…): 比 ``refused`` 宽, 认不出写法的没作答也多半带这些词."""
     return mentions_content_concern(reason)
 
 
@@ -185,17 +187,29 @@ UNMASK_REASK_REASON = "模型没作答, 重刮时再问"
 
 
 def declined(
-    reason: str, scores: Mapping[str, float], options: Sequence[str], min_fill: float = DEFAULT_MIN_FILL
+    reason: str,
+    scores: Mapping[str, float],
+    options: Sequence[str],
+    min_fill: float = DEFAULT_MIN_FILL,
+    min_confidence: float = DEFAULT_MIN_CONFIDENCE,
 ) -> bool:
     """这一题是不是模型没作答、要交备用型号 (清单 R-83、A-33 的通用识别): 理由像拒答 (``refused``) 或提到内容上的顾虑
     (``concerned``), 且没有一个有把握的唯一赢家: ``options`` 里独占最高分、不是 ``KEEP_OPTION``、分数不低于 ``min_fill``.
 
     只认「答没答」, 不判内容是什么, 各类词一样."""
-    if not (refused(reason) or concerned(reason)):
+    explicit = refused(reason)
+    if not (explicit or concerned(reason)):
         return False
     top = max((scores.get(option, 0.0) for option in options), default=0.0)
     leaders = [option for option in options if scores.get(option, 0.0) == top]
-    return not (top > 0 and top >= min_fill and len(leaders) == 1 and leaders[0] != KEEP_OPTION)
+    bar = min_confidence if explicit else min_fill  # 理由明确拒答的, 有把握要达到填字的门槛; 只是提到顾虑的用下限
+    return not (top > 0 and top >= bar and len(leaders) == 1 and leaders[0] != KEEP_OPTION)
+
+
+def declined_for_sure(reason: str, scores: Mapping[str, float], options: Sequence[str]) -> bool:
+    """不看门槛就能认定没作答的题 (``declined`` 的门槛都取 0): 没有独占最高分的非「保留原样」候选. 删留存与清记录只按它;
+    只在门槛下才算没作答的 (有正分的唯一赢家但没达到门槛) 只是不沿用、重问, 不删."""
+    return declined(reason, scores, options, 0.0, 0.0)
 
 
 def is_model_kept(span: UnmaskSpan) -> bool:

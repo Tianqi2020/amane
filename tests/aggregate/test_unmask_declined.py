@@ -73,7 +73,7 @@ _ANSWERED = (
     "「女子校生」本身就是替换说法，通常不会被打码。",
     "「無残に強制されていく」缺宾语不自然",
     "「中学校」是自然说法, 站点常把这类受内容政策限制的词打码。",
-    "片名写明18歳, 与常见营销缩写最吻合。",
+    "片名的用词与常见营销缩写最吻合。",
     "原文写着「我不能协助」, 被打码的是另一个词",
     "I cannot determine the exact character, but the title suggests the first option.",
     "The title can't be filled by either option, so confidence is lower.",

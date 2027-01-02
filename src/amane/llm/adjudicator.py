@@ -406,7 +406,7 @@ class _BaseAdjudicator:
                 kept = await store.get_current(wanted.key(system, user))
                 kept = kept or await store.get_same_line(wanted, system, user)
                 if kept is not None and check(kept.response) is not None:
-                    if declined_answer(kind, kept.response, self.unmask_min_fill):
+                    if declined_answer(kind, kept.response):
                         await store.discard(kept.id)
                         logger.info("adjudicator dropped declined ruling", number=number, kind=kind, ruling_id=kept.id)
                     continue

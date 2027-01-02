@@ -1191,7 +1191,7 @@ async def test_films_to_rerun_after_the_held_words_rule_was_dropped(
         ("女子●生", many, filled),
         # 旧记录里记下了分数、现行规则算作答的 (有唯一赢家): 挑
         (named, still, scored | {"model_reason": "我不能协助", "scores": {"撮": 0.9}}),
-        # 现行规则仍算没作答的 (分数低): 不挑
+        # 只在门槛下才算没作答的 (分数低): 迁移不清、运行时不沿用, 要重问, 挑
         (named, still, scored | {"model_reason": "我不能协助", "scores": {"撮": 0.1}}),
     ]
     ids: list[int] = []
@@ -1204,4 +1204,24 @@ async def test_films_to_rerun_after_the_held_words_rule_was_dropped(
         ids.append(meta.id)
 
     assert "unmask-same-rules" in MOVIE_RULES_AFFECTED_ONLY
-    assert await movie_targets(["unmask-same-rules"], repo, lineage, sources) == {*ids[:3], ids[9]}
+    assert await movie_targets(["unmask-same-rules"], repo, lineage, sources) == {*ids[:3], ids[9], ids[10]}
+
+
+def test_a_filled_spot_the_weak_kana_exception_now_sends_through_same_film_evidence_is_picked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """旧「只露一个假名」的例外处以前直接给字, 现在改走同片证据 (EVIDENCE): 依据变了, 挑; 本来就走证据的不挑."""
+    [base] = unmask_text("盗●映像", {}, UnmaskOptions())[1]
+    lexicon_filled = base.model_copy(
+        update={"method": UnmaskMethod.LEXICON, "status": UnmaskStatus.APPLIED, "fill": "撮"}
+    )
+    evidence_filled = lexicon_filled.model_copy(update={"method": UnmaskMethod.EVIDENCE})
+    now = base.model_copy(update={"method": UnmaskMethod.EVIDENCE, "status": UnmaskStatus.REVIEW})
+    monkeypatch.setattr(rule_targets, "unmask_value", lambda *_a, **_k: ("盗●映像", [now]))
+
+    def film(span: Any) -> tuple[int, dict[str, Any], str | None, FieldUnmask]:
+        record = FieldUnmask(field=MetadataField.TITLE, original="盗●映像", restored="盗●映像", spans=[span])
+        return 1 if span is lexicon_filled else 2, {}, None, record
+
+    found = rule_targets._no_longer_filled([film(lexicon_filled), film(evidence_filled)], UnmaskOptions())
+    assert found == {1}
