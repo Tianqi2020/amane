@@ -39,7 +39,7 @@ from .cover_ratio import short_hash
 from .cover_watermark import is_watermarked_url
 from .duga_cover import NEAR_FRONT, SAME_FRONT, clearly_larger, front_correlation, same_front, same_shape
 from .images import probe_oriented_size
-from .placeholders import extrafanart_kind
+from .placeholders import ImageKind, extrafanart_kind
 from .resource_store import META_PLACEHOLDER, RESOURCE_URL_PREFIX, internal_url_hash
 
 if TYPE_CHECKING:
@@ -438,7 +438,7 @@ async def sample_jacket(
     client: WebClient | None = None,
     size_policy: SizePolicy | None = None,
     notes: list[str] | None = None,
-    kind: str | None = None,
+    kind: ImageKind | None = None,
 ) -> tuple[str, Size] | None:
     """(fork) ``samples`` (DMM 剧照首张; 给 ``kind`` 时是同样要核对正面的别的候选, 如 DUGA 大封面) 里第一张是本片封套扫描图的 (见模块说明) 与它的尺寸; 没有返回 ``None``.
 

@@ -233,8 +233,11 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
         involved = [m.library_id for m in await self._repo.get_media_by_metadata_id(payload.metadata_id)]
         if waiting := await stalled_postpone(self._repo, involved, extra=[config.archive_root]):  # (fork, Q425)
             return waiting
-        archive_root = await asyncio.to_thread(
-            files.check_archive_root, config.archive_root, [Path(r) for lib in all_libraries for r in lib.roots]
+        archive_root = await stall.look(  # (fork, Q425) 还没动任何文件: 盘没有响应时放下
+            partial(
+                files.check_archive_root, config.archive_root, [Path(r) for lib in all_libraries for r in lib.roots]
+            ),
+            path=Path(config.archive_root),
         )
 
         async with AsyncExitStack() as stack:
