@@ -581,6 +581,7 @@ def apply_rulings(
     """按 ``pick`` 把答案套进记录: 那一处改为已还原 (``method=llm``), 还原后的值同步改; 其余原样. 返回新记录 (不改入参).
 
     ``held`` 是填着模型答案的现有记录: 新答案里两个以上达到门槛时那一处退回待审; 否则只有把握度更高才换, 不更高就保持原来那一处.
+    原来那一处当初没作答 (``UNMASK_REASK_REASON``) 而这次答了的, 不保护旧值, 按这次的答复走.
     ``contexts`` 是题号 → 得出该答案时发给模型的文字, 记到套了这个答案的处上 (``asked_context``).
     带「保留原样」的题按 ``_keep_span`` 套 (Q568). ``asked_only`` 时只动 ``questions`` 里有题的处 (同一轮补问「保留原样」用)."""
     by_key = {(q.field, q.start, q.masked): q for q in questions}
@@ -613,17 +614,11 @@ def apply_rulings(
             if ruling is None and before is not None and is_model_kept(before):
                 spans.append(before)  # (Q568) 没答 / 请求失败: 模型判的保留照旧
                 continue
+            # 旧值当初没作答 (主库迁移标的), 这次答了: 旧值不当现值保护, 完全按这次的答复 (选不出就退回打码、进待审)
+            if before is not None and before.reason == UNMASK_REASK_REASON and ruling is not None and ruling.scores:
+                before = None
             held_old = before is not None and is_reference_held(before)
-            higher = (
-                picked is not None
-                and before is not None
-                and (
-                    held_old
-                    or picked[1] > (before.confidence or 0)
-                    # 等着重问的处: 这次答的还是原来那个字, 记下这次的分数与理由, 下次不再重问
-                    or (before.reason == UNMASK_REASK_REASON and picked[0] == before.fill)
-                )
-            )
+            higher = picked is not None and before is not None and (held_old or picked[1] > (before.confidence or 0))
             several = ruling is not None and sum(ruling.scores.get(o, 0) >= min_confidence for o in span.options) >= 2
             if before is not None and before.fill is not None and held_old and ruling is not None and ruling.scores:
                 if picked is None:

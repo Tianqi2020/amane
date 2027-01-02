@@ -1173,16 +1173,26 @@ async def test_films_to_rerun_after_the_held_words_rule_was_dropped(
     weak, named = "お●な", "盗●映像"
     [now_weak] = unmask_text(weak, {}, UnmaskOptions())[1]
     [still] = unmask_text(named, {}, UnmaskOptions())[1]
-    assert now_weak.method is None and still.method is not None
+    [many] = unmask_text("女子●生", {}, UnmaskOptions())[1]
+    assert now_weak.method is None and still.method is not None and many.method is None
+    scored = {"status": UnmaskStatus.REVIEW, "reason": ""}
     filled = {"status": UnmaskStatus.APPLIED, "method": UnmaskMethod.LEXICON, "fill": "x", "reason": ""}
     cases = [
-        (named, still, {"status": UnmaskStatus.REVIEW, "reason": ""}),
+        (named, still, {"status": UnmaskStatus.REVIEW}),
         (named, still, {"status": UnmaskStatus.APPLIED, "method": UnmaskMethod.LLM, "reason": UNMASK_REASK_REASON}),
         (weak, now_weak, filled),
         (named, still, filled),
         (named, still, {"status": UnmaskStatus.REVIEW, "reason": "", "scores": {"中": 0.5}}),
         (named, still, {"status": UnmaskStatus.APPLIED, "method": UnmaskMethod.LLM, "reason": "大模型裁决: x"}),
         (named, still, {"status": UnmaskStatus.KEPT, "reason": ""}),
+        # 从不问模型的待审处 (来源写法不一): 不挑
+        (named, still, {"status": UnmaskStatus.REVIEW, "reason": "来源之间写法不一", "sources": {"dmm": "撮"}}),
+        # 词表后来加了词、现在是多个候选: 不是这次撤掉的做法改的, 不挑
+        ("女子●生", many, filled),
+        # 旧记录里记下了分数、现行规则算作答的 (有唯一赢家): 挑
+        (named, still, scored | {"model_reason": "我不能协助", "scores": {"撮": 0.9}}),
+        # 现行规则仍算没作答的 (分数低): 不挑
+        (named, still, scored | {"model_reason": "我不能协助", "scores": {"撮": 0.1}}),
     ]
     ids: list[int] = []
     for i, (value, span, update) in enumerate(cases):
@@ -1194,4 +1204,4 @@ async def test_films_to_rerun_after_the_held_words_rule_was_dropped(
         ids.append(meta.id)
 
     assert "unmask-same-rules" in MOVIE_RULES_AFFECTED_ONLY
-    assert await movie_targets(["unmask-same-rules"], repo, lineage, sources) == set(ids[:3])
+    assert await movie_targets(["unmask-same-rules"], repo, lineage, sources) == {*ids[:3], ids[9]}

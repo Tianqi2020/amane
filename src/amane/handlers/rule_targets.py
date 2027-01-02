@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 
 from parsel import Selector
 
+from ..aggregate import unmask_guards
 from ..aggregate.actor_conflict_settle import library_birthday_unbacked  # (fork)
 from ..aggregate.actor_dup import normalize_id
 from ..aggregate.actor_identity import (
@@ -117,7 +118,15 @@ from ..aggregate.unmask import (
     new_rules_touch,
     unmask_value,
 )
-from ..aggregate.unmask_llm import UNMASK_REASK_REASON, askable, keeps_open
+from ..aggregate.unmask_llm import (
+    KEEP_OPTION,
+    UNMASK_REASK_REASON,
+    askable,
+    concerned,
+    declined,
+    keeps_open,
+    refused,
+)
 from ..config import HotSettings
 from ..crawlers.actor import ActorMetadata
 from ..crawlers.actor.avbase_credits import label_alias
@@ -655,43 +664,61 @@ async def _unmask_pending_films(repo: Repository, lineage: LineageStore, sources
     return await asyncio.to_thread(_never_asked_films, rows)
 
 
-def _same_rules_pending(rows: Sequence[tuple[int, str, Sequence[Mapping[str, object]]]]) -> set[int]:
+def _same_rules_span(span: Mapping[str, object], min_fill: float) -> bool:
+    """这一处记录要不要重算: 等重问的; 待审没分数、且本来就要问模型的; 待审记着分数、理由像没作答但现行规则算作答的."""
+    if span.get("reason") == UNMASK_REASK_REASON:
+        return True
+    if span.get("status") != UnmaskStatus.REVIEW.value:
+        return False
+    parsed = UnmaskSpan.model_validate(span)
+    if not parsed.scores:
+        return askable(parsed, min_fill)
+    reason = parsed.model_reason
+    seen = (*parsed.options, KEEP_OPTION) if KEEP_OPTION in parsed.scores else tuple(parsed.options)
+    return (refused(reason) or concerned(reason)) and not declined(reason, parsed.scores, seen, min_fill)
+
+
+def _same_rules_recorded(rows: Sequence[tuple[int, str, Sequence[Mapping[str, object]]]], min_fill: float) -> set[int]:
     return {
-        metadata_id
-        for metadata_id, _original, spans in rows
-        if any(
-            (span.get("status") == UnmaskStatus.REVIEW.value and not span.get("scores"))
-            or span.get("reason") == UNMASK_REASK_REASON
-            for span in spans
-        )
+        metadata_id for metadata_id, _original, spans in rows if any(_same_rules_span(span, min_fill) for span in spans)
     }
+
+
+_NOW_UNFILLED_REASONS = frozenset(
+    {unmask_guards.ASK_MODEL_REASON, unmask_guards.WEAK_KANA_REASON, unmask_guards.LETTER_DIGIT_REASON}
+)
+"""撤掉按词表的例外之后, 原来直接给字的处现在停在这几道上."""
 
 
 def _no_longer_filled(
     films: Sequence[tuple[int, Mapping[str, Mapping[str, object]], str | None, FieldUnmask]], options: UnmaskOptions
 ) -> set[int]:
-    """``films`` = (条目 id, 来源快照, 本字段来源, 现行记录): 规则填着字的处里, 按现行规则在同一处重判已经不给字的片."""
+    """``films`` = (条目 id, 来源快照, 本字段来源, 现行记录): 规则填着字的处里, 按现行规则在同一处重判已经不给字、
+    停在「只露一个假名」一类的片."""
     lexicon = load_lexicon()
     found: set[int] = set()
     for metadata_id, raw, own, record in films:
         if metadata_id in found:
             continue
         _, spans = unmask_value(record.original, raw, record.field, own, options, lexicon=lexicon)
-        now = {(span.start, span.masked): span.method for span in spans}
-        if any(
-            span.method in REFERENCE_METHODS and (key := (span.start, span.masked)) in now and now[key] is None
-            for span in record.spans
-        ):
+        now = {
+            (span.start, span.masked) for span in spans if span.method is None and span.reason in _NOW_UNFILLED_REASONS
+        }
+        if any(span.method in REFERENCE_METHODS and (span.start, span.masked) in now for span in record.spans):
             found.add(metadata_id)
     return found
 
 
+_SAME_RULES_BATCH = 200
+"""挑片时一批读几部: 读完就判、判完就放, 不把全部来源快照攒在内存里."""
+
+
 async def _unmask_same_rules_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
     """(清单 A-33) 现行打码还原记录里受「撤掉按词表留给人定」影响的片. 不按词表挑 (词表已删, 旧标记也由迁移清掉了), 挑记录上
-    看得出的: 停在待审又没有分数的处 (以前留给人定的、没作答的), 清掉没作答记录后等重问的处, 以及规则填着字、现行规则在那处
-    已经不给字的 (以前不过「只露一个假名」那一道的)."""
+    看得出的 (``_same_rules_span``), 以及规则填着字、现行规则在那处已经不给字的 (以前不过「只露一个假名」那一道的)."""
     rows = await repo.list_unmask_originals()
-    found = await asyncio.to_thread(_same_rules_pending, rows)
+    hot = unmask_settings()
+    found = await asyncio.to_thread(_same_rules_recorded, rows, hot.min_fill_confidence)
     methods = {method.value for method in REFERENCE_METHODS}
     candidates = sorted(
         {
@@ -700,25 +727,27 @@ async def _unmask_same_rules_films(repo: Repository, lineage: LineageStore, sour
             if metadata_id not in found and any(span.get("method") in methods for span in spans)
         }
     )
-    records = await repo.list_unmask_records_map(candidates)
-    films: list[tuple[int, Mapping[str, Mapping[str, object]], str | None, FieldUnmask]] = []
-    for metadata_id in candidates:
-        meta = await repo.get_metadata(metadata_id)
-        if meta is None:
-            continue
-        for row in records.get(metadata_id, []):
-            if row.field is MetadataField.TAGS:
-                continue
-            record = FieldUnmask(
-                field=row.field,
-                original=row.original,
-                restored=row.restored,
-                spans=[UnmaskSpan.model_validate(span) for span in row.spans],
-            )
-            films.append((metadata_id, meta.raw or {}, (meta.field_sources or {}).get(str(row.field)), record))
-    hot = unmask_settings()
     options = UnmaskOptions(lexicon_auto=hot.lexicon_auto, maker_masks=hot.maker_masks)
-    return found | await asyncio.to_thread(_no_longer_filled, films, options)
+    for at in range(0, len(candidates), _SAME_RULES_BATCH):
+        batch = candidates[at : at + _SAME_RULES_BATCH]
+        records = await repo.list_unmask_records_map(batch)
+        films: list[tuple[int, Mapping[str, Mapping[str, object]], str | None, FieldUnmask]] = []
+        for metadata_id in batch:
+            meta = await repo.get_metadata(metadata_id)
+            if meta is None:
+                continue
+            for row in records.get(metadata_id, []):
+                if row.field is MetadataField.TAGS:
+                    continue
+                record = FieldUnmask(
+                    field=row.field,
+                    original=row.original,
+                    restored=row.restored,
+                    spans=[UnmaskSpan.model_validate(span) for span in row.spans],
+                )
+                films.append((metadata_id, meta.raw or {}, (meta.field_sources or {}).get(str(row.field)), record))
+        found |= await asyncio.to_thread(_no_longer_filled, films, options)
+    return found
 
 
 _NO_WORD_REASONS = frozenset(

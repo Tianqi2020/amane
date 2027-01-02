@@ -59,8 +59,8 @@ def test_questions_only_for_askable_spans() -> None:
     # 单一候选 (进审核只因紧挨字) / 来源写法不一的不问.
     assert not askable(span_ok.model_copy(update={"options": ["校"]}))
     assert not askable(span_ok.model_copy(update={"sources": {"dmm": "校"}}))
-    # 涉及「未成年」的词只是营销话术 (用户 12-18): 与别的词一样问, 不再因理由里的这句话排除.
-    assert askable(span_ok.model_copy(update={"reason": "涉及未成年的词「女子校生」, 按设置留给人定"}))
+    # 理由里记着别的说明不影响问不问.
+    assert askable(span_ok.model_copy(update={"reason": "词表里不止一个词能填"}))
 
 
 def test_prompt_is_data_and_hides_legacy_guess() -> None:

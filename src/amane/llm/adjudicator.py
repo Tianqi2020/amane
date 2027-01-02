@@ -356,8 +356,9 @@ class _BaseAdjudicator:
     """
 
     unmask_system: str = UNMASK_SYSTEM_PROMPT
-    unmask_min_fill: float = DEFAULT_MIN_FILL  # (fork) unmask.min_fill_confidence: 认没作答时用
     """(fork) 打码还原的提示词; 下限设置改过时由 ``build_adjudicator`` 换上."""
+    unmask_min_fill: float = DEFAULT_MIN_FILL
+    """(fork) ``unmask.min_fill_confidence``: 认没作答时用."""
     _store: RulingStore | None = None
     _signature: CallSignature | None = None
     _routes: Mapping[LlmTask, TaskRoute]
@@ -619,7 +620,10 @@ class _BaseAdjudicator:
             return {}
 
         def check(text: str) -> FailureCause | None:
-            return None if parse_review_rulings(text, kind, questions) is not None else _unusable(text)
+            if parse_review_rulings(text, kind, questions) is None:
+                return _unusable(text)
+            # 有题没作答: 交备用、不留存 (与首次清理同一判法)
+            return FailureCause.REFUSAL if declined_answer("review_suggest", text) else None
 
         asked = await self._ask_kept(
             f"review:{kind}",
@@ -630,7 +634,20 @@ class _BaseAdjudicator:
             kind="review_suggest",
             check=check,
         )
-        return parse_review_rulings(asked.text, kind, questions)
+
+        def answered(text: str) -> dict[int, SuggestRuling] | None:
+            parsed = parse_review_rulings(text, kind, questions)
+            if parsed is None:
+                return None
+            return {i: ruling for i, ruling in parsed.items() if not is_ruling_refusal(ruling.reason)}
+
+        got = None if asked.text is None else answered(asked.text)
+        if asked.primary is None:
+            return got
+        first = answered(asked.primary[0])
+        if first is None:
+            return got
+        return {**(got or {}), **first}  # 主用答过的题用主用的
 
 
 def _answered_by(attempt: Attempt, signature: CallSignature | None) -> str:

@@ -8,7 +8,6 @@ from typing import Any
 import pytest
 
 from amane import store_backup
-from amane.llm import rulings
 from amane.llm.rulings import CallSignature, RulingRecord, RulingStore
 
 
@@ -140,21 +139,18 @@ async def test_purge_reads_the_older_answer_formats(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_failing_purge_leaves_the_store_usable_and_runs_again(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_a_failing_purge_leaves_the_store_usable_and_runs_again(tmp_path: Path) -> None:
     path = tmp_path / "llm_rulings.db"
     first, second = await _fill(path, _record("a", _DECLINED), _record("b", _DECLINED))
     _user_version(path, 0)
-    real, calls = rulings.declined_answer, []
+    # 第一条删掉后让第二条的 DELETE 出错: 整批要回滚
+    connection = sqlite3.connect(path)
+    connection.execute(
+        f"CREATE TRIGGER stop BEFORE DELETE ON rulings WHEN old.id = {second} BEGIN SELECT RAISE(ABORT, 'boom'); END"
+    )
+    connection.commit()
+    connection.close()
 
-    def broken(*args: Any, **kwargs: Any) -> bool:
-        calls.append(1)
-        if len(calls) > 1:
-            raise RuntimeError("boom")
-        return real(*args, **kwargs)
-
-    monkeypatch.setattr(rulings, "declined_answer", broken)
     store = RulingStore(path)
     try:
         await store.seen_models()
@@ -163,7 +159,10 @@ async def test_a_failing_purge_leaves_the_store_usable_and_runs_again(
         await store.close()
     assert {first, second} <= set(_all(path)) and _user_version(path) == 0
 
-    monkeypatch.setattr(rulings, "declined_answer", real)
+    connection = sqlite3.connect(path)
+    connection.execute("DROP TRIGGER stop")
+    connection.commit()
+    connection.close()
     await _open(path)
     assert {first, second}.isdisjoint(_all(path)) and _user_version(path) == 1
 

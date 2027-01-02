@@ -185,3 +185,42 @@ def test_the_rule_snapshot_matches_the_current_rule(reason: str, top: float, sha
     if shape == "tie":
         scores["中"] = top
     assert _migration()._declined(reason, scores, options) is declined(reason, scores, options)
+
+
+class _Scores:
+    def __init__(self, scores: dict[str, float]) -> None:
+        self.scores = scores
+
+    async def adjudicate_unmask(
+        self, number: str, title: str, questions: Sequence[UnmaskQuestion]
+    ) -> dict[int, UnmaskRuling]:
+        return {
+            q.id: UnmaskRuling(id=q.id, scores={o: self.scores.get(o, 0.0) for o in q.options}, reason="看下文")
+            for q in questions
+        }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("scores", "fill"),
+    [({}, None), ({"中": 0.5, "校": 0.5}, None), ({"中": 0.5}, "中")],
+    ids=["都否掉", "并列", "答了另一个字"],
+)
+async def test_the_new_answer_replaces_an_old_value_that_was_never_answered(
+    scores: dict[str, float], fill: str | None
+) -> None:
+    restored, spans = unmask_text("女子●生と", {}, UnmaskOptions())
+    fresh = FieldUnmask(field=MetadataField.TITLE, original="女子●生と", restored=restored, spans=spans)
+    [span] = fresh.model_dump(mode="json")["spans"]
+    old = {"status": "applied", "method": "llm", "fill": "校", "confidence": 0.9, "model_unanswered": True}
+    record = fresh.model_copy(
+        update={"spans": [UnmaskSpan.model_validate(_migration()._clean(span | old))], "restored": "女子校生と"}
+    )
+
+    [done], _ = await resolve_with_llm(_Scores(scores), "ABC-123", "", [record], 0.8, prior=[record], fresh=[fresh])
+
+    [after] = done.spans
+    assert after.fill == fill
+    assert done.restored == ("女子●生と" if fill is None else f"女子{fill}生と")
+    assert done.pending == (1 if fill is None else 0)
+    assert after.model_reason == "看下文" and after.scores
