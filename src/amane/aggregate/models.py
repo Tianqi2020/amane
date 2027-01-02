@@ -147,6 +147,11 @@ class AggregatedMetadata:
     edition_posters: dict[str, str] = field(default_factory=dict)
     """(fork) ``edition_covers`` 里的封面 -> 同一快照的海报 (首张): 换上了那张封面、来源海报比它小时改用它."""
 
+    def withdraw_refs(self, key: str) -> None:
+        """(fork, Q316) 这个来源键被身份核对判成另一部片: 撤掉它的页面链接与站内编号 (判定之前的装配步可能已经照记)."""
+        self.source_urls.pop(key, None)
+        self.external_ids.pop(key, None)
+
 
 @dataclass
 class AggregateResult:
