@@ -685,7 +685,7 @@ def test_the_old_nfo_does_not_veto_a_name_other_sources_give() -> None:
         "minnano": ActorMetadata(name="架空新"),
         "local_nfo": ActorMetadata(name="架空旧", overview="架空新は後に「架空旧」に改名"),
     }
-    assert rename_unsupported("架空新", "架空旧", snapshots, works_index=WorkIndex()) is None
+    assert rename_unsupported("架空新", "架空旧", snapshots, None, works_index=WorkIndex()) is None
 
 
 def test_a_name_used_earlier_is_not_taken_however_many_makers_reuse_it() -> None:

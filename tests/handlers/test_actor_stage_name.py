@@ -1204,7 +1204,7 @@ async def test_a_rename_is_withdrawn_only_when_something_is_wrong_with_it(
     assert actor is not None
     updater = StageNameUpdater(repo, _hot())
     updater._settle_from = AsyncMock(return_value=None)
-    await updater._withdraw_rename(actor, _meta(names=["月島新子"], current=None, films=["CAWD-089"]), False)
+    await updater._withdraw_rename(actor, _meta(names=["花野旧子"], current=None, films=["CAWD-089"]), False)
     assert await _name(repo, actor_id) == ("月島新子" if kept else "花野旧子")
 
 
