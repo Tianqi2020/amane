@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any, override
 from parsel import Selector
 
 from ...enums import SiteName
-from ...net.errors import FailureReason, RequestError
+from ...net.errors import FailureReason, RequestError, SourceError, classify_block
 from ..base import Crawler, CrawlerProfile, guard_site_access
 from ..login_form import LoginForm
 from ..login_probe import LoginProbe
@@ -308,7 +308,8 @@ class FC2CMADBCrawler(Crawler):
         return parse_article(page, url) if page is not None else None
 
     async def _load(self, url: str) -> InertiaPage | None:
-        """取作品页首屏; 404 (站内没有该商品) 与认不出的页面都是 ``None``."""
+        """取作品页首屏; 404 (站内没有该商品, 含以 200 返回的站内出错页) 是 ``None``.
+        认不出的页面抛暂时失败, 不当「站内没有」."""
         try:
             text = await self.client.get_html(url, cookies=self.cookies)
         except RequestError as exc:
@@ -316,7 +317,12 @@ class FC2CMADBCrawler(Crawler):
                 return None
             raise
         page = parse_inertia_page(text)
-        return page if page is not None and page.component == _SHOW_COMPONENT else None
+        if page is not None and page.component == _SHOW_COMPONENT:
+            return page
+        if page is not None and page.component == "Error":
+            return None
+        reason = classify_block(text) or FailureReason.PARSE_ERROR
+        raise SourceError(reason, detail="作品页认不出", url=url)
 
     async def community_actresses(self, number: str) -> CommunityCast | None:
         """按番号反查站内出演者 (社区记载); 不是 FC2 番号时 ``None``.
