@@ -534,7 +534,8 @@ async def revert_alias_films_in_session(
             marked.reason = f"改认已撤销 | {marked.reason}"
             marked.decided_at = datetime.now(UTC)
             session.add(marked)
-    if row.applied_by == "user":  # (fork, Q592) 是在待审上点「不是她的」挪的: 那条待审退回待处理
+    # (fork, Q592) 在待审上点「不是她的」挪的 (记的是操作者, 不一定是 "user"): 那条待审退回待处理
+    if row.applied_by != "actor_scrape.alias_reassign":
         await _reopen_rejected(session, actor.id, row)
     return None, missed
 

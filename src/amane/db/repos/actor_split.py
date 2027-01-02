@@ -822,7 +822,8 @@ async def revert_split_in_session(
         review.status = FacetDedupStatus.WITHDRAWN
         review.reason = f"{review.reason}; 拆分已撤销 ({datetime.now(UTC):%Y-%m-%d %H:%M} UTC)"
         session.add(review)
-    if row.applied_by == "user":  # (fork, Q592) 是在待审上点「拆开」拆的: 那条待审退回待处理
+    # (fork, Q592) 在待审上点「拆开」拆的 (记的是操作者, 程序拆的以 actor_ 开头): 那条待审退回待处理
+    if not row.applied_by.startswith("actor_"):
         stmt = select(ActorFieldReview).where(
             col(ActorFieldReview.actor_id) == actor.id,
             col(ActorFieldReview.field) == SPLIT_REVIEW_FIELD,
