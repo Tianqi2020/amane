@@ -1,4 +1,4 @@
-"""网页存档里的 MGS 旧详情页 (兜底来源, 第三段; 只补片长).
+"""网页存档里的 MGS 旧详情页 (兜底来源, 第三段; 补片长, 别站都没简介时补简介).
 
 Prestige 系 (ABP 等) 的片, DMM 只有 DVD 片长, 文件却常是 MGS 配信版 (带「MGS だけの特典映像」, 比 DVD 长); MGS 下架后站内搜不到, 目录
 (``product_detail_sitemap*.xml.gz``) 里也没有, 网页存档里却留着当年的详情页 (「収録時間」写的是配信版片长).
@@ -54,7 +54,7 @@ MAX_SNAPSHOT_TRIES = 3
 
 
 class WaybackMgstageCrawler(Crawler):
-    """兜底来源: 不进字段链, 只在第三段由引擎按需请求, 结果还要过身份核对; 只允许补片长."""
+    """兜底来源: 不进字段链, 只在第三段由引擎按需请求, 结果还要过身份核对; 只补片长与简介."""
 
     def __init__(self, client: HttpClient, config: SiteConfig | None = None) -> None:
         super().__init__(client, config)

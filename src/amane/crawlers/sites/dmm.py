@@ -5,7 +5,6 @@ import difflib
 import json
 import re
 import time
-import unicodedata
 from collections.abc import Awaitable, Callable, Sequence
 from contextvars import ContextVar  # (fork)
 from datetime import datetime, timedelta, timezone
@@ -53,7 +52,7 @@ from ..models import (
     film_actors,
     film_actors_with_ids,
 )
-from ..parsing import CSSSelector, extract_all_texts, extract_text
+from ..parsing import CSSSelector, extract_all_texts, extract_text, parse_runtime
 from ..preferred_id import cid_of, is_physical_page, preferred_for, same_product
 from ..r18dev.database import report_read_failure  # (fork)
 from ..r18dev.repository import R18Repository
@@ -62,6 +61,7 @@ from ..same_number import (
     Selection,
     hint_supports,
     is_distinct,
+    norm_text,
     path_clue,
     path_segments,
     report_undecided,
@@ -247,27 +247,22 @@ def _performer_fragment_names(fragment: str) -> list[str]:
     return drop_ui_labels(_dedupe([name for name in names if name]))
 
 
-def _norm_text(value: str | None) -> str:
-    text = unicodedata.normalize("NFKC", value or "").casefold()
-    return "".join(ch for ch in text if unicodedata.category(ch)[0] not in "PZC")
-
-
 def _same_film(digital: MediaMetadata, mono: MediaMetadata) -> bool:
     """两页是同一部片: 标题相似度 >= 0.5, 或演员有交集; 片商相同只作辅助 (同时标题相似度 >= 0.3)."""
-    a, b = _norm_text(digital.title), _norm_text(mono.title)
+    a, b = norm_text(digital.title), norm_text(mono.title)
     ratio = difflib.SequenceMatcher(None, a, b).ratio() if a and b else 0.0
     if ratio >= 0.5:
         return True
-    if {_norm_text(x.name) for x in digital.actors} & {_norm_text(x.name) for x in mono.actors} - {""}:
+    if {norm_text(x.name) for x in digital.actors} & {norm_text(x.name) for x in mono.actors} - {""}:
         return True
-    studio = _norm_text(digital.studio)
-    return ratio >= 0.3 and bool(studio) and studio == _norm_text(mono.studio)
+    studio = norm_text(digital.studio)
+    return ratio >= 0.3 and bool(studio) and studio == norm_text(mono.studio)
 
 
 def _same_work(digital: MediaMetadata, mono: MediaMetadata) -> bool:
     """(fork) 比 ``_same_film`` 严: 标题相同, 再加发售日同一天或片长差 2 分钟以内. 给店铺前缀不同、没按片长判过的通販页用."""
-    title = _norm_text(digital.title)
-    if not title or title != _norm_text(mono.title):
+    title = norm_text(digital.title)
+    if not title or title != norm_text(mono.title):
         return False
     if mono.release and mono.release == digital.release:
         return True
@@ -766,7 +761,7 @@ class DmmCrawler(Crawler):
         derived_url = self._physical_url(number)
         if derived_url is not None and all(url != derived_url for url, _ in candidates):
             candidates.append((derived_url, True))
-        path_text = path_segments(query.file_path, _norm_text)
+        path_text = path_segments(query.file_path, norm_text)
         found: dict[str, tuple[MediaMetadata, bool]] = {}
         cands: list[Candidate] = []
         for url, derived in candidates:
@@ -926,7 +921,7 @@ class DmmCrawler(Crawler):
                 families.add(family)
                 head.append(url)
         ordered = [u for u in head if not _is_split_cid(u)] + [u for u in head if _is_split_cid(u)]
-        path_text = path_segments(query.file_path, _norm_text)
+        path_text = path_segments(query.file_path, norm_text)
         cands: list[Candidate] = []
         for url in ordered:
             try:
@@ -958,9 +953,9 @@ class DmmCrawler(Crawler):
                 f"{page.runtime or '-'} 分 / {page.title or '-'}"
             ),
             runtime=page.runtime,
-            maker=_norm_text(page.studio),
+            maker=norm_text(page.studio),
             year=min(years) if years else None,
-            path_clue=path_clue(page, path_text, _norm_text),
+            path_clue=path_clue(page, path_text, norm_text),
             hint_match=hint_supports(page, query.hint),
             year_clue=year_clue(years, query.file_path),
         )
@@ -1877,12 +1872,7 @@ class DmmCrawler(Crawler):
         prefix, zeros, digits = match.groups()
         return f"{prefix.upper()}-{zeros + digits}"  # (fork)
 
-    @staticmethod
-    def _parse_runtime(text: str) -> int | None:
-        if not text:
-            return None
-        match = re.search(r"(\d+)", text)
-        return int(match.group(1)) if match else None
+    _parse_runtime = staticmethod(parse_runtime)  # (fork)
 
     @staticmethod
     def _parse_release(text: str) -> str | None:

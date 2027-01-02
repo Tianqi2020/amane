@@ -10,7 +10,7 @@ from parsel import Selector
 from pydantic import ConfigDict, Field, ValidationError, field_validator
 
 from ...enums import Language, SiteName
-from ...net.errors import FailureReason, SourceError, parse_detail
+from ...net.errors import FailureReason, RequestError, SourceError, parse_detail
 from ..base import Crawler, CrawlerProfile
 from ..models import FetchOptions, MediaMetadata, ResponseModel, SearchQuery, film_actors
 from ..parsing import is_same_number
@@ -106,19 +106,31 @@ class AvsoxCrawler(Crawler):
             return "cn"
         return _LANG.get(language, "cn")
 
+    _token: str | None = None  # (fork) 首页发的 csrf, 接着用; 接口不认时重取一次
+
     async def _api(self, method: str, payload: list[Any], *, referer: str) -> object:
-        html = await self.client.get_html(f"{self.base_url}/cn/")
+        reused = self._token is not None  # (fork)
+        if not reused:
+            self._token = _csrf_token(await self.client.get_html(f"{self.base_url}/cn/"))
         headers = {
             "Accept": "application/json, text/plain, */*",
             "Origin": self.base_url,
             "Referer": referer,
             "X-Requested-With": "XMLHttpRequest",
         }
-        token = _csrf_token(html)
-        if token:
-            headers["X-CSRF-Token"] = token
-        envelope = await self.client.post_json(f"{self.base_url}/javu/data/api/{method}", json=payload, headers=headers)
-        return _unwrap(envelope)
+        if self._token:  # (fork)
+            headers["X-CSRF-Token"] = self._token
+        url = f"{self.base_url}/javu/data/api/{method}"
+        try:
+            data = _unwrap(await self.client.post_json(url, json=payload, headers=headers))
+        except RequestError:
+            if not reused:
+                raise
+            data = None
+        if data is None and reused:  # (fork) 可能是过期的 csrf
+            self._token = None
+            return await self._api(method, payload, referer=referer)
+        return data
 
     async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
         lang = self._lang(options)

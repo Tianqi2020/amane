@@ -31,6 +31,7 @@
 from __future__ import annotations
 
 import re
+from functools import cached_property
 from typing import override
 from urllib.parse import quote, unquote, urljoin, urlsplit
 
@@ -117,13 +118,10 @@ def parse_runtime(text: str) -> int | None:
 class JavtenCrawler(Crawler):
     """兜底来源: 不进字段链, 只在第三段由引擎按需请求, 结果还要过身份核对才补空字段."""
 
-    @property
+    @cached_property  # (fork)
     def _detail_pages(self) -> dict[str, str]:
-        pages: dict[str, str] | None = vars(self).get("_detail_pages_store")
-        if pages is None:
-            pages = {}
-            setattr(self, "_detail_pages_store", pages)  # noqa: B010
-        return pages
+        """检索时已取到、留给刮削阶段用的详情页 (按实例, 用时才建)."""
+        return {}
 
     @classmethod
     def profile(cls) -> CrawlerProfile:

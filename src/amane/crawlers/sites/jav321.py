@@ -1,4 +1,3 @@
-import re
 from urllib.parse import urljoin, urlparse
 
 from parsel import Selector
@@ -7,7 +6,7 @@ from ...enums import MetadataField, SiteName
 from ...plugins.models import SourceTrait
 from ..base import Crawler, CrawlerProfile
 from ..models import FetchOptions, MediaMetadata, SearchQuery, film_actors
-from ..parsing import extract_all_texts, extract_text, is_same_number
+from ..parsing import extract_all_texts, extract_text, is_same_number, parse_runtime
 
 
 class Jav321Crawler(Crawler):
@@ -79,12 +78,7 @@ class Jav321Crawler(Crawler):
             source_url=url,
         )
 
-    @staticmethod
-    def _parse_runtime(text: str) -> int | None:
-        if not text:
-            return None
-        match = re.search(r"(\d+)", text)
-        return int(match.group(1)) if match else None
+    _parse_runtime = staticmethod(parse_runtime)  # (fork)
 
 
 def _clean_url(url: str) -> str:

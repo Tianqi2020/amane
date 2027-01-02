@@ -12,7 +12,7 @@ from collections.abc import Callable, Generator, Iterable, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, TypedDict
 
 from .hint import hint_matches
 from .models import FileDuration, MediaMetadata, SearchHint
@@ -190,13 +190,25 @@ def select_by_evidence(cands: Sequence[Candidate], fd: FileDuration, *, decisive
 UNDECIDED_DIMENSION = "same_number"
 """身份待审里「同号多部未定」的维度名 (``SiteExclusion.dimensions``)."""
 
-_UNDECIDED: ContextVar[list[dict[str, Any]] | None] = ContextVar("same_number_undecided", default=None)
+
+class UndecidedNote(TypedDict):  # (fork) 键与 ``SiteExclusion.to_dict`` 一致
+    site: str
+    cache_keys: list[str]
+    main_sites: list[str]
+    conflicts_with: list[str]
+    dimensions: list[str]
+    comparisons: dict[str, Any]
+    differences: list[dict[str, str]]
+    needs_review: bool
+
+
+_UNDECIDED: ContextVar[list[UndecidedNote] | None] = ContextVar("same_number_undecided", default=None)
 
 
 @contextmanager
-def undecided_scope() -> Generator[list[dict[str, Any]]]:
+def undecided_scope() -> Generator[list[UndecidedNote]]:
     """块内 (含其中创建的任务) 来源报告的「同号多部未定」收进返回的列表, 由刮削处理器转成身份待审."""
-    notes: list[dict[str, Any]] = []
+    notes: list[UndecidedNote] = []
     token = _UNDECIDED.set(notes)
     try:
         yield notes
@@ -205,11 +217,11 @@ def undecided_scope() -> Generator[list[dict[str, Any]]]:
 
 
 @contextmanager
-def node_undecided_scope() -> Generator[list[dict[str, Any]]]:
+def node_undecided_scope() -> Generator[list[UndecidedNote]]:
     """一个节点 (站 + 语言) 自己的「未定」收集层: 同一部片同一站的几个语言节点并发取数时, 各自只看自己报的, 不串到别的节点;
     节点结束后并回外层 (``undecided_scope``) 的列表, 外层没有时丢弃 (本节点内仍能判断)."""
     parent = _UNDECIDED.get()
-    notes: list[dict[str, Any]] = []
+    notes: list[UndecidedNote] = []
     token = _UNDECIDED.set(notes)
     try:
         yield notes
@@ -219,7 +231,7 @@ def node_undecided_scope() -> Generator[list[dict[str, Any]]]:
             parent.extend(notes)
 
 
-def current_undecided() -> list[dict[str, Any]]:
+def current_undecided() -> list[UndecidedNote]:
     """本次刮削里来源报告的「同号多部未定」."""
     return list(_UNDECIDED.get() or ())
 

@@ -27,6 +27,7 @@ from ..parsing import (
     extract_all_texts,
     extract_text,
     number_variants,
+    parse_runtime,
     select_number_index,
     without_leading_digits,
 )
@@ -355,8 +356,4 @@ def _real_name(name: str) -> bool:
     return len(text) >= 3 and _KANJI.search(text) is not None and _ALIAS_MARKS.search(text) is None
 
 
-def _parse_runtime(text: str) -> int | None:
-    if not text:
-        return None
-    match = re.search(r"(\d+)", text)
-    return int(match.group(1)) if match else None
+_parse_runtime = parse_runtime  # (fork)

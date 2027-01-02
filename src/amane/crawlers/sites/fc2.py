@@ -22,11 +22,14 @@ class FC2Crawler(Crawler):
         if not clean_number:
             return None
         url = f"{self.base_url}/article/{clean_number}/"
-        html = Selector(text=await self.client.get_html(url))
-        return url if html.xpath(_ARTICLE_BLOCK) else None
+        text = await self.client.get_html(url)
+        if not Selector(text=text).xpath(_ARTICLE_BLOCK):
+            return None
+        self._keep_page(url, text)  # (fork)
+        return url
 
     async def _scrape(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:
-        text = await self.client.get_html(url)
+        text = await self._detail_page(url)  # (fork)
         if not text:
             return None
 

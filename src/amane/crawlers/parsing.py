@@ -27,6 +27,12 @@ class CSSSelector(str):
 type SelectorType = CSSSelector | Pattern | str
 
 
+def parse_runtime(text: str) -> int | None:  # (fork)
+    """时长文本里的第一个整数 (分钟); 各站共用."""
+    match = re.search(r"(\d+)", text or "")
+    return int(match.group(1)) if match else None
+
+
 def clean_string(text: str | None) -> str:
     if not text:
         return ""

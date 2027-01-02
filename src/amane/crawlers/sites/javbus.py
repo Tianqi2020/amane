@@ -11,7 +11,7 @@ from ...parsing.placeholder import is_single_latin_letter
 from ..base import Crawler, CrawlerProfile, broken_detail_error
 from ..http import RequestError
 from ..models import FetchOptions, MediaMetadata, SearchQuery, film_actors
-from ..parsing import extract_all_texts, extract_text, number_variants, select_number_index
+from ..parsing import extract_all_texts, extract_text, number_variants, parse_runtime, select_number_index
 
 _COVER_PATH_RE = re.compile(r"/(?P<root>pics|imgs)/cover/(?P<stem>[^/]+?)(?:_b)?\.jpg$")
 # 海报与封面各有两个根, 必须同根对应: 有码在 ``/pics/``, 无码在 ``/imgs/`` (海报目录是复数 ``thumbs``).
@@ -178,9 +178,4 @@ class JavBusCrawler(Crawler):
         if _STRICT.get():  # (fork)
             raise broken_detail_error(text, url)
 
-    @staticmethod
-    def _parse_runtime(text: str) -> int | None:
-        if not text:
-            return None
-        match = re.search(r"(\d+)", text)
-        return int(match.group(1)) if match else None
+    _parse_runtime = staticmethod(parse_runtime)  # (fork)

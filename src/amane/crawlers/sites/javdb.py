@@ -21,7 +21,7 @@ from ..base import (
 from ..login_form import LoginForm
 from ..login_probe import SUSPENDED_MARKERS, SUSPENDED_UNTIL_PATTERN, LoginProbe
 from ..models import FetchOptions, FilmActor, MediaMetadata, SearchQuery
-from ..parsing import extract_all_texts, extract_text, parse_western_number, select_number_index
+from ..parsing import extract_all_texts, extract_text, parse_runtime, parse_western_number, select_number_index
 from ..series_page import kept_series_works, note_series_page_failure, wants_series_page
 
 logger = structlog.get_logger(__name__)  # (fork)
@@ -413,12 +413,7 @@ class JavDBCrawler(Crawler):
                 works.setdefault(number, title)
         return [[number, title] for number, title in works.items()]
 
-    @staticmethod
-    def _parse_runtime(text: str) -> int | None:
-        if not text:
-            return None
-        match = re.search(r"(\d+)", text)
-        return int(match.group(1)) if match else None
+    _parse_runtime = staticmethod(parse_runtime)  # (fork)
 
     @staticmethod  # (fork)
     def _parse_score_count(text: str) -> int | None:

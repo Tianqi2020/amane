@@ -1,7 +1,8 @@
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, ClassVar
+from functools import cached_property
+from typing import TYPE_CHECKING, Any, ClassVar
 
 import structlog
 
@@ -22,7 +23,7 @@ from ..plugins.models import SourceCapability, SourceDescriptor, SourceTrait
 from . import number_routing
 from .editions import strip_edition_markers, tight_runtime
 from .hint import release_years
-from .http import HttpClient, capture_detail, page_rewinder
+from .http import HttpClient, capture_detail, capture_response, page_rewinder
 from .login_form import LoginForm
 from .login_probe import LoginProbe
 from .parsing import is_listed_number
@@ -236,6 +237,9 @@ class CrawlerProfile:
         )
 
 
+_SEARCHED_PAGE_KEEP = 8  # (fork)
+
+
 class Crawler(ABC):
     """默认 ``_search`` → ``_scrape``. 无状态: SiteConfig 经方法参数注入, 不经构造函数.
 
@@ -275,6 +279,24 @@ class Crawler(ABC):
 
         for k, v in live_cookies(self.config.cookie, self.config.cookie_expires, time.time()).items():  # (fork)
             self.cookies[k] = v
+
+    @cached_property  # (fork)
+    def _searched_pages(self) -> dict[str, str]:
+        """检索阶段已经取到的详情页, 留给刮削阶段用 (取走即删)."""
+        return {}
+
+    def _keep_page(self, url: str, text: str) -> None:  # (fork)
+        self._searched_pages[url] = text
+        while len(self._searched_pages) > _SEARCHED_PAGE_KEEP:
+            self._searched_pages.pop(next(iter(self._searched_pages)))
+
+    async def _detail_page(self, url: str, **kwargs: Any) -> str:  # (fork)
+        """详情页: 检索刚取过的直接用 (照样交给详情阶段的页面截取), 否则请求."""
+        text = self._searched_pages.pop(url, None)
+        if text is None:
+            return await self.client.get_html(url, **kwargs)
+        capture_response(method="GET", url=url, http_status=None, content_type="text/html", body=text.encode("utf-8"))
+        return text
 
     @property
     def logger(self) -> structlog.stdlib.BoundLogger:

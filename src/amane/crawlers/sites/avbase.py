@@ -12,7 +12,7 @@
 商品编号 (``product_id``) 能核对回本番号的商品 (``work_key`` 相同, 或仅差开头数字段): 2026-12-15 审计里 STSK-020 挂的 duga 商品
 ``shirouto39-0020``、NCAC-116 的 ``shinseiki-0098`` 按编号都核不上. DUGA 的编号是它自家的「商家-序号」, 多数片本来就对不上番号, 所以
 编号核不上时再按内容旁证 (``_corroborated``): 同一 work 里要有一件番号核得上的商品, 与这件 DUGA 商品的标题 (只许打码字不同)、片商 / 厂牌、
-时长 (差 ``_RUNTIME_SLACK`` 分钟内) 都一致. avbase 仍只在常规兜底里补演员 (``rescue_fields`` 不变),
+时长 (差 ``_RUNTIME_SLACK`` 分钟内) 都一致. avbase 仍只在常规兜底里补演员与厂牌 (``rescue_fields`` 不变),
 它的剧照只在刮削的「只补剧照」回合里用 (``aggregate/stills_rescue``), 首张下不到就弃该站全部剧照.
 """
 

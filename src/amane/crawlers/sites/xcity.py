@@ -1,4 +1,3 @@
-import re
 from urllib.parse import urljoin
 
 from parsel import Selector
@@ -7,7 +6,7 @@ from ...enums import SiteName
 from ...net.connectivity import ConnectivityOutcome, probe_get
 from ..base import Crawler, CrawlerProfile
 from ..models import FetchOptions, MediaMetadata, SearchQuery, film_actors
-from ..parsing import extract_all_texts, extract_text, is_same_number
+from ..parsing import extract_all_texts, extract_text, is_same_number, parse_runtime
 
 #: 检索与详情都要求站内 Referer; 缺它时站点把查询词换成默认专题再回 200, 表现为检索未命中.
 _REFERER = "https://xcity.jp/main/"
@@ -34,13 +33,14 @@ class XCityCrawler(Crawler):
         )
         for href in list(links)[:_SEARCH_CANDIDATES]:
             url = urljoin(self.base_url, href)
-            detail = Selector(text=await self.client.get_html(url, headers=self._headers()))
-            if is_same_number(extract_text(detail, '//span[@id="hinban"]/text()'), query.number):
+            page = await self.client.get_html(url, headers=self._headers())
+            if is_same_number(extract_text(Selector(text=page), '//span[@id="hinban"]/text()'), query.number):
+                self._keep_page(url, page)  # (fork)
                 return url
         return None
 
     async def _scrape(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:
-        text = await self.client.get_html(url, headers=self._headers())
+        text = await self._detail_page(url, headers=self._headers())  # (fork)
         html = Selector(text=text)
 
         title = extract_text(html, '//span[@id="program_detail_title"]/text()')
@@ -93,12 +93,7 @@ class XCityCrawler(Crawler):
     def _headers(self) -> dict[str, str]:
         return {"Referer": _REFERER}
 
-    @staticmethod
-    def _parse_runtime(text: str) -> int | None:
-        if not text:
-            return None
-        match = re.search(r"(\d+)", text)
-        return int(match.group(1)) if match else None
+    _parse_runtime = staticmethod(parse_runtime)  # (fork)
 
 
 def _absolute(url: str) -> str:

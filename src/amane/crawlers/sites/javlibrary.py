@@ -1,4 +1,5 @@
 import re
+from functools import cached_property
 from urllib.parse import urljoin
 
 from parsel import Selector
@@ -16,6 +17,7 @@ from ..parsing import (
     is_listed_number,
     leading_token,
     matching_number_indexes,
+    parse_runtime,
 )
 
 #: 登录探测 (「测试登录」用): 打开「我的帐号」页, 服务端对已登录给账号页、对未登录给登录页 (12-14 用真实应答核对过标题).
@@ -62,13 +64,10 @@ _DETAIL_PAGE_KEEP = 8
 
 
 class JavLibraryCrawler(Crawler):
-    @property  # (fork)
+    @cached_property  # (fork)
     def _detail_pages(self) -> dict[str, str]:
-        pages: dict[str, str] | None = vars(self).get("_detail_pages_store")
-        if pages is None:
-            pages = {}
-            setattr(self, "_detail_pages_store", pages)  # noqa: B010
-        return pages
+        """检索时已取到、留给刮削阶段用的详情页 (按实例, 用时才建)."""
+        return {}
 
     @classmethod
     def profile(cls) -> CrawlerProfile:
@@ -208,12 +207,7 @@ class JavLibraryCrawler(Crawler):
                 out.setdefault(match.group(1), name)
         return [[code, name] for code, name in out.items()]
 
-    @staticmethod
-    def _parse_runtime(text: str) -> int | None:
-        if not text:
-            return None
-        match = re.search(r"(\d+)", text)
-        return int(match.group(1)) if match else None
+    _parse_runtime = staticmethod(parse_runtime)  # (fork)
 
     @staticmethod
     def _parse_score(text: str) -> float | None:
