@@ -569,7 +569,7 @@ async def count_series_alerts(repo: RepoDep) -> SeriesAlertCountResponse:
 @router.get("/images/{number}/{name}", response_class=FileResponse)
 async def get_series_work_image(number: str, name: str, images: ImagesDep) -> FileResponse:
     """缓存到本地的作品封面 / 剧照; 只直出该作品 ``info.json`` 列着的文件."""
-    path = images.file(number, name)
+    path = await asyncio.to_thread(images.file, number, name)  # (fork, Q248) 读磁盘不占事件循环
     if path is None:
         raise HTTPException(status_code=404, detail="没有缓存这张图")
     return FileResponse(path, headers={"Cache-Control": "private, max-age=86400"})

@@ -39,6 +39,7 @@ import { toneColor, type StatusTone } from "@/lib/ui-colors";
 import { useRawSearchValue, useSearchUpdater, useUrlPage, useUrlSort } from "@/lib/url-state";
 import { formatFileSize } from "@/lib/utils";
 import { formatTime } from "./format";
+import { StagingOrphans } from "./staging-orphans";
 import { QueryError } from "@/components/common/query-error";
 import { TransfersCard } from "./transfers-card";
 import { transferPoll, useTransferActions, useTransferStatus } from "./use-transfers";
@@ -113,6 +114,7 @@ export function Cloud115TransfersTab() {
   return (
     <Stack gap="md" style={{ height: "100%", minHeight: narrow ? "60rem" : "38rem" }}>
       <TransfersCard status={status.data} />
+      <StagingOrphans />
       <TabToolbar
         start={
           <EnumToggle

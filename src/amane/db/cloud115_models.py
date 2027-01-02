@@ -58,6 +58,8 @@ class Cloud115OpReason(StrEnum):
     """云下载的文件夹换了位置, 里面的跟着搬."""
     CLOUD_TASK = "cloud_task"
     """(fork) 撤掉挡住重下的旧离线任务."""
+    STAGING_ORPHAN = "staging_orphan"
+    """(fork, Q511) 用户确认后清掉「打包暂存」里没人认领的包; 批次 0, 不进整理批次."""
 
 
 class Cloud115OpStatus(StrEnum):

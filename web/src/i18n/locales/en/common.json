@@ -430,7 +430,8 @@
     },
     "backupDisk": {
       "title": "The disk is almost full",
-      "body": "{{value}} backups take {{size}} ({{percent}}% of the disk); {{free}} left. Automatic cleanup is paused, so move old backups away yourself when needed. Backups are in the data folder and its backups subfolder."
+      "body": "{{value}} backups take {{size}} ({{percent}}% of the disk); {{free}} left. Automatic cleanup is off, so move old backups away yourself when needed. Backups are in the data folder and its backups subfolder.",
+      "bodyCleanupOn": "{{value}} backups take {{size}} ({{percent}}% of the disk); {{free}} left. Automatic cleanup is on; if space is still short, move old backups away yourself or keep fewer of them. Backups are in the data folder and its backups subfolder."
     },
     "unknown": {
       "title": "System notice",

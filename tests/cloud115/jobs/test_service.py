@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -244,6 +245,24 @@ async def test_a_busy_file_only_delays_its_own_job(bench: JobBench, work: Work) 
 
     assert (job.status, job.problem) == (Cloud115JobStatus.WAITING, Cloud115JobProblem.NO_FOLDER)
     assert "占着的.mp4" in (job.detail or "") and job.wait_until is not None
+    assert (await bench.settled(other)).status == Cloud115JobStatus.DONE
+    assert not (await bench.repo.cloud115_job_state()).paused
+
+
+@pytest.mark.parametrize(
+    "error",
+    [OSError(errno.EINVAL, "参数错误", "坏掉的.mp4"), FileNotFoundError(errno.ENOENT, "找不到文件", "坏掉的.mp4")],
+    ids=["读写错误", "文件没了"],
+)
+async def test_any_file_error_only_delays_its_own_job(bench: JobBench, work: Work, error: OSError) -> None:
+    work.errors["ABC-001"] = [error]
+    job = await _add(bench, "ABC-001")
+    other = await _add(bench, "ABC-002")
+
+    job = await bench.settled(job)
+
+    assert (job.status, job.problem) == (Cloud115JobStatus.WAITING, Cloud115JobProblem.NO_FOLDER), job.detail
+    assert "坏掉的.mp4" in (job.detail or "") and job.wait_until is not None
     assert (await bench.settled(other)).status == Cloud115JobStatus.DONE
     assert not (await bench.repo.cloud115_job_state()).paused
 

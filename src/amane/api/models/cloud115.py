@@ -336,3 +336,26 @@ class Cloud115MovieOriginals(BaseModel):
     logged_in: bool
     scanned: bool = Field(description="盘点过 (没盘点过时列表必然为空)")
     files: list[Cloud115FileItem]
+
+
+class Cloud115StagingOrphan(BaseModel):
+    """(fork, Q511) 「打包暂存」里没人认领的一个包."""
+
+    id: str
+    name: str
+    size: int
+
+
+class Cloud115StagingOrphans(BaseModel):
+    items: list[Cloud115StagingOrphan]
+
+
+class Cloud115StagingDeleteRequest(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=1000)
+    """用户看过列表后确认要删的 115 文件 id."""
+
+
+class Cloud115StagingDeleted(BaseModel):
+    deleted: list[str]
+    kept: list[str]
+    """没删的: 已经有人认领、不是本程序的、不在了, 或 115 拒绝."""

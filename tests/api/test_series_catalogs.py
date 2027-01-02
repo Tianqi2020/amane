@@ -892,3 +892,25 @@ async def test_concurrent_series_subscriptions_queue_one_task(
 
     assert first.json()["task_id"] == second.json()["task_id"]
     assert len(await repo.list_tasks(task_types=[TaskType.SERIES_REFRESH])) == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_image_lookup_reads_the_cache_off_the_event_loop(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(fork, Q248) 直出缓存图要先读 ``info.json``; 一页很多张图, 不能在事件循环上读磁盘."""
+    on_loop: list[bool] = []
+
+    def looked(self: SeriesCatalogImageCache, number: str, name: str) -> Path | None:
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            on_loop.append(False)
+        else:
+            on_loop.append(True)
+        return None
+
+    monkeypatch.setattr(SeriesCatalogImageCache, "file", looked)
+    got = await client.get("series-catalogs/images/A-3/cover.jpg")
+    assert got.status_code == 404
+    assert on_loop == [False]

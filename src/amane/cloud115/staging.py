@@ -7,8 +7,17 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from typing import TYPE_CHECKING
 
+from ..db.cloud115_models import (
+    Cloud115JobStatus,
+    Cloud115Op,
+    Cloud115OpKind,
+    Cloud115OpReason,
+    Cloud115OpStatus,
+    Cloud115OriginalStatus,
+)
 from .api import ROOT_ID, Entry, Rejected
 from .classify import MAX_NAME_BYTES
 from .scan import ensure_folder, list_all
@@ -18,6 +27,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Collection
     from pathlib import Path
 
+    from ..db.repository import Repository
     from .api import Cloud115Api
     from .scope import Scope
     from .transfer.courier import Courier
@@ -35,6 +45,88 @@ def staged_name(name: str, owner: str) -> str:
     tail = f" ~{owner}{dot}{suffix}"
     head = stem.encode()[: MAX_NAME_BYTES - len(tail.encode())].decode(errors="ignore")
     return f"{head}{tail}"
+
+
+_MARK = re.compile(r" ~([jr])(\d+)(?:\.[^.~ ]*)?$")
+"""``staged_name`` 加的记号: 传输的件 (j) 或重新打包的原档 (r)."""
+
+
+async def _claimed(repo: Repository, entry: Entry, kind: str, owner: int) -> bool:
+    """记号上那一件还要不要这个包."""
+    if kind == "j":
+        job = await repo.cloud115_job(owner)
+        return job is not None and job.status not in (Cloud115JobStatus.DONE, Cloud115JobStatus.CANCELED)
+    row = await repo.cloud115_original(owner)
+    if row is None:
+        return False
+    settled = (Cloud115OriginalStatus.VERIFIED, Cloud115OriginalStatus.PACKED, Cloud115OriginalStatus.IGNORED)
+    return row.remote_id == entry.id or row.status not in settled  # 记录指着它的一律留着
+
+
+async def _staging_entries(api: Cloud115Api, scope: Scope, page_size: int) -> tuple[str, list[Entry]] | None:
+    """(只读) 暂存文件夹的 id 与内容; 还没有这个文件夹返回 ``None``, 不建."""
+    folder = ROOT_ID
+    for name in scope.staging.strip("/").split("/"):
+        entries = await list_all(api, folder, page_size)
+        found = next((e for e in entries if e.is_dir and e.name == name), None)
+        if found is None:
+            return None
+        folder = found.id
+    return folder, await list_all(api, folder, page_size)
+
+
+async def _orphans(repo: Repository, entries: Collection[Entry]) -> list[Entry]:
+    """(fork, Q511) 带着本程序的记号、没有哪一件认领的包. 没有记号的一律不算: 认不出是不是别人放的."""
+    found: list[Entry] = []
+    for entry in entries:
+        if entry.is_dir or (mark := _MARK.search(entry.name)) is None:
+            continue
+        if not await _claimed(repo, entry, mark[1], int(mark[2])):
+            found.append(entry)
+    return sorted(found, key=lambda e: e.name)
+
+
+async def staging_orphans(api: Cloud115Api, repo: Repository, scope: Scope, page_size: int) -> list[Entry]:
+    listed = await _staging_entries(api, scope, page_size)
+    return [] if listed is None else await _orphans(repo, listed[1])
+
+
+async def delete_staging_orphans(
+    api: Cloud115Api, repo: Repository, scope: Scope, page_size: int, ids: Collection[str]
+) -> list[str]:
+    """把用户确认的孤立包删进 115 回收站, 返回删掉的 id. 删前现列现核对, 不是孤立包的不删."""
+    listed = await _staging_entries(api, scope, page_size)
+    if listed is None:
+        return []
+    folder_id, entries = listed
+    wanted = set(ids)
+    deleted: list[str] = []
+    for entry in await _orphans(repo, entries):
+        if entry.id not in wanted:
+            continue
+        op = await repo.cloud115_add_op(
+            Cloud115Op(
+                batch=0,
+                kind=Cloud115OpKind.DELETE.value,
+                reason=Cloud115OpReason.STAGING_ORPHAN.value,
+                file_id=entry.id,
+                name_before=entry.name,
+                parent_before=folder_id,
+                path_before=f"{scope.staging}/{entry.name}",
+                size=entry.size,
+                sha1=entry.sha1,
+                status=Cloud115OpStatus.PENDING.value,
+            )
+        )
+        assert op.id is not None
+        try:
+            await api.delete(entry.id)
+        except Rejected:  # 确实没删成
+            await repo.cloud115_drop_op(op.id)
+            continue
+        await repo.cloud115_confirm_op(op.id, file_id=entry.id)
+        deleted.append(entry.id)
+    return deleted
 
 
 class Staging:
