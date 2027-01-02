@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
+    from pathlib import Path
 
     from .config import MediaServerConfig
 
@@ -324,6 +325,64 @@ class MediaServerClient:
         """连通性与密钥检查 (状态页用): 取一次服务器信息; 连不上抛 ``MediaServerError``, 密钥被拒抛 ``MediaServerAuthError``."""
         await self._get_json("/System/Info", {})
 
+    async def refresh_nfos(self, nfos: Sequence[Path]) -> list[Path]:
+        """(fork, Q135) 让服务器重读这些 NFO 对应的条目; 返回没找到条目的.
+
+        服务器看到的路径与本机不同 (挂载点 / 盘符), 按末两级认: 「文件夹名/文件名」对影片, 文件夹名对文件夹条目.
+        """
+        videos, folders = await self._items_by_tail()
+        targets: dict[str, dict[str, str]] = {}
+        missed: list[Path] = []
+        for nfo in nfos:
+            folder, stem = nfo.parent.name.casefold(), nfo.stem.casefold()
+            ids = videos.get((folder, None if stem == "movie" else stem), [])
+            if ids:
+                for item_id in ids:
+                    targets[item_id] = {"MetadataRefreshMode": "Default"}
+            elif found := folders.get(folder):
+                for item_id in found:
+                    targets[item_id] = {"MetadataRefreshMode": "Default", "Recursive": "true"}
+            else:
+                missed.append(nfo)
+        for item_id, params in targets.items():
+            await self._post(f"/Items/{item_id}/Refresh", params=params)
+        return missed
+
+    async def _items_by_tail(self) -> tuple[dict[tuple[str, str | None], list[str]], dict[str, list[str]]]:
+        """(fork) 全部影片与文件夹条目, 按路径末尾归拢; 影片另按 (文件夹名, None) 归一份给 ``movie.nfo``."""
+        videos: dict[tuple[str, str | None], list[str]] = {}
+        folders: dict[str, list[str]] = {}
+        offset = 0
+        while True:
+            payload = await self._get_json(
+                "/Items",
+                {
+                    "Recursive": "true",
+                    "IncludeItemTypes": "Movie,Video,Folder",
+                    "Fields": "Path",
+                    "StartIndex": offset,
+                    "Limit": self._playback_page_size,
+                },
+            )
+            page, total = payload.get("Items"), payload.get("TotalRecordCount")
+            if not isinstance(page, list) or not isinstance(total, int):
+                raise MediaServerError("条目响应缺少 Items / TotalRecordCount")
+            for item in page:
+                item_id, path = item.get("Id"), item.get("Path")
+                if not isinstance(item_id, str) or not isinstance(path, str):
+                    continue
+                parts = [part for part in path.replace("\\", "/").split("/") if part]
+                if item.get("IsFolder"):
+                    folders.setdefault(parts[-1].casefold(), []).append(item_id)
+                elif len(parts) > 1:
+                    folder = parts[-2].casefold()
+                    stem = parts[-1].rsplit(".", 1)[0].casefold()
+                    videos.setdefault((folder, stem), []).append(item_id)
+                    videos.setdefault((folder, None), []).append(item_id)
+            offset += len(page)
+            if offset >= total or not page:
+                return videos, folders
+
     # --- (fork) 播放记录 (只读, 只用 GET) ---
 
     async def list_user_ids(self) -> list[str]:
@@ -389,10 +448,12 @@ class MediaServerClient:
         json: dict[str, object] | None = None,
         content: bytes | None = None,
         headers: Mapping[str, str] | None = None,
+        params: Mapping[str, str] | None = None,  # (fork)
     ) -> None:
         try:
             response = await self._client.post(
                 self._base + path,
+                params=None if params is None else dict(params),
                 json=json,
                 content=content,
                 headers={**self._headers(), **(headers or {})},

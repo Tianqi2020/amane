@@ -3890,6 +3890,14 @@ class MediaServerConfig(SettingsModel):
     playback_page_size: int = Field(
         default=500, ge=20, le=2000, description="读 Emby 播放记录时一次请求多少个影片条目; 服务器吃力或超时时调小"
     )
+    # (fork, Q135) 改了 NFO 后让 Emby 刷新对应条目; 默认关 (导入 Emby 时再打开)
+    refresh_after_nfo: bool = Field(
+        default=False,
+        description=(
+            "改写 NFO 后让 Emby 刷新对应的条目 (按「文件夹名/文件名」认, 找不到就刷新同名文件夹). "
+            "导入 Emby 之后再打开, 同时在 Emby 库里关掉 NFO 元数据保存器"
+        ),
+    )
     # (fork) 整理时带走 Emby 缩略图轨
     carry_bif: bool = Field(
         default=False,

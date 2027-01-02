@@ -29,7 +29,7 @@ from urllib.parse import quote
 import structlog
 from pydantic import BaseModel, Field
 
-from .. import task_issues  # (fork)
+from .. import nfo_changes, task_issues  # (fork)
 from ..concurrency import stall  # (fork, Q425)
 from ..library import fsops, outputs
 from ..library.journal import get_journal
@@ -407,6 +407,7 @@ def sync_after_write(nfo: Path, *, library_root: Path | None = None) -> MirrorRe
 
     任何失败只记日志, 不影响调用方的写入结果.
     """
+    nfo_changes.note(nfo)  # (fork, Q135) 任务结束时让 Emby 刷新
     if is_movie_nfo_name(nfo.name):
         return None
     try:

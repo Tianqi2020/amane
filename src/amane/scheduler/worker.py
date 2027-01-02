@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 import structlog
 from pydantic import BaseModel
 
-from .. import failures, operator_context, task_issues, task_outcome  # (fork)
+from .. import failures, nfo_changes, operator_context, task_issues, task_outcome  # (fork)
 from ..concurrency.net_activity import NetActivity, bind_activity  # (fork) 请求全在排队就让位
 from ..concurrency.priority import bind_task_priority  # (fork) 限速门前按任务优先级排队
 from ..concurrency.slot_lease import SlotLease  # (fork) 工作位软让位
@@ -698,6 +698,11 @@ class AsyncWorker:
             # (fork) 任务写的记录算到任务号上, 不算到恰好在途的请求头上.
             with bind_activity(activity), bind_task_priority(task.priority), operator_context.as_task(task_id):
                 await self._execute_claimed(task, lease)
+                if self._get_hot is not None:  # (fork, Q135) 这次任务改过的 NFO 让 Emby 刷新
+                    try:
+                        await nfo_changes.refresh_changed_nfos(self._get_hot().media_server)
+                    except Exception:
+                        logger.warning("emby refresh failed", task_id=task_id, exc_info=True)
         except asyncio.CancelledError:
             # 取消落在信号量等待 / recorder 初始化 / 完成事务等无终态窗口: 条件补写后传播.
             current = asyncio.current_task()
