@@ -1059,6 +1059,7 @@ async def test_q328_rerun_picks_actors_whose_held_page_lost_its_review(repo: Rep
             source=FacetDedupSource.SITE_ID,
         )
     )
+    assert "actor-q328-stranded-page" in rule_targets.ACTOR_TARGETS
     picked = await rule_targets.actor_targets(["actor-q328-stranded-page"], repo, sorted(ids.values()))
     assert list(picked) == [ids["乙川春香"]]
 
