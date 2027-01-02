@@ -174,7 +174,7 @@ async def _interrupted(world: World, relative: str) -> None:
 
 
 async def test_undo_deleted_record_brings_its_organize_intent_back(world: World) -> None:
-    """D-10、D-13: 「保留旧的」删掉的文件记录放回时, 它的整理意图记录 (中断续做用) 跟着回来."""
+    """D-10、D-13: 「保留旧的」删掉文件记录与放回, 它的整理意图记录 (中断续做用) 都原样在."""
     await arrive(world)
     await world.organize()
     await _interrupted(world, "src/BBB-002.mp4")
@@ -183,7 +183,7 @@ async def test_undo_deleted_record_brings_its_organize_intent_back(world: World)
     assert before["organize_intents"]
     await world.post(f"duplicate-reviews/{review['id']}/resolve", {"action": "keep_old"})
     await world.drain()
-    assert world.tables(only=["organize_intents"]) == {"organize_intents": []}
+    assert len(world.tables(only=["organize_intents"])["organize_intents"]) == 1  # Q626: 删文件记录不带走意图记录
 
     await _restore(world)
 
