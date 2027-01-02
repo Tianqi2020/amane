@@ -2921,7 +2921,11 @@
       },
       "provider": {
         "label": "翻译方式",
-        "description": "走接口 (本机模型, 默认) 还是 Claude 订阅 (本机已登录的 Claude Code, 不走 API); 改了不会整体重译。接口密钥仍要非空 (本机服务的占位密钥即可)"
+        "description": "走接口 (本机模型, 默认) 还是 Claude 订阅 (本机已登录的 Claude Code, 不走 API); 改了不会整体重译。接口密钥仍要非空 (本机服务的占位密钥即可)",
+        "options": {
+          "api": "接口",
+          "claude_cli": "Claude 订阅"
+        }
       },
       "cli_model": {
         "label": "订阅方式的型号",

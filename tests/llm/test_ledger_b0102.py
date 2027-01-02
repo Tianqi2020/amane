@@ -118,6 +118,8 @@ def test_q602_a_name_kept_once_but_rewritten_elsewhere_is_found() -> None:
     pronoun = "めあ回家了。教授的手伸向了她的腰间。"
     assert rewritten_names(rewritten, source, ["めあ"], stored=True) == ["めあ"]
     assert rewritten_names(pronoun, source, ["めあ"], stored=True) == []
+    # 汉字名里的日文新字体被写成简体 (亜 -> 亚) 也算改写
+    assert rewritten_names("亜紀来了。亚纪笑了。", "亜紀が来た。亜紀が笑った。", ["亜紀"]) == ["亜紀"]
 
 
 @pytest.mark.asyncio
