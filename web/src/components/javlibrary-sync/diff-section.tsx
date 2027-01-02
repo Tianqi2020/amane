@@ -444,7 +444,7 @@ export function DiffSection() {
                     <Text size="xs">{t(`javlibrarySync.diffs.category.${item.category}`)}</Text>
                     {item.skipped && (
                       <>
-                        <Badge size="xs" color="gray" variant="light">
+                        <Badge size="xs" color={toneColor("neutral")} variant="light">
                           {t("javlibrarySync.diffs.skipped")}
                         </Badge>
                         <Text size="xs" c="dimmed">
@@ -467,7 +467,7 @@ export function DiffSection() {
                   <Table.Td>
                     <Group gap={4}>
                       {item.notes.map((note) => (
-                        <Badge key={note} size="xs" variant="outline" color="gray">
+                        <Badge key={note} size="xs" variant="outline" color={toneColor("neutral")}>
                           {t(`javlibrarySync.diffs.note.${note}` as never)}
                         </Badge>
                       ))}

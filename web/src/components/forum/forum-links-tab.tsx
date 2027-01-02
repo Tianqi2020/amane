@@ -167,7 +167,7 @@ export function ForumLinksTab() {
       )}
       {query.error && (
         <Alert
-          color="red"
+          color={toneColor("danger")}
           variant="light"
           title={t("forum:links.loadFailed")}
           icon={<IconAlertCircle size={16} />}

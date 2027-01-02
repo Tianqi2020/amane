@@ -3,7 +3,6 @@ import {
   Badge,
   Button,
   Checkbox,
-  Chip,
   Collapse,
   Group,
   ScrollArea,
@@ -26,6 +25,7 @@ import {
   restoreDiscardBatch,
 } from "@/client/sdk.gen";
 import type { MetadataDiscardBatchItem } from "@/client/types.gen";
+import { DiscardReasonFields } from "@/components/metadata/discard-reason-fields";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
 import {
@@ -382,33 +382,16 @@ export function BatchDiscardDialog({
         <Alert color="yellow" variant="light">
           {t("discard.notice")}
         </Alert>
-        <div>
-          <Text size="sm" fw={500} mb={6}>
-            {t("batchDiscard.sharedReasons")}
-          </Text>
-          <Chip.Group multiple value={chosen} onChange={setChosen}>
-            <Group gap={6}>
-              {presets.map((reason) => (
-                <Chip key={reason} value={reason} size="xs">
-                  {reason}
-                </Chip>
-              ))}
-            </Group>
-          </Chip.Group>
-        </div>
-        <TagsInput
-          label={t("discard.customReasons")}
-          description={t("discard.customReasonsHint")}
-          value={custom}
-          onChange={setCustom}
-        />
-        <Textarea
-          label={t("batchDiscard.sharedComment")}
-          value={comment}
-          onChange={(event) => setComment(event.currentTarget.value)}
-          autosize
-          minRows={2}
-          maxRows={6}
+        <DiscardReasonFields
+          reasonsLabel={t("batchDiscard.sharedReasons")}
+          commentLabel={t("batchDiscard.sharedComment")}
+          presets={presets}
+          chosen={chosen}
+          onChosenChange={setChosen}
+          custom={custom}
+          onCustomChange={setCustom}
+          comment={comment}
+          onCommentChange={setComment}
         />
         <div>
           <Text size="sm" fw={500} mb={6}>

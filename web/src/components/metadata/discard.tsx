@@ -1,17 +1,4 @@
-import {
-  Alert,
-  Badge,
-  Button,
-  Card,
-  Chip,
-  Group,
-  Stack,
-  TagsInput,
-  Text,
-  Textarea,
-  Title,
-  Tooltip,
-} from "@mantine/core";
+import { Alert, Badge, Button, Card, Group, Stack, Text, Title, Tooltip } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { IconArchive, IconArrowBackUp } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -31,6 +18,7 @@ import { getTask } from "@/client/sdk.gen";
 import type { MetadataResponse, DiscardPackStatus } from "@/client/types.gen";
 import { DiscardCloudActions } from "@/components/cloud115/discard-cloud";
 import { FormModal } from "@/components/common/form-modal";
+import { DiscardReasonFields } from "@/components/metadata/discard-reason-fields";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
 import { DeleteDiscardedDataButton } from "./discarded-data-delete";
@@ -166,33 +154,16 @@ export function useDiscardFilm(metadataId: number) {
         <Alert color="yellow" variant="light">
           {t("discard.notice")}
         </Alert>
-        <div>
-          <Text size="sm" fw={500} mb={6}>
-            {t("discard.reasons")}
-          </Text>
-          <Chip.Group multiple value={chosen} onChange={setChosen}>
-            <Group gap={6}>
-              {presets.map((reason) => (
-                <Chip key={reason} value={reason} size="xs">
-                  {reason}
-                </Chip>
-              ))}
-            </Group>
-          </Chip.Group>
-        </div>
-        <TagsInput
-          label={t("discard.customReasons")}
-          description={t("discard.customReasonsHint")}
-          value={custom}
-          onChange={setCustom}
-        />
-        <Textarea
-          label={t("discard.comment")}
-          value={comment}
-          onChange={(event) => setComment(event.currentTarget.value)}
-          autosize
-          minRows={2}
-          maxRows={6}
+        <DiscardReasonFields
+          reasonsLabel={t("discard.reasons")}
+          commentLabel={t("discard.comment")}
+          presets={presets}
+          chosen={chosen}
+          onChosenChange={setChosen}
+          custom={custom}
+          onCustomChange={setCustom}
+          comment={comment}
+          onCommentChange={setComment}
         />
       </Stack>
     </FormModal>

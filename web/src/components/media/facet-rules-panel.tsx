@@ -84,7 +84,7 @@ export function FacetRulesPanel({
   const ruleIds = rules.map((rule) => rule.id);
   // 选择只作用于当前页; 换页签、搜索、翻页都清空, 避免勾着看不见的行去批量删除.
   const { selected, selectedIds, toggleOne, toggleAll, isAllSelected, clear } = useIdSelection();
-  // biome-ignore lint/correctness/useExhaustiveDependencies: 这些变化时才清空勾选
+  // oxlint-disable-next-line react/exhaustive-effect-dependencies -- 这些变化时才清空勾选
   useEffect(() => clear(), [scope, debouncedTerm, page, clear]);
 
   // 删除成功才清空勾选; 失败时保留, 用户不必重挑.

@@ -61,7 +61,7 @@ function EvidenceLine({ item }: { item: Evidence }) {
         </>
       );
     case "source_entry": {
-      const numbers = Array.isArray(item.common_numbers) ? (item.common_numbers as string[]) : [];
+      const numbers = Array.isArray(item.common_numbers) ? item.common_numbers : [];
       return (
         <>
           {t("performerFlag.evidence.sourceEntry", {
@@ -93,7 +93,7 @@ function EvidenceLine({ item }: { item: Evidence }) {
         <>
           {t("performerFlag.evidence.unofficial", {
             name: str(item.name),
-            sites: Array.isArray(item.sites) ? (item.sites as string[]).join(", ") : "",
+            sites: Array.isArray(item.sites) ? item.sites.join(", ") : "",
           })}
         </>
       );
@@ -128,7 +128,7 @@ function FlagDetailList({ flag }: { flag: PerformerFlagInfo }) {
       <List size="xs" spacing={2}>
         {flag.evidence.map((item, index) => (
           <List.Item key={index}>
-            <EvidenceLine item={item as Evidence} />
+            <EvidenceLine item={item} />
           </List.Item>
         ))}
       </List>

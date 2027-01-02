@@ -285,7 +285,7 @@ export function SchedulesPage() {
                 </HintedActionIcon>
                 <HintedActionIcon
                   variant="light"
-                  color="red"
+                  color={toneColor("danger")}
                   label={t("common:actions.delete")}
                   loading={deleteMutation.isPending}
                   onClick={() => void handleDelete(schedule.id)}

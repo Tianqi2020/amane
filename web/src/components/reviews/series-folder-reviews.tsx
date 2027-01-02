@@ -4,6 +4,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import type { ParseKeys } from "i18next";
 import { useState } from "react";
+import { notifyOrganize } from "@/components/reviews/organize-notice";
+import { ReviewFilmCell } from "@/components/reviews/review-film-cell";
 import { useUrlEnum, useUrlPage, useUrlSort } from "@/lib/url-state";
 import { useTranslation } from "react-i18next";
 import {
@@ -33,7 +35,6 @@ import { exhaustiveRecord } from "@/lib/exhaustive";
 import { invalidateTaskGroupQueries } from "@/lib/connection";
 import { tabView } from "@/lib/last-view";
 import { toneColor } from "@/lib/ui-colors";
-import { OriginLink } from "@/components/common/origin-link";
 
 const PAGE_SIZE = 50;
 const STATUSES = ["pending", "resolved"] as const satisfies readonly SeriesFolderReviewStatus[];
@@ -100,15 +101,7 @@ export function SeriesFolderReviews() {
         message: vars.body.action === "recheck" ? t("series.rechecked") : t("series.released"),
         color: "teal",
       });
-      if (res.organize_task_ids.length > 0) {
-        notifications.show({
-          message: t("organizeQueued", { num: res.organize_task_ids.length }),
-          color: "blue",
-        });
-      }
-      if (res.organize_manual) {
-        notifications.show({ message: t("organizeManual"), color: "yellow" });
-      }
+      notifyOrganize(res);
     },
     onError: (err) =>
       notifications.show({
@@ -223,22 +216,11 @@ export function SeriesFolderReviews() {
               {items.map((item) => (
                 <Table.Tr key={item.id}>
                   <Table.Td>
-                    <OriginLink
-                      kind="meta"
-                      id={item.metadata_id}
-                      style={{
-                        color: "var(--mantine-color-anchor)",
-                        fontWeight: 600,
-                        fontSize: "var(--mantine-font-size-sm)",
-                      }}
-                    >
-                      {item.number}
-                    </OriginLink>
-                    {item.title != null && (
-                      <Text size="xs" c="dimmed" lineClamp={2}>
-                        {item.title}
-                      </Text>
-                    )}
+                    <ReviewFilmCell
+                      metadataId={item.metadata_id}
+                      number={item.number}
+                      title={item.title}
+                    />
                   </Table.Td>
                   <Table.Td>
                     <Text size="sm" style={{ wordBreak: "break-word" }}>

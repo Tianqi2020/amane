@@ -372,7 +372,7 @@ export function ForumDownloadsTab() {
                         )}
                         <HintedActionIcon
                           variant="subtle"
-                          color="gray"
+                          color={toneColor("neutral")}
                           label={t("forum:download.action.cancel")}
                           loading={downloads.canceling}
                           onClick={() => downloads.cancel([item.number])}
