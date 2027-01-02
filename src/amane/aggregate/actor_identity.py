@@ -1681,10 +1681,10 @@ def resolve_site_results(
     _release_by_cross_site_numbers(
         {s: m for s, m in present.items() if s not in rival_pages}, res.assessments, display_keys
     )
-    from .actor_unverified import apply_chain, settle_unadopted  # (fork) 该模块反过来用本模块
+    from .actor_unverified import apply_chain, settle_unadopted  # noqa: PLC0415  # 成环: aggregate.actor_unverified 依赖回本模块
 
     apply_chain(res, present, refs, display_name, compilations, placeholders)  # (fork) 经她核对通过的页面能证明是她的
-    from .actor_conflict_settle import library_birthday_unbacked, settle_votes  # (fork) 同上
+    from .actor_conflict_settle import library_birthday_unbacked, settle_votes  # noqa: PLC0415  # 成环: aggregate.actor_conflict_settle 依赖回本模块
 
     for site, ids in (page_ids or {}).items():  # (fork) 站点自己的人物编号记进身份记录, 供别的演员核对「同一外部页」
         if site in res.assessments and ids:
@@ -2399,7 +2399,7 @@ def _id_gap_excused(
 ) -> bool:
     """(fork, 用户 12-27: 编号不能是唯一标准) 页面只差一项外部编号时, 页面主名或别名出现在她有作品证据的页上, 或她名下另一页也链着
     同一个编号: 这一项不算反证. 同一套数据的站 (``witness_group``: javstash / stashdb 等) 不能互相作证."""
-    from .actor_dup import normalize_id
+    from .actor_dup import normalize_id  # noqa: PLC0415  # 成环: aggregate.actor_dup 依赖回本模块
 
     differ = _differing_ids(site, meta, anchored)
     if len(differ) != 1:
@@ -2427,7 +2427,7 @@ def _id_conflict(site: str, meta: ActorMetadata, anchored: Mapping[str, ActorMet
 
 def _differing_ids(site: str, meta: ActorMetadata, anchored: Mapping[str, ActorMetadata]) -> list[str]:
     """(fork) 对不上的编号键. minnano 或 wikidata 有一个对得上时, 单是 imdb 不同不算 (imdb 常有重复条目)."""
-    from .actor_dup import normalize_id  # (fork) 该模块反过来用本模块
+    from .actor_dup import normalize_id  # noqa: PLC0415  # 成环: aggregate.actor_dup 依赖回本模块
 
     group = witness_group(site)
     agreed: set[str] = set()
@@ -2466,7 +2466,7 @@ def _latin_page_backing(
     - 或 生日同一天, 且作品表与另一来源组里主名就是展示名的页重合 ``CROSS_SITE_MIN_COMMON`` 部以上.
 
     占位写法的日期不算「同一天」. 有作品反证、生日或身高与多来源一致值冲突、编号 (``CHECKED_ID_KEYS``) 与她已采用页不同的不算."""
-    from .actor_dup import normalize_id  # (fork) 该模块反过来用本模块
+    from .actor_dup import normalize_id  # noqa: PLC0415  # 成环: aggregate.actor_dup 依赖回本模块
 
     meta = usable[site]
     a = res.assessments[site]

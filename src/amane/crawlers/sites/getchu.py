@@ -4,6 +4,7 @@ from parsel import Selector
 
 from ...enums import SiteName
 from ..base import Crawler, CrawlerProfile
+from ..http import capture_detail
 from ..models import FetchOptions, MediaMetadata, SearchQuery
 from ..parsing import (
     extract_all_texts,
@@ -40,8 +41,16 @@ class GetchuCrawler(Crawler):
         titles = ["".join(link.xpath(".//text()").getall()).strip() for link in links]
         if matched := matching_number_indexes([leading_token(t) for t in titles], number):
             return urls[matched[0]]
-        # (fork) 列表只给标题, 多半不写品番: 取首条作候选, 由 ``_fetch`` 按详情页核对, 对不上当没找到.
-        return urls[0] if urls else None
+        # (fork) 列表只给标题, 多半不写品番: 不盲取首条 (Q390). 只有一条时由 ``_fetch`` 按详情页核对; 多条时逐页核对, 都对不上当没找到.
+        candidates = list(dict.fromkeys(urls))
+        if len(candidates) == 1:
+            return candidates[0]
+        for url in candidates[: self.SAME_NUMBER_PROBE_LIMIT]:
+            with capture_detail():
+                page = await self._scrape(url, options)
+            if page is not None and self._matches_number(page, query):
+                return url
+        return None
 
     def _matches_number(self, result: MediaMetadata, query: SearchQuery) -> bool:
         """(fork) 详情页的品番、标题首词、整个标题 (拿标题当番号的里番目录) 有一个对得上即可."""

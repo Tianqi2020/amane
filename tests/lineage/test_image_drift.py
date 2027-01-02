@@ -22,6 +22,7 @@ from amane.lineage.image_drift import (
 )
 from amane.lineage.recorder import record_scrape
 from amane.lineage.store import LineageStore
+from amane.media.duga_cover import identity_cover
 from tests.lineage.test_recorder_trace import _meta, _raw, _result
 
 if TYPE_CHECKING:
@@ -323,3 +324,11 @@ def test_a_kept_extra_cover_does_not_drift_again_from_the_same_candidates() -> N
     assert "thumb_urls" in image_drift(stored, candidate, materialized=stale)
     preferred = AggregatedMetadata(number="X-1", thumb_urls=[PICS], duga_covers=[duga], edition_covers=[official])
     assert "thumb_urls" in image_drift(stored, preferred, materialized=record)
+
+
+def test_q550_uncompared_duga_primary_is_not_identified_by_the_other_candidate() -> None:
+    """Q550: 刮削与重判同一判断 —— DUGA 主选比对过与否只由记录认, 没比对过不借别的候选认身份."""
+    duga = "https://pic.duga.jp/unsecure/a/0001/noauth/jacket.jpg"
+    own = "https://pics.dmm.co.jp/mono/movie/adult/abc001/abc001pl.jpg"
+    assert identity_cover([duga, own], compared=True) == own
+    assert identity_cover([duga, own], compared=False) == duga

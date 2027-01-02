@@ -659,7 +659,7 @@ def _widen_short_names(ctx: _Context, current: list[FilmActor], support: dict[st
     作品列表列了本片 (``ActorEntity.film_pages``; SGA-144: 短名「ゆら」只对应一个没有作品资料的同名实体, 「最上ゆら」的实体在 sougouwiki 的作品列表有本片),
     或者短名是好几个实体共用的、而写全名的名单里没有其中任何一个 (MVG-056: 「かな」是好几个实体的别名, 演员库没把它记成「森沢かな」的别名; 写「森沢かな」的
     两份完整名单里没有这些人). 短名只对应一个实体、全名是另一个实体又没有作品证据的, 是另一个人, 不换. 短名在演员库里完全查不到时只按「全名以短名结尾」认. 只在原位置换写法, 不是换人 (同一个人的另一种写法), 不进待审."""
-    from .actor_dup import is_short_kana  # actor_dup 反过来引用本模块: 延迟导入避免循环
+    from .actor_dup import is_short_kana  # noqa: PLC0415  # 成环: aggregate.actor_dup 依赖回本模块
 
     matcher = ctx.matcher
     for index, item in enumerate(current):
@@ -753,7 +753,7 @@ def collapse_short_duplicates(
     是另一个实体的展示名、又是「白坂百合」的别名). 认同一人看演员库, 不只看写法: 这一方命中的实体 (``ActorEntity.candidates``;
     本片证据定出了是谁时只看定出的 ``ids``) 包含留下一方的实体, 且没有任何来源的同一份名单把两者同时列出 (同一份名单里的是两个人).
     在演员库里查不到、或留下一方的实体不在候选里的不动."""
-    from .actor_dup import is_short_kana  # actor_dup 反过来引用本模块: 延迟导入避免循环
+    from .actor_dup import is_short_kana  # noqa: PLC0415  # 成环: aggregate.actor_dup 依赖回本模块
 
     matcher = _Matcher(identity)
     out = [item.model_copy() for item in actors]

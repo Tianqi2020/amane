@@ -649,7 +649,7 @@ class ManagerTranslationBackend:
         llm = m._config.hot.llm
         ls = llm.local_service
         ep = local_endpoint(llm.base_url)
-        active = llm.enabled and bool(llm.api_key)
+        active = llm.enabled and bool(llm.api_key) and llm.provider == "api"  # (fork, Q586)
         config = f"{llm.api_type}|{llm.base_url}|{llm.model}"
         if ep is None:
             return BackendProbe(

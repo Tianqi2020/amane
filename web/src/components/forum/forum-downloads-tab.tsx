@@ -1,15 +1,4 @@
-import {
-  Alert,
-  Badge,
-  Button,
-  Center,
-  Group,
-  Loader,
-  Stack,
-  Table,
-  Text,
-  TextInput,
-} from "@mantine/core";
+import { Alert, Badge, Button, Center, Group, Loader, Stack, Table, Text } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import {
   IconAlertCircle,
@@ -41,8 +30,6 @@ import { useLocalEnumPref } from "@/lib/ui-prefs";
 import { extractErrorMessage } from "@/lib/api-error";
 import { javlibraryFailureLabel } from "@/lib/javlibrary-failure";
 import { notificationColor, toneColor } from "@/lib/ui-colors";
-import { CronPicker } from "@/components/cron-picker/cron-picker";
-import { localExpressionToUtc, parseCron, utcExpressionToLocal } from "@/lib/cron";
 
 const VIEWS = ["active", "ended"] as const;
 type View = (typeof VIEWS)[number];

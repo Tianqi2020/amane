@@ -263,7 +263,7 @@ _CHALLENGE_STATUSES = frozenset({403, 429, 503})
 
 def _is_missing_image(host: str | None, url: str, status: int, challenged: bool) -> bool:
     """(fork) 见 ``proxy_pool.missing_image``."""
-    from .proxy_pool import missing_image  # proxy_pool 引用本模块
+    from .proxy_pool import missing_image  # noqa: PLC0415  # 成环: net.proxy_pool 依赖回本模块
 
     return missing_image(host, url, status, challenged)
 
@@ -663,7 +663,7 @@ class _SkippedRequest(SourceError):
 
 def _queue_clock() -> Any:
     """当前上下文里的排队时间钟 (第三段为每个站设置的), 没有就 ``None``; 延迟导入避免 net 与 crawlers 的包级循环."""
-    from ..crawlers.queue_clock import current_queue_clock
+    from ..crawlers.queue_clock import current_queue_clock  # noqa: PLC0415  # 成环: crawlers 依赖回本模块
 
     return current_queue_clock()
 

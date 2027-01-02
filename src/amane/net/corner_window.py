@@ -48,7 +48,8 @@ from .. import failures  # (fork)
 from ..enums import ForumWindowMode
 from ..forum.errors import StopReason
 from ..forum.offscreen import DEFAULT_CORNER, CornerSpec, WindowGate, launch_blocker
-from .backends import module_available
+from ..forum.profile import ForumLaunchOptions
+from .backends import module_available, solver_only_sources
 from .browser import (
     _CLEARANCE_INVALID_STATUSES,
     _CLEARANCE_TIMEOUT_CAP_S,
@@ -104,7 +105,6 @@ class CornerWindowSettings:
 
     @classmethod
     def from_config(cls, config: CornerWindowConfig) -> CornerWindowSettings:
-        from .backends import solver_only_sources  # 延迟导入: 那边要读爬虫注册表
 
         return cls(
             enabled=config.enabled,
@@ -158,8 +158,7 @@ def default_launcher(profile_dir: Path, proxy: str | None, corner: CornerSpec) -
     关窗后把配置目录 ``xulstore.json`` 里的窗口位置清掉、大小写回 1280x800, 否则之后的登录窗口会开成这个小窗.
     """
     # 函数内导入: ``forum.launcher`` 顶层导入 net 的浏览器与登录窗口模块, 顶层导入会成环
-    from ..forum.launcher import launch_camoufox, startup_window, write_window_position
-    from ..forum.profile import ForumLaunchOptions
+    from ..forum.launcher import launch_camoufox, startup_window, write_window_position  # noqa: PLC0415  # 延后加载: 重依赖或平台专用
 
     @contextlib.asynccontextmanager
     async def session() -> AsyncGenerator[Any]:

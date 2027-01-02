@@ -17,7 +17,7 @@ import structlog
 from ..account_keys import split_account_key  # (fork) 多账号
 from ..events import Event, EventType
 from ..library import op_intents
-from ..net.backends import BROWSER_EXTRA_FIX, missing_browser_packages
+from ..net.backends import browser_extra_fix, missing_browser_packages
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -105,18 +105,19 @@ class AlertBoard:
 def refresh_dependency_alerts(hot: HotSettings, board: AlertBoard) -> list[str]:
     """检查设置里要用的浏览器引擎包是否都装了; 缺的打 warning 日志并登记告警, 补上的清掉. 返回缺失的包名. 不阻止启动."""
     missing = missing_browser_packages(hot)
+    fix = browser_extra_fix()  # (fork, Q630)
     for package in missing:
         if board.raise_alert(
             f"{CODE_MISSING_DEPENDENCY}:{package}",
             CODE_MISSING_DEPENDENCY,
             "warning",
             package=package,
-            fix=BROWSER_EXTRA_FIX,
+            fix=fix,
         ):
             logger.warning(
                 "optional dependency missing for configured browser backend",
                 package=package,
-                fix=BROWSER_EXTRA_FIX,
+                fix=fix,
             )
     for key in [a.key for a in board.items() if a.code == CODE_MISSING_DEPENDENCY]:
         if key.split(":", 1)[1] not in missing:

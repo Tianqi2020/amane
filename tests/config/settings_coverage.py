@@ -988,6 +988,8 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         f"{_TRANSLATOR}::test_max_concurrency_caps_in_flight_requests",
         f"{_TRANSLATOR}::test_build_translator_uses_configured_timeout_and_concurrency",
     ),
+    "llm.provider": ("tests/llm/test_ledger_b0102.py::test_q586_hot_settings_select_the_subscription",),
+    "llm.cli_model": ("tests/llm/test_ledger_b0102.py::test_q586_hot_settings_select_the_subscription",),
     "llm.refusal_english_max_chars": (
         f"{_BEHAVIOR_NEW}::test_refusal_english_max_chars_decides_what_counts_as_refusal",
     ),

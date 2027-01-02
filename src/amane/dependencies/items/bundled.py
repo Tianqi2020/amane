@@ -6,7 +6,7 @@ import asyncio
 from importlib.metadata import PackageNotFoundError, version
 from typing import TYPE_CHECKING
 
-from ...net.backends import BROWSER_EXTRA_FIX, configured_engine_backends
+from ...net.backends import browser_extra_fix, configured_engine_backends, is_packaged, module_available
 from ...semantic.models import DEFAULT_SPEC, backend_for_platform, model_ready, model_root
 from ..base import Dependency, DependencyKind, DependencyState, Probe
 from .managed import folder_size
@@ -34,7 +34,11 @@ class BrowserEngine(Dependency):
                 # (fork) 读安装目录放到线程里: 磁盘忙时能耗几十秒, 不能占住事件循环
                 self._version = await asyncio.to_thread(version, self.name)
             except PackageNotFoundError:
-                return Probe(state=DependencyState.MISSING, detail=f"没有安装, 补装: {BROWSER_EXTRA_FIX}")
+                # (fork, Q630) 打包版带了模块却没带分发元数据时不算缺
+                if is_packaged() and module_available(self.name):
+                    return Probe(state=DependencyState.READY)
+                prefix = "没有安装" if is_packaged() else "没有安装, 补装"
+                return Probe(state=DependencyState.MISSING, detail=f"{prefix}: {browser_extra_fix()}")
         return Probe(state=DependencyState.READY, version=self._version)
 
 

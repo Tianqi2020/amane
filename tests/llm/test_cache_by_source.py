@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 import pytest
@@ -13,7 +14,7 @@ from amane.enums import Language, MetadataField
 from amane.handlers.translation_rekey import rekey_translation_cache
 from amane.llm.cache import TranslationCache
 from amane.llm.term_guard import protect
-from amane.llm.translator import LLMTranslator, asking_from
+from amane.llm.translator import LLMTranslator, PriorTranslation, asking_from, prior_translations
 
 T, F = Language.ZH_CN, MetadataField.PLOT
 SOURCE = "架空りんは先生の涼子と出会った。二人はそのまま旅行に出かけた。"
@@ -120,3 +121,56 @@ async def test_missing_cache_file_is_not_created(tmp_path: Path, repo: Repositor
     cache = TranslationCache(tmp_path / "none.db")
     assert await rekey_translation_cache(repo, cache) is None
     assert not (tmp_path / "none.db").exists()
+
+
+@pytest.mark.asyncio
+async def test_old_row_hits_after_a_name_is_added_without_migration(tmp_path: Path) -> None:
+    """按送翻译写法存的旧行 (没补到原文键的): 术语表加一个名字仍命中."""
+    cache, calls = TranslationCache(tmp_path / "t.db"), []
+    await cache.put(str(protect(SOURCE, ["架空りん"]).text), T, F, "p", ANSWER, "m1")
+    after = protect(SOURCE, ["架空りん", "涼子"])
+    again = await _translator(cache, calls).translate(after.text, T, F)
+    assert not calls
+    assert after.restore(again or "") == "架空りん和老师凉子相遇了。两个人就这样出门旅行了。"
+    await cache.close()
+
+
+@pytest.mark.asyncio
+async def test_old_row_is_not_used_for_a_changed_source(tmp_path: Path) -> None:
+    cache, calls = TranslationCache(tmp_path / "t.db"), []
+    await cache.put(str(protect(SOURCE, ["架空りん"]).text), T, F, "p", ANSWER, "m1")
+    changed = protect(SOURCE + "帰りは雨だった。", ["架空りん", "涼子"])
+    await _translator(cache, calls).translate(changed.text, T, F)
+    assert len(calls) == 1
+    await cache.close()
+
+
+@pytest.mark.asyncio
+async def test_record_hits_after_a_name_is_added(tmp_path: Path) -> None:
+    """缓存里没有行、只有第二层记录 (按送翻译写法的哈希记): 术语表加名字仍沿用, 不调模型."""
+    cache, calls = TranslationCache(tmp_path / "t.db"), []
+    sha = hashlib.sha256(str(protect(SOURCE, ["架空りん"]).text).encode()).hexdigest()
+    after = protect(SOURCE, ["架空りん", "涼子"])
+    with prior_translations({(str(F), sha): PriorTranslation(ANSWER, "m1", None)}):
+        again = await _translator(cache, calls).translate(after.text, T, F)
+    assert not calls
+    assert after.restore(again or "") == "架空りん和老师凉子相遇了。两个人就这样出门旅行了。"
+    await cache.close()
+
+
+@pytest.mark.asyncio
+async def test_old_row_with_a_name_no_longer_listed_is_migrated(tmp_path: Path, repo: Repository) -> None:
+    """写那行时术语表里有、后来从影片上去掉的名字 (合并、改名): 各站快照里还记着, 补键认得出."""
+    cache = TranslationCache(tmp_path / "t.db")
+    snapshot: dict[str, object] = {"plot": SOURCE, "actors": ["架空りん", "涼子"]}
+    await repo.upsert_metadata(number="RK-3", plot="x", actors=["架空りん"], raw={"somesite": snapshot})
+    sent = protect(SOURCE, ["架空りん", "涼子"])
+    await cache.put(str(sent.text), T, F, "p", "⟦T1⟧和老师⟦T2⟧相遇了。两个人就这样出门旅行了。", "m1")
+
+    result = await rekey_translation_cache(repo, cache)
+    assert result is not None and result["added"] == 1
+    assert [c.translation for c in await cache.candidates(SOURCE, T, F)] == [
+        "架空りん和老师涼子相遇了。两个人就这样出门旅行了。"
+    ]
+    assert [c.translation for c in await cache.candidates(str(sent.text), T, F)]
+    await cache.close()

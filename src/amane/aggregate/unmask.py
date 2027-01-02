@@ -1339,7 +1339,9 @@ def _judge(
         if options.lexicon_auto:
             # 清单 A-32 (用户 12-30, Q406): 词表唯一 / 上下文 / 规则选出的字只作参考, 交大模型判, 不直接填.
             reason = "; ".join(r for r in (reason, guards.ASK_REFERENCE_REASON) if r)
-            candidates = list(decision.options) or [decision.fill]
+        else:  # (Q406) 不带推荐, 照样交大模型判
+            reason = "; ".join(r for r in (reason, guards.ASK_CANDIDATE_REASON) if r)
+        candidates = list(decision.options) or [decision.fill]
     return where.span(
         status,
         fill=None,

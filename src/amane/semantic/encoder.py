@@ -91,10 +91,10 @@ def build_image_encoder(paths: ModelPaths) -> ImageEncoder:
     _require("视觉模型", paths.vision)
     if paths.backend == "coreml":
         # 可选的重型依赖: 仅在真正使用时导入, 避免延长普通启动时间.
-        from .coreml import CoreMlImageEncoder
+        from .coreml import CoreMlImageEncoder  # noqa: PLC0415  # 延后加载: 重依赖或平台专用
 
         return CoreMlImageEncoder(paths.vision, paths.spec.dim)
-    from .onnx import OnnxImageEncoder
+    from .onnx import OnnxImageEncoder  # noqa: PLC0415  # 延后加载: 重依赖或平台专用
 
     return OnnxImageEncoder(paths.vision, paths.spec.dim)
 
@@ -103,9 +103,9 @@ def build_text_encoder(paths: ModelPaths) -> TextEncoder:
     """加载文本塔与 tokenizer; 阻塞调用, 调用方负责在线程中执行."""
     _require("文本模型", paths.text)
     if paths.backend == "coreml":
-        from .coreml import CoreMlTextEncoder
+        from .coreml import CoreMlTextEncoder  # noqa: PLC0415  # 延后加载: 重依赖或平台专用
 
         return CoreMlTextEncoder(paths.text, paths.tokenizer, paths.spec.dim)
-    from .onnx import OnnxTextEncoder
+    from .onnx import OnnxTextEncoder  # noqa: PLC0415  # 延后加载: 重依赖或平台专用
 
     return OnnxTextEncoder(paths.text, paths.tokenizer, paths.spec.dim)

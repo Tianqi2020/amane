@@ -1083,3 +1083,16 @@ async def test_q569_pair_with_settled_and_differing_profiles_is_withdrawn(repo: 
     assert row is not None and row.id is not None
     p = await preview(repo, RejudgeKind.FACET_DEDUP, _hot())
     assert outcome_of(p, row.id) is RejudgeOutcome.WITHDRAW, {k: [s.reason for s in v] for k, v in p.samples.items()}
+
+
+async def test_sync_nfo_needs_the_request_too(repo: Repository) -> None:
+    """(Q429) 设置开着但这次重审没勾同步 NFO 时, 也不改片库."""
+    from amane.db.models import TaskType
+
+    hot = _hot()
+    assert hot.facet_dedup.sync_nfo is True
+    await _pending_pair(repo)
+    await repo.upsert_metadata("B-1", actors=["乙"])
+    await repo.upsert_metadata("B-2", actors=["乙"])
+    await run(repo, RejudgeKind.FACET_DEDUP, hot, sync_nfo=False)
+    assert not await repo.list_tasks(task_types=[TaskType.NFO_FIELD_SYNC], limit=5)

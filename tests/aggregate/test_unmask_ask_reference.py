@@ -70,10 +70,10 @@ def test_source_plain_text_is_still_filled_directly() -> None:
     assert span.status is S.APPLIED and span.method is M.SOURCE and span.fill == "辱"
 
 
-def test_lexicon_auto_off_goes_to_review_without_asking_the_model() -> None:
+def test_lexicon_auto_off_asks_the_model_without_a_recommendation() -> None:
     got, [span] = unmask_text("痴●電車", {}, UnmaskOptions(lexicon_auto=False))
     assert got == "痴●電車" and span.status is S.REVIEW
-    assert not asks_reference(span.reason) and not askable(span)
+    assert not asks_reference(span.reason) and askable(span)
 
 
 def _record(value: str) -> FieldUnmask:

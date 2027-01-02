@@ -303,6 +303,7 @@ _ENTRIES: dict[tuple[str, str], Entry] = {
         "mgstage": _scrape_entry,
         "javtrailers": _scrape_entry,
         "avwiki": _scrape_entry,
+        "avwikidb": _scrape_entry,
         "faleno": _scrape_entry,
         "dahlia": _scrape_entry,
         "hmv": _scrape_entry,

@@ -22,6 +22,7 @@ from ..cloud115.repack.service import RepackService  # (fork)
 from ..concurrency.detached import LingeringWrites, SharedReads  # (fork)
 from ..concurrency.single_run import SingleRun  # (fork)
 from ..config import NfoConfig, R18Config, RatingConfig, VideoInfoConfig
+from ..config.manager import TranslationProvider  # (fork, Q586)
 from ..crawlers import actor_registry, registry
 from ..crawlers.base import CrawlerProfile
 from ..crawlers.factory import CrawlerFactory
@@ -511,6 +512,9 @@ class LiveHotSource:
         hot = self._config.hot
         # translate_fields 只决定翻哪些字段 (处理器每次现读), 不参与翻译器构造.
         key = f"{hot.llm.model_dump_json(exclude={'translate_fields'})}|{hot.network.proxy}"
+        if hot.llm.provider == TranslationProvider.CLAUDE_CLI:  # (fork, Q586) 订阅方式另看 CLI 设置
+            nfo = hot.nfo_import
+            key += f"|{nfo.cli_path}|{nfo.cli_max_concurrency}|{nfo.cli_timeout}|{nfo.cli_workdir}"
         if key != self._translator_key:
             self._translator = build_hot_translator(hot, self._cache, self._coalescer, self._ruling_store)
             self._translator_key = key
@@ -555,6 +559,8 @@ def build_hot_translator(
         english_model=hot.llm.english_model,  # (fork)
         fallback_model=hot.llm.fallback_model,  # (fork)
         on_fallback=log_fallback,  # (fork)
+        cli_client=build_cli_client(hot.nfo_import) if hot.llm.provider == TranslationProvider.CLAUDE_CLI else None,
+        cli_model=hot.llm.cli_model,  # (fork, Q586)
     )
 
 

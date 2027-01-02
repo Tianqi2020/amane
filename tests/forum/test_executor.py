@@ -210,6 +210,16 @@ async def test_daily_limit_setting_caps_below_site_limit(repo: Repository, tmp_p
     assert (await zero.run()).downloaded == 0
 
 
+async def test_tight_limit_goes_to_the_post_ranked_first(repo: Repository, tmp_path: Path) -> None:
+    """(Q608) 限额只够一帖时, 下的是按清晰度排第一的帖, 不是搜索结果里的第一帖."""
+    posts = [("low", Post("SSIS-961 720p")), ("top", Post("SSIS-961 4K")), ("mid", Post("SSIS-961 1080p"))]
+    gateway = FakeGateway({"SSIS-961": posts})
+    await add_manual(repo, "SSIS-961")
+    executor, _ = make(repo, gateway, tmp_path, ForumConfig(enabled=True, **LENIENT, daily_limit_per_board=1))
+    await executor.run()
+    assert gateway.downloads == ["top"]
+
+
 async def test_page_says_no_remaining_skips_without_downloading(repo: Repository, tmp_path: Path) -> None:
     gateway = FakeGateway({"SSIS-961": [("r1", Post("SSIS-961", remaining=0))]})
     await add_manual(repo, "SSIS-961")

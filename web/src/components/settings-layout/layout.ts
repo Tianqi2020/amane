@@ -100,7 +100,16 @@ export const SETTINGS_LAYOUT = [
           {
             section: "llm",
             title: "llmAccount",
-            fields: ["api_type", "base_url", "api_key", "model", "english_model", "fallback_model"],
+            fields: [
+              "provider",
+              "cli_model",
+              "api_type",
+              "base_url",
+              "api_key",
+              "model",
+              "english_model",
+              "fallback_model",
+            ],
           },
           {
             section: "agent",

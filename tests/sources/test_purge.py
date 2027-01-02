@@ -1921,3 +1921,14 @@ async def test_purge_log_records_the_operator_and_keeps_old_rows(env: Env, opera
         await env.purger.restore(report.purge_id)
     rows = await ao.history_rows(conn, "purge_log")
     assert [r["decided_by"] for r in rows] == ["user", operator, operator]
+
+
+@pytest.mark.asyncio
+async def test_q166_repeated_misses_do_not_pile_up_search_pages(env: Env) -> None:
+    """(Q166) 同一搜索网址反复「搜不到」: 过了保留期只剩最新一份原文."""
+    for days, body in ((90, b"round-1"), (60, b"round-2"), (45, b"round-3"), (1, b"round-4")):
+        await _miss(env, days, _search(body))
+
+    await env.purger.run_auto_miss_pages(retention_days=30)
+
+    assert await _bodies(env) == {b"round-4"}

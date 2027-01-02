@@ -135,6 +135,17 @@ async def test_nothing_is_filled_until_the_row_list_is_archived(repo: Repository
 
 
 @pytest.mark.asyncio
+async def test_q499_no_unowned_current_row_remains_for_single_films(tmp_path: Path) -> None:
+    """(Q499) 番号只对应一部片的当前行补完后都有归属."""
+    store = SourcesStore(tmp_path / SOURCES_DB_NAME)
+    for number in ("AAA-001", "BBB-002"):
+        await _write(store, number, "标题")
+    await fill_unowned_owners(store, [(1, "AAA-001"), (2, "BBB-002")])
+
+    assert [row[2] for row in await _owners(store) if row[3]] == [1, 2]
+
+
+@pytest.mark.asyncio
 async def test_revert_clears_only_what_the_last_listing_still_owns(tmp_path: Path) -> None:
     """Q546: 退回只清最后一条清单里、现值仍是清单片号的行; 先前没生效的清单不算."""
     store = SourcesStore(tmp_path / SOURCES_DB_NAME)

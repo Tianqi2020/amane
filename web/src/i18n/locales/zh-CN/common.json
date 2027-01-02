@@ -378,7 +378,7 @@
     },
     "missingDependency": {
       "title": "缺少可选依赖：{{package}}",
-      "body": "设置里用到的浏览器后端需要 {{package}}, 但当前环境没装（不带参数的 uv sync 会把 browser extra 删掉）。修复：{{fix}}。在此之前过盾会失败。"
+      "body": "设置里用到的浏览器后端需要 {{package}}, 但当前环境没装。修复：{{fix}}。在此之前过盾会失败。"
     },
     "repackStopped": {
       "title": "115 后台重新打包停下了",

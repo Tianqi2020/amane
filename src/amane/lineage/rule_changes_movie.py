@@ -229,10 +229,17 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
     ("sample-picture-jacket", "2027-01-01T10:00:00Z", "", "没有横版封套候选时, DMM 剧照首张是本片封套扫描图 (DVD 封套比例, 正面与竖版封面是同一幅画) 就当封套; 封套空着、缓存里有这样剧照的片重做图片"),
     ("cast-q565-mentions", "2027-01-01T18:00:00Z", "", "出演名单: 别人条目写的共演、演员库里身份核对过且没有反证的补进名单; 只有一个来源列出、署名带人物编号、没有反证的共演采用; 带链接名单里没有她不算反证"),
     ("cast-q563-reference", "2027-01-02T00:00:00Z", "", "出演名单: 只有 JavLibrary 列出的人, 演员库确认过且她别的作品独立来源也署她的按单一来源判; 名字相近且另有生日 / 站点编号证据的认作名单里那位"),
+    ("avwikidb-source", "2027-01-01T12:00:00Z", "", "新来源 avwikidb (只在名单为空时补演员): 共演待审里缺第二来源的片点名问一次, 结果只存快照, 不当第二票"),
+    ("b0102-excluded-refs", "2027-01-02T03:00:00Z", "", "身份核对排除掉的来源不再留页面链接与站内编号 (Q316)"),
+    ("b0102-release-majority", "2027-01-02T03:00:00Z", "", "实体发售日没有两个独立组支持时: DMM 页面优先, 否则取写同一天的独立组最多的 (Q409)"),
+    ("b0102-title-typo", "2027-01-02T03:00:00Z", "", "片名取自片商官网而两个以上独立站点组在同一处写着同一个别的字时按多数改这一个字 (Q409)"),
+    ("b0102-fresh-site-refs", "2027-01-02T03:00:00Z", "", "来源快照在库而评分、链接、站内编号没进影片的重算并进 (Q516)"),
+    ("b0102-avbase-verified-stills", "2027-01-02T03:00:00Z", "", "avbase 快照按现行解析器补出核对过的剧照, 剧照一张都没下到的片补取 avbase (Q284)"),
 )
 # fmt: on
 
 MOVIE_RULES_REPARSE: dict[str, tuple[str, ...]] = {
+    "b0102-avbase-verified-stills": ("avbase",),
     "part7a-parsers": ("deeps", "hmv", "avbase", "surugaya", "avwiki", "javtrailers"),
     "part7a-reparse-gaps": (
         "dmm",
@@ -281,6 +288,7 @@ MOVIE_RULES_REPARSE: dict[str, tuple[str, ...]] = {
 """影片登记 -> 解析代码改了的来源: 自动重跑时先用存着的原文把这些来源的快照重新解析 (``sources/reparse.py``), 再重算."""
 
 MOVIE_RULES_REFETCH: dict[str, tuple[str, ...]] = {
+    "b0102-avbase-verified-stills": ("avbase",),
     "PR425-cast2": ("sougouwiki_film",),
     "PR425-nagae-rental": ("nagae",),
     "wayback-snapshots": ("wayback_official", "wayback_dmm"),
@@ -291,6 +299,7 @@ MOVIE_RULES_REFETCH: dict[str, tuple[str, ...]] = {
     "dmm-catalog-cover-cid": ("dmm",),
     "portrait-cover-rescue": ("dmm",),
     "film-q566-editions": ("javdb",),
+    "avwikidb-source": ("avwikidb",),  # (fork)
 }
 """影片登记 -> 重算与采用做完后联网补取一次的来源 (``handlers/facet_rule_rerun.py``): 默认只给因「没取到它的名单」进了共演待审的片各排一次,
 存档站只给取到过网页却记成「没有」的片排; 列在 ``MOVIE_RULES_REFETCH_DATED`` 里的按日期挑, 列在 ``MOVIE_RULES_REFETCH_TARGETED`` 里的只取 ``handlers/rule_targets.py`` 挑中的片."""
@@ -306,12 +315,22 @@ MOVIE_RULES_REFETCH_WEAK: frozenset[str] = frozenset({"weak-cast"})
 """补取对象是名单支持不足、还没问过完整演员表来源的片 (``aggregate/costar_gate.weakly_supported``); 不强制重取, 两站一致就停."""
 
 MOVIE_RULES_REFETCH_TARGETED: frozenset[str] = frozenset(
-    {"dmm-catalog-dvd-cid", "dmm-catalog-cover-cid", "portrait-cover-rescue", "film-q566-editions"}
+    {
+        "dmm-catalog-dvd-cid",
+        "dmm-catalog-cover-cid",
+        "portrait-cover-rescue",
+        "film-q566-editions",
+        "b0102-avbase-verified-stills",
+    }
 )
 """(fork) 补取对象就是 ``handlers/rule_targets.py`` 为这条登记挑中的片 (``RuleChange.refetch_targeted``)."""
 
 MOVIE_RULES_REFETCH_PENDING: frozenset[str] = frozenset({"costar-own-rows"})
 """(fork) ``MOVIE_RULES_REFETCH`` 里对象按「有待审共演、完整演员表来源没问全」挑的 (``RuleChange.refetch_pending``)."""
+
+MOVIE_RULES_REFETCH_UNCONFIRMED: frozenset[str] = frozenset({"avwikidb-source"})
+"""(fork) ``MOVIE_RULES_REFETCH`` 里对象按「有待审共演、缺第二来源」(``db/repos/rule_reruns.UNCONFIRMED_COSTAR_REASONS``) 且还没有该站快照挑的
+(``RuleChange.refetch_unconfirmed``)."""
 
 MOVIE_RULES_AFTER: dict[str, tuple[str, ...]] = {
     "PR367-weak-alias": ("PR367-actor",),
@@ -393,6 +412,12 @@ MOVIE_RULES_AFFECTED_ONLY: frozenset[str] = frozenset(
         "cast-q567-counter",
         "cast-q565-mentions",
         "cast-q563-reference",
+        "avwikidb-source",
+        "b0102-excluded-refs",
+        "b0102-release-majority",
+        "b0102-title-typo",
+        "b0102-fresh-site-refs",
+        "b0102-avbase-verified-stills",
     }
 )
 """只算受影响的片的影片登记 (用户 12-25 定), 各自的范围见 ``handlers/rule_targets.py``. 这一轮待跑的登记全带它才缩小, 有一条不带照旧整库.

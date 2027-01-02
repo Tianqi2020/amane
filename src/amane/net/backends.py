@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import importlib.util
+import sys
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit  # (fork)
@@ -13,7 +14,7 @@ from urllib.parse import urlsplit  # (fork)
 import httpx2
 import structlog
 
-from ..enums import BrowserBackendName
+from ..enums import BrowserBackendName, BrowserMode
 from ..secret_scrub import redact_text, redact_url
 from .bsk import probe_bsk
 
@@ -158,8 +159,20 @@ async def probe_backends(*, solver_url: str, bsk_path: str | None = None) -> tup
     return tuple(probes)
 
 
-BROWSER_EXTRA_FIX = "uv sync --all-extras (或 just sync)"
-"""缺本地浏览器引擎时的修复命令: 不带参数的 ``uv sync`` 会把 browser extra 删掉."""
+BROWSER_EXTRA_FIX = "uv sync --all-extras (或 just sync; 不带参数的 uv sync 会把 browser extra 删掉)"
+"""缺本地浏览器引擎时的修复命令 (源码运行)."""
+PACKAGED_EXTRA_FIX = "打包版不带这个组件, 不能补装; 请在设置里改用过盾服务 (solver) 或已连接的浏览器 (bsk)"
+"""(fork, Q630) 打包版里没有命令可跑."""
+
+
+def is_packaged() -> bool:
+    """(fork) 是不是打包版 (PyInstaller 设 ``sys.frozen``)."""
+    return bool(getattr(sys, "frozen", False))
+
+
+def browser_extra_fix() -> str:
+    """(fork, Q630) 缺本地浏览器引擎时给用户的说法."""
+    return PACKAGED_EXTRA_FIX if is_packaged() else BROWSER_EXTRA_FIX
 
 
 def configured_engine_backends(hot: HotSettings) -> frozenset[BrowserBackendName]:
@@ -171,10 +184,9 @@ def configured_engine_backends(hot: HotSettings) -> frozenset[BrowserBackendName
     (fork) 声明 ``solver_only`` 的来源不计任何本机引擎.
     """
     # 函数内导入: 爬虫注册表与各爬虫依赖 net 层, 顶层导入会成环
-    from ..crawlers import registry
-    from ..crawlers.actor.registry import actor_registry
-    from ..enums import BrowserMode
-    from .browser import DEFAULT_BACKEND_ORDER
+    from ..crawlers import registry  # noqa: PLC0415  # 成环: crawlers 依赖回本模块
+    from ..crawlers.actor.registry import actor_registry  # noqa: PLC0415  # 成环: crawlers 依赖回本模块
+    from .browser import DEFAULT_BACKEND_ORDER  # noqa: PLC0415  # 成环: net.browser 依赖回本模块
 
     wanted: set[BrowserBackendName] = set()
     global_chain = [b for b in hot.network.browser.backend if b is not BrowserBackendName.OFF]
@@ -206,8 +218,8 @@ def missing_browser_packages(hot: HotSettings) -> list[str]:
 def persisted_clearance_scopes() -> frozenset[str]:
     """(fork) 声明 ``persist_clearance`` 的来源: 它们过盾拿到的 clearance 跨重启保留 (``net.clearance_store``)."""
     # 函数内导入: 爬虫注册表与各爬虫依赖 net 层, 顶层导入会成环
-    from ..crawlers import registry
-    from ..crawlers.actor.registry import actor_registry
+    from ..crawlers import registry  # noqa: PLC0415  # 成环: crawlers 依赖回本模块
+    from ..crawlers.actor.registry import actor_registry  # noqa: PLC0415  # 成环: crawlers 依赖回本模块
 
     classes = [*(registry.get(site) for site in registry.sites()), *actor_registry.classes()]
     return frozenset(str(cls.profile().name) for cls in classes if cls is not None and cls.profile().persist_clearance)
@@ -216,8 +228,8 @@ def persisted_clearance_scopes() -> frozenset[str]:
 def clearance_download_sites() -> dict[str, tuple[str, str]]:
     """(fork) 声明 ``clearance_downloads`` 的来源: 主机 -> (来源, 过盾页)."""
     # 函数内导入: 爬虫注册表与各爬虫依赖 net 层, 顶层导入会成环
-    from ..crawlers import registry
-    from ..crawlers.actor.registry import actor_registry
+    from ..crawlers import registry  # noqa: PLC0415  # 成环: crawlers 依赖回本模块
+    from ..crawlers.actor.registry import actor_registry  # noqa: PLC0415  # 成环: crawlers 依赖回本模块
 
     classes = [*(registry.get(site) for site in registry.sites()), *actor_registry.classes()]
     profiles = (cls.profile() for cls in classes if cls is not None)
@@ -231,7 +243,7 @@ def clearance_download_sites() -> dict[str, tuple[str, str]]:
 def loopback_proxy_skip_scopes() -> frozenset[str]:
     """(fork) 声明 ``solver_skips_loopback_proxy`` 的来源."""
     # 函数内导入: 爬虫注册表与各爬虫依赖 net 层, 顶层导入会成环
-    from ..crawlers import registry
+    from ..crawlers import registry  # noqa: PLC0415  # 成环: crawlers 依赖回本模块
 
     classes = [registry.get(site) for site in registry.sites()]
     return frozenset(
@@ -242,8 +254,8 @@ def loopback_proxy_skip_scopes() -> frozenset[str]:
 def fresh_session_scopes() -> frozenset[str]:
     """(fork) 声明 ``solver_fresh_session`` 的来源: solver 取页失败后换新名字的会话, 隔一会儿才重试."""
     # 函数内导入: 爬虫注册表与各爬虫依赖 net 层, 顶层导入会成环
-    from ..crawlers import registry
-    from ..crawlers.actor.registry import actor_registry
+    from ..crawlers import registry  # noqa: PLC0415  # 成环: crawlers 依赖回本模块
+    from ..crawlers.actor.registry import actor_registry  # noqa: PLC0415  # 成环: crawlers 依赖回本模块
 
     classes = [*(registry.get(site) for site in registry.sites()), *actor_registry.classes()]
     return frozenset(
@@ -254,8 +266,8 @@ def fresh_session_scopes() -> frozenset[str]:
 def solver_only_sources() -> frozenset[str]:
     """(fork) 声明 ``solver_only`` 的来源: 过验证只走过盾服务."""
     # 函数内导入: 爬虫注册表与各爬虫依赖 net 层, 顶层导入会成环
-    from ..crawlers import registry
-    from ..crawlers.actor.registry import actor_registry
+    from ..crawlers import registry  # noqa: PLC0415  # 成环: crawlers 依赖回本模块
+    from ..crawlers.actor.registry import actor_registry  # noqa: PLC0415  # 成环: crawlers 依赖回本模块
 
     classes = [*(registry.get(site) for site in registry.sites()), *actor_registry.classes()]
     return frozenset(str(cls.profile().name) for cls in classes if cls is not None and cls.profile().solver_only)
@@ -264,8 +276,8 @@ def solver_only_sources() -> frozenset[str]:
 def solver_warmup_urls() -> dict[str, str]:
     """(fork) 声明 ``solver_warmup_url`` 的来源 -> 先送 solver 过盾的那一页."""
     # 函数内导入: 爬虫注册表与各爬虫依赖 net 层, 顶层导入会成环
-    from ..crawlers import registry
-    from ..crawlers.actor.registry import actor_registry
+    from ..crawlers import registry  # noqa: PLC0415  # 成环: crawlers 依赖回本模块
+    from ..crawlers.actor.registry import actor_registry  # noqa: PLC0415  # 成环: crawlers 依赖回本模块
 
     classes = [*(registry.get(site) for site in registry.sites()), *actor_registry.classes()]
     profiles = (cls.profile() for cls in classes if cls is not None)

@@ -36,6 +36,10 @@ ASK_REFERENCE_REASON = "词表、规则、上下文或同片证据选出了这�
 理由里带这一句 (前面可能有规则自己的说明), 认法见 ``asks_reference``; 不在 ``REASONS`` 里."""
 
 
+ASK_CANDIDATE_REASON = "设置关了带推荐, 交大模型判, 不带参考 (清单 A-32)"
+"""(Q406) 关了 ``unmask.lexicon_auto`` 时的待审: 只有一个候选也问大模型 (A-32「不论有几个候选都交大模型定」), 但不把它当推荐写进题面."""
+
+
 def asks_reference(reason: str) -> bool:
     """这条待审理由是不是「选出的字只作参考, 交大模型判」."""
     return ASK_REFERENCE_REASON in reason

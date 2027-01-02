@@ -202,3 +202,32 @@ async def test_rental_with_shifted_hyphen_is_not_a_second_film(repo: Repository)
     detail = await repo.get_series_catalog_detail(catalog_id)
     assert detail is not None
     assert {row.work.number: row.limited for row in detail.works} == {"T28-523": False, "T-28523": True}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_work_listed_only_as_limited_is_in_neither_number(repo: Repository) -> None:
+    """(Q298, 用户 12-29「照补全页」) 清单只列了限定版的作品, N 和 X 都不算; 没有清单的系列没有 N/X."""
+    await repo.upsert_metadata("ABC-001", series="甲")
+    await repo.upsert_metadata("XYZ-001", series="乙")
+    catalog_id = await _link(repo, "甲", "100")
+    works = [SeriesWork(number="ABC-001", title="正片", release="2026-01-01")]
+    works.append(SeriesWork(number="TKABC-009", title="【数量限定】限定版", release="2026-01-01"))
+    await repo.apply_series_works(catalog_id, works)
+    await _add_video(repo, "TKABC-009")
+
+    ids = [await _series_id(repo, name) for name in ("甲", "乙")]
+
+    assert await repo.series_catalog_progress(ids) == {ids[0]: SeriesProgress(owned=0, total=1)}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_mosaic_skips_newer_films_without_a_poster(repo: Repository) -> None:
+    """(Q299) 2x2 取有海报的最新 4 部: 更新但没有海报的片不占格."""
+    for year in range(2020, 2024):
+        await _film(repo, f"M-{year}", f"{year}-01-01")
+    await repo.upsert_metadata("M-2029", series="甲", release="2029-01-01")
+    series_id = await _series_id(repo, "甲")
+
+    cover = (await repo.facet_covers(FacetKind.SERIES, [series_id]))[series_id]
+
+    assert [url.rsplit("/", 1)[1][:6] for url in cover.mosaic_urls] == ["M-2023", "M-2022", "M-2021", "M-2020"]

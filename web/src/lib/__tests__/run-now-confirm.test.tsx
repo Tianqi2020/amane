@@ -2,7 +2,7 @@
 // 与没人引用的资源文件, 不可撤销; 论坛「全部马上开始」「立即搜索」排论坛任务, 下载计入账号每日次数.
 // 断言: 点下去先要确认, 没确认之前不发请求. (占位图裁决只记账本、不删文件, 这里不测.)
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, screen } from "@testing-library/react";
+import { act, fireEvent, screen, within } from "@testing-library/react";
 import { expect, it } from "vitest";
 import { client as apiClient } from "@/client/client.gen";
 import { ForumCard } from "@/components/forum/forum-card";
@@ -97,4 +97,38 @@ it("asks before a forum search that spends the daily quota", async () => {
   fireEvent.click(run);
   await settle();
   expect(posts).toEqual([]);
+});
+
+it("(Q466 G10c-25) 论坛「立即搜索」: 取消不发请求, 确认后才发一次", async () => {
+  const posts = fakeApi({
+    "/api/forum/status": {
+      enabled: true,
+      running: false,
+      boards: [{ board_id: "1", name: "板", used: 0, daily_limit: 5, remaining: 5 }],
+      boards_read_at: null,
+      reset_at: null,
+      last_run: null,
+      tracking: { total: 1, active: 1, found: 0 },
+      login: {
+        state: "logged_in",
+        last_login_at: null,
+        window: { state: "idle" },
+      },
+    },
+  });
+  await show(<ForumCard />);
+  const run = await screen.findByRole("button", { name: i18n.t("forum:card.run.button") });
+  await screen.findByText(i18n.t("forum:card.quota.title"));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  fireEvent.click(run);
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: i18n.t("common:actions.cancel") }));
+  await settle();
+  expect(posts).toEqual([]);
+  fireEvent.click(run);
+  await settle();
+  const dialog = await screen.findByRole("dialog");
+  fireEvent.click(within(dialog).getByRole("button", { name: i18n.t("forum:card.run.button") }));
+  await settle();
+  expect(posts).toEqual(["/api/forum/run"]);
 });

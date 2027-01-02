@@ -152,7 +152,7 @@ def _write_nfo(path: Path, body: str) -> None:
         ("<tag>無碼</tag>", Mosaic.UNCENSORED),
         ("<genre>Uncensored</genre>", Mosaic.UNCENSORED),
         # 一项里或多项之间同时命中: 破解 > 流出 > 无码.
-        ("<tag>无码流出</tag>", Mosaic.LEAKED),
+        ("<tag>无码流出</tag>", Mosaic.UNCENSORED),  # (fork, D1265) 无码流出归无码
         ("<tag>无码破解</tag>", Mosaic.CRACKED),
         ("<tag>无码</tag><genre>破解</genre>", Mosaic.CRACKED),
         ("<tag>无码</tag><tag>破解</tag><tag>流出</tag>", Mosaic.CRACKED),
@@ -577,8 +577,8 @@ def _sourced(ident: int, path: str, *, metadata_id: int = 1, definition: str | N
         ("普通", DuplicateVersion.NORMAL),
         ("破解", DuplicateVersion.CRACKED),
         ("流出", DuplicateVersion.LEAKED),
-        ("无码流出", DuplicateVersion.LEAKED),
-        ("[無碼流出]", DuplicateVersion.LEAKED),
+        ("无码流出", DuplicateVersion.UNCENSORED),
+        ("[無碼流出]", DuplicateVersion.UNCENSORED),
         ("无码", DuplicateVersion.CRACKED),
     ],
 )

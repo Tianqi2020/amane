@@ -231,8 +231,12 @@ def question_options(span: UnmaskSpan, min_fill: float = DEFAULT_MIN_FILL) -> tu
 
 def _single_allowed(span: UnmaskSpan) -> bool:
     """只有一个候选也问: 只露一个假名、词表不自动填的; 全库标题里没见过这样打码的 (清单 A-32: 模型先判);
-    词表唯一 / 上下文 / 规则 / 同片证据选出了一个字、只作参考的 (用户 12-30, Q406)."""
-    if span.reason == guards.ASK_MODEL_REASON or guards.asks_reference(span.reason):
+    词表唯一 / 上下文 / 规则 / 同片证据选出了一个字、只作参考的 (用户 12-30, Q406), 关了推荐的也一样."""
+    if (
+        span.reason == guards.ASK_MODEL_REASON
+        or guards.asks_reference(span.reason)
+        or guards.ASK_CANDIDATE_REASON in span.reason
+    ):
         return True
     return span.reason == UNSEEN_REASON and len(span.words) == 1 and len(span.options) == 1
 

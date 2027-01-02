@@ -224,3 +224,17 @@ async def test_forum_status_exposes_the_verification_state_read_only(client: Asy
 
     assert "state" in status["login"]
     assert status["login"]["state"] in {"unknown", "logged_in", "logged_out", "needs_verify"}
+
+
+async def test_start_now_with_a_forum_task_already_queued_returns_no_task(
+    client: AsyncClient, repo: Repository, app: Any
+) -> None:
+    """(Q466 G05a-19) 已有论坛任务时「马上开始」不另排: 应答 task_id 为空、番号记为已排定, 界面据此不说「马上」."""
+    await _enable_forum(client)
+    await app.state.runtime.stop_workers(closing=False)
+    await client.post("downloads", json={"numbers": ["ABC-001", "ABC-002"]})
+    first = (await client.post("downloads/start", json={"numbers": ["ABC-001"], "mode": "now"})).json()
+    second = (await client.post("downloads/start", json={"numbers": ["ABC-002"], "mode": "now"})).json()
+
+    assert first["task_id"] is not None and second["task_id"] is None
+    assert [r["result"] for r in second["results"]] == ["scheduled"]

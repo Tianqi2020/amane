@@ -9,7 +9,9 @@
 - 再版日不当实体日: 快照的版次判为包装版 / 再版时, 它的「实体日」记为再版日; DMM 通販商品的图片 cid 带 ``so`` / ``dod`` 等后缀时只是线索,
   还要它的日期比别的独立站的日期晚 ``REISSUE_GAP_DAYS`` 天以上才当再版日 (``nsps675so`` 与各站同日, 不是再版);
   某站的实体日比它自己的配信日晚 ``REISSUE_GAP_DAYS`` 天以上、而另一份快照 (含同一站点组的镜像) 给出接近该配信日的实体日时, 也丢掉当再版日.
-- 各站实体日不一致时, 取有 ``MIN_INDEPENDENT_SITES`` 个以上独立站点组支持的最早日期; 没有这样的日期时按取值顺序取第一个.
+- 各站实体日不一致时, 取有 ``MIN_INDEPENDENT_SITES`` 个以上独立站点组支持的最早日期; 没有这样的日期时不单凭取值顺序 (Q409, 清单 A-08 /
+  E-10): DMM 页面写了实体日取它的; 没有就取写同一天的独立站点组最多的那个 (配信日、没声明种类的日期写同一天的也算), 打平才按取值顺序.
+  片商官网 / mgstage 排最前且别的来源组写着同一天的照旧取它.
 - 选定的值只有一个独立来源、而别的来源同一口径 (实体对实体、配信对配信) 的日期超出 ``DATE_AGREE_DAYS`` 天容差, 或任一口径的日期相差
   ``REVIEW_GAP_DAYS`` 天以上时, 记成待人工审 (值仍照取: 清单 A-08 首选 DMM, 可能写错不自动换). 没有别的说法的单一来源日期照取.
 """
@@ -166,6 +168,26 @@ def _drop_reissue_like(sources: Sequence[DateSource]) -> tuple[list[DateSource],
     return kept, dropped
 
 
+_MAKER_PAGES = STUDIO_OFFICIAL_SITES | {"mgstage"}
+_DMM_PAGES = frozenset({"dmm", "wayback_dmm"})
+
+
+def _without_majority(sources: Sequence[DateSource], entries: Sequence[tuple[str, str, str]]) -> tuple[str, str]:
+    """(fork, Q409) 没有两个独立站点组支持的簇可取时, 在 ``entries`` (日期, 来源键, 站点组) 里挑 (见模块说明)."""
+    value, key, group = entries[0]
+    if key.split(":", 1)[0] in _MAKER_PAGES and any(s.physical == value and s.group != group for s in sources):
+        return value, key
+    for day, source, _ in entries:
+        if source.split(":", 1)[0] in _DMM_PAGES:
+            return (value, key) if day == value else (day, source)
+
+    def votes(entry: tuple[str, str, str]) -> int:
+        return len({s.group for s in sources if entry[0] in (s.physical, s.digital, s.undeclared)})
+
+    best = max(entries, key=votes)  # ``max`` 取第一个最大: 打平按取值顺序
+    return best[0], best[1]
+
+
 def _pick_physical(sources: Sequence[DateSource]) -> tuple[str, str] | None:
     entries = [(s.physical, s.key, s.group) for s in sources if s.physical]
     if not entries:
@@ -184,12 +206,7 @@ def _pick_physical(sources: Sequence[DateSource]) -> tuple[str, str] | None:
         # 簇里按取值顺序第一个给出最早日期的站.
         earliest = min(best, key=lambda e: (parse_date(e[0]) or date.max, entries.index(e)))
         return earliest[0], earliest[1]
-    first = entries[0]
-    return first[0], first[1]
-
-
-_MAKER_PAGES = STUDIO_OFFICIAL_SITES | {"mgstage"}
-_DMM_PAGES = frozenset({"dmm", "wayback_dmm"})
+    return _without_majority(sources, entries if len(clusters) > 1 else clusters[0])
 
 
 def _prefer(sources: Sequence[DateSource], chosen: tuple[str, str]) -> tuple[str, str]:

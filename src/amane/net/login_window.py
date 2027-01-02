@@ -125,7 +125,7 @@ def default_launcher(profile_dir: Path, proxy: str | None) -> AbstractAsyncConte
 
     注意: 持久配置目录里存着该站的登录会话 (cookie 等), 等同登录凭据, 不要拷贝或分享; 保存密码与表单自动填充已关掉.
     """
-    from camoufox.async_api import AsyncCamoufox
+    from camoufox.async_api import AsyncCamoufox  # noqa: PLC0415  # 延后加载: 重依赖或平台专用
 
     options: dict[str, Any] = {
         "headless": False,

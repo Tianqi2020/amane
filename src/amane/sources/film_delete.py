@@ -19,12 +19,11 @@ import structlog
 
 from ..db import raw_archive
 from ..media.resource_store import RESOURCE_URL_PREFIX, ResourceStore
+from ..utils.timezones import as_utc
 from .purge import delete_by_ids
 from .store import FETCH_ATTEMPTS, PAGE_FETCHES, RESOURCE_FETCHES, SNAPSHOT_SEEN, SNAPSHOTS, decode_payload
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Mapping, Sequence
-
     import aiosqlite
 
     from .store import SourcesStore
@@ -95,17 +94,12 @@ async def _referenced_outside(
     return found
 
 
-def _aware(text: str) -> datetime:
-    value = datetime.fromisoformat(text)
-    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
-
-
 def _not_after(row: dict[str, Any], before: Mapping[int, str], film_id: int) -> bool:
     cutoff = before.get(film_id)
     if cutoff is None:
         return True
     try:
-        return _aware(str(row["created_at"])) < _aware(cutoff)
+        return as_utc(datetime.fromisoformat(str(row["created_at"]))) < as_utc(datetime.fromisoformat(cutoff))
     except ValueError:
         return False  # 时间读不出来: 不删
 

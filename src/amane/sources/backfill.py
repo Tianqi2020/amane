@@ -59,6 +59,7 @@ import structlog
 from ..db import raw_archive
 from ..lineage import append_only as ao
 from ..net.urls import normalize_detail_url
+from ..utils.timezones import as_utc
 from .resource_context import snapshot_resource_urls
 from .store import (
     RESOURCE_FETCHES,
@@ -216,10 +217,6 @@ class BackfillCounts:
         return sum(self.written.values())
 
 
-def _utc(moment: datetime) -> datetime:
-    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
-
-
 def _iso(moment: datetime) -> str:
     return (
         moment.astimezone(UTC).isoformat(timespec="seconds") if moment.tzinfo else moment.isoformat(timespec="seconds")
@@ -296,7 +293,9 @@ async def write_snapshots(store: SourcesStore, items: Sequence[BackfillItem]) ->
                 current = live[0] if live else None
                 current_c = existing_c[int(current["id"])] if current is not None else None
                 fresh: list[tuple[BackfillItem, str, bytes]] = []
-                for item, sha, blob, csha in sorted(members, key=lambda m: (not m[0].archived, _utc(m[0].fetched_at))):
+                for item, sha, blob, csha in sorted(
+                    members, key=lambda m: (not m[0].archived, as_utc(m[0].fetched_at))
+                ):
                     if (
                         (csha, item.time_basis) in seen
                         or (item.archived and csha in known_shas)
@@ -335,9 +334,9 @@ async def write_snapshots(store: SourcesStore, items: Sequence[BackfillItem]) ->
                 touched.extend(ids)
                 current_at = datetime.fromisoformat(current["fetched_at"]) if current is not None else None
                 for index, (item, _sha, _blob) in enumerate(fresh):
-                    own = _utc(item.fetched_at)
+                    own = as_utc(item.fetched_at)
                     if index + 1 < len(fresh):
-                        successor_id, successor_at = ids[index + 1], _utc(fresh[index + 1][0].fetched_at)
+                        successor_id, successor_at = ids[index + 1], as_utc(fresh[index + 1][0].fetched_at)
                     elif current is not None and current_at is not None:
                         if not item.archived and current["source"] == BACKFILL_SOURCE and own > current_at:
                             # 新项比旧的回填当前行更新: 新项成为当前行, 旧当前行被它取代 (同 append_row(key=...) 的做法)
@@ -474,7 +473,7 @@ class TaskWindowIndex:
         return len(self._windows)
 
     def find(self, moment: datetime) -> list[TaskWindow]:
-        moment = _utc(moment)
+        moment = as_utc(moment)
         found: list[TaskWindow] = []
         index = bisect_right(self._starts, moment) - 1
         while index >= 0 and self._max_end[index] >= moment:
@@ -494,7 +493,7 @@ def task_window_from_task(
     """没有开始或结束时间的任务没有窗口."""
     if started_at is None or finished_at is None:
         return None
-    start, end = _utc(started_at), _utc(finished_at)
+    start, end = as_utc(started_at), as_utc(finished_at)
     return TaskWindow(task_id, start, max(start, end), subject)
 
 
@@ -576,7 +575,7 @@ def _parse_time(value: Any) -> datetime | None:
     if not isinstance(value, str) or not value:
         return None
     try:
-        return _utc(datetime.fromisoformat(value))
+        return as_utc(datetime.fromisoformat(value))
     except ValueError:
         return None
 
@@ -688,10 +687,10 @@ def resource_items(
         stated = _parse_time(entry.get("downloaded_at"))
         if stated is None:
             guessed.add(len(versions))
-        moment = stated or previous_end or _utc(downloaded_at)
+        moment = stated or previous_end or as_utc(downloaded_at)
         versions.append((moment, entry.get("content_hash"), entry.get("size")))
         previous_end = _parse_time(entry.get("replaced_at")) or previous_end
-    versions.append((_utc(downloaded_at), current_sha, size))
+    versions.append((as_utc(downloaded_at), current_sha, size))
     for index, (moment, sha, item_size) in enumerate(versions):
         is_current = index == len(versions) - 1
         if index == 0:
@@ -715,7 +714,7 @@ def resource_items(
     sr = meta.get("sr")
     # (fork) 旧超分标记还在 (``sr`` 没有 ``file``) = 取回原图没做完, 盘上仍是超分结果: 不记 ``restored``
     if isinstance(legacy, Mapping) and not (isinstance(sr, Mapping) and "file" not in sr):
-        moment = _parse_time(legacy.get("archived_at")) or _utc(downloaded_at)
+        moment = _parse_time(legacy.get("archived_at")) or as_utc(downloaded_at)
         file_info = legacy.get("file")
         prior_sha = file_info.get("sha256") if isinstance(file_info, Mapping) else None
         add(
@@ -755,12 +754,12 @@ async def write_resource_fetches(store: SourcesStore, items: Sequence[ResourceBa
                 }
                 # 同网址已有任何来源的 GET 行 (实时观测或上次回填), 哈希相同、且这条回填不比它晚 (或相差 1 秒内): 同一次下载, 跳过
                 seen_hashes = [
-                    (_utc(datetime.fromisoformat(r["fetched_at"])), r["sha256"]) for r in existing if r["sha256"]
+                    (as_utc(datetime.fromisoformat(r["fetched_at"])), r["sha256"]) for r in existing if r["sha256"]
                 ]
                 fresh: list[tuple[ResourceBackfillItem, int]] = []
                 for item in members:
                     key = (_iso(item.fetched_at), item.outcome, item.sha256)
-                    own = _utc(item.fetched_at).replace(microsecond=0)
+                    own = as_utc(item.fetched_at).replace(microsecond=0)
                     if key in known or (
                         item.sha256
                         and any(sha == item.sha256 and own <= at + _SAME_DOWNLOAD_SLACK for at, sha in seen_hashes)
@@ -804,7 +803,7 @@ async def write_resource_fetches(store: SourcesStore, items: Sequence[ResourceBa
                 # (抓取时间, 新增排前 / 已有在后, id, 是新增, 已被取代)
                 merged: list[tuple[datetime, int, int, bool, bool]] = [
                     (
-                        _utc(datetime.fromisoformat(row["fetched_at"])),
+                        as_utc(datetime.fromisoformat(row["fetched_at"])),
                         1,
                         int(row["id"]),
                         False,
@@ -814,7 +813,7 @@ async def write_resource_fetches(store: SourcesStore, items: Sequence[ResourceBa
                 ]
                 # 回填时间先截到秒 (库里的时间都是秒); 时间打平时实时行 / 已有行排后, 作为当前行 (回填行不顶替它)
                 merged.extend(
-                    (_utc(item.fetched_at).replace(microsecond=0), 0, row_id, True, False) for item, row_id in fresh
+                    (as_utc(item.fetched_at).replace(microsecond=0), 0, row_id, True, False) for item, row_id in fresh
                 )
                 merged.sort(key=lambda m: (m[0], m[1], m[2]))
                 for (_at, _rank, row_id, is_new, superseded), (next_at, _r, next_id, _n, _s) in pairwise(merged):

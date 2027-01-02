@@ -17,6 +17,7 @@ from ...db.models import (
     SeriesFolderReview,
     SeriesFolderReviewStatus,
 )
+from ...db.repo_types import _utcnow
 from ...handlers.series_folder import current_mismatched_folder
 from .base import RowRejudger
 from .protocol import RejudgeKind, RejudgeOutcome, RejudgeVerdict
@@ -72,7 +73,6 @@ class SeriesFolderRejudger(RowRejudger):
         return out
 
     def mutate_for(self, verdict: RejudgeVerdict) -> Callable[[SeriesFolderReview], None]:
-        from ...db.repo_types import _utcnow
 
         def mutate(row: SeriesFolderReview) -> None:
             row.status = SeriesFolderReviewStatus.RESOLVED
@@ -115,7 +115,6 @@ class DuplicateRejudger(RowRejudger):
         return out
 
     def mutate_for(self, verdict: RejudgeVerdict) -> Callable[[DuplicateReview], None]:
-        from ...db.repo_types import _utcnow
 
         def mutate(row: DuplicateReview) -> None:
             row.status = DuplicateReviewStatus.RESOLVED
