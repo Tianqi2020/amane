@@ -243,7 +243,7 @@ def _written_by_us(target: Path, data: bytes) -> bool | None:
 
 def _move_aside(target: Path, library_root: Path | None) -> Path:
     """(fork) 覆盖前把现有副本挪进回收目录."""
-    global _keep_batch
+    global _keep_batch  # noqa: PLW0603 进程内共用的留底批次, 由 _keep_lock 保护
     with _keep_lock:
         now = time.monotonic()
         if _keep_batch is None or now - _keep_batch[1] >= DEFAULT_BATCH_TTL_SECONDS:

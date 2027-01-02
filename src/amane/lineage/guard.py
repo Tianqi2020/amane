@@ -70,7 +70,7 @@ _WATCHED = lineage_fields.RECORDED - {"rating"}  # rating 由 aggregate.rating �
 
 
 def set_strict(strict: bool) -> None:
-    global _strict
+    global _strict  # noqa: PLW0603 进程级开关与事件只挂一次的记号
     _strict = strict
 
 
@@ -263,7 +263,7 @@ _installed = False
 
 def install() -> None:
     """注册守卫 (进程内一次)."""
-    global _installed
+    global _installed  # noqa: PLW0603 进程级开关与事件只挂一次的记号
     if _installed:
         return
     from amane.db.models import Metadata

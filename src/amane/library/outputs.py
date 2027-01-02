@@ -1167,7 +1167,7 @@ def get_outputs() -> OutputsStore:
 
 def set_outputs(store: OutputsStore) -> OutputsStore:
     """换上新的当前清单, 返回旧的 (测试用它还原)."""
-    global _current
+    global _current  # noqa: PLW0603 成果清单是进程级单例, 和账本同样在文件操作底层用
     previous = _current
     _current = store
     return previous

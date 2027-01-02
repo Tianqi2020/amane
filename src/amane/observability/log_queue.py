@@ -176,7 +176,7 @@ _current: LogQueue | None = None
 
 def enable_log_queue() -> None:
     """``setup_logging`` 之后调用; 可重复调."""
-    global _current
+    global _current  # noqa: PLW0603 日志写盘线程进程内只有一个
     if _current is None:
         _current = LogQueue()
         atexit.register(stop_log_queue)
@@ -185,7 +185,7 @@ def enable_log_queue() -> None:
 
 
 def stop_log_queue() -> None:
-    global _current
+    global _current  # noqa: PLW0603 日志写盘线程进程内只有一个
     if _current is not None:
         _current.stop()
         _current = None

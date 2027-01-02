@@ -367,7 +367,7 @@ _side_lock = threading.Lock()
 
 def configure_side_trash(registry: Path | None) -> None:
     """(fork) 库根之外的回收目录 (链接树旁的) 记在哪个文件里, 定时清理照着去找; None 不记."""
-    global _side_registry
+    global _side_registry  # noqa: PLW0603 启动时配置一次的登记文件
     with _side_lock:
         _side_registry = registry
         _side_known.clear()

@@ -24,7 +24,7 @@ _recording: ContextVar[str | None] = ContextVar("amane_op_intent", default=None)
 
 
 def configure(directory: Path | None) -> None:
-    global _store
+    global _store  # noqa: PLW0603 启动时配置一次的记录目录, 文件操作底层直接用
     _store = directory
 
 

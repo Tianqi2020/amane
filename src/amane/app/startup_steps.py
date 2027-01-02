@@ -32,7 +32,7 @@ def _alert_key(key: str) -> str:
 
 class StartupSteps:
     def __init__(self, alerts: AlertBoard) -> None:
-        global _current
+        global _current  # noqa: PLW0603 进程级登记表, 启动步骤散在各模块里登记
         self._alerts = alerts
         self.failed: dict[str, tuple[str, Callable[[], Awaitable[Any]]]] = {}
         _current = self

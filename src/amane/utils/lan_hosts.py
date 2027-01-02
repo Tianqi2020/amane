@@ -39,7 +39,7 @@ def _collect(value: Any, found: set[str]) -> None:
 
 
 def register_lan_hosts(dump: dict[str, Any]) -> None:
-    global _hosts
+    global _hosts  # noqa: PLW0603 进程级登记表, 设置载入时刷新
     found: set[str] = set()
     _collect(dump, found)
     _hosts = frozenset(found)

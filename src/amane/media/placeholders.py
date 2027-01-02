@@ -150,7 +150,7 @@ _known_cache: tuple[tuple[HostRule, ...], frozenset[str]] | None = None
 
 def known_placeholder_sha256() -> frozenset[str]:
     """内置表里全部已知占位图的 sha256 (哈希与主机无关). 缓存成 frozenset, 表对象没换就不重建 (每次取图都要查)."""
-    global _known_cache
+    global _known_cache  # noqa: PLW0603 进程级缓存
     rules = HOST_RULES
     if _known_cache is None or _known_cache[0] is not rules:
         _known_cache = (rules, frozenset(sha for rule in rules for sha in rule.sha256))

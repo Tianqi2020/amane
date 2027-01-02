@@ -44,7 +44,7 @@ _DETAIL_LINES = 100
 
 def bind(board: AlertBoard | None) -> None:
     """接上告警栏 (启动时一次); 计数清零."""
-    global _board
+    global _board  # noqa: PLW0603 启动时绑定一次的告警栏, 各处后台代码拿不到注入
     _board = board
     _counts.clear()
     _last.clear()

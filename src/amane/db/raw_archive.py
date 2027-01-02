@@ -69,7 +69,7 @@ _PROBE_BYTES = 4 * 1024 * 1024
 
 def archive_blocked() -> bool:
     """(fork) 归档现在写不进 (任务系统据此暂停认领联网刮削). 每分钟试写一次, 写得进就放行并撤掉告警."""
-    global _blocked, _probed
+    global _blocked, _probed  # noqa: PLW0603 进程级归档状态 (目录与写盘故障), 仓库层各处直接调用
     if not _blocked or _archive_dir is None:
         return False
     if time.monotonic() - _probed < PROBE_INTERVAL_S:
@@ -92,7 +92,7 @@ def archive_blocked() -> bool:
 
 def set_archive_dir(path: Path | None) -> None:
     """指定归档目录 (启动时设为数据目录下的 ``archive``); ``None`` 关闭归档."""
-    global _archive_dir, _blocked
+    global _archive_dir, _blocked  # noqa: PLW0603 进程级归档状态 (目录与写盘故障), 仓库层各处直接调用
     _archive_dir = path
     _blocked = False
 
@@ -181,7 +181,7 @@ def _append_many(prefix: str, rows: Sequence[dict[str, Any]], *, now: datetime) 
             error=str(exc),
         )
         if isinstance(exc, OSError):
-            global _blocked, _probed
+            global _blocked, _probed  # noqa: PLW0603 进程级归档状态 (目录与写盘故障), 仓库层各处直接调用
             _blocked, _probed = True, time.monotonic()
             failures.note(
                 "raw_archive",

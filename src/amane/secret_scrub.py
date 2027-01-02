@@ -163,7 +163,7 @@ def collect_secret_values(dump: dict[str, Any]) -> set[str]:
 
 def register_secrets(dump: dict[str, Any]) -> None:
     """用配置 dump (``model_dump(mode='json')``) 重建已知密钥集合; 整体替换, 线程安全."""
-    global _pattern, _configured_names
+    global _pattern, _configured_names  # noqa: PLW0603 进程级遮蔽表, 日志处理链拿不到注入
     _configured_names = frozenset(_configured_account_names(dump))
     values = sorted(collect_secret_values(dump), key=len, reverse=True)
     _pattern = re.compile("|".join(re.escape(v) for v in values)) if values else None

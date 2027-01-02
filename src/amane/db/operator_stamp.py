@@ -79,7 +79,7 @@ _installed = False
 
 def install() -> None:
     """注册监听 (进程内一次)."""
-    global _installed
+    global _installed  # noqa: PLW0603 会话事件进程内只能挂一次的记号
     if _installed:
         return
     event.listen(Mapper, "before_insert", _on_insert)

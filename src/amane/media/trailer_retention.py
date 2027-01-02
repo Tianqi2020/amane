@@ -283,14 +283,14 @@ _shutting_down = False
 
 def reset_sweep_throttle() -> None:
     """清掉节流记录 (测试用)."""
-    global _last_scheduled, _shutting_down
+    global _last_scheduled, _shutting_down  # noqa: PLW0603 进程级节流与关停标记
     _last_scheduled = None
     _shutting_down = False
 
 
 def begin_sweep_shutdown() -> None:
     """关闭应用开头调用: 此后不再接受新的清理安排 (已在跑的由 ``cancel_background_sweeps`` 取消)."""
-    global _shutting_down
+    global _shutting_down  # noqa: PLW0603 进程级节流与关停标记
     _shutting_down = True
 
 
@@ -303,7 +303,7 @@ def schedule_trailer_sweep(
     清理本身出错只记日志. ``startup=True`` (应用启动那次) 不受间隔限制也不占额度, 但同样登记进 ``_background``,
     与整理触发的清理互斥 (不同时跑), 关闭时一并取消.
     """
-    global _last_scheduled
+    global _last_scheduled  # noqa: PLW0603 进程级节流与关停标记
     if _shutting_down:
         return None
     now = time.monotonic()

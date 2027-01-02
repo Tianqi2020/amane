@@ -34,7 +34,7 @@ _run: BackfillRun | None = None
 
 def configure(data_dir: Path | None) -> None:
     """指定存盘位置并读回上次没停的那一次; 文件读不懂按没在进行处理 (宁可不问)."""
-    global _path, _run
+    global _path, _run  # noqa: PLW0603 进程级的补跑状态, 启动时装配、处理器与接口共用
     _path = data_dir / FILE_NAME if data_dir is not None else None
     _run = None
     if _path is None:
@@ -54,7 +54,7 @@ def load() -> BackfillRun | None:
 
 def start(daily_share: int | None) -> None:
     """先写文件再改内存: 写不下去时抛出, 进行状态保持原样."""
-    global _run
+    global _run  # noqa: PLW0603 进程级的补跑状态, 启动时装配、处理器与接口共用
     run = BackfillRun(daily_share)
     if _path is not None:
         temp = _path.with_suffix(".tmp")
@@ -71,7 +71,7 @@ def start(daily_share: int | None) -> None:
 
 def stop() -> None:
     """先删文件再改内存: 删不掉时抛出, 仍是进行中 (与重启后读回的一致)."""
-    global _run
+    global _run  # noqa: PLW0603 进程级的补跑状态, 启动时装配、处理器与接口共用
     if _path is not None:
         _path.unlink(missing_ok=True)
     logger.info("online backfill stopped", was_running=_run is not None, daily_share=_run.daily_share if _run else None)

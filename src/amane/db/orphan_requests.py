@@ -6,7 +6,7 @@ _requested = False
 
 
 def request_orphan_sweep() -> None:
-    global _requested
+    global _requested  # noqa: PLW0603 进程级标记, 删库内容的各处置位、清理任务取走
     _requested = True
 
 

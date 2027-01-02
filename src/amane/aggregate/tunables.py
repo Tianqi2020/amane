@@ -19,7 +19,7 @@ _source: Callable[[], HotSettings] | None = None
 
 
 def bind(source: Callable[[], HotSettings] | None) -> None:
-    global _source
+    global _source  # noqa: PLW0603 启动时绑定一次的设置来源, 聚合层的纯函数拿不到注入
     _source = source
     live_setting.bind(source)
 

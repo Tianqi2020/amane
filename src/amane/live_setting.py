@@ -13,7 +13,7 @@ _source: Callable[[], object] | None = None
 
 
 def bind(source: Callable[[], object] | None) -> None:
-    global _source
+    global _source  # noqa: PLW0603 启动时绑定一次的设置来源
     _source = source
 
 

@@ -11,7 +11,7 @@ _store: SourcesStore | None = None
 
 
 def set_store(store: SourcesStore | None) -> None:
-    global _store
+    global _store  # noqa: PLW0603 启动时装配一次的来源库
     _store = store
 
 

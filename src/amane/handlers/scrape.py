@@ -515,7 +515,7 @@ _alert_sink: _AlertSink | None = None
 
 def set_alert_sink(sink: _AlertSink | None) -> None:
     """装配时把系统告警栏 (``app.alerts.AlertBoard``) 交给刮削处理器; 不设置时只写日志."""
-    global _alert_sink
+    global _alert_sink  # noqa: PLW0603 启动时绑定一次的告警接收方
     _alert_sink = sink
 
 

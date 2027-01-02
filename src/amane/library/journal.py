@@ -369,7 +369,7 @@ def get_journal() -> ChangeJournal:
 
 def set_journal(journal: ChangeJournal) -> ChangeJournal:
     """换上新的当前账本, 返回旧的 (测试用它还原)."""
-    global _current
+    global _current  # noqa: PLW0603 测试模式账本是进程级单例 (见 docs/dev/upstream-sync.md 偏离表)
     previous = _current
     _current = journal
     return previous

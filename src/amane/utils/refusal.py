@@ -154,7 +154,7 @@ _SOURCE_ABOUT_TRANSLATING = re.compile(r"翻訳|翻译|翻譯|通訳|translat", 
 
 
 def set_english_max_chars(value: int) -> None:
-    global _english_max_chars
+    global _english_max_chars  # noqa: PLW0603 设置项下发到纯函数用的进程级阈值
     _english_max_chars = value
 
 

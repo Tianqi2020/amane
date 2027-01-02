@@ -10,7 +10,7 @@ _folders: tuple[tuple[str, str], ...] = ()
 
 def register_version_folders(rules: Iterable[tuple[str, str]]) -> None:
     """登记 ``(文件夹, 版本)``, 整个替换上一次的."""
-    global _folders
+    global _folders  # noqa: PLW0603 启动时登记的规则表, 解析函数是纯函数签名
     _folders = tuple((path.strip(), version) for path, version in rules if path.strip())
 
 

@@ -24,7 +24,7 @@ _task: asyncio.Task[None] | None = None
 
 def configure(data_dir: Path | None) -> None:
     """接上存盘位置并读回上次留下的清单; ``None`` 只放内存."""
-    global _path
+    global _path  # noqa: PLW0603 进程级的重试状态, 同一时间只留一个任务
     _path = None if data_dir is None else data_dir / STATE_NAME
     _pending.clear()
     if _path is None:
@@ -75,7 +75,7 @@ def _save() -> None:
 
 def schedule(retry: Callable[[], Awaitable[object]]) -> None:
     """按 ``DELAYS_S`` 在后台再试, 清单空了就停; 已经有一个在等时不另起."""
-    global _task
+    global _task  # noqa: PLW0603 进程级的重试状态, 同一时间只留一个任务
     if _task is not None and not _task.done():
         return
 

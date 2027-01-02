@@ -34,7 +34,7 @@ _store: LineageStore | None = None
 
 
 def set_store(store: LineageStore | None) -> None:
-    global _store
+    global _store  # noqa: PLW0603 启动时装配一次的记录库, 写库底层拿不到注入
     _store = store
 
 
