@@ -38,6 +38,7 @@ READ_METHODS = {
 READ_ONLY_CALLEES = {
     "apply_witness_fallback",
     "build_file_witness",
+    "_CostarChecker",  # (fork, Q563) 只读身份核对; 联网取作品表在沙盒 / 离线里关掉 (``online``)
     "hold_values_for_pending_identity",
     "library_preferred_ids",
     "pinned_for_scrape",  # (fork) 只读用户指定的详情页
