@@ -345,7 +345,11 @@ export function CostarReviews({ film }: { film?: number }) {
             {items.map((item) => (
               <Table.Tr key={item.id} id={`review-costars-${item.id}`}>
                 <Table.Td>
-                  <ReviewFilmCell metadataId={item.metadata_id} number={item.number} title={item.title} />
+                  <ReviewFilmCell
+                    metadataId={item.metadata_id}
+                    number={item.number}
+                    title={item.title}
+                  />
                 </Table.Td>
                 <Table.Td>
                   <Text size="sm" fw={600}>

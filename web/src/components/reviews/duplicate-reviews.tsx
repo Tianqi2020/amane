@@ -231,7 +231,11 @@ export function DuplicateReviews() {
             <Stack gap="sm">
               <Group justify="space-between" align="flex-start" wrap="nowrap">
                 <div style={{ minWidth: 0 }}>
-                  <ReviewFilmCell metadataId={item.metadata_id} number={item.number} title={item.title} />
+                  <ReviewFilmCell
+                    metadataId={item.metadata_id}
+                    number={item.number}
+                    title={item.title}
+                  />
                 </div>
                 {item.status === "pending" ? (
                   <Stack gap={6} align="flex-end">

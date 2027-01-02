@@ -196,7 +196,12 @@ function FacetToggle<E extends string>({
       />
       {chosen && !pending && (
         <Tooltip label={resetHint}>
-          <Button size="compact-xs" variant="subtle" color={toneColor("neutral")} onClick={() => onChange(null)}>
+          <Button
+            size="compact-xs"
+            variant="subtle"
+            color={toneColor("neutral")}
+            onClick={() => onChange(null)}
+          >
             {resetLabel}
           </Button>
         </Tooltip>

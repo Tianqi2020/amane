@@ -50,6 +50,8 @@ import { RejudgeButton } from "@/components/reviews/rejudge-button";
 import { RejudgeNote } from "@/components/reviews/rejudge-note";
 import { RetryAllButton, RetryToolbar } from "@/components/reviews/retry-toolbar";
 import { ReviewTabLayout } from "@/components/reviews/review-tab-layout";
+import { notifyOrganize } from "@/components/reviews/organize-notice";
+import { ReviewFilmCell } from "@/components/reviews/review-film-cell";
 import { usePageSelection } from "@/components/reviews/use-page-selection";
 import { useReviewRetry } from "@/components/reviews/use-review-retry";
 import { OutputsCard } from "@/components/data-usage/outputs-card"; // (fork)
@@ -72,7 +74,6 @@ import { exhaustiveRecord } from "@/lib/exhaustive";
 import { notificationColor, toneColor } from "@/lib/ui-colors";
 import { tabView } from "@/lib/last-view";
 import { useUrlEnum, useUrlPage, useUrlSort } from "@/lib/url-state";
-import { OriginLink } from "@/components/common/origin-link";
 import classes from "./nfo-reviews.module.css";
 
 /** (fork) 11 个分页按「要你定的是什么」归成 4 组; 组内按处理先后排. */
@@ -536,12 +537,7 @@ function NfoConflicts({ film }: { film?: number }) {
       void queryClient.invalidateQueries({ queryKey: listNfoReviewsQueryKey() });
       setCustomTarget(null);
       notifications.show({ message: t("resolved"), color: notificationColor("success") });
-      if (res.organize_task_ids.length > 0) {
-        notifications.show({
-          message: t("organizeQueued", { num: res.organize_task_ids.length }),
-          color: notificationColor("submitted"),
-        });
-      }
+      notifyOrganize(res);
     },
     onError: (err) =>
       notifications.show({
@@ -584,11 +580,7 @@ function NfoConflicts({ film }: { film?: number }) {
         toolbar={
           canRetry && (
             <>
-              <RetryAllButton
-                retry={retry}
-                kind="field"
-                onAccepted={() => clear()}
-              />
+              <RetryAllButton retry={retry} kind="field" onAccepted={() => clear()} />
               <RejudgeButton
                 kind="nfo_field"
                 metadataIds={film != null ? [film] : undefined}
@@ -674,22 +666,11 @@ function NfoConflicts({ film }: { film?: number }) {
                     </Table.Td>
                   )}
                   <Table.Td>
-                    <OriginLink
-                      kind="meta"
-                      id={item.metadata_id}
-                      style={{
-                        color: "var(--mantine-color-anchor)",
-                        fontWeight: 600,
-                        fontSize: "var(--mantine-font-size-sm)",
-                      }}
-                    >
-                      {item.number}
-                    </OriginLink>
-                    {item.title != null && (
-                      <Text size="xs" c="dimmed" lineClamp={2}>
-                        {item.title}
-                      </Text>
-                    )}
+                    <ReviewFilmCell
+                      metadataId={item.metadata_id}
+                      number={item.number}
+                      title={item.title}
+                    />
                   </Table.Td>
                   <Table.Td>
                     <Text size="sm">{t(FIELD_I18N_KEY[item.field])}</Text>

@@ -2,7 +2,6 @@ import { Badge, Button, Checkbox, Group, Stack, Table, Text, Tooltip } from "@ma
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ParseKeys } from "i18next";
-import { useState } from "react";
 import { notifyOrganize } from "@/components/reviews/organize-notice";
 import { ReviewFilmCell } from "@/components/reviews/review-film-cell";
 import { usePageSelection } from "@/components/reviews/use-page-selection";
@@ -151,11 +150,7 @@ export function IdentityReviews() {
       toolbar={
         canRetry && (
           <>
-            <RetryAllButton
-              retry={retry}
-              kind="identity"
-              onAccepted={() => clear()}
-            />
+            <RetryAllButton retry={retry} kind="identity" onAccepted={() => clear()} />
             <RejudgeButton kind="identity" />
           </>
         )

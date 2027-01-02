@@ -216,7 +216,11 @@ export function SeriesFolderReviews() {
               {items.map((item) => (
                 <Table.Tr key={item.id}>
                   <Table.Td>
-                    <ReviewFilmCell metadataId={item.metadata_id} number={item.number} title={item.title} />
+                    <ReviewFilmCell
+                      metadataId={item.metadata_id}
+                      number={item.number}
+                      title={item.title}
+                    />
                   </Table.Td>
                   <Table.Td>
                     <Text size="sm" style={{ wordBreak: "break-word" }}>

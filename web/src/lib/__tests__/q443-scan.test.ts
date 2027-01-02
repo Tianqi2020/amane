@@ -19,7 +19,9 @@ describe("界面代码规范 (Q443)", () => {
 
   it("类型已经够用的地方不写断言", () => {
     expect(holders(/JSON\.parse\(item\.stale_fields \?\? "\[\]"\) as /)).toEqual([]);
-    expect(holders(/common_numbers as string|\.sites as string\[\]|item=\{item as Evidence\}/)).toEqual([]);
+    expect(
+      holders(/common_numbers as string|\.sites as string\[\]|item=\{item as Evidence\}/),
+    ).toEqual([]);
   });
 
   it("弃置原因表单只有一份", () => {

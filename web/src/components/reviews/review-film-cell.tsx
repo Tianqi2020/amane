@@ -8,7 +8,7 @@ export function ReviewFilmCell({
   title,
 }: {
   metadataId: number;
-  number: string;
+  number: string | null | undefined;
   title: string | null | undefined;
 }) {
   return (

@@ -11,7 +11,7 @@ import {
   retryNfoReviewsMutation,
 } from "@/client/@tanstack/react-query.gen";
 import type { NfoRetryRequest, NfoRetryResponse, NfoRetryStatus } from "@/client/types.gen";
-import { notifyOrganize } from "@/components/reviews/organize-notice";
+import { notifyOrganize, notifyOrganizeQueued } from "@/components/reviews/organize-notice";
 import { extractErrorMessage } from "@/lib/api-error";
 
 const POLL_MS = 1500;
@@ -61,12 +61,7 @@ export function useReviewRetry(): ReviewRetry {
       }),
       color: s.failed > 0 ? "yellow" : "teal",
     });
-    if (s.organize_queued > 0) {
-      notifications.show({
-        message: t("organizeQueued", { num: s.organize_queued }),
-        color: "blue",
-      });
-    }
+    notifyOrganizeQueued(s.organize_queued);
   };
 
   // 后台批量跑完 (running 由 true 变 false): 刷新列表并给出总结.

@@ -35,7 +35,7 @@ describe("审核页共用块 (Q448)", () => {
   });
 
   it("本页多选只有一份", () => {
-    expect(holders(/function togglePage/)).toEqual(["use-page-selection.ts"]);
+    expect(holders(/togglePage[:(] ?\(?on: boolean/)).toEqual(["use-page-selection.ts"]);
   });
 
   it("表头复选框只作用于本页, 不动别页已选的条目", () => {

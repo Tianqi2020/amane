@@ -377,7 +377,7 @@ export function RecomputePanel() {
         rule_change_id: (params.rule_change_id as string | null | undefined) ?? null,
         stale_since: (params.stale_since as string | null | undefined) ?? null,
         fields: Array.isArray(params.fields) ? (params.fields as FieldGroup[]) : [],
-        sites: Array.isArray(params.sites) ? (params.sites as string[]) : [],
+        sites: Array.isArray(params.sites) ? params.sites : [],
         reuse_cache: params.reuse_cache !== false,
         allow_model_calls: Boolean(params.allow_model_calls),
         max_per_second:
