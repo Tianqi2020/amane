@@ -46,7 +46,7 @@ async def test_download_lands_scrapes_and_never_organizes(world: World) -> None:
     assert film.actors == [ACTOR]
     for number in ("AAA-001", CONFLICT):
         request = (await world.json(f"downloads/by-number/{number}"))["download"]
-        assert request is not None and request["state"] == "done", request
+        assert request is not None and request["status"] == "done", request
     # 库里早就有的 BBB-002 不算下载请求
     assert (await world.json("downloads/by-number/BBB-002"))["download"] is None
     review = await pending(world, "identity-reviews")
@@ -232,7 +232,6 @@ async def test_version_markers_decide_what_counts_as_the_same(world: World, mark
     assert len(kept) == 1, result
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="Q628: 只有文件夹名写着「AI破解版」时判成普通版")
 async def test_version_folder_decides_the_version(world: World) -> None:
     """A-37: 以文件夹为主; 文件夹写着破解的, 和库里普通版不是同一版本."""
     world.put(BBB_IN_STOCK, "old-bbb")
@@ -243,6 +242,19 @@ async def test_version_folder_decides_the_version(world: World) -> None:
     await world.organize()
 
     assert (await world.json("duplicate-reviews"))["items"] == []
+
+
+async def test_same_marker_on_both_sides_is_the_same_version(world: World) -> None:
+    """A-37、D-11: 两边都标着「流出」是同一版本, 要提醒确认."""
+    world.put(f"dst/{STUDIO}/BBB-002/BBB-002-流出.mp4", "old-leak")
+    await world.scan(world.dst_id)
+    world.put("src/BBB-002-流出.mp4")
+    await world.scan(world.src_id)
+
+    await world.organize()
+
+    review = await pending(world, "duplicate-reviews")
+    assert (review["file"]["version"], review["other"]["version"]) == ("leaked", "leaked")
 
 
 async def test_discard_packs_the_video_and_keeps_a_record(world: World) -> None:

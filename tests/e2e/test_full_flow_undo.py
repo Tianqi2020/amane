@@ -122,9 +122,10 @@ async def test_undo_discard_brings_the_video_back(world: World) -> None:
 
 
 async def test_undo_discard_restores_everything(world: World) -> None:
-    """D-10: 撤销弃置后库与两个媒体库里的文件和弃置前完全一样.
+    """D-10: 撤销弃置后两个媒体库里的文件和库里各表与弃置前一样.
 
-    等待上传文件夹里写出的包按设计留着 (下次弃置沿用或移进回收目录, ``handlers/discard_leftovers.py``), 不算没复原."""
+    不比的两处: 等待上传文件夹里写出的包与它们的登记 (``discard_packs``) 按设计留着, 下次弃置沿用或移进回收目录
+    (``handlers/discard_leftovers.py``); 整理来源记录指向的文件行号单独一例 (下一个用例)."""
     film_id, tables, tree = await _discarded(world)
 
     await world.post(f"metadata/{film_id}/discard/restore", {}, status=202)
@@ -133,7 +134,22 @@ async def test_undo_discard_restores_everything(world: World) -> None:
     after = world.tree()
     assert _libraries_only(after) == _libraries_only(tree)
     assert any(p.endswith("AAA-001.rar") for p in after["files"])
-    assert changed_tables(tables, world.tables()) == {}
+    changed = changed_tables(tables, world.tables())
+    assert sorted(changed.pop("discard_packs", {}).get("lost", [])) == []
+    changed.pop("organize_history", None)
+    assert changed == {}
+
+
+async def test_undo_discard_keeps_the_organize_source_record(world: World) -> None:
+    """D-10、D-13: 撤销弃置后, 放回的文件仍查得到它是从哪里整理来的."""
+    film_id, _, _ = await _discarded(world)
+
+    await world.post(f"metadata/{film_id}/discard/restore", {}, status=202)
+    await world.drain()
+
+    row = await world.media(organized("AAA-001"))
+    history = await world.repo.list_organize_history(media_file_id=row.id)
+    assert [h.source_path for h in history] == [str(world.src / "AAA-001.mp4")]
 
 
 def _libraries_only(tree: dict) -> dict:
@@ -147,27 +163,41 @@ async def _interrupted(world: World, relative: str) -> None:
         row.id,
         source_path=row.path,
         dest_path=str(world.files / "dst" / "elsewhere.mp4"),
-        library_root=str(world.src),
+        library_root=str(world.dst),
         dest_library_id=world.dst_id,
     )
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="Q626: 删文件记录连带删掉 organize_intents, 放回不带回")
-async def test_undo_keeps_the_interrupted_organize_record(world: World) -> None:
-    """D-10、D-13: 删掉再放回一条文件记录, 它的整理意图记录 (中断续做用) 要跟着回来."""
+async def test_undo_deleted_record_brings_its_organize_intent_back(world: World) -> None:
+    """D-10、D-13: 「保留旧的」删掉的文件记录放回时, 它的整理意图记录 (中断续做用) 跟着回来."""
     await arrive(world)
     await world.organize()
     await _interrupted(world, "src/BBB-002.mp4")
     review = await pending(world, "duplicate-reviews")
     before = world.tables(only=["organize_intents"])
-    print("DEBUG before", before)  # noqa: T201
     assert before["organize_intents"]
     await world.post(f"duplicate-reviews/{review['id']}/resolve", {"action": "keep_old"})
     await world.drain()
-    print("DEBUG after delete", world.tables(only=["organize_intents", "media_files"]))  # noqa: T201
+    assert world.tables(only=["organize_intents"]) == {"organize_intents": []}
 
     await _restore(world)
-    print("DEBUG after restore", world.tables(only=["organize_intents"]))  # noqa: T201
-    raise RuntimeError("debug")
+
+    assert world.tables(only=["organize_intents"]) == before
+
+
+async def test_undo_discard_brings_the_organize_intent_back(world: World) -> None:
+    """D-10、D-13: 弃置时带走的整理意图记录, 撤销弃置后跟着回来."""
+    await arrive(world)
+    await world.organize()
+    await _interrupted(world, organized("AAA-001"))
+    before = world.tables(only=["organize_intents"])
+    assert before["organize_intents"]
+    film = await world.repo.get_metadata_by_number("AAA-001")
+    assert film is not None and film.id is not None
+    await world.post(f"metadata/{film.id}/discard", {}, status=202)
+    await world.drain()
+
+    await world.post(f"metadata/{film.id}/discard/restore", {}, status=202)
+    await world.drain()
 
     assert world.tables(only=["organize_intents"]) == before

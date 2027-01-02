@@ -40,8 +40,8 @@ LEDGER_TABLES = frozenset({"tasks", "task_groups", "task_links", "task_id_counte
 """撤销账本与任务 / 操作日志本身的行, 撤销后照样留着 (RC1 H-05 口径)."""
 _IGNORED_COLUMNS = frozenset({"id", "operator", "updated_by", "task_id", "group_id", "lineage_judgment_id"})
 """行号 (含指向第二层只追加历史的指针)、任务号与审计列."""
-_RECORD_KEYS = frozenset({"history", "local", "at"})
-"""JSON 里的记录键: meta 的 history / local, 以及只记时间的 at."""
+_RECORD_KEYS = frozenset({"history", "local", "at", "task_id"})
+"""JSON 里的记录键: meta 的 history / local, 只记时间的 at, 任务号."""
 _KEPT_DIRS = (".amane_trash", ".amane_undo")
 DRAIN_TIMEOUT = 180.0
 """新库启动时先排一批一次性整理任务 (含整库备份), CI 上要二三十秒."""
