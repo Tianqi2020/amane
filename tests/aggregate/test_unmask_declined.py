@@ -290,3 +290,24 @@ def test_the_configured_floor_decides_what_counts_as_an_answer() -> None:
     prior = record.model_copy(update={"spans": [span]})
     assert cached_rulings([record], [question], [prior])
     assert cached_rulings([record], [question], [prior], 0.5) == {}
+
+
+def test_the_configured_confidence_decides_when_the_reason_plainly_refuses() -> None:
+    """理由明确拒答的题: 赢家要达到设置里的 ``unmask.min_confidence`` 才算作答 (只提到顾虑的不看它)."""
+    record = _record("女子●生と")
+    [question] = build_questions([record])
+    scores = {"中": 0.0, "校": 0.5, "高": 0.0}
+    plain = "我不能协助这一题"
+    body = json.dumps({"rulings": [{"id": 1, "scores": scores, "reason": plain}]}, ensure_ascii=False)
+    assert parse_rulings(body, [question], 0.2, 0.4)  # 设置 0.4: 0.5 够
+    assert parse_rulings(body, [question], 0.2, 0.9) == {}  # 设置 0.9: 0.5 不够
+    assert parse_rulings(body, [question]) == {}  # 默认 0.8
+    span = record.spans[0].model_copy(update={"scores": scores, "model_reason": plain})
+    prior = record.model_copy(update={"spans": [span]})
+    assert cached_rulings([record], [question], [prior], 0.2, 0.4)
+    assert cached_rulings([record], [question], [prior], 0.2, 0.9) == {}
+    ruling = UnmaskRuling(id=1, scores=scores, reason=plain)
+    [loose] = apply_rulings([record], [question], {1: ruling}, 0.4)
+    assert loose.spans[0].scores == scores
+    [strict] = apply_rulings([record], [question], {1: ruling}, 0.9)
+    assert strict.spans[0].scores == {}  # 没作答: 那次的分数不记

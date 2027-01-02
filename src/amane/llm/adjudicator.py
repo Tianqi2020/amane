@@ -34,6 +34,7 @@ from ..aggregate.review_suggest import build_user_prompt as build_review_prompt
 from ..aggregate.review_suggest import parse_rulings as parse_review_rulings
 from ..aggregate.review_suggest import system_prompt as review_system_prompt
 from ..aggregate.unmask_llm import (
+    DEFAULT_MIN_CONFIDENCE,
     DEFAULT_MIN_FILL,
     UnmaskQuestion,
     UnmaskRuling,
@@ -357,6 +358,8 @@ class _BaseAdjudicator:
 
     unmask_system: str = UNMASK_SYSTEM_PROMPT
     """(fork) 打码还原的提示词; 下限设置改过时由 ``build_adjudicator`` 换上."""
+    unmask_min_confidence: float = DEFAULT_MIN_CONFIDENCE
+    """(fork) ``unmask.min_confidence``: 理由明确拒答的题, 赢家要达到它才算作答."""
     unmask_min_fill: float = DEFAULT_MIN_FILL
     """(fork) ``unmask.min_fill_confidence``: 认没作答时用."""
     _store: RulingStore | None = None
@@ -579,7 +582,7 @@ class _BaseAdjudicator:
             return {}
 
         def check(text: str) -> FailureCause | None:
-            parsed = parse_unmask_rulings(text, questions, self.unmask_min_fill)
+            parsed = parse_unmask_rulings(text, questions, self.unmask_min_fill, self.unmask_min_confidence)
             if parsed is None:
                 return _unusable(text)
             return None if len(parsed) == len(questions) else FailureCause.INCOMPLETE
@@ -594,7 +597,7 @@ class _BaseAdjudicator:
             check=check,  # (fork) 有题没答全的答复不留存, 下次重问
         )
         for role, model, cause, text in asked.failed:  # (fork, Q540) 只记短类别与题号, 不记提示词与答复原文
-            parsed = parse_unmask_rulings(text, questions, self.unmask_min_fill) or {}
+            parsed = parse_unmask_rulings(text, questions, self.unmask_min_fill, self.unmask_min_confidence) or {}
             missing = [q.id for q in questions if q.id not in parsed]
             logger.warning(
                 "打码还原裁决答复没通过检查",
@@ -604,10 +607,12 @@ class _BaseAdjudicator:
                 cause=f"少答 {len(missing)} 题" if cause is FailureCause.INCOMPLETE else str(cause),
                 questions=missing,
             )
-        answered = _unmask_by(asked.text, questions, asked.model, self.unmask_min_fill)
+        answered = _unmask_by(asked.text, questions, asked.model, self.unmask_min_fill, self.unmask_min_confidence)
         if asked.primary is None:
             return answered
-        first = _unmask_by(asked.primary[0], questions, asked.primary[1], self.unmask_min_fill)
+        first = _unmask_by(
+            asked.primary[0], questions, asked.primary[1], self.unmask_min_fill, self.unmask_min_confidence
+        )
         if first is None:
             return answered
         return {**(answered or {}), **first}
@@ -656,10 +661,10 @@ def _answered_by(attempt: Attempt, signature: CallSignature | None) -> str:
 
 
 def _unmask_by(
-    text: str | None, questions: Sequence[UnmaskQuestion], model: str, min_fill: float
+    text: str | None, questions: Sequence[UnmaskQuestion], model: str, min_fill: float, min_confidence: float
 ) -> dict[int, UnmaskRuling] | None:
     """解析打码答复, 各条记上作答的型号."""
-    rulings = parse_unmask_rulings(text, questions, min_fill)
+    rulings = parse_unmask_rulings(text, questions, min_fill, min_confidence)
     if rulings is None:
         return None
     return {i: ruling.model_copy(update={"model": model}) for i, ruling in rulings.items()}
@@ -739,6 +744,7 @@ def build_adjudicator(
     router: ModelRouter | None = None,
     unmask_fallback: str | None = None,
     unmask_min_fill: float | None = None,
+    unmask_min_confidence: float | None = None,
 ) -> LLMAdjudicator | ClaudeCliAdjudicator | None:
     """三项裁决任务都用不了 (未启用, 或走接口而缺密钥) 时返回 ``None``: 调用方把冲突全部转人工.
     给了 ``store`` 时答复按输入留存与复用.
@@ -763,5 +769,7 @@ def build_adjudicator(
     if unmask_min_fill is not None:  # (fork) 提示词里写的下限跟着设置走
         adjudicator.unmask_system = unmask_system_prompt(unmask_min_fill)
         adjudicator.unmask_min_fill = unmask_min_fill
+    if unmask_min_confidence is not None:
+        adjudicator.unmask_min_confidence = unmask_min_confidence
     adjudicator.keep_rulings(store, call_signature(config))
     return adjudicator
