@@ -116,6 +116,7 @@ class FilmFolders:
                 await repo.cloud115_vr_films(),
                 await repo.cloud115_listed_works(kinds),
                 await repo.compilations_apart(kinds),
+                set(await repo.discard_candidates()),
             )
             self._until = time.monotonic() + _FACTS_LIFE
         facts = self._facts.get(key, UNKNOWN_FILM)

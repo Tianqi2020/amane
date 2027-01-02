@@ -11,10 +11,12 @@ from amane.utils.path import (
     is_name_surrogate_dir,
     is_resolved_path,
     link_target,
+    mapped_target,
     nfc_path,
     path_forms,
     path_is_under,
     resolved_path,
+    stored_forms,
     strip_extended_prefix,
 )
 from tests.helpers import make_junction, requires_symlink
@@ -278,3 +280,51 @@ def test_link_target_of_symlink_equals_given_target(tmp_path: Path) -> None:
     link.symlink_to(real)
 
     assert link_target(link) == real
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="映射盘只在 Windows 上有")
+def test_stored_forms_add_the_share_of_a_mapped_drive(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("amane.utils.path.mapped_target", lambda _: None)
+    assert stored_forms("S:\\待弃置") == ("S:\\待弃置",)
+    monkeypatch.setattr("amane.utils.path.mapped_target", lambda _: "\\\\server\\share\\")
+    assert stored_forms("S:\\待弃置") == ("S:\\待弃置", "\\\\server\\share\\待弃置")
+
+
+@pytest.mark.parametrize(
+    ("connection", "remembered", "expected", "warned"),
+    [
+        pytest.param((0, "\\\\server\\share"), None, "\\\\server\\share", False, id="连着"),
+        pytest.param((1201, "\\\\server\\share"), None, "\\\\server\\share", False, id="断开, 带回了目标"),
+        pytest.param((1201, ""), "\\\\server\\share", "\\\\server\\share", False, id="断开, 查记住的映射"),
+        pytest.param((2250, ""), None, None, False, id="本地盘"),
+        pytest.param((1201, ""), None, None, True, id="认不出"),
+    ],
+)
+def test_mapped_target_knows_a_disconnected_drive(
+    monkeypatch: pytest.MonkeyPatch,
+    connection: tuple[int, str],
+    remembered: str | None,
+    expected: str | None,
+    warned: bool,
+) -> None:
+    logged: list[str] = []
+    monkeypatch.setattr("amane.utils.path._connection", lambda _: connection)
+    monkeypatch.setattr("amane.utils.path._remembered_target", lambda _: remembered)
+    monkeypatch.setattr("amane.utils.path.logger.warning", lambda event, **_: logged.append(event))
+    monkeypatch.setattr("amane.utils.path._WARNED_DRIVES", set())
+    assert mapped_target("S:") == expected
+    assert bool(logged) is warned
+
+
+def test_mapped_target_warns_once_per_drive_and_code(monkeypatch: pytest.MonkeyPatch) -> None:
+    codes = {"S:": 1222, "T:": 1222}
+    logged: list[tuple[str, int]] = []
+    monkeypatch.setattr("amane.utils.path._connection", lambda letter: (codes[letter.upper()], ""))
+    monkeypatch.setattr("amane.utils.path._remembered_target", lambda _: None)
+    monkeypatch.setattr("amane.utils.path.logger.warning", lambda _, **kw: logged.append((kw["drive"], kw["code"])))
+    monkeypatch.setattr("amane.utils.path._WARNED_DRIVES", set())
+    for letter in ("S:", "S:", "s:", "T:"):
+        mapped_target(letter)
+    codes["S:"] = 53
+    mapped_target("S:")
+    assert logged == [("S:", 1222), ("T:", 1222), ("S:", 53)]

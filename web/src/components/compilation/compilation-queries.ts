@@ -5,6 +5,7 @@ import {
   compilationStatusQueryKey,
   editMovieCompilationMutation,
   getMetadataQueryKey,
+  getMovieCompilationHeadlineQueryKey,
   getMovieCompilationQueryKey,
   listMetadataQueryKey,
   recheckMovieSoundMutation,
@@ -25,8 +26,12 @@ export function useLinkEdit(metadataId: number, onDone?: () => void) {
       );
       const [film] = getMetadataQueryKey({ path: { metadata_id: metadataId } });
       const [links] = getMovieCompilationQueryKey({ path: { metadata_id: metadataId } });
+      const [headline] = getMovieCompilationHeadlineQueryKey({
+        path: { metadata_id: metadataId },
+      });
       for (const queryKey of [
         [{ _id: film._id }],
+        [{ _id: headline._id }],
         [{ _id: links._id }],
         listMetadataQueryKey(),
         compilationStatusQueryKey(),
@@ -56,9 +61,12 @@ export function useSoundRecheck(metadataId: number) {
     ...recheckMovieSoundMutation(),
     onSuccess: () => {
       notifications.show({ color: "blue", message: t("compilation.sound.submitted") });
-      return queryClient.invalidateQueries({
-        queryKey: getMovieCompilationQueryKey({ path: { metadata_id: metadataId } }),
-      });
+      const path = { metadata_id: metadataId };
+      return Promise.all(
+        [getMovieCompilationQueryKey({ path }), getMovieCompilationHeadlineQueryKey({ path })].map(
+          (queryKey) => queryClient.invalidateQueries({ queryKey }),
+        ),
+      );
     },
     onError: (err) =>
       notifications.show({

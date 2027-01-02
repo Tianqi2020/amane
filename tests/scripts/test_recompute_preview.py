@@ -355,3 +355,66 @@ def test_reason_follows_whether_the_covers_count_as_compared(
     assert preview.covers_uncompared(drift, url, candidate, record) is expected
     assert "取舍过" in preview.image_kind(duga, bare=False, recompare=False, listed=True)
     assert "换首张" in preview.image_kind(duga, bare=False, recompare=False)
+
+
+def test_discard_counts_tell_a_problem_from_nothing_to_move() -> None:
+    nothing = SimpleNamespace(entering=(), leaving=(), problem=None, problem_libraries=())
+    refused = SimpleNamespace(entering=(), leaving=(), problem="library_in_use", problem_libraries=("甲",))
+
+    counts = {"entering": 0, "leaving": 0, "leaving_without_home": 0}
+    assert preview.discard_counts(nothing) == counts
+    assert preview.discard_counts(refused) == counts | {"problem": "library_in_use", "problem_libraries": ["甲"]}
+
+
+def test_compilation_rows_compare_both_sides() -> None:
+    base = {"AAA-1|合集种类": "selection stated", "AAA-1|收录 BBB-1": "stated", "AAA-2|合集标签": "合集"}
+    pr = {
+        "AAA-1|合集种类": "selection stated",
+        "AAA-1|收录 BBB-1": "confirmed 声纹",
+        "BBB-1|内容在库 AAA-1": "candidate x",
+    }
+
+    rows = preview.compilation_rows(base, pr)
+
+    assert [(r["target"], r["field"], r["before"], r["after"]) for r in rows] == [
+        ("AAA-1", "收录 BBB-1", "stated", "confirmed 声纹"),
+        ("AAA-2", "合集标签", "合集", ""),
+        ("BBB-1", "内容在库 AAA-1", "", "candidate x"),
+    ]
+    assert preview.overlap_stats(pr) == {"candidate": 1}
+
+
+def test_sound_pairs_copy_keeps_only_small_tables(tmp_path: Path) -> None:
+    source, copy = tmp_path / "source.db", tmp_path / "copy.db"
+    with closing(sqlite3.connect(source)) as conn, conn:
+        conn.execute("CREATE TABLE prints (film TEXT, data BLOB)")
+        conn.execute("CREATE TABLE pairs (compilation TEXT, source TEXT, PRIMARY KEY (compilation, source))")
+        conn.execute("CREATE TABLE state (key TEXT PRIMARY KEY, value TEXT)")
+        conn.execute("INSERT INTO prints VALUES ('a1', x'00')")
+        conn.execute("INSERT INTO pairs VALUES ('a1', 'b1')")
+
+    preview.copy_sound_pairs(source, copy)
+
+    with closing(sqlite3.connect(copy)) as conn:
+        assert {name for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")} == {
+            "pairs",
+            "state",
+        }
+        assert conn.execute("SELECT * FROM pairs").fetchall() == [("a1", "b1")]
+    preview.copy_sound_pairs(tmp_path / "missing.db", tmp_path / "none.db")
+    assert not (tmp_path / "none.db").exists()
+
+
+def test_placement_rows_list_only_changed_destinations() -> None:
+    def put(dest: str) -> dict[str, str]:
+        return {"number": "AAA-1", "library": "单集", "dest": dest}
+
+    rows = preview.placement_rows({"1": put("/a"), "2": put("/a")}, {"1": put("/a"), "2": put("/b")})
+
+    assert [(r["target"], r["before"], r["after"]) for r in rows] == [("AAA-1 (文件 2)", "/a", "/b")]
+
+
+def test_series_rows_are_grouped_by_catalog() -> None:
+    targets = ["系列清单 12 AAA-1", "系列清单 12 AAA-1", "系列清单 3 BBB-1", "系列清单 12 AAA-2", "CCC-1"]
+
+    assert preview.series_by_catalog([{"target": target} for target in targets]) == {"3": 1, "12": 2}

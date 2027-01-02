@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Iterable
 from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from time import monotonic
@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 import structlog
 
 from ... import failures  # (fork)
+from ...db.repos.sound import file_seconds_of
 from ...db.task_group_context import as_system_origin
 from ...dependencies.fetch import WebFetch
 from ...dependencies.programs import ProgramError
@@ -194,7 +195,7 @@ class SoundService:
                     again = await self.step()
             except Exception:
                 logger.exception("sound print step failed")
-                self.phase = SoundPhase.IDLE
+                self.phase = SoundPhase.FAILED  # (fork, Q422) 不显示成「空闲」
             finally:
                 self._number = None
             if again:
@@ -265,16 +266,28 @@ class SoundService:
             async for page in self._repo.compilation_film_pages(with_raw=False)
             for row in page
         ]
+        every = await self._repo.film_sound_files()  # 全库只扫这一遍, 下面挑视频也用它
+        seconds = file_seconds_of(every)
+        films = [replace(film, file_seconds=seconds.get(film.id)) for film in films]
         numbers = {film.id: number_key(film.number) for film in films}
+        by_key = {key: film_id for film_id, key in numbers.items()}
+        twins = [
+            (later, earlier)
+            for a, b in (await self._repo.series_work_facts()).reissues
+            if (later := by_key.get(number_key(a))) is not None and (earlier := by_key.get(number_key(b))) is not None
+        ]
         found = await asyncio.to_thread(
             candidates_for,
             films,
             await self._repo.all_movie_compilations(),
             await self._repo.all_compilation_links(),
             [film.id for film in films if numbers[film.id] in keys],
+            twins,
         )
-        ids = None if everything else [film.id for entry in found for film in (entry.film, *entry.to_take)]
-        files = await self._repo.film_sound_files(ids)
+        files = every
+        if not everything:
+            ids = {film.id for entry in found for film in (entry.film, *entry.to_take)}
+            files = {i: parts for i, parts in every.items() if i in ids}
         self._known = _Known(
             asked=(keys, everything),
             signature=signature,

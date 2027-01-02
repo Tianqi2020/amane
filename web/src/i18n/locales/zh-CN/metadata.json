@@ -163,6 +163,11 @@
         "selection": "精选总集编",
         "recut": "重新剪辑",
         "none": "不是合集"
+      },
+      "overlap": "内容是否在库",
+      "overlaps": {
+        "candidate": "可弃置候选（含内容相同）",
+        "possible": "可能已在库"
       }
     },
     "card": {
@@ -188,8 +193,45 @@
         "comparing": "正在比对: {{number}}",
         "no_ffmpeg": "没有可用的 ffmpeg",
         "low_memory": "空闲内存不足 4 GB, 先等着",
-        "stalled": "影片所在的盘没有响应, 半小时内再试"
+        "stalled": "影片所在的盘没有响应, 半小时内再试",
+        "failed": "上一步出错了, 过一会再试"
       }
+    },
+    "overlap": {
+      "line": {
+        "candidate": "内容已在库: {{films}} · 可弃置候选",
+        "same": "内容相同: 与 {{films}}",
+        "possible": "可能已在库: {{films}}",
+        "twin": "可能相同: 与 {{films}}"
+      },
+      "phrase": {
+        "recut_of": "剪自 {{films}}",
+        "excerpt_of": "内容在 {{films}} 里",
+        "included_in": "被 {{films}} 收录",
+        "reissue_of": "内容在 {{films}} 里"
+      },
+      "covering": {
+        "recut_of": "被剪成 {{films}}",
+        "excerpt_of": "含有 {{films}} 的内容",
+        "included_in": "收录了 {{films}}",
+        "reissue_of": "包含 {{films}}"
+      },
+      "coveringLine": {
+        "candidate": "{{films}} (内容已在库, 可弃置)",
+        "possible": "{{films}} (内容可能已在库)"
+      },
+      "phraseSeparator": ", ",
+      "discard": "弃置…",
+      "loadFailed": "没读到内容是否在库: {{reason}}"
+    },
+    "coverage": {
+      "allOwned": "原片都在库",
+      "owned": "原片在库 {{owned}}/{{total}}",
+      "matched": "声纹对上 {{percent}}%",
+      "unmatched": "没对上 {{minutes}} 分钟"
+    },
+    "form": {
+      "digital_short": "配信短片"
     }
   },
   "search": {
@@ -1329,7 +1371,10 @@
     "watchComments": "评论",
     "files": "文件与 115",
     "records": "来源与记录",
-    "more": "更多"
+    "more": "更多",
+    "sourcesRecut": "剪自",
+    "sourcesClips": "收录的短片",
+    "containersRecut": "被剪成"
   },
   "importImageRejected": {
     "image_truncated": "图片不完整（文件只有一部分）, 没有导入",

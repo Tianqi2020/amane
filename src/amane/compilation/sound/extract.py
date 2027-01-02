@@ -12,11 +12,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ...concurrency.detached import start_detached
-from ...transcode.process import ToolFailed, Watched
+from ...transcode.process import ToolFailed, Watched, supervise
 from .prints import RATE, NoSound, PrintBuilder
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from typing import IO
 
     from .prints import SoundPrint
 
@@ -71,22 +72,13 @@ def _take(command: list[str], watched: Watched) -> SoundPrint:
             )
         except OSError as exc:
             raise ToolFailed(f"无法启动 {command[0]}: {exc.strerror or type(exc).__name__}") from exc
-        watcher = threading.Thread(target=watched.watch, args=(proc,), daemon=True)
-        watcher.start()
-        try:
-            assert proc.stdout is not None
-            with proc.stdout as out:
-                while data := out.read(_CHUNK):
-                    builder.feed(data)
-                    watched.steps += 1
-            code = proc.wait()
-        except BaseException:
-            proc.kill()
-            proc.wait()
-            raise
-        finally:
-            watched.ended.set()
-            watcher.join()
+
+        def read(out: IO[bytes]) -> None:
+            while data := out.read(_CHUNK):
+                builder.feed(data)
+                watched.steps += 1
+
+        code = supervise(proc, watched, read)
         errors.seek(0)
         complaint = errors.read().decode("utf-8", errors="replace").strip()
     if watched.stuck.is_set():

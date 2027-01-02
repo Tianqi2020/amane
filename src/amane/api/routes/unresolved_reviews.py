@@ -10,6 +10,7 @@ from fastapi.responses import FileResponse
 
 from ... import failures  # (fork)
 from ...app.runtime import AppRuntime
+from ...compilation.placement import DiscardMove, DiscardOverview, DiscardProblem, discard_overview  # (fork)
 from ...db.models import (
     ActorFieldReviewStatus,
     FacetKind,
@@ -60,6 +61,8 @@ from ..models.unresolved_reviews import (
     ImageReviewResolveRequest,
     ImageReviewResolveResponse,
     UnresolvedCountResponse,
+    UnresolvedDiscard,
+    UnresolvedDiscardFilm,
     UnresolvedFilm,
     UnresolvedGateHit,
     UnresolvedItemResponse,
@@ -81,6 +84,17 @@ logger = structlog.get_logger()
 
 def item_key_of(item: UnresolvedItem) -> tuple[str, str]:
     return (item.kind.value, item.key)
+
+
+def _discard_film(move: DiscardMove) -> UnresolvedDiscardFilm:  # (fork)
+    return UnresolvedDiscardFilm(
+        metadata_id=move.metadata_id,
+        number=move.number,
+        path=move.path,
+        relation=move.overlap.relation if move.overlap else None,
+        other_number=move.overlap.other_number if move.overlap else None,
+        home=move.home,
+    )
 
 
 router = APIRouter(prefix="/reviews", tags=["reviews"])
@@ -148,6 +162,11 @@ async def list_unresolved(
                 released_at=override.created_at if override else None,
             )
         )
+    try:  # (fork) 只是页面上的一个附加区块, 出错不连累整页
+        discard = await discard_overview(repo, config.hot.compilation)
+    except Exception:
+        logger.warning("discard overview failed", exc_info=True)
+        discard = DiscardOverview(problem=DiscardProblem.FAILED)
     return UnresolvedListResponse(
         summary=UnresolvedSummaryResponse(
             blocked_films=summary.blocked_films,
@@ -172,6 +191,14 @@ async def list_unresolved(
             ),
             by_kind=summary.by_kind,
             gate_kinds=sorted(kinds, key=lambda k: list(UnresolvedKind).index(k)),
+            discard=None  # (fork)
+            if discard is None
+            else UnresolvedDiscard(
+                entering=[_discard_film(item) for item in discard.entering],
+                leaving=[_discard_film(item) for item in discard.leaving],
+                problem=discard.problem,
+                problem_libraries=list(discard.problem_libraries),
+            ),
         ),
         films=films,
         total=total,

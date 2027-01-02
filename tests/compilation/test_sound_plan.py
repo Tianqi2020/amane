@@ -50,7 +50,7 @@ def test_kinds_that_need_no_guessing() -> None:
     found = candidates_for(
         films, [compilation(1, CompilationKind.CLIPS), compilation(3, CompilationKind.RECUT)], [recut]
     )
-    assert found == [Candidates(films[2], (films[1],))], "短片不会在片库里; 重新剪辑已知道原片就不再猜"
+    assert found == [Candidates(films[2], (films[1],))], "短片合并没有在库的短原片就不比; 重新剪辑已知道原片就不再猜"
     [unknown] = candidates_for(films, [compilation(3, CompilationKind.RECUT)], [])
     assert numbers(unknown.suspects) == ["AAA-2"]
 
@@ -98,3 +98,28 @@ def test_films_outside_the_compilations_are_still_compared() -> None:
     found = candidates_for(films, [], [heard, stated])
     assert [entry.film.number for entry in found] == ["NEW-1", "NEW-3"]
     assert numbers(found[1].linked) == ["AAA-2"]
+
+
+def test_clips_compare_only_short_sources_in_library() -> None:
+    films = [
+        BEST,
+        film(2, "AAA-2", file_seconds=1800),
+        film(3, "AAA-3", file_seconds=7200, runtime=30),
+        film(4, "AAA-4", runtime=40),
+        film(5, "AAA-5", runtime=None),
+    ]
+    links = [Link("BEST-1", f"AAA-{i}", 1, i) for i in range(2, 6)]
+    [found] = candidates_for(films, [compilation(1, CompilationKind.CLIPS)], links)
+    assert (numbers(found.linked), found.suspects) == (["AAA-2", "AAA-4"], ())
+    assert candidates_for(films, [compilation(1, CompilationKind.CLIPS)], links[1:2]) == []
+
+
+def test_reissue_pairs_compare_later_against_earlier() -> None:
+    films = [BEST, film(2, "AAA-2"), film(3, "KDFE-056", release="2020-06-01"), film(4, "DFE-056")]
+    assert candidates_for(films, [], [], twins=[(3, 4)]) == [Candidates(films[2], (films[3],))]
+    [plain] = candidates_for(films, [compilation(1)], [])
+    assert "AAA-2" in numbers(plain.suspects)
+    [merged] = candidates_for(films, [compilation(1)], [], twins=[(1, 2)])
+    assert numbers(merged.linked) == ["AAA-2"]
+    assert "AAA-2" not in numbers(merged.suspects)
+    assert len(merged.to_take) == len(plain.to_take)

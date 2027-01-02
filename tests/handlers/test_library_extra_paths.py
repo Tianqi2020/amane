@@ -81,6 +81,19 @@ async def test_organize_target_may_not_nest_with_extra_folder(repo: Repository, 
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_new_target_library_has_no_extra_folders(repo: Repository, tmp_path: Path) -> None:
+    main, extra = tmp_path / "main", tmp_path / "extra"
+    main.mkdir()
+    extra.mkdir()
+    lib = await repo.create_library(
+        name="t", path=str(main), extra_paths=[str(extra)], organize_target_path=str(tmp_path / "done")
+    )
+    assert lib.organize_target_id is not None
+    target = await repo.get_library(lib.organize_target_id)
+    assert target is not None and target.extra_paths == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_refresh_of_main_folder_schedules_extra_folders(repo: Repository, tmp_path: Path) -> None:
     main, extra = tmp_path / "main", tmp_path / "extra"
     main.mkdir()

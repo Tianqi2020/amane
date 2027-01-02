@@ -21,6 +21,7 @@ from .. import (
     task_issues,  # (fork)
 )
 from ..aggregate.stills_rescue import round_added_keys  # (fork) 下架片剧照兜底
+from ..compilation.overlap import describe as describe_overlap  # (fork) 待弃置
 from ..compilation.placement import ApartLibraries, apart_libraries  # (fork) 总集编单独放
 from ..concurrency import stall  # (fork, Q425)
 from ..concurrency.detached import Stalled  # (fork, Q425)
@@ -834,6 +835,10 @@ async def reconcile_organize_intents(
         counts[IntentOutcome.CLEARED],
         counts[IntentOutcome.KEPT] + counts[IntentOutcome.PENDING],
     )
+
+
+def _join_notes(*notes: str) -> str:  # (fork)
+    return "; ".join(note for note in notes if note)
 
 
 def _organized_note(
@@ -2854,8 +2859,10 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                     # 放错库的影片去纠错库, 不再套本库的系列文件夹校验 (它按本库的布局判断).
                     # (fork, 12-21 系列门槛) 系列没激活 (本库只有 1 部) 按单集片算; 激活后已在单集库的那部下次整理判成放错库.
                     series_active = await self._repo.series_active(metadata.series)
-                    # (fork) 总集编先看: 有单独的文件夹就去那里, 不再判断放没放错库.
-                    apart_library = await apart.library_for(self._repo, metadata, series_active=series_active)
+                    # (fork) 待弃置、总集编先看: 有单独的文件夹就去那里, 不再判断放没放错库.
+                    apart_library = await apart.library_for(
+                        self._repo, metadata, series_active=series_active, media_file_id=media_file.id
+                    )
                     to_apart = apart_library is not None and apart_library.id != library.id
                     is_misplaced = (
                         misfit_target is not None
@@ -2863,6 +2870,16 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                         and is_misfit(library.series_kind, metadata.series, active=series_active)
                     )
                     dest_library = apart_library if to_apart else misfit_target if is_misplaced else organize_target
+                    # (fork) 标记已撤、从待弃置移回的记成「纠错移出」.
+                    returning = apart_library is not None and to_apart and apart_library.id in apart.back_ids
+                    as_misfit = is_misplaced or returning
+                    aside_note = ""
+                    if apart_library is not None and to_apart and apart.discards(apart_library):
+                        assert metadata.id is not None
+                        if found := await self._repo.discard_candidates([metadata.id]):
+                            aside_note = describe_overlap(found[metadata.id][0])
+                    elif apart.in_discard and apart_library is None:
+                        aside_note = "标记已撤, 找不到原来的媒体库, 留在待弃置文件夹"
 
                     if (
                         not is_misplaced
@@ -2935,7 +2952,8 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                         _settled: list[FileOperationsResult | None] = settled_under_cancel,
                         _metadata: Metadata = metadata,
                         _path: str = path_str,
-                        _misplaced: bool = is_misplaced,
+                        _misplaced: bool = as_misfit,
+                        _aside: str = aside_note,
                         _dest_name: str = dest_library.name if dest_library is not None else "",
                     ) -> None:
                         """取消到来前已经挪走并提交的文件: 在取消传播之前补记工作文件 (只有挪成的才有记录)."""
@@ -2950,7 +2968,9 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                             number=_metadata.number,
                             source=_path,
                             dest=result.dest,
-                            note=_organized_note(_dest_name, result.legacy_resources, result.subtitle_failures)
+                            note=_join_notes(
+                                _organized_note(_dest_name, result.legacy_resources, result.subtitle_failures), _aside
+                            )
                             if placed
                             else (result.error or ""),
                         )
@@ -2985,7 +3005,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                             raise
                         current.uncancel()
                         cancel_after_finish = True
-                        if is_misplaced:
+                        if as_misfit:
                             misfit += 1
                         else:
                             organized += 1
@@ -3011,16 +3031,19 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                         settled_ids.add(media_file.id)
                     match fop_result.outcome:
                         case PlaceOutcome.PLACED:
-                            if is_misplaced:
+                            if as_misfit:
                                 misfit += 1
                             else:
                                 organized += 1
                             nfo_extra_backups += int(fop_result.nfo_extra_backup)
                             cleanup_note = ""
-                            organized_note = _organized_note(
-                                dest_library.name if dest_library is not None else "",
-                                fop_result.legacy_resources,
-                                fop_result.subtitle_failures,
+                            organized_note = _join_notes(
+                                _organized_note(
+                                    dest_library.name if dest_library is not None else "",
+                                    fop_result.legacy_resources,
+                                    fop_result.subtitle_failures,
+                                ),
+                                aside_note,
                             )
                             if file_hot.legacy_cleanup.enabled and file_hot.legacy_cleanup.after_organize:
                                 ran = RunSummary()  # (fork, Q610) 清到哪了, 取消时读得到
@@ -3054,15 +3077,11 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                                         # 整理已提交: 取消不能让这一行从整理记录里消失, 补写后再抛.
                                         if worklog is not None:
                                             await worklog.record(
-                                                WorkResult.MISFIT if is_misplaced else WorkResult.ORGANIZED,
+                                                WorkResult.MISFIT if as_misfit else WorkResult.ORGANIZED,
                                                 number=metadata.number,
                                                 source=path_str,
                                                 dest=fop_result.dest,
-                                                note="; ".join(
-                                                    part
-                                                    for part in (organized_note, "任务取消, 旧文件清除可能没做完")
-                                                    if part
-                                                ),
+                                                note=_join_notes(organized_note, "任务取消, 旧文件清除可能没做完"),
                                             )
                                         raise
                                 cleanup_note, cleaned, problem = cleanup
@@ -3070,11 +3089,11 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                                 legacy_problems += int(problem)
                             if worklog is not None:
                                 await worklog.record(
-                                    WorkResult.MISFIT if is_misplaced else WorkResult.ORGANIZED,
+                                    WorkResult.MISFIT if as_misfit else WorkResult.ORGANIZED,
                                     number=metadata.number,
                                     source=path_str,
                                     dest=fop_result.dest,
-                                    note="; ".join(part for part in (organized_note, cleanup_note) if part),
+                                    note=_join_notes(organized_note, cleanup_note),
                                 )
                             if collect_prune:
                                 prune_candidates.update(ancestor_dirs(file_path, library_root=library_root))

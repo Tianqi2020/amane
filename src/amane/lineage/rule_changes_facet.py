@@ -71,5 +71,6 @@ FACET_RULES: tuple[tuple[str, str, str, str, tuple[str, ...]], ...] = (
     ("b0102-series-kind-v6", "2027-01-01T12:00:00Z", "", "系列作品种类规则版本升到 6: 按旧版本问过大模型的作品下次分类时重问", ("series_reclassify",)),
     ("Q604-series-part-marks", "2027-01-02T01:30:00Z", "", "系列清单: 标题里【前編】【後編】这类分部标记保留, 上下篇不再判成同名重发", ("series_reclassify",)),
     ("b0102-names-sync", "2027-01-02T03:00:00Z", "", "片商名同步: DMM 页的片商盖过 r18dev 牌子编号, 存量重跑一次 (Q533)", ("names_sync",)),
+    ("F1231-series-compilation-align", "2027-01-02T03:30:00Z", "", "系列清单里合集识别认定的合集记「合集」、重新剪辑记「重发」, 来源「合集识别」; 清单片长首选同一商品编号的 DMM 页", ("series_reclassify",)),
 )
 # fmt: on

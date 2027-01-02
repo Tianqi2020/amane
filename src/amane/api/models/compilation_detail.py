@@ -4,7 +4,16 @@ from enum import StrEnum
 
 from pydantic import BaseModel, Field
 
-from ...compilation.kinds import CompilationKind, LinkBasis, LinkLevel, SoundPhase
+from ...compilation.kinds import (
+    CompilationKind,
+    FilmForm,
+    LinkBasis,
+    LinkLevel,
+    OverlapBasis,
+    OverlapPresence,
+    OverlapRelation,
+    SoundPhase,
+)
 from .compilations import CompilationBadge
 from .metadata import MetadataListItem
 
@@ -31,6 +40,51 @@ class CompilationLinkItem(BaseModel):
     movie: MetadataListItem | None = Field(default=None, description="库里的条目; 不在库里为空")
 
 
+class ContentOverlapItem(BaseModel):
+    """一条内容标记里对方的那一部."""
+
+    number: str = Field(description="对方番号")
+    presence: OverlapPresence
+    relation: OverlapRelation = Field(description="从被标的一部看的关系")
+    basis: OverlapBasis
+    unmatched_seconds: float | None = Field(default=None, description="被标的一部没对上的秒数")
+    longest_gap_seconds: float | None = Field(default=None, description="被标的一部中间最长的连续空档")
+    covered_ratio: float | None = Field(default=None, description="被标的一部对上的比例")
+    movie: MetadataListItem | None = Field(default=None, description="对方的库内条目")
+
+
+class CompilationCoverage(BaseModel):
+    """合集的内容被原片的声纹盖住多少."""
+
+    sources_total: int
+    sources_in_library: int
+    film_seconds: float | None = Field(description="合集文件实测时长; 没测到为空")
+    matched_ratio: float | None
+    unmatched_seconds: float | None
+
+
+class ContentOverlapBrief(BaseModel):
+    """页头用的一条内容标记: 只有对方的番号与影片 id."""
+
+    movie_id: int
+    number: str = Field(description="对方番号")
+    presence: OverlapPresence
+    relation: OverlapRelation = Field(description="从被标的一部看的关系")
+    basis: OverlapBasis
+
+
+class MovieCompilationHeadline(BaseModel):
+    """影片页头与页签名要的字段; 页头每部片都取, 不带整份收录名单与列表条目."""
+
+    kind: CompilationKind | None = Field(description="这部片是合集时的种类")
+    containers_recut: bool = Field(description="收录了它的合集全是重新剪辑 (至少一部)")
+    overlaps: list[ContentOverlapBrief] = Field(description="本片被标: 本片内容在这些片里")
+    covering: list[ContentOverlapBrief] = Field(description="本片包含了这些被标的片")
+    coverage: CompilationCoverage | None = Field(description="本片是精选总集编且声纹对上过时")
+    form: FilmForm | None
+    listening: bool = Field(description="用户要求用声纹重新核对, 还没做完")
+
+
 class MovieCompilationDetail(BaseModel):
     badge: CompilationBadge | None = Field(description="这部片是合集时的概况")
     sources: list[CompilationLinkItem] = Field(description="它收录的")
@@ -38,6 +92,10 @@ class MovieCompilationDetail(BaseModel):
     removed: list[CompilationLinkItem] = Field(description="用户去掉的")
     containers: list[CompilationLinkItem] = Field(description="收录了它的合集")
     listening: bool = Field(default=False, description="用户要求用声纹重新核对, 还没做完")
+    overlaps: list[ContentOverlapItem] = Field(default_factory=list, description="本片被标: 本片内容在这些片里")
+    covering: list[ContentOverlapItem] = Field(default_factory=list, description="本片包含了这些被标的片")
+    coverage: CompilationCoverage | None = Field(default=None, description="本片是合集且声纹对上过时")
+    form: FilmForm | None = None
 
 
 class LinkDecision(StrEnum):

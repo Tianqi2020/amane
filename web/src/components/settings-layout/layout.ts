@@ -479,6 +479,11 @@ export const SETTINGS_LAYOUT = [
             title: "compilationFolders",
             fields: ["folder_kinds", "folder", "series_folder"],
           },
+          {
+            section: "compilation",
+            title: "compilationDiscard",
+            fields: ["discard_folder", "discard_series_folder"],
+          },
         ],
       },
       {

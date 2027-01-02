@@ -8,12 +8,10 @@ from __future__ import annotations
 import json
 from collections.abc import Iterable
 from dataclasses import dataclass
-from pathlib import Path
 from time import time_ns
 
-import aiosqlite
-
 from ..models import SoundResult
+from ..sidecar import SidecarStore
 from ..store import now_iso
 from .match import Heard
 from .prints import VERSION, SoundPrint, joined
@@ -50,28 +48,10 @@ class Usage:
     size: int
 
 
-class SoundStore:
+class SoundStore(SidecarStore):
     """单连接, 首次用到才建文件."""
 
-    def __init__(self, path: Path) -> None:
-        self._path = path
-        self._conn: aiosqlite.Connection | None = None
-
-    async def _db(self) -> aiosqlite.Connection:
-        if self._conn is None:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            conn = await aiosqlite.connect(self._path)
-            await conn.execute("PRAGMA journal_mode=WAL")
-            for statement in _SCHEMA:
-                await conn.execute(statement)
-            await conn.commit()
-            self._conn = conn
-        return self._conn
-
-    async def close(self) -> None:
-        if self._conn is not None:
-            await self._conn.close()
-            self._conn = None
+    _schema = _SCHEMA
 
     # --- 声纹 ---
 

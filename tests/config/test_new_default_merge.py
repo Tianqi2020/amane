@@ -68,10 +68,10 @@ def test_removed_compilation_groups_stay_removed_after_reload(tmp_path: Path) ->
     cold = ColdSettings(data_dir=tmp_path)
     manager = ConfigManager.with_cold(cold)
     groups = [g.model_dump(mode="json") for g in manager.hot.cloud115.archive_groups]
-    assert [g["folder"] for g in groups[:2]] == ["总集编/系列", "总集编/单集"]
-    manager.update({"cloud115": {"archive_groups": groups[2:]}})
+    assert [g["folder"] for g in groups[:4]] == ["待弃置/系列", "待弃置/单集", "总集编/系列", "总集编/单集"]
+    manager.update({"cloud115": {"archive_groups": groups[4:]}})
     assert ConfigManager.with_cold(cold).hot.cloud115.archive_groups == manager.hot.cloud115.archive_groups
-    assert len(manager.hot.cloud115.archive_groups) == len(groups) - 2
+    assert len(manager.hot.cloud115.archive_groups) == len(groups) - 4
 
 
 def test_birthday_tiers_merge_with_defaults_and_ignore_unknown_keys() -> None:

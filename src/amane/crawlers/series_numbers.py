@@ -205,7 +205,7 @@ def keeps_named_cast(title: str | None, stored: Sequence[str], incoming: Sequenc
 
 
 _FILL = ("content_id", "title", "release", "cover_url", "actors", "runtime_mins", "category_ids")
-_KIND = ("kind", "kind_source", "kind_reason", "kind_of", "kind_version")
+_KIND = ("kind", "kind_source", "kind_reason", "kind_of", "kind_version", "llm_answer")
 _MANUAL = "MANUAL"
 
 

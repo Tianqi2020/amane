@@ -179,6 +179,11 @@
         "selection": "Best-of",
         "recut": "Re-edit",
         "none": "Not a compilation"
+      },
+      "overlap": "Content in library",
+      "overlaps": {
+        "candidate": "Discard candidates (incl. identical content)",
+        "possible": "May be in library"
       }
     },
     "card": {
@@ -205,10 +210,47 @@
         "comparing": "Comparing: {{number}}",
         "no_ffmpeg": "No usable ffmpeg",
         "low_memory": "Less than 4 GB of memory free, waiting",
-        "stalled": "The drive with the videos is not responding, trying again within half an hour"
+        "stalled": "The drive with the videos is not responding, trying again within half an hour",
+        "failed": "The last step failed, trying again shortly"
       },
       "failed_one": "{{count}} file has no sound print (open for reasons)",
       "failed_other": "{{count}} files have no sound print (open for reasons)"
+    },
+    "overlap": {
+      "line": {
+        "candidate": "Content already in library: {{films}} · discard candidate",
+        "same": "Same content as {{films}}",
+        "possible": "May already be in library: {{films}}",
+        "twin": "May be the same as {{films}}"
+      },
+      "phrase": {
+        "recut_of": "re-edited from {{films}}",
+        "excerpt_of": "its content is in {{films}}",
+        "included_in": "included in {{films}}",
+        "reissue_of": "its content is in {{films}}"
+      },
+      "covering": {
+        "recut_of": "Re-edited into {{films}}",
+        "excerpt_of": "Has content of {{films}}",
+        "included_in": "Includes {{films}}",
+        "reissue_of": "Covers {{films}}"
+      },
+      "coveringLine": {
+        "candidate": "{{films}} (content already in library, can be discarded)",
+        "possible": "{{films}} (content may already be in library)"
+      },
+      "phraseSeparator": ", ",
+      "discard": "Discard…",
+      "loadFailed": "Could not check whether the content is in the library: {{reason}}"
+    },
+    "coverage": {
+      "allOwned": "All sources in library",
+      "owned": "{{owned}}/{{total}} sources in library",
+      "matched": "{{percent}}% matched by audio",
+      "unmatched": "{{minutes}} min unmatched"
+    },
+    "form": {
+      "digital_short": "Digital short"
     }
   },
   "search": {
@@ -1423,7 +1465,10 @@
     "watchComments": "Comments",
     "files": "Files & 115",
     "records": "Sources & records",
-    "more": "More"
+    "more": "More",
+    "sourcesRecut": "Re-edited from",
+    "sourcesClips": "Included clips",
+    "containersRecut": "Re-edited into"
   },
   "importImageRejected": {
     "image_truncated": "The image is incomplete (only part of the file). Not imported.",

@@ -655,7 +655,21 @@
     "nonblockingCount_other": "{{count}} spelling / same-person reviews that do not block organizing",
     "releaseSelected": "Release selected",
     "more": "More",
-    "emptyReleased": "No released films"
+    "emptyReleased": "No released films",
+    "discard": {
+      "entering_one": "Moving to discard folders this run: {{count}} film",
+      "entering_other": "Moving to discard folders this run: {{count}} films",
+      "leaving_one": "Mark removed, moving back: {{count}} film",
+      "leaving_other": "Mark removed, moving back: {{count}} films",
+      "noHome": "Original library not found, stays where it is",
+      "backTo": "Back to {{home}}",
+      "leavingNote": "Destinations come from library records; organizing decides the actual ones",
+      "problem": {
+        "failed": "Could not work out the discard folder moves, see the logs",
+        "library_in_use": "A discard folder is taken by a library ({{libraries}}); organizing will be refused",
+        "mapping_timeout": "Could not look up a mapped drive; paths are compared as written, so the moves may be wrong"
+      }
+    }
   },
   "images": {
     "hint": "The scrape found a possible cover problem: covers from different sites differ a lot (probably another film's image; only covers of the same orientation are compared), only a low-resolution cover exists, or the existing local image differs. One film's problems are merged into one card listing all issues and all candidates: pick one as the cover (every issue of the film is closed, the cover field is locked, rescrapes keep it) or keep things as they are; with an \"Differs from existing image\" issue pick \"Use new image\" or \"Keep local image\". Existing films need a rescrape (without organizing) to get reviews here.",

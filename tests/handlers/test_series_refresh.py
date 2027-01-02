@@ -6,13 +6,14 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+import structlog
 from pydantic import ValidationError
 
 from amane.config.manager import SeriesCatalogConfig, SeriesImageDownload, SeriesImageInterval
 from amane.crawlers.factory import CrawlerFactory
 from amane.crawlers.models import SeriesRef, SeriesWork
 from amane.crawlers.series import SeriesCatalogSource, SeriesLookupError
-from amane.db.models import SeriesWorkStatus
+from amane.db.models import FacetKind, SeriesWorkStatus
 from amane.db.repository import Repository
 from amane.handlers import SeriesRefreshHandler, SeriesRefreshPayload
 from amane.handlers.series_refresh import image_pause
@@ -1030,3 +1031,122 @@ async def test_foreign_verdict_is_reopened_only_when_its_basis_changes(repo: Rep
     await repo.upsert_metadata("A-1", raw={"dmm": {"series_id": "222", "series": "联动甲"}})
     assert await repo.reopen_foreign_series_links() == ["联动甲"]
     assert [r.name for r in await repo.list_series_without_catalog()] == ["联动甲"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_foreign_verdict_is_reopened_when_the_catalog_side_changes(repo: Repository) -> None:
+    """(fork, Q239) 结论靠的是清单名和清单名下的其它系列: 那一边变了也要重判, 日志里看得到重判与结果."""
+    await repo.upsert_metadata("AAA-001", series="一般男女モニタリングAV")
+    await repo.upsert_metadata("AAA-002", series="マジックミラー便／MM便")
+    refs = {ref.name: ref.id for ref in await repo.list_series_without_catalog()}
+    await repo.link_series_catalog(refs["一般男女モニタリングAV"], "718", "一般男女モニタリングAV")
+    foreign = refs["マジックミラー便／MM便"]
+    conflict = await repo.series_link_conflict("マジックミラー便／MM便", "718", None)
+    assert conflict is not None
+    await repo.mark_series_unresolved(foreign, conflict)
+    assert await repo.reopen_foreign_series_links() == []
+
+    # 清单自己的系列没了影片: 全量刷新清掉它的关联, 联动作品的结论随之不成立
+    await repo.upsert_metadata("AAA-001", series="别的系列")
+    source = _source()
+    source.r18_series.return_value = SeriesRef(id="718", name="一般男女モニタリングAV")
+    with structlog.testing.capture_logs() as logs:
+        await _handler(repo, source).handle(SeriesRefreshPayload())
+
+    events = {e["event"]: e for e in logs}
+    assert events["foreign series verdicts reopened"]["series"] == ["マジックミラー便／MM便"]
+    assert events["foreign series verdict rechecked"]["catalog"] == await repo.get_series_catalog_id(foreign)
+    assert await repo.get_series_catalog_id(foreign) is not None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_pruned_foreign_verdicts_are_stable(repo: Repository) -> None:
+    """(fork, Q239) 清理时改记的几条结论, 依据按改记完的清单算, 紧接着不会又被撤掉."""
+    names = ["一般男女モニタリングAV", "マジックミラー便／MM便", "全く別の企画"]
+    for i, name in enumerate(names):
+        await repo.upsert_metadata(f"AAA-00{i}", series=name)
+    refs = {ref.name: ref.id for ref in await repo.list_series_without_catalog()}
+    for name in names:
+        await repo.link_series_catalog(refs[name], "718", "一般男女モニタリングAV")
+
+    assert (await repo.prune_series_catalog_links()).removed == {"foreign": 2}
+    assert await repo.reopen_foreign_series_links() == []
+
+
+async def _merged_series(repo: Repository) -> int:
+    """两个 DMM 系列 (100 与 200) 在库里并成一个, 清单关联在 100 上; 返回清单 id."""
+    await repo.upsert_metadata(
+        "AAA-001", series="緊縛されて無理やり○○", raw={"dmm": {"series_id": "100", "series": "緊縛されて無理や●○○"}}
+    )
+    await repo.upsert_metadata(
+        "BBB-001", series="緊縛されて無理矢理○○", raw={"dmm": {"series_id": "200", "series": "緊縛されて無理矢●○○"}}
+    )
+    refs = {ref.name: ref.id for ref in await repo.list_series_without_catalog()}
+    catalog = await repo.link_series_catalog(refs["緊縛されて無理やり○○"], "100", "緊縛されて無理やり○○")
+    assert catalog.id is not None
+    await repo.apply_series_works(catalog.id, [SeriesWork(number="AAA-001")])
+    facets, _ = await repo.list_facets(FacetKind.SERIES)
+    items = {item.name: item.id for item in facets}
+    await repo.merge_facets(FacetKind.SERIES, items["緊縛されて無理やり○○"], [items["緊縛されて無理矢理○○"]])
+    return catalog.id
+
+
+def _by_series(works: Mapping[str, list[str] | Exception]) -> AsyncMock:
+    source = _source()
+
+    async def list_works(series_id: str) -> list[SeriesWork]:
+        found = works[series_id]
+        if isinstance(found, Exception):
+            raise found
+        return [SeriesWork(number=number) for number in found]
+
+    source.list_works.side_effect = list_works
+    return source
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_merged_series_brings_the_second_series_works(repo: Repository) -> None:
+    """(fork, Q534) 本地系列并了两个 DMM 系列 ID: 第二个的作品也进系列页, 补进来的旧作品不标「新」; 之后它的新作照标."""
+    catalog_id = await _merged_series(repo)
+    works = {"100": ["AAA-001"], "200": ["BBB-001", "BBB-002"]}
+
+    result = await _handler(repo, _by_series(works)).handle(SeriesRefreshPayload(catalog_id=catalog_id))
+
+    assert result.result is not None and result.result.new_works == 0
+    rows = {row.number: row for row in await repo.list_series_catalog_works(catalog_id)}
+    assert sorted(rows) == ["AAA-001", "BBB-001", "BBB-002"]
+    assert not any(row.is_new for row in rows.values())
+
+    works["200"].append("BBB-003")
+    later = await _handler(repo, _by_series(works)).handle(SeriesRefreshPayload(catalog_id=catalog_id))
+    assert later.result is not None and later.result.new_works == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_merged_series_fetch_failure_keeps_its_works_listed(repo: Repository) -> None:
+    """(fork, Q534) 第二个系列这次没查成: 它的作品不标「来源已无」, 结果里有提醒."""
+    catalog_id = await _merged_series(repo)
+    works = {"100": ["AAA-001"], "200": ["BBB-001"]}
+    await _handler(repo, _by_series(works)).handle(SeriesRefreshPayload(catalog_id=catalog_id))
+
+    broken = {"100": ["AAA-001"], "200": SourceError(FailureReason.TIMEOUT)}
+    result = await _handler(repo, _by_series(broken)).handle(SeriesRefreshPayload(catalog_id=catalog_id))
+
+    assert result.result is not None and any("200" in line for line in result.result.warnings)
+    assert all(row.in_source for row in await repo.list_series_catalog_works(catalog_id))
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_merged_series_ids_skip_other_series_and_unmerged_names(repo: Repository) -> None:
+    """(fork, Q534) 没并过名字的另一个 ID 不取; 另一个本地系列关联着的 ID 不取."""
+    catalog_id = await _merged_series(repo)
+    assert await repo.list_merged_series_ids(catalog_id) == ["200"]
+    await repo.upsert_metadata("CCC-001", series="別物", raw={"dmm": {"series_id": "300", "series": "別物"}})
+    await repo.upsert_metadata(
+        "CCC-002", series="緊縛されて無理やり○○", raw={"dmm": {"series_id": "300", "series": "別物"}}
+    )
+    assert await repo.list_merged_series_ids(catalog_id) == ["200"]
+    await repo.upsert_metadata("DDD-001", series="乙系列")
+    other = next(r for r in await repo.list_series_without_catalog() if r.name == "乙系列")
+    await repo.link_series_catalog(other.id, "200", "乙系列")
+    assert await repo.list_merged_series_ids(catalog_id) == []

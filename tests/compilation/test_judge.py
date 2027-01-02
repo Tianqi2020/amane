@@ -6,9 +6,10 @@ import pytest
 
 from amane.compilation.avbase import AvbaseWork, WorkRef
 from amane.compilation.judge import judge
-from amane.compilation.kinds import CompilationKind, LinkBasis, LinkLevel, SourcePresence
-from amane.compilation.models import CompilationFilm, Judgment, LibraryFilm, SoundResult, UserEdit
+from amane.compilation.kinds import CompilationKind, LinkBasis, LinkLevel, OverlapPresence, SourcePresence
+from amane.compilation.models import CompilationFilm, Judgment, LibraryFilm, ReissuePair, SoundResult, UserEdit
 from amane.compilation.numbers import number_key
+from amane.parsing import ContentType
 
 
 def film(film_id: int, number: str, **values: object) -> LibraryFilm:
@@ -679,3 +680,41 @@ def test_members_named_in_the_plot() -> None:
     assert sorted(sources(result, 3)) == [("ZZSB-001", 4), ("ZZSB-010", None), ("ZZSB-095", 1), ("ZZSB-096", 2)]
     assert all(link.bases == frozenset({LinkBasis.PLOT}) for link in result.links if link.compilation_id == 3)
     assert by_id(result)[3].kind is CompilationKind.SELECTION
+
+
+@pytest.mark.parametrize("stated", [False, True], ids=["只是清单里的重发对", "网站写明收录"])
+def test_reissue_sounds_never_become_links(stated: bool) -> None:
+    films = [film(1, "DFE-056", file_seconds=3600), film(2, "KDFE-056", release="2021-01-01", file_seconds=3600)]
+    pair = ReissuePair(number_key("KDFE-056"), number_key("DFE-056"))
+    heard = SoundResult(pair.later, pair.earlier, ((0, 3600, 0),), True)
+    works = [work("KDFE-056", parents="DFE-056")] if stated else []
+    linked = [ReissuePair(number_key("DFE-056"), number_key("KDFE-056"))]
+    result = judge(films, works, sounds=[heard], twins=[pair, *linked])
+    assert result.links == ()
+    assert result.films == ()
+    assert {(row.metadata_id, row.presence) for row in result.overlaps} == {
+        (1, OverlapPresence.SAME),
+        (2, OverlapPresence.SAME),
+    }
+
+
+def test_twin_with_a_stated_link_is_judged_as_a_link() -> None:
+    films = [film(1, "CLO-256", release="2021-01-01", runtime=60), film(2, "VDD-120")]
+    pair = ReissuePair(number_key("CLO-256"), number_key("VDD-120"))
+    heard = SoundResult(pair.later, pair.earlier, ((0, 3600, 0),), True)
+    result = judge(films, [work("CLO-256", parents="VDD-120")], sounds=[heard], twins=[pair])
+    [link] = result.links
+    assert LinkBasis.SOUND in link.bases
+
+
+def test_judgment_carries_overlaps_and_forms() -> None:
+    films = [
+        film(1, "CLO-256", release="2021-01-01", runtime=60, file_seconds=1800),
+        film(2, "VDD-120", file_seconds=7200),
+        film(3, "AAA-001", file_seconds=1800, content_type=ContentType.CENSORED),
+    ]
+    result = judge(films, [work("CLO-256", parents="VDD-120")])
+    assert [(row.metadata_id, row.other_id, row.presence) for row in result.overlaps] == [
+        (1, 2, OverlapPresence.POSSIBLE)
+    ]
+    assert [row.metadata_id for row in result.forms] == [3]

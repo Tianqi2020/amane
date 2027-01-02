@@ -23,7 +23,7 @@ from ..db.models import Metadata, TaskErrorKind
 from ..db.repos import LinkPruneReport, SeriesRef
 from ..db.repos.series_namesakes import is_named, same_series_name
 from ..enums import SiteName
-from ..net.errors import SourceError
+from ..net.errors import FailureReason, SourceError
 from ..net.reason_text import describe_source_error  # (fork)
 from .models import SeriesRefreshPayload, SeriesRefreshResult
 from .protocol import RetryPlan, TaskHandler, TaskResult
@@ -197,6 +197,7 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
             return TaskResult(success=True, result=self._result(run))
         pending: list[SeriesRef] = []
         catalog_ids: list[int] = []
+        reopened: list[str] = []  # (fork) 撤掉了联动作品结论、这次要重判的系列名
         refresh_all = (
             payload.series_id is None
             and payload.catalog_id is None
@@ -248,6 +249,8 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
             await self.report_progress(done, total, ref.name)
             done += 1
             resolved = await self._resolve(source, ref, run)
+            if ref.name in reopened:  # (fork, Q239) 重判的结果: 清单 id, 空是仍没关联
+                logger.info("foreign series verdict rechecked", series=ref.name, catalog=resolved)
             if resolved is not None:
                 resolved_ids.append(resolved)
         # 全部刷新: 刚建的清单也在内, 以解析之后的清单表为准; 单个系列只刷新它自己的.
@@ -447,7 +450,12 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
             reason = str(lookup_failed) if lookup_failed else "DMM 没有返回这个系列的任何作品"
             await self._repo.record_series_refresh_error(catalog_id, reason)
             return
-        run.new_works += await self._repo.apply_series_works(catalog_id, works, partial=lookup_failed is not None)
+        extra, backfill, missed = await self._merged_works(source, catalog_id)  # (fork, Q534)
+        works = [*works, *extra]  # 同号以清单自己系列的为准
+        lookup_failed = lookup_failed or missed
+        run.new_works += await self._repo.apply_series_works(
+            catalog_id, works, partial=lookup_failed is not None, backfill=backfill
+        )
         if lookup_failed is not None:  # (fork)
             run.warnings.append(f"清单 {catalog.name}: {lookup_failed}")
             await self._repo.record_series_refresh_error(catalog_id, str(lookup_failed))
@@ -460,6 +468,33 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
         await self._classify(source, catalog_id, run)
         works = await self._with_dvd_covers(catalog_id, works)
         await self._cache_images([(SiteName.DMM, works), (SiteName.MGSTAGE, mgstage_only)], run)
+
+    async def _merged_works(
+        self, source: SeriesCatalogSource, catalog_id: int
+    ) -> tuple[list[SeriesWork], set[str], SeriesLookupError | None]:
+        """(fork, Q534) 并进本地系列的另一些 DMM 系列的作品: (作品, 其中第一次带进来的番号, 没查成的原因)."""
+        works: list[SeriesWork] = []
+        backfill: set[str] = set()
+        failed: SeriesLookupError | None = None
+        ids = await self._repo.list_merged_series_ids(catalog_id)
+        if not ids:
+            return works, backfill, failed
+        known = {row.number.upper() for row in await self._repo.list_series_catalog_works(catalog_id)}
+        for series_id in ids:
+            try:
+                more = await source.list_works(series_id)
+            except SeriesLookupError as e:
+                more, failed = e.works, e
+            except SourceError as e:
+                if e.reason is not FailureReason.NOT_FOUND:  # 系列页已删除: 没有可取的, 不算没查成
+                    failed = SeriesLookupError(f"并进来的系列 {series_id} 查询")
+                    logger.warning("merged series works fetch failed", series_id=series_id, error=str(e))
+                continue
+            numbers = {work.number.upper() for work in more}
+            if not numbers & known:
+                backfill |= numbers
+            works.extend(more)
+        return works, backfill, failed
 
     async def _with_dvd_covers(self, catalog_id: int, works: Sequence[SeriesWork]) -> list[SeriesWork]:
         """(fork) 带上同一部片的 DVD 封套候选, 给只有竖版封面的作品用; 原片番号取刚判好的种类."""

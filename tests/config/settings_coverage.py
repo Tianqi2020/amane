@@ -689,6 +689,12 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "compilation.series_folder": (
         "tests/compilation/test_placement.py::test_compilations_leave_for_their_own_folders",
     ),
+    "compilation.discard_folder": (
+        "tests/compilation/test_discard_placement.py::test_candidates_leave_before_compilations",
+    ),
+    "compilation.discard_series_folder": (
+        "tests/compilation/test_discard_placement.py::test_candidates_leave_before_compilations",
+    ),
     "compilation.folder_kinds": ("tests/compilation/test_placement.py::test_nothing_is_split_off",),
     "compilation.sound_take": ("tests/compilation/test_sound_service.py::test_transcoded_files_are_taken_at_any_hour",),
     "compilation.sound_find": ("tests/compilation/test_sound_service.py::test_comparing_can_be_off_while_taking",),

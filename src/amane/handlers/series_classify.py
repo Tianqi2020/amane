@@ -8,19 +8,22 @@
 - (fork) 规则没有结论 (没判定也没疑例) 时保留大模型的合集判定, 不看版本 (说的是作品自身, 补日文标题把版本归零后仍成立; 没有疑例就没有可重问的),
   规则明确排除合集的除外; 有疑例时仍按版本: 版本旧的重问;
 - (fork) ``use_llm=False`` 时规则撤回了原来的非正片判定、改成疑例的, 先退回正片, 下次分类再问大模型;
+- (fork) 合集识别认定是合集 / 重新剪辑的番号记「合集」/「重发」, 来源 ``compilation``, 优先于规则与大模型、不问大模型;
+  结论撤掉后按规则重判; 盖掉大模型的回答时另存原答案, 撤掉时疑例仍在、规则版本没变就恢复原答案, 不重问;
 - 人工改过的 (``manual``) 不覆盖. ``dry_run`` 只算不写 (也不问大模型, 只数出要问的部数).
 """
 
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import structlog
 
 from .. import task_issues  # (fork)
+from ..compilation.numbers import number_key  # (fork)
 from ..crawlers.series import SeriesLookupError  # (fork)
-from ..crawlers.series_facts import WorkFact, WorkKey, dmm_page_runtime, is_version_cid
+from ..crawlers.series_facts import WorkFact, WorkKey, dmm_page_runtime
 from ..crawlers.series_kinds import (
     BEST_CATEGORY_IDS,
     LONG_CATEGORY_IDS,
@@ -37,6 +40,7 @@ from ..llm.series_kind import KindQuestion, KindRuling, SeriesKindJudge, batch_q
 
 if TYPE_CHECKING:
     from ..crawlers.series import SeriesCatalogSource
+    from ..db.repos import SeriesKindHint
     from ..db.repository import Repository
     from ..sources import SourcesStore
 
@@ -102,18 +106,29 @@ def _labels(entry: KindEntry) -> tuple[str, ...]:
 
 
 def _same(row: SeriesCatalogWork, update: WorkKindUpdate) -> bool:
-    return (row.kind, row.kind_source, row.kind_reason, row.kind_of, row.kind_version) == (
+    return (row.kind, row.kind_source, row.kind_reason, row.kind_of, row.kind_version, row.llm_answer) == (
         update.kind,
         update.source,
         update.reason,
         update.of,
         update.version,
+        update.llm_answer,
     )
 
 
 def _moved(row: SeriesCatalogWork, update: WorkKindUpdate) -> bool:
     """种类或原片变了 (只是来源、理由或版本号更新不算变化)."""
     return (row.kind, row.kind_of) != (update.kind, update.of)
+
+
+def _llm_answer(row: SeriesCatalogWork) -> dict[str, Any]:
+    """(fork) 大模型原答案的留底 (``SeriesCatalogWork.llm_answer``)."""
+    return {
+        "kind": row.kind.value,
+        "kind_of": row.kind_of,
+        "kind_reason": row.kind_reason,
+        "kind_version": row.kind_version,
+    }
 
 
 class SeriesKindClassifier:
@@ -140,6 +155,7 @@ class SeriesKindClassifier:
         report = ClassifyReport()
         updates: list[WorkKindUpdate] = []
         pending: list[_Pending] = []
+        hints = await self._repo.compilation_series_kinds()  # (fork)
         for catalog_id in catalog_ids:
             catalog = await self._repo.get_series_catalog(catalog_id)
             if catalog is None:
@@ -152,7 +168,7 @@ class SeriesKindClassifier:
             except SeriesLookupError as e:  # (fork) 缺资料下的结论会盖掉原来的, 这个清单这次不判
                 report.warnings.append(f"清单 {catalog.name}: {e}")
                 continue
-            self._plan(catalog.name, rows, report, updates, pending, use_llm=use_llm)
+            self._plan(catalog.name, rows, report, updates, pending, use_llm=use_llm, hints=hints)
         if use_llm:
             await self._ask(pending, report, updates, dry_run=dry_run)
         # (fork) use_llm=False (规则登记的自动重跑): 规则判不出的作品原样不动 (不写「待大模型判定」, 免得盖掉以前大模型的判定)
@@ -197,7 +213,7 @@ class SeriesKindClassifier:
     async def _fill_facts(
         self, rows: list[SeriesCatalogWork], source: SeriesCatalogSource | None, *, dry_run: bool
     ) -> None:
-        """(fork) 按作品编号从官方资料库更新清单资料 (``crawlers/series_facts.py``): 片长以官方为准, 发售日与演员只补空的,
+        """(fork) 按作品编号从官方资料库更新清单资料 (``crawlers/series_facts.py``): 片长首选同一商品编号的 DMM 页, 其次官方资料库, 发售日与演员只补空的,
         另记实体发售日 (以这次算出的为准, 算不出就清掉: 它只是镜像原始行的推导值, 没有手工填写; 镜像里认不出这部作品时不动).
         ``rows`` 就地更新, 判种类用的就是新值."""
         if source is None:
@@ -209,7 +225,7 @@ class SeriesKindClassifier:
         unlisted: list[WorkTraitsUpdate] = []  # 镜像里认不出、只有 DMM 页片长的作品
         for work_id, row in by_id.items():
             fact = found.get(work_id)
-            page_mins = None if fact and fact.runtime_mins else await self._page_runtime(row)
+            page_mins = await self._page_runtime(row)
             if fact is None:
                 if page_mins and page_mins != row.runtime_mins:
                     row.runtime_mins = page_mins
@@ -231,9 +247,10 @@ class SeriesKindClassifier:
             await self._repo.save_series_work_traits(unlisted)
 
     async def _page_runtime(self, row: SeriesCatalogWork) -> int | None:
-        """(fork, Q534, A-08) 版本 / 再贩条目在官方资料库里给不出片长时, 用来源库里同一商品编号的 DMM 页片长; 没有就不动存值."""
+        """(fork, Q534, A-08) 片长首选 DMM: 来源库里同一商品编号的 DMM 页片长. 官方资料库同一商品编号的配信行可能与 DMM 页不一样.
+        没有这样的页返回 ``None``, 照官方资料库的."""
         cid = row.content_id
-        if self._sources is None or not cid or not is_version_cid(cid):
+        if self._sources is None or not cid:
             return None
         pages = await self._sources.movie_detail_payloads(subject_key=row.number.upper(), site_key="dmm")
         return dmm_page_runtime(cid, pages or [])
@@ -247,6 +264,7 @@ class SeriesKindClassifier:
         pending: list[_Pending],
         *,
         use_llm: bool,
+        hints: Mapping[str, SeriesKindHint],
     ) -> None:
         entries = [
             KindEntry(
@@ -269,7 +287,21 @@ class SeriesKindClassifier:
             if row.kind_source is SeriesKindSource.MANUAL:
                 report.kinds[row.kind.value] += 1
                 continue
+            # (fork) 合集识别认定的. 版本不套: 比对键去掉了分隔符, 租赁版 ``T-28523`` 会撞上卖断版 ``T28-523``
             verdict = outcome.verdicts.get(row.number)
+            edition = row.kind is SeriesWorkKind.EDITION or (
+                verdict is not None and verdict.kind is SeriesWorkKind.EDITION
+            )
+            if not edition and (hint := hints.get(number_key(row.number))) is not None:
+                answer = _llm_answer(row) if row.kind_source is SeriesKindSource.LLM else row.llm_answer
+                target = WorkKindUpdate(
+                    row.id, hint.kind, SeriesKindSource.COMPILATION, hint.reason, hint.of, RULE_VERSION, answer
+                )
+                report.kinds[target.kind.value] += 1
+                if not _same(row, target):
+                    updates.append(target)
+                    report.changed += _moved(row, target)
+                continue
             case = outcome.cases.get(row.number)
             # 大模型的回答只对它回答的那个疑例有效: 规则改判后疑例不在了 (比如对方被认成租赁版), 旧回答作废.
             kept_llm = case is not None and row.kind_source is SeriesKindSource.LLM and row.kind_version == RULE_VERSION
@@ -282,6 +314,24 @@ class SeriesKindClassifier:
                 report.kinds[row.kind.value] += 1
                 continue
             elif (
+                row.kind_source is SeriesKindSource.COMPILATION
+                and (saved := row.llm_answer) is not None
+                and (
+                    saved["kind_version"] == RULE_VERSION
+                    if case is not None
+                    # 没有疑例就没有可重问的: 合集判定照下面的保留规则, 不看版本
+                    else saved["kind"] == SeriesWorkKind.COMPILATION.value and row.number not in outcome.not_compilation
+                )
+            ):  # (fork) 合集结论撤掉了: 恢复被它盖掉的大模型回答
+                target = WorkKindUpdate(
+                    row.id,
+                    SeriesWorkKind(saved["kind"]),
+                    SeriesKindSource.LLM,
+                    saved["kind_reason"],
+                    saved["kind_of"],
+                    saved["kind_version"],
+                )
+            elif (
                 case is None
                 and row.kind_source is SeriesKindSource.LLM
                 and row.kind is SeriesWorkKind.COMPILATION
@@ -292,9 +342,9 @@ class SeriesKindClassifier:
             elif (
                 case is not None
                 and not use_llm
-                and row.kind_source is SeriesKindSource.RULE
+                and row.kind_source in (SeriesKindSource.RULE, SeriesKindSource.COMPILATION)
                 and row.kind is not SeriesWorkKind.ORIGINAL
-            ):  # (fork) 原来的规则判定已撤回; 这次不问大模型也不能留着
+            ):  # (fork) 原来的规则 / 合集识别判定已撤回; 这次不问大模型也不能留着
                 target = WorkKindUpdate(
                     row.id, SeriesWorkKind.ORIGINAL, SeriesKindSource.RULE, f"待大模型判定 ({case.why})", None, 0
                 )

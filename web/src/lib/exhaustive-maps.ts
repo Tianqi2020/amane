@@ -19,6 +19,7 @@ import type {
   Cloud115PlanView,
   CompilationFilterKind,
   CompilationKind,
+  CompilationOverlapFilter,
   CompletenessItem,
   ContentType,
   DownloadableResource,
@@ -28,6 +29,7 @@ import type {
   FacetSortField,
   FeedItemReadState,
   FeedItemState,
+  FilmForm,
   ForumSource,
   LibraryAutomation,
   LibraryIngest,
@@ -564,6 +566,11 @@ export const LINK_LEVELS = exhaustiveTuple<LinkLevel>()(
   "candidate",
 );
 export const SOURCE_PRESENCES = exhaustiveTuple<SourcePresence>()("all", "some", "none");
+export const COMPILATION_OVERLAP_FILTERS = exhaustiveTuple<CompilationOverlapFilter>()(
+  "candidate",
+  "possible",
+);
+export const FILM_FORMS = exhaustiveTuple<FilmForm>()("digital_short");
 
 /** 论坛链接的来源; 顺序即默认显示顺序 (与后端 ForumSource 对齐). */
 export const FORUM_SOURCES = exhaustiveTuple<ForumSource>()(

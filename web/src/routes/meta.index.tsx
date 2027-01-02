@@ -31,6 +31,8 @@ import {
   CompilationFilterChip,
   type CompilationFilters,
   CompilationFilterSection,
+  compilationFiltersOf,
+  compilationSearchOf,
   isCompilationFilterActive,
   NO_COMPILATION_FILTER,
 } from "@/components/compilation/compilation-filter"; // (fork)
@@ -177,11 +179,7 @@ function MetaIndexPage() {
     category: search.performer_category ?? null,
   };
   // (fork) 合集识别的筛选
-  const compilation: CompilationFilters = {
-    kind: search.compilation_kind ?? null,
-    presence: search.compilation_presence ?? null,
-    level: search.compilation_level ?? null,
-  };
+  const compilation = compilationFiltersOf(search);
   const performerFlagActive = performerFlag.level !== null || performerFlag.category !== null;
   const plotTranslation = search.plot_translation ?? null;
   const completenessActive =
@@ -239,6 +237,8 @@ function MetaIndexPage() {
     compilation_kind: compilation.kind ? [compilation.kind] : undefined, // (fork)
     compilation_presence: compilation.presence ?? undefined, // (fork)
     compilation_level: compilation.level ?? undefined, // (fork)
+    compilation_overlap: compilation.overlap ?? undefined, // (fork)
+    compilation_form: compilation.form ?? undefined, // (fork)
     plot_translation: plotTranslation ?? undefined,
     favorite: search.favorite, // (fork) 收藏按钮
     wanted: search.wanted, // (fork) 想要按钮
@@ -478,9 +478,7 @@ function MetaIndexPage() {
     void navigate({
       search: (prev) => ({
         ...prev,
-        compilation_kind: value.kind ?? undefined,
-        compilation_presence: value.presence ?? undefined,
-        compilation_level: value.level ?? undefined,
+        ...compilationSearchOf(value),
         page: 1,
       }),
     });

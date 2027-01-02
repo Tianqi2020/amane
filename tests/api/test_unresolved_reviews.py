@@ -7,6 +7,8 @@ import pytest
 from sqlmodel import col, select
 
 from amane.api.routes import unresolved_reviews
+from amane.compilation.kinds import OverlapBasis, OverlapPresence, OverlapRelation
+from amane.compilation.models import Judgment, Overlap
 from amane.db.models import (
     Actor,
     ActorFieldReview,
@@ -28,6 +30,7 @@ from tests.helpers import NUMBER_ONLY_TEMPLATE
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from fastapi import FastAPI
     from httpx2 import AsyncClient, Response
 
     from amane.db.repository import Repository
@@ -818,3 +821,59 @@ async def test_review_changed_while_applying_is_a_conflict(
     assert resp.status_code == 409
     row = await repo.get_image_review(review_id)
     assert row is not None and row.status is ImageReviewStatus.PENDING
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_summary_lists_discard_entering_and_leaving(
+    client: AsyncClient, repo: Repository, app: FastAPI, tmp_path: Path
+) -> None:
+    """(fork) 落盘前确认列出这次整理会移进待弃置的片, 和标记已撤、会移回的片."""
+    root, discard = tmp_path / "2D单集", tmp_path / "待弃置单集"
+    source = await _film(repo, "SRC-001")
+    entering = await _film(repo, "XYZ-001")
+    stale = await _film(repo, "XYZ-002")
+    normal = await repo.create_library(name="2D单集", path=str(root), video_template=NUMBER_ONLY_TEMPLATE)
+    aside = await repo.create_library(name="待弃置", path=str(discard), video_template=NUMBER_ONLY_TEMPLATE)
+    for library, number, meta_id, folder in ((normal, "XYZ-001", entering, root), (aside, "XYZ-002", stale, discard)):
+        assert library.id is not None
+        await repo.create_media_file(
+            library.id,
+            path=str(folder / f"{number}.mp4"),
+            number=number,
+            status=MediaFileStatus.SCRAPED,
+            metadata_id=meta_id,
+        )
+    overlap = Overlap(
+        entering, source, "SRC-001", OverlapPresence.CANDIDATE, OverlapRelation.RECUT_OF, OverlapBasis.USER
+    )
+    await repo.replace_compilations(Judgment(overlaps=(overlap,)))
+
+    assert (await client.get("reviews/unresolved")).json()["summary"]["discard"] is None
+
+    app.state.runtime.config.hot.compilation.discard_folder = str(discard)
+    found = (await client.get("reviews/unresolved")).json()["summary"]["discard"]
+    assert [
+        (item["metadata_id"], item["number"], item["relation"], item["other_number"]) for item in found["entering"]
+    ] == [(entering, "XYZ-001", "recut_of", "SRC-001")]
+    # 整理记录里没有来历: 找不到原来的媒体库, home 为空.
+    assert [(item["metadata_id"], item["number"], item["home"]) for item in found["leaving"]] == [
+        (stale, "XYZ-002", None)
+    ]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_broken_discard_overview_does_not_break_the_page(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def broken(*_: object) -> None:
+        raise OSError("网络盘没有响应")
+
+    monkeypatch.setattr("amane.api.routes.unresolved_reviews.discard_overview", broken)
+    response = await client.get("reviews/unresolved")
+    assert response.status_code == 200
+    assert response.json()["summary"]["discard"] == {
+        "entering": [],
+        "leaving": [],
+        "problem": "failed",
+        "problem_libraries": [],
+    }
