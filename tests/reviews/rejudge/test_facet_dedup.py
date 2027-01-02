@@ -133,7 +133,7 @@ async def test_sync_nfo_only_when_asked(repo: Repository) -> None:
 
 
 async def test_sync_nfo_follows_the_setting(repo: Repository) -> None:
-    """设置里关了 NFO 同步时, 重审勾了同步也不改片库."""
+    """(Q429) 设置里关了 NFO 同步时, 重审勾了同步也不改片库."""
     from amane.db.models import TaskType
 
     hot = _hot()

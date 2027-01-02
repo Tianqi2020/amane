@@ -21,8 +21,8 @@ from amane.handlers.rule_rerun import fewer_actors, reparse_sites
 from amane.lineage.rule_changes import RULE_CHANGES
 from amane.lineage.rule_changes_movie import MOVIE_RULES_REFETCH, MOVIE_RULES_REPARSE
 from amane.lineage.store import LineageStore
-from amane.sources import RAW_PAGES_DB_NAME, SOURCES_DB_NAME, RawPageStore, SourcesStore
-from amane.sources.reparse import SUPPORTED_SITES, films_reparse_would_change, reparse_movies
+from amane.sources import RAW_PAGES_DB_NAME, SOURCES_DB_NAME, RawPageStore, SourcesStore, reparse
+from amane.sources.reparse import SUPPORTED_SITES, reparse_movies
 from amane.sources.reparse_sync import sync_all_reparsed, sync_reparsed
 from amane.sources.store import decode_payload
 
@@ -517,4 +517,4 @@ async def test_q521_backfilled_snapshot_finds_the_page_of_the_row_it_replaced(
     await _record(sources, "hmv", _HMV_OLD, HMV_URL, [_page(HMV_URL, _hmv_page("DVD", "紹介。収録時間: 110分"))])
     await _record(sources, "hmv", {**_HMV_OLD, "title": "テスト作品 "}, HMV_URL, [])
 
-    assert await films_reparse_would_change(sources, ["hmv"], {1}) == {1}
+    assert await reparse.films_reparse_would_change(sources, ["hmv"], {1}) == {1}

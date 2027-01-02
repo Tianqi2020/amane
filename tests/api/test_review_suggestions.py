@@ -38,6 +38,7 @@ async def test_suggest_without_llm_does_nothing_and_says_so(client: AsyncClient,
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_batch_list_and_confirm_costar_suggestions(client: AsyncClient, repo: Repository) -> None:
+    """(Q431) 批量确认要带用户看到的条目, 清单打开之后新出的建议不动."""
     meta = await repo.upsert_metadata(number="RSG-002", title="t")
     assert meta.id is not None
     await repo.replace_costar_records(meta.id, [_entry("甲"), _entry("乙"), _entry("丙")])

@@ -342,3 +342,19 @@ describe("剧照条: 只显示能加载的图", () => {
     expect(onShownChange).toHaveBeenLastCalledWith(2);
   });
 });
+
+describe("看图: 作品组里点图", () => {
+  it("Q302: 左右各两个按钮 (翻剧照 / 换作品), 点图关闭 (C-18)", () => {
+    const onClose = vi.fn();
+    const items = [
+      { number: "A-1", images: ["/a1.jpg", "/a1b.jpg"] },
+      { number: "A-2", images: ["/a2.jpg"] },
+    ];
+    render(<FanartLightbox works={{ items, initialNumber: "A-1" }} onClose={onClose} />);
+    for (const name of ["prevStill", "nextStill", "prevWork", "nextWork"]) {
+      expect(screen.getByRole("button", { name: `lightbox.${name}` })).toBeTruthy();
+    }
+    fireEvent.click(screen.getByRole("img"));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});

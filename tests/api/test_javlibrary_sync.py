@@ -148,7 +148,7 @@ async def test_diffs_decisions_history_and_clearing(client: AsyncClient, repo: R
 
 
 async def test_bulk_decision_refused_when_the_list_changed(client: AsyncClient, repo: Repository) -> None:
-    """(fork) 整类 / 全部只处理看过的那份: 之后账号里多了一条, 什么都不做."""
+    """(fork, Q431) 整类 / 全部只处理看过的那份: 之后账号里多了一条, 什么都不做."""
     await _account(repo)
     seen = (await client.get("javlibrary-sync/diffs")).json()["snapshots"]
     await repo.javlibrary_remote_replace(

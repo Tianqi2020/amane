@@ -20,7 +20,7 @@ from amane.config import HotSettings
 from amane.config.manager import NfoImportConfig
 from amane.db.models import FacetKind
 from amane.enums import ApiType, Language, MetadataField
-from amane.llm import TranslationCache, build_translator, service_process
+from amane.llm import TranslationCache, build_translator, service_process, translation_check
 from amane.llm.adjudicator import build_adjudicator
 from amane.llm.availability import Pause, TranslationGate
 from amane.llm.claude_cli import ClaudeCliClient, CliAnswer
@@ -29,7 +29,6 @@ from amane.llm.failures import collect_failures, record_failure
 from amane.llm.model_switch import ModelSwitch
 from amane.llm.service_guard import BackendProbe, TranslationServiceGuard
 from amane.llm.term_guard import protect
-from amane.llm.translation_check import rewritten_names
 from amane.llm.translator import LLMTranslator
 from amane.utils.refusal import is_translation_refusal
 
@@ -113,6 +112,7 @@ def test_q515_inner_collector_does_not_swallow_the_task_count() -> None:
 
 def test_q602_a_name_kept_once_but_rewritten_elsewhere_is_found() -> None:
     """Q602 (台账例 NACR-838 「めあ→梅亚」): 名在一处保住、别处被改写, 按出现次数查出; 换成代词的不算."""
+    rewritten_names = translation_check.rewritten_names
     source = "めあは帰った。教授の手はめあの腰へ。"
     rewritten = "めあ回家了。教授的手伸向了梅亚的腰间。"
     pronoun = "めあ回家了。教授的手伸向了她的腰间。"

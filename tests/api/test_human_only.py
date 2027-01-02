@@ -285,7 +285,9 @@ _DATA_DESTROYING = [
 async def test_data_destroying_writes_need_the_user(
     client: AsyncClient, method: str, path: str, body: dict[str, object] | None
 ) -> None:
-    """脚本不带同意原话 403; 带上原话、或界面里点的, 过得了这道闸 (后面按各自的规则答复)."""
+    """脚本不带同意原话 403; 带上原话、或界面里点的, 过得了这道闸 (后面按各自的规则答复).
+
+    (Q429) 名单含批量改写 NFO 与海报、补写 movie.nfo、测试模式撤回与清残留."""
     from_ui = await client.request(method, path, json=body)
     assert from_ui.json() != {"detail": REFUSAL}
     as_script(client)
