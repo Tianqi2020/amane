@@ -232,11 +232,6 @@ async def test_version_markers_decide_what_counts_as_the_same(world: World, mark
     assert len(kept) == 1, result
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="Q628: 只有文件夹名写着「AI破解版」时判成普通版, 和库里普通版被当成同名重复",
-)
 async def test_version_folder_decides_the_version(world: World) -> None:
     """A-37: 以文件夹为主; 文件夹写着破解的, 和库里普通版不是同一版本."""
     world.put(BBB_IN_STOCK, "old-bbb")
