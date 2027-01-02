@@ -908,6 +908,7 @@ async def resolve_with_llm(
         1
         for a, b in zip(records, out, strict=True)
         for x, y in zip(a.spans, b.spans, strict=True)
-        if (x.status, x.fill) != (y.status, y.fill)
+        # (fork, Q410 G04b-13) 退回待审不是采用
+        if y.status is not UnmaskStatus.REVIEW and (x.status, x.fill) != (y.status, y.fill)
     )
     return out, stats
