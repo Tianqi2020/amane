@@ -19,7 +19,7 @@ from amane.crawlers.r18dev.models import R18Person, R18Video, R18VideoDetail
 from amane.db.repository import Repository
 from amane.handlers.rule_rerun import fewer_actors, reparse_sites
 from amane.lineage.rule_changes import RULE_CHANGES
-from amane.lineage.rule_changes_movie import MOVIE_RULES_REPARSE
+from amane.lineage.rule_changes_movie import MOVIE_RULES_REFETCH, MOVIE_RULES_REPARSE
 from amane.lineage.store import LineageStore
 from amane.sources import RAW_PAGES_DB_NAME, SOURCES_DB_NAME, RawPageStore, SourcesStore
 from amane.sources.reparse import SUPPORTED_SITES, films_reparse_would_change, reparse_movies
@@ -504,7 +504,9 @@ def test_q521_previously_unsupported_sources_are_reparsed() -> None:
     added = {"dmm", "wayback_dmm", "javdb", "javlibrary", "javbus", "avbase", "deeps", "javdatabase", "jptt"}
     assert added <= set(SUPPORTED_SITES)
     rerun = set(MOVIE_RULES_REPARSE["part7a-reparse-gaps"]) | set(MOVIE_RULES_REPARSE["part7a-parsers"])
-    assert set(SUPPORTED_SITES) <= rerun
+    # 之后才加的新来源 (如 avwikidb) 装前没有旧快照, 靠它自己的重抓登记补, 不进这两条重新解析名单
+    refetched = {site for sites in MOVIE_RULES_REFETCH.values() for site in sites}
+    assert set(SUPPORTED_SITES) - rerun <= refetched
 
 
 @pytest.mark.asyncio
