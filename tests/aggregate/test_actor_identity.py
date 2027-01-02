@@ -1245,6 +1245,23 @@ class TestCrossSiteNumberRelease:
             assert assessment.detail["cross_site_with"] == "minnano"
             assert THIN_ZERO_OVERLAP not in assessment.detail  # 放行的不留待核对标记
 
+    @pytest.mark.parametrize(
+        ("numbers", "evidence"),
+        [
+            (["ZZZ-001", "BBB-001"], Evidence.FOREIGN),
+            (["ZZZ-001", "BBB-001", "BBB-002"], Evidence.FOREIGN),
+            (["BBB-001", "BBB-002", "BBB-003"], Evidence.CONFIRMED),
+        ],
+    )
+    def test_q319_one_shared_number_does_not_undo_an_official_cast_conflict(
+        self, numbers: list[str], evidence: Evidence
+    ) -> None:
+        """(fork, Q319⑤, 清单 B-12) 官方名单冲突超过比例判的「不是同一人」, 不因与别的页面重合一两个作品号翻掉; 够 3 部照旧放行."""
+        ok = ActorMetadata(name="展示名", film_numbers=["AAA-001", "BBB-001", "BBB-002", "BBB-003", "BBB-004"])
+        page = ActorMetadata(name="展示名", film_numbers=numbers, films_complete=True)
+        resolution = _resolve({"minnano": ok, "javdb": page}, _conflicting(LIBRARY), name="展示名")
+        assert resolution.assessments["javdb"].evidence is evidence
+
     def test_page_of_the_costar_in_the_same_cast_list_is_not_released(self) -> None:
         """库里的影片都与页面那位同在一份出演名单 (``shared_only``): 必是另一个人, 作品表与本人页面重合也不放行."""
         ok = ActorMetadata(name="展示名", film_numbers=["AAA-001", "BBB-001", "BBB-002", "BBB-003"])

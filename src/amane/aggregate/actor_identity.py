@@ -1490,7 +1490,7 @@ def _release_by_cross_site_numbers(
 
     (fork) 零重合判成 ``FOREIGN`` 或只差几部待核对 (``THIN_ZERO_OVERLAP``) 的站 (人工维护的作品表漏了库里的片) 也看: 与别的站 (不限站点组:
     抄了本人页面的作品表也还是本人) 已核对通过 (任何依据) 的页面重合够 ``CROSS_SITE_MIN_COMMON`` 部就放行, 重合 1 部起至少不判「不是同一人」、
-    不转待核对, 降为 ``NONE`` 照常按名字处置. 按罗马字归页的站混着同音的别人时不作证 (``name_keyed_pages``)."""
+    不转待核对, 降为 ``NONE`` 照常按名字处置 (按官方名单冲突判的 ``FOREIGN`` 除外, 要够 ``CROSS_SITE_MIN_COMMON`` 部). 按罗马字归页的站混着同音的别人时不作证 (``name_keyed_pages``)."""
     anchors = {
         site: numbers
         for site, meta in present.items()
@@ -1516,7 +1516,9 @@ def _release_by_cross_site_numbers(
             ),
             default=(0, ""),
         )
-        if foreign and MIN_COMMON_FILMS <= best[0] < CROSS_SITE_MIN_COMMON:
+        # (fork, Q319, 清单 B-12) 按官方出演者名单冲突判的「不是同一人」, 一两个作品号的重合翻不掉 (够 ``CROSS_SITE_MIN_COMMON`` 部照旧放行)
+        disproved = a.evidence is Evidence.FOREIGN and bool(a.detail.get("official_conflict_count"))
+        if foreign and not disproved and MIN_COMMON_FILMS <= best[0] < CROSS_SITE_MIN_COMMON:
             assessments[site] = dataclasses.replace(
                 a,
                 evidence=Evidence.NONE,
