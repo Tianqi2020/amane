@@ -181,7 +181,10 @@ describe("「传输」页", () => {
     left = { folder: "/取回", films: 2, size: 10, places: ["/旧"] };
     await open(<Cloud115TransfersTab />);
     await click(await button(/fetchFolder\.move/));
-    expect(posts()[0]?.path).toBe("/relocate");
+    // 挪文件: 先问
+    expect(posts()).toEqual([]);
+    await click(await dialogButton(/fetchFolder\.move/));
+    await waitFor(() => expect(posts()[0]?.path).toBe("/relocate"));
   });
 });
 
@@ -271,11 +274,11 @@ describe("云下载", () => {
     ...changes,
   });
 
-  it.each<[string, Partial<Cloud115JobItem>, RegExp, string]>([
-    ["番号对不上可以照样要", { can_accept: true }, /cloudDownload\.accept/, "/1/accept"],
-    ["可以换一个帖子", { can_change_post: true }, /anotherPost/, "/1/another-post"],
-    ["下好的可以取回", { can_fetch: true }, /fetch\.action/, "/1/fetch"],
-  ])("传输页: %s", async (_name, changes, label, path) => {
+  it.each<[string, Partial<Cloud115JobItem>, RegExp, string, boolean]>([
+    ["番号对不上可以照样要", { can_accept: true }, /cloudDownload\.accept/, "/1/accept", true],
+    ["可以换一个帖子", { can_change_post: true }, /anotherPost/, "/1/another-post", true],
+    ["下好的可以取回", { can_fetch: true }, /fetch\.action/, "/1/fetch", false],
+  ])("传输页: %s", async (_name, changes, label, path, asks) => {
     jobs = [cloud(changes)];
     await open(<Cloud115TransfersTab />);
     await screen.findByText("ABC-001 4K");
@@ -283,6 +286,11 @@ describe("云下载", () => {
       screen.queryAllByRole("button", { name: /accept|anotherPost|fetch\.action/ }),
     ).toHaveLength(1);
     await click(await button(label));
+    if (asks) {
+      // 接着改 115 账号的两样先问
+      expect(posts()).toEqual([]);
+      await click(await dialogButton(label));
+    }
     await waitFor(() => expect(posts()).toMatchObject([{ path }]));
   });
 

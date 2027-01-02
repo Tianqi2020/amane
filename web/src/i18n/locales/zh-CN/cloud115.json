@@ -586,6 +586,8 @@
     "transcodeOff": "先在「转码」页选转好的影片放在哪"
   },
   "fetchFolder": {
+    "moveTitle": "搬动取回的影片",
+    "moveConfirm": "把 {{count}} 部取回的影片 ({{size}}) 从 {{places}} 移到 {{folder}}. 已经入库的不移",
     "title": "取回的影片放在哪",
     "label": "本机文件夹",
     "hint": "每部片一个番号文件夹. 放在开着监控的媒体库里会自动入库",
@@ -610,6 +612,8 @@
     "moveConfirm": "在 115 上把 {{count}} 部云下载的影片搬到 {{folder}}. 不经过本机"
   },
   "cloudDownload": {
+    "acceptConfirm": "确认 {{name}} 下到的就是要的片 (番号对不上也收下)? 收下后接着处理 115 上的这份云下载, 放进它的番号文件夹",
+    "anotherPostConfirm": "{{name}} 改用论坛另一个帖子的链接交给 115 云下载, 会再用云下载配额. 已经下到 115 上的留着",
     "action": "交给 115",
     "all": "交给 115 云下载 ({{count}})",
     "confirm": "把 {{count}} 部片在论坛找到的磁力或 ed2k 链接交给 115 云下载. 每部先用清晰度最好的帖子, 下不成自动换下一个, 会用掉云下载配额",

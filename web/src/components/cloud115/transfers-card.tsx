@@ -50,6 +50,22 @@ export function TransfersCard({ status }: { status: Cloud115JobsStatus }) {
       if (ok) upload.mutate({ body: { seen } });
     });
   };
+  const askRelocate = () => {
+    const seen = left.data?.seen ?? "";
+    void confirm({
+      title: t("fetchFolder.moveTitle"),
+      message: t("fetchFolder.moveConfirm", {
+        count: left.data?.films ?? 0,
+        size: formatFileSize(left.data?.size ?? 0),
+        places: (left.data?.places ?? []).join(", "),
+        folder: status.fetch_folder,
+      }),
+      confirmLabel: t("fetchFolder.move"),
+      danger: false,
+    }).then((ok) => {
+      if (ok) relocate.mutate({ body: { seen } });
+    });
+  };
   const askMoveCloud = () => {
     const films = cloudLeft.data?.films ?? 0;
     const seen = cloudLeft.data?.seen ?? "";
@@ -143,7 +159,7 @@ export function TransfersCard({ status }: { status: Cloud115JobsStatus }) {
           left={left.data}
           message="fetchFolder.staying"
           moving={relocate.isPending}
-          onMove={() => relocate.mutate({ body: { seen: left.data?.seen ?? "" } })}
+          onMove={askRelocate}
         />
         <Group gap="xs">
           <Text size="sm" style={{ overflowWrap: "anywhere" }}>
