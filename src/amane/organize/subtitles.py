@@ -81,7 +81,7 @@ def place_subtitles(
     (fork) 落盘出错的追加进 ``failed``, 由调用方记进任务结果与告警栏.
     """
     conflicted: list[SubtitleConflict] = []
-    planned: set[str] = set()  # 本批已定下的目标 (不分大小写)
+    planned: set[str] = set()  # (fork) 本批已定下的目标 (不分大小写)
 
     def render(sub: Path, template: str | None = None) -> Path:
         return resolve_subtitle_path(
@@ -97,10 +97,10 @@ def place_subtitles(
             file_info=file_info,
             safe_dirs=safe_dirs,
             actor_genders=actor_genders,
-            template=template,
+            template=template,  # (fork)
         )
 
-    for sub in sources:
+    for sub in sources:  # (fork)
         dest = render(sub)
         if str(dest).casefold() in planned:
             # 新模板下与本批另一字幕撞名: 排序靠后的退回旧规则, 保留源字幕文件名; 仍撞才走冲突处理.
@@ -112,7 +112,7 @@ def place_subtitles(
             target_stem=dest.stem,
             mode=mode,
             suffix=dest.suffix,
-            library_root=Path(library.root_for(sub)),
+            library_root=Path(library.root_for(sub)),  # (fork)
         )
         match result.outcome:
             case PlaceOutcome.PLACED:

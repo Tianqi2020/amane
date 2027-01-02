@@ -5,7 +5,7 @@ from __future__ import annotations
 import threading
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -102,3 +102,25 @@ def test_concurrent_writers_do_not_lose_queued_rows(tmp_path: Path, monkeypatch:
     first.join()
 
     assert [item["row"] for item in worklog._read_pending(pending)] == [["a"], ["b"]]
+
+
+def test_queueing_while_locked_does_not_reread_the_queue(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """(G06b-10) 工作记录被占用时每排一行不把整份排队文件读一遍: 只在第一次读."""
+    pending = tmp_path / "data" / worklog.PENDING_FILENAME
+    root = tmp_path / "lib"
+    root.mkdir()
+    worklog._queue(pending, tmp_path / "other", ["old"])
+    _lock(monkeypatch)
+    reads: list[Path] = []
+    read_text = Path.read_text
+
+    def counting(path: Path, *args: Any, **kwargs: Any) -> str:
+        if path == pending:
+            reads.append(path)
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", counting)
+    for i in range(5):
+        worklog._append_or_queue(root, None, [[f"row-{i}"]], pending)
+
+    assert len(reads) <= 1

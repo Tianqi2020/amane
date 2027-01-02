@@ -100,11 +100,11 @@ def execute_organize(
     mode: MoveMode,
     *,
     suffix: str | None = None,
-    library_root: Path | None = None,
+    library_root: Path | None = None,  # (fork)
 ) -> OrganizeResult:
     """落盘单元, 一次一个文件.
 
-    写盘经 ``library.fsops``: 测试模式开启时记账且不真删 (``library_root`` 决定存放处位置).
+    (fork) 写盘经 ``library.fsops``: 测试模式开启时记账且不真删 (``library_root`` 决定存放处位置).
 
     目标被占用时不改名、不动磁盘, 返回 CONFLICT 交给调用方记账; 冲突不自动解决.
     例外是 `.strm` 指针: 目标由源重建, 内容不同即换掉.
@@ -117,7 +117,7 @@ def execute_organize(
         return OrganizeResult(outcome=PlaceOutcome.FAILED, error=f"源文件不存在: {source}")
 
     try:
-        fsops.mkdir(target_dir, library_root=library_root)
+        fsops.mkdir(target_dir, library_root=library_root)  # (fork)
         dest = video_dest(target_dir, target_stem, disk_source, suffix)
         with stall.watched(disk_source, dest):  # (fork, Q425)
             check = target_state.sync(disk_source, dest)
@@ -129,10 +129,10 @@ def execute_organize(
                 # 旧指针是上一轮整理的产物: 内容一致即已就位, 不一致则移除, 由本轮重新落盘.
                 if disk_source.read_bytes() == dest.read_bytes():
                     if mode is MoveMode.MOVE:
-                        fsops.remove(disk_source, library_root=library_root)
+                        fsops.remove(disk_source, library_root=library_root)  # (fork)
                     return OrganizeResult(outcome=PlaceOutcome.PLACED, dest=dest)
                 logger.info("organize replacing stale pointer", source=str(disk_source), dest=str(dest))
-                fsops.remove(dest, library_root=library_root)
+                fsops.remove(dest, library_root=library_root)  # (fork)
             case TargetState.OCCUPIED:
                 logger.warning("organize target occupied", source=str(disk_source), dest=str(dest))
                 return OrganizeResult(outcome=PlaceOutcome.CONFLICT, dest=dest)
@@ -142,7 +142,7 @@ def execute_organize(
                 )
                 return OrganizeResult(outcome=PlaceOutcome.FAILED, error=check.error)
             case TargetState.FREE:
-                if dest.is_symlink():
+                if dest.is_symlink():  # (fork)
                     # FREE 对断链符号链接也成立 (跟随链接后什么都没有), 但 fsops 的落盘按 lexists 视其为占用.
                     # 只删链接本身 (经记账, 不跟随); 有效链接到不了这里 (会判 SAME 或 OCCUPIED).
                     logger.info("organize replacing dangling symlink", dest=str(dest))
@@ -150,13 +150,13 @@ def execute_organize(
 
         match mode:
             case MoveMode.MOVE:
-                fsops.move(disk_source, dest, library_root=library_root, mover=fsops.staged_move)
+                fsops.move(disk_source, dest, library_root=library_root, mover=fsops.staged_move)  # (fork)
             case MoveMode.COPY:
-                fsops.create(dest, lambda: fsops.staged_copy(disk_source, dest), library_root=library_root)
+                fsops.create(dest, lambda: fsops.staged_copy(disk_source, dest), library_root=library_root)  # (fork)
             case MoveMode.HARDLINK:
-                fsops.create(dest, lambda: dest.hardlink_to(disk_source), library_root=library_root)
+                fsops.create(dest, lambda: dest.hardlink_to(disk_source), library_root=library_root)  # (fork)
             case MoveMode.SYMLINK:
-                fsops.create(dest, lambda: dest.symlink_to(disk_source), library_root=library_root)
+                fsops.create(dest, lambda: dest.symlink_to(disk_source), library_root=library_root)  # (fork)
 
         logger.debug("file organized", source=source.name, dest=str(dest), mode=mode)
         return OrganizeResult(outcome=PlaceOutcome.PLACED, dest=dest)

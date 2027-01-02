@@ -33,8 +33,8 @@ async def finish_restore(
     keep_marked: bool = True,
 ) -> None:
     """``inserted`` = 本批写回的行 (分批提交时每批收尾一次)."""
-    from ..db.models import FacetKind, FacetRuleChange, Publisher, Series, Studio
-    from ..db.repos.facet_helpers import _get_or_create_named
+    from ..db.models import FacetKind, FacetRuleChange, Publisher, Series, Studio  # 与仓库层成环
+    from ..db.repos.facet_helpers import _get_or_create_named  # 顶层导入会和仓库层成环
 
     if record.kind == "agent_session_delete" and _SESSION_NOTE not in result.notes:
         result.notes.append(_SESSION_NOTE)

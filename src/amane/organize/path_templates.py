@@ -44,7 +44,7 @@ EXTRAFANART_NAME_TEMPLATE_DEFAULT = "{index}.jpg"
 # 媒体服务器按视频文件名匹配 NFO, 所以默认跟随 {video_name} (含 CD / 中字段).
 NFO_TEMPLATE_DEFAULT = "{link_dir}/{video_name}.nfo"
 TRAILER_TEMPLATE_DEFAULT = "{link_dir}/trailer.mp4"
-# 字幕名跟随整理后的视频名 (Emby 要求字幕名以视频文件名开头), 语言标记由 {srt_suffix} 带过去.
+# (fork) 字幕名跟随整理后的视频名 (Emby 要求字幕名以视频文件名开头), 语言标记由 {srt_suffix} 带过去.
 SUBTITLE_TEMPLATE_DEFAULT = "{link_dir}/{video_name}{srt_suffix}.{ext}"
 LEGACY_SUBTITLE_TEMPLATE_DEFAULT = "{link_dir}/{raw_srt_name}.{ext}"
 """旧默认值, 只供迁移识别; 新建与回退都用 `SUBTITLE_TEMPLATE_DEFAULT`."""
@@ -110,11 +110,9 @@ SINGLE_LIBRARY_SERIES_TEMPLATE_ERROR = (
 )
 
 
-def single_library_series_template_error(library: Library) -> str | None:
-    """单集库的任一模板引用 `{series}` 时返回说明, 否则 None. 按模板解析结果判断, 带映射或在可选组里的写法也算."""
-    if library.series_kind is not LibrarySeriesKind.SINGLE:
-        return None
-    templates = (
+def library_templates(library: Library) -> tuple[str | None, ...]:
+    """(fork) 一个库的全部路径 / 内容模板."""
+    return (
         library.video_template,
         library.link_template,
         library.strm_content_template,
@@ -127,7 +125,13 @@ def single_library_series_template_error(library: Library) -> str | None:
         library.trailer_template,
         library.subtitle_template,
     )
-    for template in templates:
+
+
+def single_library_series_template_error(library: Library) -> str | None:
+    """单集库的任一模板引用 `{series}` 时返回说明, 否则 None. 按模板解析结果判断, 带映射或在可选组里的写法也算."""
+    if library.series_kind is not LibrarySeriesKind.SINGLE:
+        return None
+    for template in library_templates(library):
         if template and PathEngine(template).uses("series"):
             return SINGLE_LIBRARY_SERIES_TEMPLATE_ERROR
     return None
@@ -239,9 +243,9 @@ def resolve_paths(
     file_info: FileInfo | None = None,
     safe_dirs: Sequence[Path] | None = (),
     actor_genders: Mapping[str, ActorGender] | None = None,
-    number_dir: str | None = None,
+    number_dir: str | None = None,  # (fork)
 ) -> ResolvedPaths:
-    """``safe_dirs is None`` 时不限制绝对模板写出的路径; 相对模板仍须在 base_path 下.
+    """(fork) ``safe_dirs is None`` 时不限制绝对模板写出的路径; 相对模板仍须在 base_path 下.
 
     ``number_dir`` 给出时 (同号两部片整理撞名后重算), 视频与链接路径里由 ``{number}`` 渲染出的**目录**那一段按它渲染
     (如 ``ABC-123 (2009)``), 文件名与 ``{number}`` 的其它用法不变.
@@ -262,19 +266,19 @@ def resolve_paths(
     if path_key(video) == path_key(base_path):
         # 空模板或唯一占位符取值落空时, 视频路径退化为库根目录; 后续会以与原因无关的错误失败, 或按库根名在库外落盘.
         raise ValueError(f"视频模板解析为库根目录: {library.video_template!r}")
-    if number_dir is not None:
+    if number_dir is not None:  # (fork)
         alt = TemplateContext(variables={**ctx.variables, "number": number_dir}, library_root=base_path)
         video = PathEngine(library.video_template).resolve(alt, base_path, safe_dirs).parent / video.name
     ctx.apply_video(video, base_path)
     link = _resolve_link_path(library, ctx, base_path, safe_dirs)
-    if number_dir is not None and link is not None:
+    if number_dir is not None and link is not None:  # (fork)
         alt = TemplateContext(variables={**ctx.variables, "number": number_dir}, library_root=base_path)
         shifted = _resolve_link_path(library, alt, base_path, safe_dirs)
         assert shifted is not None
         link = shifted.parent / link.name
     ctx.apply_link(link)
 
-    companions = _render_companions(library, ctx, base_path, safe_dirs)
+    companions = _render_companions(library, ctx, base_path, safe_dirs)  # (fork)
 
     return ResolvedPaths(video=video, link=link, context=ctx, **companions.model_dump())
 
@@ -303,7 +307,7 @@ def resolve_companion_paths(
         actor_genders=actor_genders,
         library_root=base_path,
     )
-    ctx.apply_video(video_path, base_path)
+    ctx.apply_video(video_path, base_path)  # (fork)
     ctx.apply_link(None)
     companions = _render_companions(library, ctx, base_path, safe_dirs)
     return ResolvedPaths(video=video_path, context=ctx, **companions.model_dump())
@@ -374,13 +378,13 @@ def resolve_subtitle_path(
     file_info: FileInfo | None = None,
     safe_dirs: Sequence[Path] | None = (),
     actor_genders: Mapping[str, ActorGender] | None = None,
-    template: str | None = None,
+    template: str | None = None,  # (fork)
 ) -> Path:
-    """`{ext}` / `{raw_srt_name}` / `{srt_suffix}` 取自该字幕源文件; `{raw_name}` / `{raw_dir}` / `{raw_relpath}` 仍是视频源.
+    """(fork) `{ext}` / `{raw_srt_name}` / `{srt_suffix}` 取自该字幕源文件; `{raw_name}` / `{raw_dir}` / `{raw_relpath}` 仍是视频源.
     `{video_dir}` / `{video_name}` 为整理后视频父目录与文件名 (不含扩展名);
     `{video_relpath}` 为整理后视频相对库根目录的路径 (`video_dest` 未传时为空);
     `{link_dir}` / `{link_name}` 为链接父目录与文件名 (未设置链接时分别与视频侧相同).
-    `template` 非空时取代库的字幕模板 (撞名退回旧规则用).
+    (fork) `template` 非空时取代库的字幕模板 (撞名退回旧规则用).
     默认模板让字幕名跟随整理后的视频名, 保留字幕源文件名里视频名之后的部分.
     """
     base_path = Path(library.path)
@@ -403,5 +407,5 @@ def resolve_subtitle_path(
     if link_name is not None:
         ctx.variables["link_name"] = link_name
     ctx.apply_subtitle(subtitle_source)
-    template = template or library.subtitle_template or SUBTITLE_TEMPLATE_DEFAULT
+    template = template or library.subtitle_template or SUBTITLE_TEMPLATE_DEFAULT  # (fork)
     return PathEngine(template).resolve(ctx, base_path, safe_dirs)

@@ -19,7 +19,7 @@ from .path_templates import (
     normalize_link_template,
     render_extrafanart_names,
     render_path_template,
-    resolve_companion_paths,
+    resolve_companion_paths,  # (fork)
     resolve_paths,
     resolve_subtitle_path,
     validate_extrafanart_name_template,
@@ -57,7 +57,7 @@ __all__ = [
     "render_extrafanart_names",
     "render_path_template",
     "render_strm_content",
-    "resolve_companion_paths",
+    "resolve_companion_paths",  # (fork)
     "resolve_paths",
     "resolve_subtitle_path",
     "target_state",

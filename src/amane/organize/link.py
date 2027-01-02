@@ -19,26 +19,26 @@ def create_video_link(
     mode: LinkMode,
     *,
     content: str | None = None,
-    library_root: Path | None = None,
+    library_root: Path | None = None,  # (fork)
     other_roots: Sequence[Path] = (),
     strm_template: str | None = None,
 ) -> OrganizeResult:
     """strm 默认写 target 的绝对路径 (一行 + 换行); content 非空时用该正文.
-    已就位则成功不改写. 链接位置上原有的 strm / 符号链接只有认得出是本程序写的 (成果清单有记录,
+    (fork) 已就位则成功不改写. 链接位置上原有的 strm / 符号链接只有认得出是本程序写的 (成果清单有记录,
     或能从内容确认是本库视频的路径) 才换掉, 旧的进回收目录; 认不出来源的一律不覆盖.
     拒绝按失败上报: 链接缺失要能被后续整理重试补上.
     """
     try:
-        fsops.mkdir(link_path.parent)
+        fsops.mkdir(link_path.parent)  # (fork)
         roots = ([library_root] if library_root is not None else []) + list(other_roots)
         if mode == LinkMode.STRM:
-            return _write_strm(target, link_path, content, library_root, roots, strm_template)
+            return _write_strm(target, link_path, content, library_root, roots, strm_template)  # (fork)
         return _write_symlink(target, link_path, library_root, roots)
     except OSError as e:
         return OrganizeResult(outcome=PlaceOutcome.FAILED, error=str(e))
 
 
-def _write_strm(
+def _write_strm(  # (fork)
     target: Path,
     link_path: Path,
     content: str | None,
@@ -47,7 +47,7 @@ def _write_strm(
     template: str | None,
 ) -> OrganizeResult:
     text = content if content is not None else f"{target}\n"
-    if link_path.is_symlink():
+    if link_path.is_symlink():  # (fork)
         if not _points_into_library(link_target(link_path), target, roots):
             return _occupied(link_path)
         _retire(link_path, library_root, OutputKind.STRM)
@@ -68,23 +68,27 @@ def _write_strm(
     return OrganizeResult(outcome=PlaceOutcome.PLACED, dest=link_path)
 
 
-def _write_symlink(target: Path, link_path: Path, library_root: Path | None, roots: Sequence[Path]) -> OrganizeResult:
+def _write_symlink(
+    target: Path, link_path: Path, library_root: Path | None, roots: Sequence[Path]
+) -> OrganizeResult:  # (fork)
     if link_path.is_symlink():
         try:
             if link_path.resolve() == target.resolve():
                 return OrganizeResult(outcome=PlaceOutcome.PLACED, dest=link_path)
         except OSError:
             pass
-        if not _points_into_library(link_target(link_path), target, roots):
+        if not _points_into_library(link_target(link_path), target, roots):  # (fork)
             return _occupied(link_path)
         _retire(link_path, library_root, OutputKind.LINK)
     elif link_path.exists():
-        return _occupied(link_path)
+        return _occupied(link_path)  # (fork)
     fsops.create(link_path, lambda: link_path.symlink_to(target), kind=OutputKind.LINK)
     return OrganizeResult(outcome=PlaceOutcome.PLACED, dest=link_path)
 
 
-def _own_strm(link_path: Path, current: str, target: Path, roots: Sequence[Path], template: str | None) -> bool:
+def _own_strm(
+    link_path: Path, current: str, target: Path, roots: Sequence[Path], template: str | None
+) -> bool:  # (fork)
     try:
         if outputs.is_recorded_file(link_path, outputs.file_sha256(link_path)):
             return True

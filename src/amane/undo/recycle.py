@@ -17,7 +17,7 @@ def _system_trash(path: Path) -> bool:
     """放进回收站返回 True. 只在本机固定盘上做: 别处系统会直接永久删而不提示."""
     if sys.platform != "win32":
         return False
-    from ctypes import wintypes
+    from ctypes import wintypes  # 只在 Windows 上用
 
     full = str(path.resolve())
     longest = max((len(str(p)) for p in path.resolve().rglob("*")), default=len(full))

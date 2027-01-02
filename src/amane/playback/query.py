@@ -13,7 +13,7 @@ def playback_query(
     *,
     selected_key: str | None = None,
     library_paths: dict[int, str] | None = None,
-    file_roots: dict[int, str] | None = None,
+    file_roots: dict[int, str] | None = None,  # (fork)
 ) -> PlaybackQuery:
     if metadata.id is None:
         raise ValueError("metadata id is required")

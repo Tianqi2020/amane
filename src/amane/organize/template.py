@@ -17,14 +17,14 @@ from ..parsing.file_info import (
     FileInfo,
     mosaic_nature,
     split_number,
-    subtitle_suffix,
+    subtitle_suffix,  # (fork)
 )
 from ..utils.path import is_any_descendant, is_descendant
 
 if TYPE_CHECKING:
     from ..db.models import Metadata
 
-UNKNOWN_FIELD = "Unknown"
+UNKNOWN_FIELD = "Unknown"  # (fork)
 _DRIVE = re.compile(r"^[A-Za-z]:")
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 PATH_FIELD_MAX_BYTES = 200
@@ -69,7 +69,7 @@ TemplateVariables = TypedDict(
         "link_dir": str,
         "link_name": str,
         "raw_srt_name": str,
-        "srt_suffix": str,
+        "srt_suffix": str,  # (fork)
         "index": str,
         "index_padded": str,
     },
@@ -207,7 +207,7 @@ def _direct_placeholders(nodes: Sequence[_Node]) -> tuple[_Placeholder, ...]:
 def _lookup(name: str, variables: dict[str, str]) -> str:
     if name in variables:
         return variables[name]
-    return UNKNOWN_FIELD
+    return UNKNOWN_FIELD  # (fork)
 
 
 def _resolve(node: _Placeholder, variables: dict[str, str]) -> str:
@@ -233,7 +233,7 @@ def _render_nodes(nodes: Sequence[_Node], variables: dict[str, str]) -> str:
     return "".join(parts)
 
 
-def _collect_unknown(
+def _collect_unknown(  # (fork)
     nodes: Sequence[_Node], variables: dict[str, str], missing: frozenset[str], found: list[str]
 ) -> None:
     """与 ``_render_nodes`` 同样的组取舍, 收集取值为 Unknown 且元数据确实为空的占位符."""
@@ -274,7 +274,7 @@ def _clip_field(value: str, limit: int = PATH_FIELD_MAX_BYTES) -> str:
     return PATH_FIELD_ELLIPSIS
 
 
-def _safe_join(names: Sequence[str]) -> str:
+def _safe_join(names: Sequence[str]) -> str:  # (fork)
     """多值字段逐个按 ``_safe`` 清理后以逗号连接; 清理后为空的名字丢弃."""
     return ",".join(cleaned for name in names if (cleaned := _safe(name)))
 
@@ -409,14 +409,14 @@ def _build_variables(
     if cd is None and file_info is not None:
         cd = file_info.cd
     prefix, suffix = split_number(metadata.number) if metadata.number else ("", "")
-    meta = _metadata_values(metadata, actor_genders)
+    meta = _metadata_values(metadata, actor_genders)  # (fork)
 
     return {
         "number": metadata.number,
         "prefix": prefix,
         "suffix": suffix,
         "title": _safe(metadata.title) or metadata.number,
-        "actor": meta["actor"] or UNKNOWN_FIELD,
+        "actor": meta["actor"] or UNKNOWN_FIELD,  # (fork)
         "actors": meta["actors"] or UNKNOWN_FIELD,
         "actress": meta["actress"] or UNKNOWN_FIELD,
         "actresses": meta["actresses"] or UNKNOWN_FIELD,
@@ -436,7 +436,7 @@ def _build_variables(
         if (nature := mosaic_nature(file_info.mosaic if file_info else None, metadata.content_type))
         else "",
         "def?": file_info.definition if file_info is not None and file_info.definition else "",
-        "video_dir": UNKNOWN_FIELD,
+        "video_dir": UNKNOWN_FIELD,  # (fork)
         "video_name": UNKNOWN_FIELD,
         "video_relpath": UNKNOWN_FIELD,
         "link_dir": UNKNOWN_FIELD,
@@ -478,7 +478,7 @@ class TemplateContext:
         variables = cast(dict[str, str], {**built})
         # {dir} 是 {raw_dir} 的别名, 不下发 schema.
         variables["dir"] = built["raw_dir"]
-        missing = metadata_missing(metadata, actor_genders)
+        missing = metadata_missing(metadata, actor_genders)  # (fork)
         return cls(variables=variables, library_root=library_root, missing=missing)
 
     def apply_video(self, dest: Path, library_root: Path) -> None:
@@ -499,7 +499,7 @@ class TemplateContext:
     def apply_subtitle(self, subtitle_source: Path) -> None:
         self.variables["ext"] = subtitle_source.suffix.lstrip(".")
         self.variables["raw_srt_name"] = subtitle_source.stem
-        # 视频源名取自 {raw_name}; 缺失 (未传源视频路径) 时为空串, 退到字幕自身的尾部标记.
+        # (fork) 视频源名取自 {raw_name}; 缺失 (未传源视频路径) 时为空串, 退到字幕自身的尾部标记.
         raw_name = self.variables.get("raw_name", "")
         self.variables["srt_suffix"] = subtitle_suffix(raw_name, subtitle_source.name)
 
