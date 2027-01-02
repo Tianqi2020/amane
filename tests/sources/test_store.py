@@ -1155,3 +1155,16 @@ async def test_claim_logs_each_row_once(stores) -> None:
         ("AAA-001", "dmm", first[0], 1)
     ]
     await store.close()
+
+
+@pytest.mark.asyncio
+async def test_q411_q499_same_number_films_keep_their_own_current_snapshot(stores) -> None:
+    """(Q411 / Q499) 同号两部片同站同页内容不同: 当前行各有归属、互不取代, 删一部不留悬空指针."""
+    store, _pages = stores
+    await _record(store, [_obs("dmm", "甲片")], metadata_id=1)
+    await _record(store, [_obs("dmm", "乙片")], metadata_id=2)
+
+    current = [r for r in await _all(store, "snapshots") if r["superseded_by"] is None]
+    assert sorted(r["metadata_id"] for r in current) == [1, 2]
+    assert (await store.current_movie_raw(1, "AAA-001", by_number=False))["dmm"]["title"] == "甲片"
+    assert await _dangling(store) == []

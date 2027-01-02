@@ -19,9 +19,10 @@ from amane.crawlers.r18dev.models import R18Person, R18Video, R18VideoDetail
 from amane.db.repository import Repository
 from amane.handlers.rule_rerun import fewer_actors, reparse_sites
 from amane.lineage.rule_changes import RULE_CHANGES
+from amane.lineage.rule_changes_movie import MOVIE_RULES_REPARSE
 from amane.lineage.store import LineageStore
 from amane.sources import RAW_PAGES_DB_NAME, SOURCES_DB_NAME, RawPageStore, SourcesStore
-from amane.sources.reparse import SUPPORTED_SITES, reparse_movies
+from amane.sources.reparse import SUPPORTED_SITES, films_reparse_would_change, reparse_movies
 from amane.sources.reparse_sync import sync_all_reparsed, sync_reparsed
 from amane.sources.store import decode_payload
 
@@ -480,3 +481,38 @@ async def test_backfill_counts_a_film_once_across_batches(
     fake = _FakeBatches([[(1, 7, "ZZZ-001")], [(2, 7, "ZZZ-001")], [(3, 8, "ZZZ-002")]])
 
     assert await sync_all_reparsed(repo, fake, lineage) == 2  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_q493_count_is_films_not_batches(
+    lineage: LineageStore, repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(Q493) 同一部片在三批里都改了, 返回 1."""
+
+    async def changed_every_batch(_repo: object, _conn: object, found: list[tuple[int, int]]) -> set[int]:
+        return {film for _, film in found}
+
+    monkeypatch.setattr("amane.sources.reparse_sync._apply", changed_every_batch)
+    await lineage.connection()
+    fake = _FakeBatches([[(1, 7, "ZZZ-001")], [(2, 7, "ZZZ-001")], [(3, 7, "ZZZ-001")]])
+
+    assert await sync_all_reparsed(repo, fake, lineage) == 1  # type: ignore[arg-type]
+
+
+def test_q521_previously_unsupported_sources_are_reparsed() -> None:
+    """(Q521) 当时不在重新解析名单的九个来源, 和装后按登记重跑的名单."""
+    added = {"dmm", "wayback_dmm", "javdb", "javlibrary", "javbus", "avbase", "deeps", "javdatabase", "jptt"}
+    assert added <= set(SUPPORTED_SITES)
+    rerun = set(MOVIE_RULES_REPARSE["part7a-reparse-gaps"]) | set(MOVIE_RULES_REPARSE["part7a-parsers"])
+    assert set(SUPPORTED_SITES) <= rerun
+
+
+@pytest.mark.asyncio
+async def test_q521_backfilled_snapshot_finds_the_page_of_the_row_it_replaced(
+    sources: SourcesStore, lineage: LineageStore
+) -> None:
+    """(Q521) 回填快照自己名下没有网页, 网页挂在被取代的旧行上: 照样能重新解析, 装后挑得到这部片."""
+    await _record(sources, "hmv", _HMV_OLD, HMV_URL, [_page(HMV_URL, _hmv_page("DVD", "紹介。収録時間: 110分"))])
+    await _record(sources, "hmv", {**_HMV_OLD, "title": "テスト作品 "}, HMV_URL, [])
+
+    assert await films_reparse_would_change(sources, ["hmv"], {1}) == {1}
