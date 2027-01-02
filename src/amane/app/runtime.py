@@ -512,7 +512,7 @@ class LiveHotSource:
         hot = self._config.hot
         # translate_fields 只决定翻哪些字段 (处理器每次现读), 不参与翻译器构造.
         key = f"{hot.llm.model_dump_json(exclude={'translate_fields'})}|{hot.network.proxy}"
-        if hot.llm.provider is TranslationProvider.CLAUDE_CLI:  # (fork, Q586) 订阅方式另看 CLI 设置
+        if hot.llm.provider == TranslationProvider.CLAUDE_CLI:  # (fork, Q586) 订阅方式另看 CLI 设置
             nfo = hot.nfo_import
             key += f"|{nfo.cli_path}|{nfo.cli_max_concurrency}|{nfo.cli_timeout}|{nfo.cli_workdir}"
         if key != self._translator_key:
@@ -559,7 +559,7 @@ def build_hot_translator(
         english_model=hot.llm.english_model,  # (fork)
         fallback_model=hot.llm.fallback_model,  # (fork)
         on_fallback=log_fallback,  # (fork)
-        cli_client=build_cli_client(hot.nfo_import) if hot.llm.provider is TranslationProvider.CLAUDE_CLI else None,
+        cli_client=build_cli_client(hot.nfo_import) if hot.llm.provider == TranslationProvider.CLAUDE_CLI else None,
         cli_model=hot.llm.cli_model,  # (fork, Q586)
     )
 

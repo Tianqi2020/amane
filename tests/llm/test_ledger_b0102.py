@@ -112,9 +112,12 @@ def test_q515_inner_collector_does_not_swallow_the_task_count() -> None:
 
 
 def test_q602_a_name_kept_once_but_rewritten_elsewhere_is_found() -> None:
-    """Q602: 按出现次数比, 不只看在不在."""
-    assert rewritten_names("亚纪来了。亚纪笑了, 亚季。", "亜紀が来た。亜紀が笑った。", ["亜紀"]) == []
-    assert rewritten_names("亜紀来了。亚纪笑了。", "亜紀が来た。亜紀が笑った。", ["亜紀"]) == ["亜紀"]
+    """Q602 (台账例 NACR-838 「めあ→梅亚」): 名在一处保住、别处被改写, 按出现次数查出; 换成代词的不算."""
+    source = "めあは帰った。教授の手はめあの腰へ。"
+    rewritten = "めあ回家了。教授的手伸向了梅亚的腰间。"
+    pronoun = "めあ回家了。教授的手伸向了她的腰间。"
+    assert rewritten_names(rewritten, source, ["めあ"], stored=True) == ["めあ"]
+    assert rewritten_names(pronoun, source, ["めあ"], stored=True) == []
 
 
 @pytest.mark.asyncio

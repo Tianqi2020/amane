@@ -155,11 +155,11 @@ def test_q524_official_series_writing_of_another_length_is_not_a_placeholder() -
 @pytest.mark.asyncio
 async def test_q568_a_mask_without_candidates_is_still_asked() -> None:
     """Q568 / A-32: 零候选也交模型, 只问是不是审查打码."""
-    record = _record("取れ●い")
+    record = _record("菅野●穂似の美少女")
     asker = _Asker({"保留原样": 0.9})
     [out], _ = await resolve_with_llm(asker, "AB-1", "t", [record], 0.8)
     assert [q.options for q in asker.asked] == [("保留原样",)]
-    assert (out.restored, out.spans[0].status) == ("取れ●い", UnmaskStatus.KEPT)
+    assert (out.restored, out.spans[0].status) == ("菅野●穂似の美少女", UnmaskStatus.KEPT)
 
 
 def test_q596_fallback_words_give_the_model_something_to_choose() -> None:
