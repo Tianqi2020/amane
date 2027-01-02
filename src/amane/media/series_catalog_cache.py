@@ -550,10 +550,9 @@ class SeriesCatalogImageCache:
                 if rejected or FAILURE_SIZE_CAP in failures or FAILURE_PERMANENT in failures:
                     return _Fetch()
                 return _Fetch(transient=not statuses or any(_is_transient_status(c) for c in statuses))
-            mime = detect_media_type(tmp)
-            if not is_image_mime(mime):
+            mime, data = await asyncio.to_thread(_read_image, tmp)  # (fork, Q248) 读盘不占事件循环
+            if data is None:
                 return _Fetch()
-            data = tmp.read_bytes()
             if is_placeholder_sha256(hashlib.sha256(data).hexdigest(), self._confirmed()):
                 return _Fetch()
             original = url.split("id_/", 1)[-1]  # 网页存档的副本按原址的主机判大小
@@ -604,3 +603,9 @@ class SeriesCatalogImageCache:
                 if entry.name not in keep and is_cache_file_name(entry.name):
                     with suppress(OSError):
                         Path(entry.path).unlink()
+
+
+def _read_image(path: Path) -> tuple[str | None, bytes | None]:
+    """(fork, Q248) 下好的临时文件: 是图片就整份读回来 (核哈希与大小), 否则内容为 None."""
+    mime = detect_media_type(path)
+    return mime, (path.read_bytes() if is_image_mime(mime) else None)

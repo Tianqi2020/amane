@@ -289,7 +289,8 @@ class TransferCheck:
             got = await self._interrupted_download(stored, target)
             resumed = []
             await self._download(stored, target, on_bytes=resumed.append).run()
-            assert target.read_bytes() == local.read_bytes(), "下载的内容与上传的不一致"
+            same = await asyncio.to_thread(lambda: target.read_bytes() == local.read_bytes())  # (fork, Q248)
+            assert same, "下载的内容与上传的不一致"
             assert resumed[0] >= got > 0, "续传没有用上已下载的部分"
             detail.append(f"已下 {got // _MIB} MB 后中断, 接着下完, 内容一致")
         async with self._step("内容不对时能发现"):
