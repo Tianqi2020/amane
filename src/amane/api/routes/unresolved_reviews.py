@@ -437,34 +437,42 @@ async def resolve_image_review_group(
     if req.action is ImageReviewAction.KEEP and has_local:
         raise HTTPException(status_code=422, detail="「与已有图片不同」要选「用新图」或「保留本地图」")
     seen = {row.id: row.fingerprint for row in rows if row.id is not None}  # (fork) 只结案用户看到的
+    changed = False
     try:
-        if req.action is ImageReviewAction.CHOOSE:
-            if not req.url:
-                raise HTTPException(status_code=422, detail="选定封面要给出候选的网址")
-            owner = next(
-                (r for r in rows if any(c.get("url") == req.url and c.get("role") != "local" for c in r.candidates)),
-                None,
-            )
-            if owner is None or owner.id is None:
-                raise HTTPException(status_code=422, detail="这个网址不在候选里")
-            # 认领一行 (记成仍挡落盘的「处理中」), 写完影片数据再结案; 同片其余待审随之结案, 写失败整组退回待审.
-            if await repo.claim_image_review(owner.id, req.url) is None:
-                raise HTTPException(status_code=404, detail="封面待审不存在")
-            try:
-                await _apply_chosen_cover(repo, runtime, owner, req.url)
-                done = await repo.finish_image_review(owner.id, seen=seen)
-            except ImageReviewChanged as e:  # 别处刚改的状态不退回
-                raise HTTPException(status_code=409, detail=_CHANGED_MEANWHILE) from e
-            except BaseException:
-                await repo.reopen_image_review(owner.id)
-                raise
-            if done is None:
-                raise HTTPException(status_code=404, detail="封面待审不存在")
-        else:
-            keep_local = req.action is ImageReviewAction.KEEP_LOCAL
-            await repo.settle_image_review_group(metadata_id, keep_local=keep_local, seen=seen)
+        async with repo.cover_review_record(next(iter(seen)), metadata_id, *list(seen)[1:]):  # (fork, Q592) 可撤销
+            if req.action is ImageReviewAction.CHOOSE:
+                if not req.url:
+                    raise HTTPException(status_code=422, detail="选定封面要给出候选的网址")
+                owner = next(
+                    (
+                        r
+                        for r in rows
+                        if any(c.get("url") == req.url and c.get("role") != "local" for c in r.candidates)
+                    ),
+                    None,
+                )
+                if owner is None or owner.id is None:
+                    raise HTTPException(status_code=422, detail="这个网址不在候选里")
+                # 认领一行 (记成仍挡落盘的「处理中」), 写完影片数据再结案; 同片其余待审随之结案, 写失败整组退回待审.
+                if await repo.claim_image_review(owner.id, req.url) is None:
+                    raise HTTPException(status_code=404, detail="封面待审不存在")
+                try:
+                    await _apply_chosen_cover(repo, runtime, owner, req.url)
+                    done = await repo.finish_image_review(owner.id, seen=seen)
+                except ImageReviewChanged:  # 别处刚改的状态不退回; 封面已写进影片, 记录照存
+                    changed, done = True, owner
+                except BaseException:
+                    await repo.reopen_image_review(owner.id)
+                    raise
+                if done is None:
+                    raise HTTPException(status_code=404, detail="封面待审不存在")
+            else:
+                keep_local = req.action is ImageReviewAction.KEEP_LOCAL
+                await repo.settle_image_review_group(metadata_id, keep_local=keep_local, seen=seen)
     except ImageAlreadyResolved as e:
         raise HTTPException(status_code=409, detail="这部片的封面待审已处理") from e
+    if changed:
+        raise HTTPException(status_code=409, detail=_CHANGED_MEANWHILE)
     still = {r.id for r in await repo.pending_image_reviews(metadata_id)}
     return ImageGroupResolveResponse(metadata_id=metadata_id, resolved=[i for i in seen if i not in still])
 

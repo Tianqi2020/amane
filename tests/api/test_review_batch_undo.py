@@ -11,6 +11,7 @@ from amane.db.models import (
     ActorFieldReviewKind,
     FacetDedupSource,
     FacetKind,
+    ImageReviewKind,
     Metadata,
     ReviewSuggestionKind,
     Studio,
@@ -19,6 +20,7 @@ from amane.db.models import (
 )
 from amane.db.repo_types import FacetGroupDraft
 from amane.db.repos.actor_field_reviews import ActorFieldReviewDraft, ActorIdentityDraft
+from amane.db.repos.image_reviews import ImageFinding
 from amane.db.repos.review_suggestions import SuggestionDraft
 from tests.api.test_duplicate_reviews import NUMBER, _seed, _trashed
 
@@ -309,3 +311,19 @@ async def test_undone_adoption_recomputes_even_when_the_list_spells_the_name_dif
         assert (await client.post(f"undo/{record.id}/restore")).status_code == 200
 
     assert len(await repo.list_tasks(task_types=[TaskType.SCRAPE])) == queued + 1
+
+
+async def test_cover_group_keep_can_be_undone(client: AsyncClient, repo: Repository, stop_worker: None) -> None:
+    """(fork, Q592) 界面上按组处理封面待审也进修改记录, 撤销后回到待审."""
+    meta = await repo.upsert_metadata("GRP-1", thumb_urls=["http://x/a.jpg"])
+    assert meta.id is not None
+    kind = ImageReviewKind.LOW_RESOLUTION
+    await repo.replace_image_reviews(meta.id, [ImageFinding(kind, "r", [{"url": "http://x/a.jpg"}])], checked=[kind])
+
+    res = await client.post(f"reviews/images/groups/{meta.id}/resolve", json={"action": "keep"})
+    assert res.status_code == 200
+    records, _ = await repo.list_undo_records(kind="review_cover", limit=1)
+    assert records, "没有修改记录"
+    assert await repo.restore_undo(records[0].id or 0) is not None
+
+    assert len(await repo.pending_image_reviews(meta.id)) == 1
