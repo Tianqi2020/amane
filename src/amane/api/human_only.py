@@ -188,6 +188,7 @@ HUMAN_ONLY: Final[frozenset[tuple[str, str]]] = frozenset(
             "/cloud115/batches/{batch}/undo",
             "/cloud115/repack/originals/{original_id}/undo",
             "/cloud115/repack/holds/confirm",
+            "/cloud115/staging/orphans/delete",  # (fork, Q511)
             # 永久删库里的回收目录、把弃置的片放回片库、让弃置包永久解不开、确认或移除封存的备份 (之后会真删)
             "/data-usage/clear",
             "/cloud115/jobs/undiscard",
