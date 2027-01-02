@@ -12,6 +12,7 @@ from sqlmodel import col, func, or_, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ... import failures, operator_context  # (fork, Q336)
+from ...aggregate.actor_dup import normalize_id  # (fork, Q494)
 from ...aggregate.actor_identity import FILL_ONLY
 from ...aggregate.actor_merge import costar_pieces
 from ...aggregate.rescue import ESTABLISHED_MIN_FILMS, CostarReason
@@ -43,6 +44,7 @@ from ...utils.film_page_date import FILM_ENTRY_SITES, OTHER_FILM_SITES, other_fi
 from ...utils.name_key import match_key
 from ...version import get_version
 from ..actor_film_index import actor_film_index
+from ..actor_page_index import MERGED, actor_page_index  # (fork, Q494)
 from ..models import (
     Actor,
     ActorAlias,
@@ -397,23 +399,29 @@ def _provider_pairs(actor: Actor) -> list[tuple[str, str]]:
 async def _provider_kin(session: AsyncSession, actors: Iterable[Actor]) -> dict[tuple[str, str], set[int]]:
     """(fork) 这些演员的 ``provider_ids`` 各自还记在哪几位演员身上: (站, 编号) -> 演员 id (含本人).
 
-    整批只扫一次 ``actors`` 表 (``json_extract`` 没有索引), 不按每个编号各扫一次."""
+    (fork, Q494) 先经演员页面索引反查出候选演员, 只读这些行, 不整表扫 ``actors`` (``json_extract`` 没有索引)."""
     wanted: dict[str, set[str]] = {}
     for actor in actors:
         for site, person in _provider_pairs(actor):
             wanted.setdefault(site, set()).add(person)
     if not wanted:
         return {}
-    stmt = select(col(Actor.id), col(Actor.provider_ids)).where(
-        or_(
-            *(
-                func.json_extract(col(Actor.provider_ids), f'$."{site}"').in_(list(persons))
-                for site, persons in wanted.items()
-            )
-        )
-    )
+    index = actor_page_index(session)
+    candidates: set[int] = set()
+    unindexed: list[ColumnElement[bool]] = []  # 归一后为空的编号索引里没有, 照旧按值查
+    for site, persons in wanted.items():
+        for person in persons:
+            if norm := normalize_id(site, person):
+                candidates |= await index.owners(session, MERGED, {site: norm})
+            else:
+                unindexed.append(func.json_extract(col(Actor.provider_ids), f'$."{site}"') == person)
+    columns = select(col(Actor.id), col(Actor.provider_ids))
+    statements = [columns.where(col(Actor.id).in_(batch)) for batch in chunks(sorted(candidates))]
+    if unindexed:
+        statements.append(columns.where(or_(*unindexed)))
+    rows = [row for stmt in statements for row in (await session.exec(stmt)).all()]
     out: dict[tuple[str, str], set[int]] = {}
-    for actor_id, ids in (await session.exec(stmt)).all():
+    for actor_id, ids in rows:
         for site, persons in wanted.items():
             person = (ids or {}).get(site)
             if isinstance(person, str | int | float) and person in persons and actor_id is not None:
