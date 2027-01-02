@@ -220,7 +220,7 @@ async def test_solver_url_change_needs_confirmation_when_credentials_would_follo
     network["browser"]["solver_url"] = "http://solver2.example.test:8191"
     resp = await client.patch("config", json={"network": network})
     assert resp.status_code == 422, resp.text
-    assert "solver_url" in resp.json()["detail"]
+    assert resp.json()["detail"][0]["field_path"] == "network.browser.solver_url"
     _assert_no_secret(resp.text)
     assert _hot(app).network.browser.solver_url != "http://solver2.example.test:8191"
 
@@ -376,3 +376,13 @@ async def test_clearing_saved_credentials_needs_confirmation(client: AsyncClient
     assert ok.status_code == 200, ok.text
     assert not _hot(app).media_server.api_key
     assert _hot(app).scraping.site_config["javdb"].cookie == {}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_rejected_dsn_says_which_field(client: AsyncClient, app: FastAPI) -> None:
+    """(fork) 连接串改了地址却留着占位: 422 带字段路径, 设置页挂到那一栏下面."""
+    await client.patch("config", json={"r18": {"dsn": "postgresql://u:p@127.0.0.1:1/x"}})
+    resp = await client.patch("config", json={"r18": {"dsn": "postgresql://u:***@127.0.0.2:1/x"}})
+    assert resp.status_code == 422
+    [item] = resp.json()["detail"]
+    assert item["field_path"] == "r18.dsn" and "真实密码" in item["message"]

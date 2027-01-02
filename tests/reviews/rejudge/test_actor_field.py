@@ -493,7 +493,7 @@ async def test_height_gap_under_10cm_from_the_old_threshold_is_cleared_by_rejudg
     assert row.candidates == {"160": ["minnano"], "165": ["javdb"]}  # 各方候选保留, 依据可查
 
 
-async def test_height_gap_of_10cm_or_more_is_resolved_by_source_tier(repo: Repository) -> None:
+async def test_height_gap_of_10cm_or_more_is_left_for_a_person(repo: Repository) -> None:
     actor_id = await _actor(repo, "壬", height=150, raw=_raw("minnano", "avbase"))
     await repo.replace_actor_field_reviews(
         actor_id,
@@ -504,10 +504,9 @@ async def test_height_gap_of_10cm_or_more_is_resolved_by_source_tier(repo: Repos
         ],
     )
     p = await preview(repo, RejudgeKind.ACTOR_FIELD)
-    assert _nz(p.counts) == {"auto": 1}  # 差 15cm 但高低可信度不同 (minnano 高、avbase 低): 取高档, 结案
-    await run(repo, RejudgeKind.ACTOR_FIELD, token=p.token)
+    assert _nz(p.counts) == {"keep": 1}  # (fork, Q587) 清单 B-18: 差 10cm 以上进审核, 重审不按档次结掉
     (row,) = await repo.list_actor_field_reviews(actor_id=actor_id)
-    assert row.status is ActorFieldReviewStatus.RESOLVED
+    assert row.status is ActorFieldReviewStatus.PENDING
 
 
 @pytest.mark.asyncio
@@ -611,6 +610,31 @@ async def test_q538_settle_does_not_shift_a_day_before_another_sites_placeholder
         actor,
         [],
         ["minnano", "xslist"],
+        None,
+        False,
+        PlaceholderTable({"minnano": frozenset({"07-06"})}),
+    )
+    assert settled is None or settled.winner == "1995-00-00", settled
+
+
+def test_q538_group_contradiction_still_found_with_a_placeholder_table() -> None:
+    """(fork, Q538 第五轮) 占位表非空时, 没命中占位的站照常参与判维基条目自相矛盾."""
+    raw = {"wikipedia": {"name": "x", "birthday": "1994-03-13", "overview": "x（えっくす、1994年11月17日- ）は"}}
+    table = PlaceholderTable({"minnano": frozenset({"11-30"})})
+    assert ActorFieldRejudger._group_contradiction(raw, [], table)
+
+
+async def test_q538_settle_demotes_any_site_writing_the_day_before_a_placeholder(repo: Repository) -> None:
+    """(fork, Q538 第五轮) javdatabase 写着别站占位日期的前一天: 与刮削一样降成年份, 不当确切生日."""
+    raw = {
+        "javdatabase": {"name": "x", "birthday": "1995-07-05"},
+        "minnano": {"name": "x", "birthday": "1995-07-06"},
+    }
+    settled = ActorFieldRejudger(repo, HotSettings())._settle(
+        SimpleNamespace(field="birthday"),  # type: ignore[arg-type]
+        SimpleNamespace(raw=raw, birthday=None),
+        [],
+        ["minnano", "javdatabase"],
         None,
         False,
         PlaceholderTable({"minnano": frozenset({"07-06"})}),

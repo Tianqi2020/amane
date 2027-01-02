@@ -18,10 +18,10 @@
 from typing import Any
 
 import structlog
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request  # (fork)
 from pydantic import ValidationError
 
-from ...agent.external import ToolCallContext, catalog, dispatch, validated_args
+from ...agent.external import ToolCallContext, catalog, dispatch, validated_args  # (fork)
 from ...agent.external_guard import CONFIRM_ARG, needs_confirm, submission_syncs_nfo, targets
 from ...agent.schema_docs import build_schema_docs
 from ...agent.tools import (
@@ -97,7 +97,7 @@ async def get_db_schema() -> dict[str, str]:
 
 
 @router.post("/tools/{name}")
-async def call_tool(name: str, body: ToolCallRequest, agent: AgentDep, request: Request) -> Any:
+async def call_tool(name: str, body: ToolCallRequest, agent: AgentDep, request: Request) -> Any:  # (fork)
     """派发一次工具调用.
 
     上下文固定为「已批准」且无会话: 外部通道没有可等用户点击的界面, 审批只对内置助理生效;
@@ -117,9 +117,9 @@ async def call_tool(name: str, body: ToolCallRequest, agent: AgentDep, request: 
         session_id=None,
         sql_timeout_ms=agent.config.sql_timeout_ms,
         bridge=agent.bridge,
-        external=True,
+        external=True,  # (fork)
     )
-    args = dict(body.args)
+    args = dict(body.args)  # (fork)
     confirmed = args.pop(CONFIRM_ARG, False) is True
     ids = targets(args)
     checked = validated_args(registry, name, args)
@@ -131,7 +131,7 @@ async def call_tool(name: str, body: ToolCallRequest, agent: AgentDep, request: 
             detail=f"工具 {name} 会删除记录或改动文件: 向用户确认后, 在入参里加 {CONFIRM_ARG}: true 再调用",
         )
     try:
-        result = await dispatch(registry, name, args, ToolCallContext(deps=deps, tool_call_approved=True))
+        result = await dispatch(registry, name, args, ToolCallContext(deps=deps, tool_call_approved=True))  # (fork)
     except ValidationError as exc:
         logger.info("external tool rejected", tool=name, outcome="invalid_args", fields=list(body.args))
         raise HTTPException(422, detail=_format_validation_error(exc)) from exc
@@ -139,7 +139,7 @@ async def call_tool(name: str, body: ToolCallRequest, agent: AgentDep, request: 
         # 工具抛出未被处理的异常时也要留痕: 否则这次调用只剩请求日志里的路径,
         # 事后无法回答「被拒的是哪个工具」.
         logger.info(
-            "external tool called",
+            "external tool called",  # (fork)
             tool=name,
             group=registry[name].group,
             outcome="exception",
@@ -155,7 +155,7 @@ async def call_tool(name: str, body: ToolCallRequest, agent: AgentDep, request: 
         group=registry[name].group,
         outcome="error" if isinstance(result, dict) and "error" in result else "ok",
         fields=sorted(body.args),
-        targets=ids,
+        targets=ids,  # (fork)
     )
     return result
 

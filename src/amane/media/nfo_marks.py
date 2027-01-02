@@ -4,6 +4,7 @@ NFO 可能是 MDCx 等别的工具写的 (未转义的 ``&``、CDATA、CRLF、BO
 """
 
 import contextlib
+import hashlib
 import os
 import re
 import shutil
@@ -474,9 +475,7 @@ def _write_nfo_bytes(nfo: Path, data: bytes, *, backup: bool, library_root: Path
         with contextlib.suppress(OSError):
             tmp.chmod(stat.S_IWRITE | stat.S_IREAD)
         if backup:
-            moved_to = backup_nfo.sync(
-                nfo, library_root=library_root, is_amane_output=outputs.is_recorded_file
-            ).moved_to
+            moved_to = backup_nfo.sync(nfo, library_root=library_root, is_amane_output=outputs.is_own_file).moved_to
         existed = os.path.lexists(nfo)
         tmp.replace(nfo)
     except OSError as exc:
@@ -491,7 +490,13 @@ def _write_nfo_bytes(nfo: Path, data: bytes, *, backup: bool, library_root: Path
             _discard_tmp(tmp)
         raise
     # 不经 fsops 的原地顶替: 成功之后补记成果清单 (测试模式开着时走 _write_journaled, 由 fsops.create 记).
-    outputs.record_write(nfo, kind=outputs.OutputKind.NFO, library_root=library_root, existed=existed)
+    outputs.record_write(
+        nfo,
+        kind=outputs.OutputKind.NFO,
+        library_root=library_root,
+        existed=existed,
+        content_sha256=hashlib.sha256(data).hexdigest(),  # (fork, Q554)
+    )
     return moved_to is not None and moved_to == nfo_backup_path(nfo)
 
 
@@ -499,9 +504,7 @@ def _write_journaled(nfo: Path, data: bytes, *, backup: bool, library_root: Path
     moved_to: Path | None = None
     try:
         if backup:
-            moved_to = backup_nfo.sync(
-                nfo, library_root=library_root, is_amane_output=outputs.is_recorded_file
-            ).moved_to
+            moved_to = backup_nfo.sync(nfo, library_root=library_root, is_amane_output=outputs.is_own_file).moved_to
         fsops.create(nfo, lambda: nfo.write_bytes(data), library_root=library_root)
     except OSError as exc:
         if moved_to is not None:

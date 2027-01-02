@@ -68,7 +68,8 @@ class DownloadItem(DownloadBrief):
 
 class DownloadForumInfo(BaseModel):
     enabled: bool = Field(description="论坛总开关 (定时任务也受它控制)")
-    cron: str = Field(description="定时搜索的 cron (UTC)")
+    cron: str = Field(description="定时搜索的 cron")
+    cron_local: bool = Field(description="cron 按本机时间写; 否则按 UTC")
     next_auto_run: datetime | None = Field(default=None, description="下次定时任务时间; 总开关关着为空")
     running: bool = Field(description="有论坛任务在排队或运行")
     login_state: str = Field(description="论坛登录状态 (logged_in / logged_out / needs_verify / unknown)")

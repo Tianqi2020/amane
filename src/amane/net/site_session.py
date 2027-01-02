@@ -814,7 +814,9 @@ class SessionStore:
         try:
             path.replace(target)
         except OSError as exc:
-            logger.warning("site state file unreadable and could not be set aside, starting empty", path=str(path))
+            logger.warning(
+                "site state file unreadable and could not be set aside, starting empty", path=str(path), exc_info=True
+            )
             failures.note("site_state_broken", title, exc, threshold=1, hint="如有账号被停用过, 请先别大量刮削")
             return
         logger.warning("site state file unreadable, set aside and starting empty", path=str(path), kept=str(target))

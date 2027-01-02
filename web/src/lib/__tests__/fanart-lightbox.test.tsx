@@ -48,7 +48,7 @@ describe("看图: 点哪里关闭", () => {
     {
       target: "图片本身",
       click: () => fireEvent.click(screen.getByRole("img")),
-      closes: false,
+      closes: true,
       after: "fanart-0",
     },
     {
@@ -90,15 +90,15 @@ describe("看图: 点哪里关闭", () => {
     expect(shown()).toBe(after);
   });
 
-  it("只有一张时没有翻页按钮, 点图不关、点黑底关闭", () => {
+  it("只有一张时没有翻页按钮, 点图、点黑底都关闭", () => {
     const onClose = vi.fn();
     render(<FanartLightbox images={["/a.jpg"]} onClose={onClose} />);
     expect(screen.queryByLabelText("actions.next")).toBeNull();
     expect(screen.queryByLabelText("actions.previous")).toBeNull();
     fireEvent.click(screen.getByRole("img"));
-    expect(onClose).not.toHaveBeenCalled();
-    fireEvent.click(overlay());
     expect(onClose).toHaveBeenCalledTimes(1);
+    fireEvent.click(overlay());
+    expect(onClose).toHaveBeenCalledTimes(2);
   });
 
   it("刚滑动完补来的 click 不关闭", () => {

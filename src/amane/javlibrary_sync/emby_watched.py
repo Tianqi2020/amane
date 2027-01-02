@@ -104,7 +104,7 @@ async def refresh_watched(
         logger.warning("emby watched read failed", category=AUTH_FAILED)
         return EmbyReport(status=AUTH_FAILED)
     except MediaServerError:
-        logger.warning("emby watched read failed", category=UNAVAILABLE)
+        logger.warning("emby watched read failed", category=UNAVAILABLE, exc_info=True)
         return EmbyReport(status=UNAVAILABLE)
     present: set[str] = set()
     played: dict[str, tuple[str, datetime | None]] = {}

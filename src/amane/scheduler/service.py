@@ -379,7 +379,9 @@ class WatcherService:
                     listing = Listing.of(await _run_in_daemon_thread(walk))
                     await self._catch_up.observe(lib.id, root, listing, self._scan_for(lib))
                 except OSError:
-                    logger.warning("startup catch-up skipped, root unreadable", library_id=lib.id, path=root)
+                    logger.warning(
+                        "startup catch-up skipped, root unreadable", library_id=lib.id, path=root, exc_info=True
+                    )
                 except Exception as exc:
                     if cancel.is_set():
                         return
@@ -518,7 +520,9 @@ class WatcherService:
                     self._abandon_watcher()
                     self._running = True
                     logger.error(
-                        "native observer not started; library saved without filesystem watch", library_id=library_id
+                        "native observer not started; library saved without filesystem watch",
+                        library_id=library_id,
+                        exc_info=True,
                     )
                 return
             _log_elapsed("library watch registered", time.perf_counter() - started, library_id=library_id, path=paths)

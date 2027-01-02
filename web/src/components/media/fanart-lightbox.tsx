@@ -64,7 +64,7 @@ const keepFocus = (e: MouseEvent) => e.preventDefault();
 export const NO_SELECTION_CLASS = "amane-no-selection";
 
 /**
- * 全屏看图: 点图本身没有反应, 点图外 (翻页与关闭按钮除外) 关闭; 方向键 / 按钮 / 横向滑动翻页, 首尾循环.
+ * 全屏看图: 点图 (原尺寸下除外) 与点图外 (翻页与关闭按钮除外) 都关闭; 方向键 / 按钮 / 横向滑动翻页, 首尾循环.
  * 原尺寸查看由顶栏按钮切换.
  */
 export function FanartLightbox({
@@ -491,8 +491,11 @@ export function FanartLightbox({
             }}
             onDragStart={(e) => e.preventDefault()}
             onMouseDown={(e) => e.preventDefault()}
-            // 点图本身不关闭也不做别的, 只有图外才关闭.
-            onClick={(e) => e.stopPropagation()}
+            // (fork, Q585) 再点一下图就关闭 (用户 12-18).
+            onClick={(e) => {
+              e.stopPropagation();
+              if (!zoomed) onClose(); // 原尺寸下点图不关 (要滚动着看)
+            }}
             onLoad={(e) => {
               release();
               const img = e.currentTarget;

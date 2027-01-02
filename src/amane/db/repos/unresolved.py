@@ -67,6 +67,7 @@ from ..series_state import active_names
 from .actor_field_reviews import SPLIT_REVIEW_FIELD, ActorFieldReviewDraft, draft_fingerprint
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 from .review_record import ADOPT_ACTION, REVIEW_ACTOR, reviewing  # (fork)
+from .undo import _actor_scrape_running  # (fork)
 
 ALL_KINDS: frozenset[UnresolvedKind] = frozenset(UnresolvedKind)
 
@@ -134,6 +135,13 @@ TAB_BY_KIND: dict[UnresolvedKind, str] = {
 
 class ActorFieldAlreadyResolved(Exception):
     """演员字段待审已经被处理过."""
+
+
+class ActorScrapeRunning(Exception):
+    """(fork) 这位演员正在刮削: 它开跑时读了判定与现值, 跑完整份覆盖, 现在确认会被冲掉."""
+
+    def __init__(self) -> None:
+        super().__init__("这位演员的资料正在刮削, 等它跑完再确认 (现在确认会被这次刮削冲掉)")
 
 
 @dataclass(frozen=True)
@@ -1022,6 +1030,11 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
                 return None
             if row.status is not ActorFieldReviewStatus.PENDING:
                 raise ActorFieldAlreadyResolved(review_id)
+            actor = await session.get(Actor, row.actor_id)
+            basis = actor is not None and row.field in VOTE_FIELDS and getattr(actor, row.field, None) not in (None, "")
+            # (fork) 只有「用户保留现值」会写依据, 在跑的刮削按开跑时读到的 field_sources 整份写回; 拆分结案不写依据, 不拦
+            if basis and resolution == "kept" and await _actor_scrape_running(session, row.actor_id):
+                raise ActorScrapeRunning
             await keep.watch("actor_field_reviews", review_id)
             await keep.watch("actors", row.actor_id)
             now = _utcnow()
@@ -1034,8 +1047,8 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
             row.resolved_at = now
             row.updated_at = now
             session.add(row)
-            actor = await session.get(Actor, row.actor_id)
-            if actor is not None and row.field in VOTE_FIELDS and getattr(actor, row.field, None) not in (None, ""):
+            if basis:
+                assert actor is not None
                 # 用户确认保留的库内现值 = 人工审定: 记依据, 之后的表决里它算一票 (aggregate.actor_basis, Q207)
                 sources = dict(actor.field_sources or {})
                 sources[basis_key(row.field)] = encode_basis(
@@ -1077,6 +1090,8 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
             ).first()
             if record is not None and record.status == "foreign":
                 raise ValueError("这个站的页面作品与库里影片零重合, 不能确认是同一人")
+            if await _actor_scrape_running(session, row.actor_id):  # (fork)
+                raise ActorScrapeRunning
             await keep.watch("actor_field_reviews", review_id)
             await keep.watch("actors", row.actor_id)
             now = _utcnow()
@@ -1111,6 +1126,7 @@ __all__ = [
     "ALL_KINDS",
     "TAB_BY_KIND",
     "ActorFieldAlreadyResolved",
+    "ActorScrapeRunning",
     "GateState",
     "ReleaseFilter",
     "UnresolvedItem",

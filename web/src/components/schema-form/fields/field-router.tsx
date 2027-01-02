@@ -1,7 +1,7 @@
 import { Alert, Box, Code, Text } from "@mantine/core";
 import { useTranslation } from "react-i18next";
 import { IconAlertTriangle } from "@tabler/icons-react";
-import { useContext } from "react";
+import { type ReactNode, useContext } from "react";
 import { devLog } from "@/lib/dev-logger";
 import { useSchemaI18n } from "../hooks";
 import type { FieldVariant, JSONSchemaObject, SchemaFormInstance } from "../schema";
@@ -110,6 +110,34 @@ export function FieldRouter(props: FieldRouterProps) {
       </form.Field>
     ),
     gated,
+  );
+}
+
+const CORNER_SITES = "network.browser.corner_window.sites";
+
+/** (fork) 角落小窗名单里没有 xslist 时, 在名单下面提示可以自己加. */
+function CornerSitesHint({ form, children }: { form: SchemaFormInstance; children: ReactNode }) {
+  const { t } = useTranslation("settings");
+  return (
+    <>
+      {children}
+      <form.Field name={CORNER_SITES}>
+        {(field) => {
+          const sites = field.state.value;
+          if (
+            !Array.isArray(sites) ||
+            sites.some((s) => String(s).trim().toLowerCase() === "xslist")
+          ) {
+            return null;
+          }
+          return (
+            <Text size="xs" c="dimmed">
+              {t("cornerXslistHint")}
+            </Text>
+          );
+        }}
+      </form.Field>
+    </>
   );
 }
 
@@ -261,7 +289,9 @@ function FieldRouterBody({
       return <ObjectArrayField schema={schema} itemSchema={itemSchema} {...itemBasic} />;
     }
     devLog.info(TAG, `→ SimpleArrayField: ${name}`);
-    return <SimpleArrayField schema={schema} itemSchema={itemSchema} {...itemBasic} />;
+    const list = <SimpleArrayField schema={schema} itemSchema={itemSchema} {...itemBasic} />;
+    // (fork) 用户改过的角落小窗名单不自动加 xslist, 在这一栏下面提示
+    return name === CORNER_SITES ? <CornerSitesHint form={form}>{list}</CornerSitesHint> : list;
   }
 
   // 不支持的类型 - 界面警告 + 控制台调试

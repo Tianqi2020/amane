@@ -6,7 +6,7 @@ from collections.abc import Collection, Mapping, Sequence
 from typing import TYPE_CHECKING
 
 from ..aggregate.actor_avatar import ImageHolder, NamedPage, gfriends_file_name, gfriends_usable, order_avatars
-from ..aggregate.actor_identity import SiteStatus
+from ..aggregate.actor_identity import BIRTHDAY_CONTRADICTION_YEARS, SiteStatus
 from ..aggregate.name_strength import is_generic_name, is_given_only
 from ..enums import SiteName
 from ..observability import current
@@ -50,9 +50,16 @@ async def borrowed_image_owner(
         assert other.id is not None
         if other.id in partners:
             return other.name
-        if not listed and mine not in {match_key(a) for a in await repo.get_actor_aliases(other.id)}:
+        named = mine in {match_key(a) for a in await repo.get_actor_aliases(other.id)}
+        # (fork, Q530) 那一位的别名里写着她多半是同一人; 两位生日年份差到「不是同一人」时不是
+        if not listed and (not named or _born_apart(actor.birthday, other.birthday)):
             return other.name
     return None
+
+
+def _born_apart(first: object, second: object) -> bool:
+    years = [int(text[:4]) for value in (first, second) if (text := str(value or ""))[:4].isdigit()]
+    return len(years) == 2 and abs(years[0] - years[1]) >= BIRTHDAY_CONTRADICTION_YEARS
 
 
 async def reject_borrowed_image(

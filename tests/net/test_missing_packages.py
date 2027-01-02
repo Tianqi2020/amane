@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import importlib.util
 
 import pytest
@@ -10,6 +11,7 @@ from structlog.testing import capture_logs
 from amane.app.alerts import AlertBoard, refresh_dependency_alerts
 from amane.config import HotSettings
 from amane.crawlers.actor.registry import actor_registry
+from amane.crawlers.actor.sites.xslist import XsListActorCrawler
 from amane.crawlers.base import CrawlerProfile
 from amane.enums import BrowserBackendName, BrowserMode
 from amane.net.backends import BROWSER_EXTRA_FIX, configured_engine_backends, missing_browser_packages
@@ -109,8 +111,10 @@ def _only(site: str, **config: object) -> HotSettings:
     return HotSettings.model_validate({"scraping": {"site_config": sites}})
 
 
-def test_solver_only_source_needs_no_local_engine() -> None:
-    """xslist 只走过盾服务: 默认设置、后端列表留空或全局列表含本机引擎, 都不算要用引擎."""
+def test_solver_only_source_needs_no_local_engine(monkeypatch: pytest.MonkeyPatch) -> None:
+    """只走过盾服务的来源: 默认设置、后端列表留空或全局列表含本机引擎, 都不算要用引擎. (xslist 改声明来测)"""
+    gated = dataclasses.replace(XsListActorCrawler.profile(), solver_only=True)
+    monkeypatch.setattr(XsListActorCrawler, "profile", classmethod(lambda cls: gated))
     assert configured_engine_backends(_only("xslist", browser_backend=[BrowserBackendName.SOLVER])) == frozenset()
     assert configured_engine_backends(_only("xslist", browser_backend=[])) == frozenset()
     hot = HotSettings.model_validate({"network": {"browser": {"backend": ["solver", "patchright"]}}})

@@ -590,6 +590,7 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/javlibrary_sync/test_auto_handler.py::test_tick_disabled_never_queues_and_cron_change_recomputes",
     ),
     # --- 论坛下载 (fork) ---
+    "forum.cron_local": ("tests/forum/test_handler_auto.py::test_local_cron_fires_at_local_time",),
     "forum.enabled": (
         "tests/forum/test_handler_auto.py::test_disabled_never_touches_the_site",
         "tests/forum/test_handler_auto.py::test_auto_disabled_never_queues_and_skips_active",
@@ -614,6 +615,14 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "forum.source_priority": ("tests/api/test_forum.py::test_first_only_follows_the_priority_setting",),
     "forum.window_mode": ("tests/forum/test_browser.py::test_launch_options_follow_proxy_and_window_mode",),
     "forum.idle_minutes": ("tests/forum/test_browser.py::test_user_active_defers_without_launching_browser",),
+    "performer_flag.recompute_max_wait_hours": (
+        "tests/performer_flag/test_sync_and_handler.py::test_recompute_stops_waiting_for_scrapes_after_the_limit",
+    ),
+    "forum.keepalive_hours": ("tests/forum/test_handler_auto.py::test_auto_keeps_the_session_alive",),
+    "forum.keepalive_idle_minutes": ("tests/forum/test_handler_auto.py::test_keepalive_waits_until_the_user_has_left",),
+    "forum.keepalive_retry_minutes": (
+        "tests/forum/test_handler_auto.py::test_keepalive_waits_until_the_user_has_left",
+    ),
     "forum.post_order": ("tests/api/test_forum.py::test_quality_example_quality_first",),
     "forum.quality_priority": ("tests/api/test_forum.py::test_quality_priority_setting_reorders_and_is_validated",),
     "forum.proxy": ("tests/forum/test_browser.py::test_launch_options_follow_proxy_and_window_mode",),

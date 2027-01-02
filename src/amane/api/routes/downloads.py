@@ -112,7 +112,8 @@ async def list_downloads(
         forum=DownloadForumInfo(
             enabled=cfg.enabled,
             cron=cfg.cron,
-            next_auto_run=next_run_at(cfg.cron, now) if cfg.enabled else None,
+            cron_local=cfg.cron_local,
+            next_auto_run=next_run_at(cfg.cron, now, cfg.cron_local) if cfg.enabled else None,
             running=await forum_task_running(repo),
             login_state=(hub.state.get().status.value if hub is not None else "unknown"),
         ),

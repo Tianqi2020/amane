@@ -679,6 +679,10 @@ export const SETTINGS_LAYOUT = [
               "window_mode",
               "idle_minutes",
               "cron",
+              "cron_local",
+              "keepalive_hours",
+              "keepalive_idle_minutes",
+              "keepalive_retry_minutes",
               "request_gap_min_s",
               "request_gap_max_s",
               "search_min_interval_s",
@@ -688,6 +692,7 @@ export const SETTINGS_LAYOUT = [
             ],
             advanced: [
               "cron",
+              "cron_local",
               "request_gap_min_s",
               "request_gap_max_s",
               "search_min_interval_s",

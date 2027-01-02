@@ -138,7 +138,7 @@ async def _write_tags(
     for film in library.films:
         current = library.tags[film.id]
         tags = _new_tags(film, current.tags, before.get(film.id), after.get(film.id))
-        if tags != current.tags and not current.locked:
+        if tags != current.tags:  # (fork, Q584) 锁住的片交给 set_film_tags: 不改, 记进「锁住未改」, 可确认强改 (A-18)
             changes.append(MetadataFacetChange(metadata_id=film.id, before=list(tags), after=list(current.tags)))
     return await repo.set_film_tags(changes, source=TaskType.COMPILATION_SYNC.value, skipped=locked)
 

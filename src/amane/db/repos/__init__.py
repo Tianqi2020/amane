@@ -112,7 +112,13 @@ from .transcode import TranscodeRepoMixin  # (fork) 视频转码
 from .ui_sessions import UiSessionRepoMixin  # (fork)
 from .undo import UndoRepoMixin  # (fork)
 from .unmask import UnmaskDecisionInput, UnmaskRecordRow, UnmaskRepoMixin, decisions_by_field
-from .unresolved import ActorFieldAlreadyResolved, UnresolvedItem, UnresolvedRepoMixin, UnresolvedSummary
+from .unresolved import (
+    ActorFieldAlreadyResolved,
+    ActorScrapeRunning,
+    UnresolvedItem,
+    UnresolvedRepoMixin,
+    UnresolvedSummary,
+)
 
 __all__ = [
     "DEDUP_KINDS",

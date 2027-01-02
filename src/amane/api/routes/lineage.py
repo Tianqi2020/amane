@@ -64,7 +64,7 @@ _PAGE = 500
 async def lineage_trace(req: LineageTraceRequest, repo: RepoDep, runtime: RuntimeDep) -> LineageTraceResponse:
     store = runtime.lineage_store
     if store is None:
-        raise HTTPException(status_code=503, detail="lineage store unavailable")
+        raise HTTPException(status_code=503, detail="来源记录库没有启动")
     if req.selfcheck:
         current: list[dict] = []
         offset = 0
@@ -276,7 +276,7 @@ async def lineage_movie(
     if meta is None:
         raise HTTPException(status_code=404, detail="metadata not found")
     if store is None:
-        raise HTTPException(status_code=503, detail="lineage store unavailable")
+        raise HTTPException(status_code=503, detail="来源记录库没有启动")
     conn = await store.connection()
     key = {"number": meta.number, "variant": meta.variant or ""}
     judgments = await ao.current_rows(conn, JUDGMENTS, key)
@@ -377,7 +377,7 @@ async def _cast_page(
 ) -> CastChangesResponse:
     store = runtime.lineage_store
     if store is None:
-        raise HTTPException(status_code=503, detail="lineage store unavailable")
+        raise HTTPException(status_code=503, detail="来源记录库没有启动")
     conn = await store.connection()
     rows, total = await cc.list_all(conn, flt, page=page, page_size=page_size)
     items = await cast_change_items(conn, rows, titles=await _titles(repo, rows))

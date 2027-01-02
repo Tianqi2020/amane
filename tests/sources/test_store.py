@@ -60,7 +60,12 @@ def stores(tmp_path: Path) -> tuple[SourcesStore, RawPageStore]:
 
 async def _record(store: SourcesStore, observations=(), attempts=(), **kw) -> dict[str, str]:
     return await store.record_observations(
-        subject_kind="movie", subject_key="AAA-001", observations=observations, attempts=attempts, task_id=7, **kw
+        subject_kind="movie",
+        subject_key="AAA-001",
+        observations=observations,
+        attempts=attempts,
+        task_id=kw.pop("task_id", 7),
+        **kw,
     )
 
 
@@ -1178,3 +1183,44 @@ async def test_write_during_film_delete_leaves_no_orphan_seen_rows(stores) -> No
         orphans = [r[0] async for r in cur if r[0] not in snapshots]
     assert orphans == []
     await store.close()
+
+
+@pytest.mark.asyncio
+async def test_two_same_number_first_scrapes_do_not_take_each_others_rows(stores) -> None:
+    """Q545: 同号两部片并发首刮看到同一份内容: 先写下的任务认领, 后来的任务不抢."""
+    store, _ = stores
+    one: list[int] = []
+    two: list[int] = []
+    await _record(store, [_obs(title="甲")], unowned=one, siblings=False, task_id=1)
+    await _record(store, [_obs(title="甲")], unowned=two, siblings=False, task_id=2)
+    assert one and not two
+    await store.claim_movie_snapshots(2, two)
+    await store.claim_movie_snapshots(1, one)
+    assert await _rows(store) == [(one[0], 1, None)]
+    await store.close()
+
+
+@pytest.mark.asyncio
+async def test_second_first_scrape_with_changed_content_keeps_the_others_row_current(stores) -> None:
+    """Q545: 后来的任务看到的内容变了时, 新写一行, 不取代交给先来任务、还没认领的那行."""
+    store, _ = stores
+    one: list[int] = []
+    two: list[int] = []
+    await _record(store, [_obs(title="甲")], unowned=one, siblings=False, task_id=1)
+    await _record(store, [_obs(title="乙")], unowned=two, siblings=False, task_id=2)
+    await store.claim_movie_snapshots(1, one)
+    await store.claim_movie_snapshots(2, two)
+    assert await _rows(store) == [(one[0], 1, None), (two[0], 2, None)]
+    await store.close()
+
+
+@pytest.mark.asyncio
+async def test_a_reused_film_id_does_not_read_the_deleted_films_snapshots(stores) -> None:
+    """(fork, Q544) 影片编号会复用: 按编号认归属时番号也要对得上."""
+    store, _ = stores
+    snapshot = _obs(key="javdb", actors=[{"name": "旧片演员", "gender": "female"}])
+    await store.record_observations(subject_kind="movie", subject_key="OLD-001", metadata_id=7, observations=[snapshot])
+    assert await store.current_movie_raw(7, "NEW-002") == {}
+    assert await store.movie_actor_credits({7: "NEW-002"}) == {}
+    assert await store.movie_snapshot_versions(7, "NEW-002") == []
+    assert set(await store.current_movie_raw(7, "old-001", by_number=False)) == {"javdb"}

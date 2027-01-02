@@ -91,7 +91,7 @@ def _read(path: Path) -> dict[str, list[dict[str, Any]]]:
         try:
             entry = json.loads(line)
         except ValueError:  # 写到一半断掉的行: 跳过, 别的照转 (原文件改名留着)
-            logger.warning("legacy orphan archive line unreadable", path=str(path))
+            logger.warning("legacy orphan archive line unreadable", path=str(path), exc_info=True)
             continue
         row = entry["row"]
         if entry["kind"] in _KINDS and ("children" not in row or "raw" in row):

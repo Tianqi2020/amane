@@ -22,6 +22,12 @@ from amane.crawlers.actor.avbase_credits import WorkRecord, is_solo_work
 OLD, NEW = "架空旧名", "架空新名"
 
 
+@pytest.fixture(autouse=True)
+def _second_source_given(monkeypatch: pytest.MonkeyPatch) -> None:
+    """本文件只看各名字的使用时间怎么比; 换主名要两个独立来源另有用例 (``test_latest_stage_name.py``)."""
+    monkeypatch.setattr(latest_stage_name, "second_source_missing", lambda *args: None)
+
+
 def _pages(solo: dict[str, list[list[str]]]) -> dict[str, ActorMetadata]:
     """avbase 页 (没给 ``current_name``) 加一个记着两个名字的别站页面."""
     return {
@@ -170,7 +176,7 @@ def test_reissue_by_prefix() -> None:
     ("old", "new", "old_id", "new_id", "makers", "kept"),
     [
         pytest.param("花野旧子", "月島新", "1050000", "1010000", ("甲", "甲"), True, id="编号更早且一家片商"),
-        pytest.param("花野旧子", "月島新", "1050000", "1010000", ("甲", "乙"), False, id="两家片商"),
+        pytest.param("花野旧子", "月島新", "1050000", "1010000", ("甲", "乙"), True, id="编号更早两家片商也拦"),
         pytest.param("花野旧子", "月島新", "1010000", "1050000", ("甲", "甲"), False, id="编号更晚"),
         pytest.param("花野旧子", "花野新子", "1010000", "1050000", ("甲", "甲"), True, id="写法相近"),
     ],
