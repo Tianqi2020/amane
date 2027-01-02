@@ -106,7 +106,7 @@ from ..net.proxy_pool import ExitHealth  # (fork) 代理池
 from ..net.site_session import STATE_FILE, SessionStore
 from ..net.surfshark import node_catalog  # (fork)
 from ..net.surfshark_line import NodeLine, attach_node_line, close_node_line  # (fork) Surfshark 节点
-from ..observability import get_task_id, setup_logging
+from ..observability import get_task_id, note_interrupted, setup_logging
 from ..observability.log_queue import enable_log_queue  # (fork)
 from ..observability.loop_watch import watch_event_loop  # (fork)
 from ..observability.rotation import log_inventory  # (fork)
@@ -819,14 +819,17 @@ async def start_app(
         if worker_running():  # 「再试一次」: 有任务在跑时不能把它们当残留清掉
             raise RuntimeError("有任务正在跑, 请重启程序")
         await schedule_tmp_cleanup(repo)  # (fork) 须在清扫 RUNNING 之前记下涉及的目录
+        swept: list[tuple[int, bool]] = []  # (fork, Q491)
         requeued, failed = await repo.recover_interrupted_tasks(
             REQUEUE_ON_SHUTDOWN,
+            swept=swept,
             count_types=RESTART_COUNTED,
             max_interrupts=MAX_INTERRUPTS,
             grace_seconds=INTERRUPT_GRACE_SECONDS,
         )
         if requeued or failed:
             logger.warning("interrupted tasks from previous run", requeued=requeued, marked_failed=failed)
+        await asyncio.to_thread(note_interrupted, cold.log_dir, swept, "上次运行异常退出, 任务被中断")  # (fork, Q491)
         await alert_interrupted(repo)  # (fork) 不自动续做的任务进告警栏
 
     def worker_running() -> bool:  # 改过设置后执行器会换新的, 要看现在的 (含退役中的)
