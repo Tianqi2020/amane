@@ -651,8 +651,7 @@ async def aggregate(
     identity_raw.update(stale_excluded)
     # (fork) 这些快照的链接与编号在判定之前已照记 (``_keep_stored_refs``), 判成另一部片后撤掉.
     for key in stale_excluded:
-        state.result.source_urls.pop(key, None)
-        state.result.external_ids.pop(key, None)
+        state.result.withdraw_refs(key)
     for key, note in state.consensus_notes.items():
         if key in raw:
             raw[key][CONSENSUS_MARK] = dict(note)
@@ -2954,8 +2953,48 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
         ):
             _fill_scalar(state.result, field, fallback[1], fallback[0])
             _strip_foreign_edition(state, field, fallback[0])
+        if field == MetadataField.TITLE:
+            _correct_maker_title_typo(chain, state, fetched)  # (fork, Q409)
         if field == MetadataField.SERIES:
             _complete_truncated_series(state)
+
+
+_TITLE_TYPO_CHAR = re.compile(r"[\u3041-\u30ff\u4e00-\u9fff]")
+"""(fork) 片名笔误只认假名、汉字之间的一字之差: 数字与字母不同多半是另一卷, 打码字另由打码还原处理."""
+
+
+def _correct_maker_title_typo(
+    chain: Sequence[FetchNode], state: ExecutionState, fetched: Mapping[SourceKey, MediaMetadata | None]
+) -> None:
+    """(fork, Q409, 清单 E-10) 片名取自片商官网时和别的来源交叉核对: 两个以上独立站点组在同一处写着同一个别的字、
+    没有别的站照官网写, 是官网笔误, 按多数改这一个字 (后面附的演员名等不带进来)."""
+    chosen = state.result.field_sources.get(MetadataField.TITLE)
+    title = state.result.title
+    if not chosen or not title or chosen.split(":", 1)[0] not in STUDIO_OFFICIAL_SITES:
+        return
+    agreeing: set[str] = set()
+    differing: dict[tuple[int, str], dict[str, SourceKey]] = {}
+    for node in chain:
+        data = fetched.get(node.cache_key)
+        if data is None or not data.title or node.site == SiteName.LOCAL_NFO:
+            continue
+        group = site_group(node.cache_key)
+        if group == site_group(chosen):
+            continue
+        other = strip_number_prefix(strip_title_noise(data.title, _TITLE_NOISE.get()), data.number)
+        if len(other) < len(title) or other[len(title) : len(title) + 1].strip():
+            continue
+        diff = [i for i, (a, b) in enumerate(zip(title, other, strict=False)) if a != b]
+        if not diff:
+            agreeing.add(group)
+        elif len(diff) == 1 and all(_TITLE_TYPO_CHAR.match(c) for c in (title[diff[0]], other[diff[0]])):
+            differing.setdefault((diff[0], other[diff[0]]), {}).setdefault(group, node.cache_key)
+    majority = [item for item in differing.items() if len(item[1]) >= 2]
+    if agreeing or len(majority) != 1:
+        return
+    (index, char), groups = majority[0]
+    state.result.title = title[:index] + char + title[index + 1 :]
+    state.field_notes.setdefault(str(MetadataField.TITLE), []).append(f"title_typo:{','.join(groups.values())}")
 
 
 def _same_or_unsettled(

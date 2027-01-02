@@ -86,11 +86,13 @@ class TestPick:
         maker = _src("nagae", physical="2017-01-25")
         others = [_src("dmm", physical="2017-02-13"), _src("javlibrary", physical="2017-02-13")]
         assert pick_dates([maker, *others]).physical == ("2017-02-13", "dmm")
-        # 只有一个独立组写别的日期: 保持官网
+        # 只有一个独立组写别的日期、但那是 DMM: 官网那天没有别家写同一天, 发行日首选 DMM (清单 A-08, Q409)
         assert pick_dates([maker, others[0], _src("r18dev:ja", physical="2017-02-13")]).physical == (
-            "2017-01-25",
-            "nagae",
+            "2017-02-13",
+            "dmm",
         )
+        # 那一个独立组不是 DMM: 保持官网
+        assert pick_dates([maker, _src("javlibrary", physical="2017-02-13")]).physical == ("2017-01-25", "nagae")
 
     def test_dmm_archive_page_beats_aggregator_sites(self) -> None:
         sources = [

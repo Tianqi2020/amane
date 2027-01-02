@@ -287,6 +287,7 @@ async def rescue_stills(
                 exclusion = verdict.to_exclusion()
                 exclusion.cache_keys.append(key)
                 result.excluded_sources.append(exclusion.to_dict())
+                result.metadata.withdraw_refs(key)  # (fork, Q316) 聚合时照记过的链接一并撤掉
                 result.identity_raw[key] = {
                     **data.model_dump(),
                     IDENTITY_MARK: identity_mark("excluded", datetime.now(UTC).isoformat(), _mark_details(exclusion)),
