@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from ..aggregate import tunables
 from ..enums import Language
 from ..utils import zhconv
+from ..utils.glyphs import SHINJITAI_FOLD
 from ..utils.language import is_chinese_target
 from .term_guard import HONORIFICS, compiled_term, squash, term_pattern
 from .term_keep import is_common_katakana, is_genre_word
@@ -631,7 +632,8 @@ def rewritten_names(translated: str, source: str, keep: Iterable[str], *, stored
             if stored and _kana_rewritten(name, translated, source):
                 found.append(name)
             continue
-        simplified = zhconv.convert(name, "zh-cn")
+        # (Q602) 日文新字体 (亜) zhconv 不认, 先折成简体
+        simplified = zhconv.convert(name.translate(SHINJITAI_FOLD), "zh-cn")
         if (
             simplified != name
             and simplified in plain
