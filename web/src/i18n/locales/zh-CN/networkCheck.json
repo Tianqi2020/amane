@@ -61,7 +61,7 @@
     "loadError": "读取后端状态失败",
     "hint": {
       "patchright": "当前分发包不含该引擎; 源码安装后可启用.",
-      "camoufox": "当前分发包不含该引擎; 源码安装后可启用.",
+      "camoufox": "到「依赖项」页查看并下载浏览器本体.",
       "bsk": "安装 bsk CLI, 并在 Chrome 或 Edge 中连接 BrowserSkill 扩展.",
       "bskLink": "查看安装说明",
       "solver": "部署 FlareSolverr 兼容服务, 并在设置中填写地址."

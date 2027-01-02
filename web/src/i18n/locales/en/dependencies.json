@@ -111,7 +111,7 @@
     },
     "camoufox": {
       "name": "camoufox",
-      "note": "Browser engine, also used by the sign-in and check windows"
+      "note": "Browser engine, also used by the sign-in and check windows; the browser itself is downloaded here"
     },
     "bsk": {
       "name": "BrowserSkill",

@@ -24,6 +24,8 @@
 
 ## 与使用方的约定
 
+- camoufox 浏览器本体 (`items/camoufox.py`, 固定版本与校验值在 `net/camoufox_program.py`) 只装与 Python 包配套的那一版: 下载 → 核对 SHA-256 → 无界面启动一次拿到版本号 → 改用. 任何一步不过都留在原来的版本. 不查官方新版; 升级 camoufox 包时一起改固定版本与校验值. 每处启动浏览器都经 `launch_kwargs()`; 打包版没装时不让 camoufox 自己下载, 直接报错. 打包版带 camoufox 与 playwright 的 Python 包和指纹模型, 不带 patchright.
+
 - 改用哪个版本只存在 `{data_dir}/tools/versions.json` (`records.py`). 使用方每次启动程序时经 `GithubProgram.updated_path` / `ensure_program` 取路径, 不缓存路径.
 - 没有更新过的程序用代码里固定的版本与校验值 (`GithubProgram.version` / `assets`). `updated()` 只认比固定版本新的记录, 升级本程序后固定版本反超时自动改用固定版本.
 - Ollama 与超分程序未经本页更新时, 用的是用户安装的那一份与 `sr/binary.py` 的内置版本.

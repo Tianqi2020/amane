@@ -54,6 +54,8 @@ class Asset:
     """zip 里要取的文件: 保存的文件名 → 包里路径的通配写法, 各自只能对上一个. 空 = 包里只有一个程序."""
     whole: bool = False
     """整个 zip 都要 (程序离不开旁边的文件). 只有一层顶层文件夹时去掉它."""
+    executable: str = ""
+    """(fork, Q630) 主程序在包里的相对位置, 仅 ``whole``; 给了它就原样保留目录结构, 并给整个目录加上可执行权限."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,8 +104,14 @@ class GithubProgram:
         name, tag = asset.name.format(version=self.version), self.tag.format(version=self.version)
         return Release(self.version, f"https://github.com/{self.repo}/releases/download/{tag}/{name}", asset.sha256)
 
+    def folder(self, data_dir: Path, version: str) -> Path:
+        """(fork, Q630) 一个版本占用的文件夹."""
+        return tools_dir(data_dir) / self.name / version
+
     def path(self, data_dir: Path, version: str) -> Path:
-        return tools_dir(data_dir) / self.name / version / self.executable
+        asset = self.assets.get((sys.platform, normalize_arch(platform.machine())))
+        inside = asset.executable if asset is not None else ""
+        return self.folder(data_dir, version) / (inside or self.executable)
 
     def owns(self, data_dir: Path, exe: str | None) -> bool:
         """正在运行的程序是不是本程序下载的某个版本."""
@@ -167,7 +175,8 @@ async def install(
         if await asyncio.to_thread(path.is_file):
             return path
         logger.info("downloading program", program=program.name, version=release.version, url=release.url)
-        archive = path.parent.with_name(f"{release.version}.download")
+        folder = program.folder(data_dir, release.version)  # (fork, Q630)
+        archive = folder.with_name(f"{release.version}.download")
         try:
             await asyncio.to_thread(archive.parent.mkdir, parents=True, exist_ok=True)
             found = await fetch.file(release.url, archive, progress)
@@ -175,7 +184,7 @@ async def install(
                 raise ProgramError(
                     f"下载的 {program.name} {release.version} 与官方的校验值不一致, 没有使用: 多半是下载被代理或网关改过"
                 )
-            await asyncio.to_thread(_unpack, archive, path, asset)
+            await asyncio.to_thread(_unpack, archive, folder, path, asset)
         except FetchError as exc:
             raise ProgramError(
                 f"下载 {program.name} {release.version} 失败 ({exc}). 要能访问 github.com: 检查网络或全局代理后再试"
@@ -217,29 +226,30 @@ def _remove_leftovers(program: GithubProgram, data_dir: Path) -> list[str]:
 
 def remove(program: GithubProgram, data_dir: Path, version: str) -> None:
     """(同步) 删除一个版本; 正在运行而删不掉的留着."""
-    shutil.rmtree(program.path(data_dir, version).parent, ignore_errors=True)
+    shutil.rmtree(program.folder(data_dir, version), ignore_errors=True)
 
 
-def _unpack(archive: Path, path: Path, asset: Asset) -> None:
+def _unpack(archive: Path, folder: Path, path: Path, asset: Asset) -> None:
     """(同步) 先放进临时文件夹再整个改名, 中断时不留下半套文件."""
-    partial = path.parent.with_name(f"{path.parent.name}.partial")
+    partial = folder.with_name(f"{folder.name}.partial")
+    inside = path.relative_to(folder)  # (fork, Q630)
     shutil.rmtree(partial, ignore_errors=True)
     partial.mkdir(parents=True)
     try:
         if zipfile.is_zipfile(archive):
             if asset.whole:
-                _unzip_whole(archive, partial)
+                _unzip_whole(archive, partial, unwrap=not asset.executable)
             else:
                 _unzip(archive, partial, asset.files or {path.name: "*.exe"})
         else:
             with gzip.open(archive) as packed, (partial / path.name).open("wb") as out:
                 shutil.copyfileobj(packed, out)
-        if not (partial / path.name).is_file():
+        if not (partial / inside).is_file():
             raise zipfile.BadZipFile("包里没有程序")
-        for file in partial.iterdir():
+        for file in partial.rglob("*") if asset.executable else partial.iterdir():
             file.chmod(0o755)
-        shutil.rmtree(path.parent, ignore_errors=True)
-        partial.rename(path.parent)
+        shutil.rmtree(folder, ignore_errors=True)
+        partial.rename(folder)
     except EOFError, zlib.error, gzip.BadGzipFile, zipfile.BadZipFile:
         raise ProgramError(f"{path.stem} 的压缩包打不开: 不完整或格式不对") from None
     finally:
@@ -257,11 +267,11 @@ def _unzip(archive: Path, folder: Path, files: Mapping[str, str]) -> None:
                 shutil.copyfileobj(source, out)
 
 
-def _unzip_whole(archive: Path, folder: Path) -> None:
+def _unzip_whole(archive: Path, folder: Path, *, unwrap: bool = True) -> None:
     with zipfile.ZipFile(archive) as packed:
         packed.extractall(folder)
     top = list(folder.iterdir())
-    if len(top) == 1 and top[0].is_dir():
+    if unwrap and len(top) == 1 and top[0].is_dir():
         inner = top[0].rename(folder / f"{top[0].name}.unwrap")
         for entry in inner.iterdir():
             entry.rename(folder / entry.name)
