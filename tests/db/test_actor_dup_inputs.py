@@ -120,3 +120,25 @@ async def test_only_dmm_own_actress_ids_count_as_dmm_ids(repo: Repository) -> No
     items = await _inputs(repo)
     assert items["测试甲"].site_ids == {"dmm": {"dmm": "1001"}}
     assert items["测试乙"].site_ids == {}
+
+
+@pytest.mark.parametrize(("web_lists_both", "overlap"), [(False, False), (True, True)], ids=["nfo-only", "web-too"])
+async def test_q548_nfo_only_films_are_not_overlap_through_the_loader(
+    repo: Repository, web_lists_both: bool, overlap: bool
+) -> None:
+    """(fork, Q548) 走 ``list_actor_dup_inputs``: 只靠旧 NFO 挂上的共同作品不算「有作品重合」, 网上来源也署着她的照算."""
+    from amane.aggregate.actor_dup import one_char_candidates
+
+    one, other = "春野さくら", "春野さくや"
+    await repo.upsert_metadata("Q548-A", actors=[one])
+    web = [{"name": one}, {"name": other}] if web_lists_both else [{"name": other}]
+    await repo.upsert_metadata(
+        "Q548-B",
+        actors=[one, other],
+        raw={
+            "local_nfo": {"number": "Q548-B", "actors": [{"name": one}]},
+            "dmm": {"number": "Q548-B", "actors": web},
+        },
+    )
+    found = one_char_candidates(await repo.list_actor_dup_inputs())
+    assert bool(found) is overlap, found
