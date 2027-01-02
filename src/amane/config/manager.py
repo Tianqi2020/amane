@@ -3432,7 +3432,7 @@ class UnmaskConfig(SettingsModel):
     )
     lexicon_auto: bool = Field(
         default=True,
-        description="别的来源都没有原文时, 词表唯一 / 上下文 / 规则选出的字作参考交大模型判 (不再直接填); 关闭后词表唯一选出的字不问大模型, 直接进人工审核; 上下文、规则有几个候选的照常交大模型判 (不带推荐); 同片证据选出的字仍交大模型判",
+        description="别的来源都没有原文时, 词表唯一 / 上下文 / 规则选出的字作参考交大模型判 (不再直接填); 关闭后同样交大模型判, 只是不把选出的字当推荐写进题面; 同片证据选出的字仍作参考",
         json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
     )
     maker_masks: bool = Field(
