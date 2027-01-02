@@ -49,7 +49,8 @@ from ..enums import ForumWindowMode
 from ..forum.errors import StopReason
 from ..forum.offscreen import DEFAULT_CORNER, CornerSpec, WindowGate, launch_blocker
 from ..forum.profile import ForumLaunchOptions
-from .backends import module_available, solver_only_sources
+from . import backends
+from .backends import module_available
 from .browser import (
     _CLEARANCE_INVALID_STATUSES,
     _CLEARANCE_TIMEOUT_CAP_S,
@@ -109,7 +110,7 @@ class CornerWindowSettings:
         return cls(
             enabled=config.enabled,
             # 只走过盾服务的来源不归小窗管: 保存过的设置里仍列着也一样 (后台取页与「打开验证窗口」都不开窗)
-            sites=frozenset(config.sites) - solver_only_sources(),
+            sites=frozenset(config.sites) - backends.solver_only_sources(),  # 经模块取: 测试替换得到
             corner=CornerSpec(config.width, config.height, config.anchor),
             timeout_s=float(config.timeout_seconds),
             idle_minutes=config.idle_minutes,

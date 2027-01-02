@@ -129,6 +129,7 @@ NOT_SECRET_PATHS: frozenset[str] = frozenset(
         "llm.field_prompts.*",
         "llm.local_service.command",
         "llm.local_service.log_file",
+        "llm.cli_model",  # (fork, Q586) Claude Code 型号名, 不是凭据
         "llm.model",
         "llm.system_prompt",
         "network.browser.bsk_path",

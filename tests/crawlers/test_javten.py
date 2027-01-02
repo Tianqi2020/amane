@@ -112,7 +112,9 @@ def test_registration_and_defaults() -> None:
     assert profile.traits == {SourceTrait.RESCUE}
     assert profile.rescue_fields == {MetadataField.ACTORS}
     scraping = ScrapingConfig()
-    assert scraping.rescue_routes[ContentType.CENSORED][-1] == SiteName.JAVTEN
+    route = scraping.rescue_routes[ContentType.CENSORED]
+    # (fork) javten 在补救路线末段; 之后加的 avwikidb 只在名单为空时补演员, 追加在它后面
+    assert route[-2:] == [SiteName.JAVTEN, SiteName.AVWIKIDB]
     config = scraping.site_config[SiteName.JAVTEN]
     assert config.proxy is None
     assert (config.rate_limit, config.jitter_seconds, config.max_concurrency) == (0.2, 2, 1)  # (fork) 节奏同 javlibrary
