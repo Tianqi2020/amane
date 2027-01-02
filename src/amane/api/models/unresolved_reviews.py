@@ -241,3 +241,17 @@ class ActorFieldResolveResponse(BaseModel):
     id: int
     status: str
     batch_id: str | None = None  # (fork) 拆分的纠正批次号, 撤销用
+
+
+class OrganizeChecklistItem(BaseModel):
+    """(fork, Q124) 整理前后的一项待办."""
+
+    key: str
+    title: str
+    done: bool | None = None
+    """``None`` = 程序看不出来, 要人自己核对."""
+    detail: str
+
+
+class OrganizeChecklistResponse(BaseModel):
+    items: list[OrganizeChecklistItem]

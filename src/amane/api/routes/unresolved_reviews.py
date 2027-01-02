@@ -58,6 +58,8 @@ from ..models.unresolved_reviews import (
     ImageReviewListResponse,
     ImageReviewResolveRequest,
     ImageReviewResolveResponse,
+    OrganizeChecklistItem,
+    OrganizeChecklistResponse,
     UnresolvedCountResponse,
     UnresolvedFilm,
     UnresolvedGateHit,
@@ -396,6 +398,49 @@ async def _image_group(repo: Repository, group: ImageReviewGroupRows, *, pending
         candidates=_merge_candidates(group.rows),
         rejudge_undoable=undoable,
         updated_at=max(row.updated_at for row in group.rows),
+    )
+
+
+@router.get("/organize-checklist")
+async def organize_checklist(repo: RepoDep, config: ConfigDep) -> OrganizeChecklistResponse:
+    """(fork, Q124) 整理前后的待办和现状. 只读: 不改设置, 不放行整理."""
+    hot = config.hot
+    schedules = await repo.list_schedules()
+    enabled = sum(1 for schedule in schedules if schedule.enabled)
+    server = "已配置" if hot.media_server.enabled else "未配置"
+    push = "开" if hot.actor_scraping.auto_push else "关"
+
+    def switch(on: bool) -> str:
+        return "现在开着" if on else "现在关着"
+
+    rows: list[tuple[str, str, bool | None, str]] = [
+        ("emby_backup", "整理和推送之前备份 Emby", None, "程序看不到备份, 请自己确认"),
+        ("actor_push", "推送演员到 Emby", None, f"Emby {server}, 自动推送{push}; 数据整理好后手动推送一次"),
+        (
+            "facet_auto_merge",
+            "恢复分类查重自动合并",
+            hot.facet_dedup.auto_merge,
+            switch(hot.facet_dedup.auto_merge),
+        ),
+        ("facet_sync_nfo", "恢复分类查重同步 NFO", hot.facet_dedup.sync_nfo, switch(hot.facet_dedup.sync_nfo)),
+        ("log_level", "日志级别改回 INFO", hot.logging.level != "DEBUG", f"现在是 {hot.logging.level}"),
+        ("source_leftovers", "处理整理后源目录里剩下的旧文件", None, "整理完成后自己核对"),
+        (
+            "schedules",
+            "启用定时任务",
+            bool(schedules) and enabled == len(schedules),
+            f"共 {len(schedules)} 个, 启用 {enabled} 个",
+        ),
+        ("emby_nfo_saver", "落盘之后关掉 Emby 库的 NFO 元数据保存器", None, "在 Emby 库设置里取消勾选"),
+        (
+            "emby_refresh",
+            "打开「改写 NFO 后让 Emby 刷新」",
+            hot.media_server.refresh_after_nfo,
+            switch(hot.media_server.refresh_after_nfo),
+        ),
+    ]
+    return OrganizeChecklistResponse(
+        items=[OrganizeChecklistItem(key=k, title=t, done=d, detail=x) for k, t, d, x in rows]
     )
 
 

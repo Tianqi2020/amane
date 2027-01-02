@@ -623,6 +623,10 @@
     "requeueConfirmHeld": "整理目前处于暂停 / 搁置状态: 任务只进队列, 到任务页放行后才会开始落盘.",
     "requeueConfirmNow": "整理目前没有被搁置: 点确定后会直接开始落盘 (移动视频、写 NFO、处理图片).",
     "requeueDo": "确定排整理",
+    "checklist": "整理前后待办",
+    "checklistManual": "要人核对",
+    "checklistDone": "已做好",
+    "checklistTodo": "还没做",
     "totals": "还没整理 {{pending}} 部 = 可以落盘 {{ready}} 部 + 整理时会被拦 {{held}} 部 (一部可能同时属于几类, 各类数相加会大于总数)",
     "gate": {
       "identity": "视频身份待审",

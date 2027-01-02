@@ -327,3 +327,15 @@ async def test_cover_group_keep_can_be_undone(client: AsyncClient, repo: Reposit
     assert await repo.restore_undo(records[0].id or 0) is not None
 
     assert len(await repo.pending_image_reviews(meta.id)) == 1
+
+
+async def test_organize_checklist_is_read_only(client: AsyncClient, repo: Repository, stop_worker: None) -> None:
+    """(fork, Q124) 整理前后的待办在程序里是一份只读清单."""
+    before = (await repo.list_undo_records(limit=1))[1]
+    res = await client.get("reviews/organize-checklist")
+    assert res.status_code == 200
+    items = {item["key"]: item for item in res.json()["items"]}
+    assert {"actor_push", "facet_auto_merge", "facet_sync_nfo", "log_level", "schedules", "emby_backup"} <= set(items)
+    assert items["emby_backup"]["done"] is None
+    assert items["log_level"]["done"] is True
+    assert (await repo.list_undo_records(limit=1))[1] == before

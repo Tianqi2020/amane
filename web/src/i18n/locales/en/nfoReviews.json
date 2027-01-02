@@ -639,6 +639,10 @@
     "requeueConfirmHeld": "Organizing is paused or held: tasks only enter the queue and start after you release them on the Tasks page.",
     "requeueConfirmNow": "Organizing is not held: confirming starts writing to the library right away (moving videos, writing NFO, handling images).",
     "requeueDo": "Queue organize",
+    "checklist": "Before/after organizing",
+    "checklistManual": "Check yourself",
+    "checklistDone": "Done",
+    "checklistTodo": "To do",
     "totals": "{{pending}} films not organized = {{ready}} ready + {{held}} held back (a film can be in several groups, so group counts may add up to more)",
     "gate": {
       "identity": "Video identity unconfirmed",
