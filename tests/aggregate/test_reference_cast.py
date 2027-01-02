@@ -13,7 +13,7 @@ from amane.crawlers.models import FilmActor, SearchQuery
 from amane.enums import ActorGender
 from tests.aggregate.test_costar_supplement import AVB, SGW, A, B, C, D, _costars, _dmm, _f, _names
 from tests.aggregate.test_engine import MockCrawler
-from tests.aggregate.test_rescue import BUS, DMM, NUMBER, _film, _priority
+from tests.aggregate.test_rescue import BUS, DMM, NUMBER, TITLE, _film, _priority
 
 JL = "javlibrary"
 MAN = FilmActor(name="男優甲", gender=ActorGender.MALE)
@@ -92,14 +92,16 @@ def test_an_extra_person_from_one_site_must_be_someone_on_file(entity: ActorEnti
     assert unbacked_reference_names(_f(A, C), sources, {B: entity}) == expected
 
 
-async def _run(avbase: Sequence[str], sougou: Sequence[str], *, bus: Sequence[str] = (), **kw: object):
+async def _run(
+    avbase: Sequence[str], sougou: Sequence[str], *, bus: Sequence[str] = (), title: str = TITLE, **kw: object
+):
     """DMM 不缺别的字段但没列演员, 名单取自 JavLibrary (A C); 兜底两站给完整演员表."""
     crawlers = {
-        DMM: MockCrawler(_dmm()),
-        JL: MockCrawler(_film(actors=_f(A, C))),
-        BUS: MockCrawler(_film(actors=_f(*bus))),
-        AVB: MockCrawler(_film(actors=_f(*avbase))),
-        SGW: MockCrawler(_film(actors=_f(*sougou))),
+        DMM: MockCrawler(_dmm().model_copy(update={"title": title})),
+        JL: MockCrawler(_film(actors=_f(A, C), title=title)),
+        BUS: MockCrawler(_film(actors=_f(*bus), title=title)),
+        AVB: MockCrawler(_film(actors=_f(*avbase), title=title)),
+        SGW: MockCrawler(_film(actors=_f(*sougou), title=title)),
     }
     return await aggregate(
         SearchQuery(NUMBER),
@@ -149,13 +151,32 @@ class TestEngine:
         assert result.costars == []
 
 
+async def _profiled_with_works(ids_by_name: Mapping[str, Collection[int]]) -> dict[str, tuple[str, frozenset[str]]]:
+    return {name: ("profiled", frozenset({"independent_works"})) for name in ids_by_name}
+
+
 @pytest.mark.asyncio
 async def test_q563_a_verified_actress_with_independently_listed_works_stays_listed() -> None:
-    """(fork, Q563, 用户 12-31) 只有 JavLibrary 列、完整演员表都没有: 演员库确认真实、她别的作品独立来源也署她 -> 不再一律转待审."""
-
-    async def check(ids_by_name: Mapping[str, Collection[int]]) -> dict[str, tuple[str, frozenset[str]]]:
-        return {name: ("profiled", frozenset({"independent_works"})) for name in ids_by_name}
-
-    result = await _run([A], [A], check_costar_identity=check)
+    """(fork, Q563, 用户 12-31) 只有 JavLibrary 列、完整演员表都没有: 演员库确认真实、她别的作品独立来源也署她 -> 不再一律转待审,
+    按单一来源补入的同一套流程判, 记下依据."""
+    result = await _run([A], [A], check_costar_identity=_profiled_with_works)
     assert _names(result) == [A, C]
-    assert _costars(result).get(C, ("", None))[0] != "pending"
+    assert _costars(result)[C] == ("adopted", "profile_backed")
+    [entry] = [e for e in result.costars if e["name"] == C]
+    assert entry["groups"] == [JL]
+    assert "独立来源" in entry["basis"]
+
+
+@pytest.mark.asyncio
+async def test_q563_the_headcount_in_the_title_still_applies() -> None:
+    """(fork, Q563) 单一来源补入要过片名人数核对: 两站都写的人加上名单已到片名人数, 只有 JavLibrary 列的再加就超了, 转待审."""
+    result = await _run([A, B], [B, A], title=f"{TITLE} 2人", check_costar_identity=_profiled_with_works)
+    assert _names(result) == [A, B]
+    assert _costars(result)[C] == ("pending", "count_mismatch")
+
+
+@pytest.mark.asyncio
+async def test_q563_a_revoked_costar_does_not_stay_listed() -> None:
+    result = await _run([A], [A], suppressed_costars=(C,), check_costar_identity=_profiled_with_works)
+    assert _names(result) == [A]
+    assert result.costars == []

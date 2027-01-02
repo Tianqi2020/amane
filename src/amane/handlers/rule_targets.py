@@ -2853,3 +2853,4 @@ async def _q563_films(repo: Repository, lineage: LineageStore, sources: SourcesS
 
 
 MOVIE_TARGETS["cast-q563-reference"] = _q563_films
+MOVIE_TARGETS["cast-q563-same-checks"] = _q563_films

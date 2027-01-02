@@ -236,6 +236,7 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
     ("b0102-title-typo", "2027-01-02T03:00:00Z", "", "片名取自片商官网而两个以上独立站点组在同一处写着同一个别的字时按多数改这一个字 (Q409)"),
     ("b0102-fresh-site-refs", "2027-01-02T03:00:00Z", "", "来源快照在库而评分、链接、站内编号没进影片的重算并进 (Q516)"),
     ("b0102-avbase-verified-stills", "2027-01-02T03:00:00Z", "", "avbase 快照按现行解析器补出核对过的剧照, 剧照一张都没下到的片补取 avbase (Q284)"),
+    ("cast-q563-same-checks", "2027-01-02T04:00:00Z", "", "出演名单: 只有 JavLibrary 列出、演员库确认过的人, 与别的单一来源补入一样核疑点和片名人数并记依据, 不再直接留在名单上"),
 )
 # fmt: on
 
@@ -345,6 +346,7 @@ MOVIE_RULES_AFTER: dict[str, tuple[str, ...]] = {
     "cast-q567-counter": ("actor-q522-sougou-add-links",),  # 同上
     "cast-q565-mentions": ("actor-q522-sougou-add-links",),  # 同上
     "cast-q563-reference": ("actor-q522-sougou-add-links",),  # 同上
+    "cast-q563-same-checks": ("actor-q522-sougou-add-links",),  # 同上
 }
 """影片登记 -> 要先重跑完的登记: 规则读演员重算的结果 (身份判定、别名), 自动重跑排在它们之后 (``handlers/facet_rule_rerun.py``)."""
 
@@ -420,6 +422,7 @@ MOVIE_RULES_AFFECTED_ONLY: frozenset[str] = frozenset(
         "b0102-title-typo",
         "b0102-fresh-site-refs",
         "b0102-avbase-verified-stills",
+        "cast-q563-same-checks",
     }
 )
 """只算受影响的片的影片登记 (用户 12-25 定), 各自的范围见 ``handlers/rule_targets.py``. 这一轮待跑的登记全带它才缩小, 有一条不带照旧整库.

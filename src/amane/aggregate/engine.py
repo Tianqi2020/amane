@@ -6036,8 +6036,10 @@ async def _hold_unbacked_references(
     state: ExecutionState,
     sources: Sequence[tuple[str, Sequence[FilmActor]]],
     check_costar_identity: CheckCostarIdentity | None,
-) -> list[str]:
-    """(fork) 名单上只有参考站列了、完整演员表都没有的人 (``reference_cast``) 从名单上拿掉、转待审 ``reference_only``, 返回这些名字 (不再当补入候选).
+) -> tuple[list[str], list[ExtraCostar]]:
+    """(fork) 名单上只有参考站列了、完整演员表都没有的人 (``reference_cast``) 从名单上拿掉、转待审 ``reference_only``.
+    返回 ``(拿掉的名字, 其中要按单一来源补入流程再判的人)``: 前者不再由找候选那一步产生; 后者 (Q563) 由调用方与别的补入候选一起做
+    疑点和片名人数核对、记依据, 不预先留在名单上.
     名单只靠参考站一个站点组时第三段总会触发 (``_costar_gap``), 所以只在共演补充里查."""
     names = unbacked_reference_names(
         state.result.actors,
@@ -6047,7 +6049,8 @@ async def _hold_unbacked_references(
         stated=_stated_headcount(state),
     )
     matcher = costar_matcher(state.actor_identity, _costar_lists(state, sources))
-    # (fork, Q563) 演员库确认真实、她别的作品别的来源也署她的, 按 ``judge_costar`` 判得出能补的留在名单上, 不再一律转待审
+    # (fork, Q563) 演员库确认真实、她别的作品别的来源也署她的, 按 ``judge_costar`` 判得出能补的当补入候选, 不再一律转待审
+    backed: list[ExtraCostar] = []
     if names and check_costar_identity is not None:
         wanted = {name: frozenset(entity.ids if (entity := state.actor_identity.get(name)) else ()) for name in names}
         try:
@@ -6055,33 +6058,38 @@ async def _hold_unbacked_references(
         except Exception as error:
             current().warning("reference-only cast check failed, holding them", error=str(error))
             verdicts = {}
-        names = [
-            item.name
-            for item in state.result.actors
-            if item.name in names
-            and (
-                judge_costar(
-                    _listed_extra(item, sources, matcher.same),
-                    _strongest_identity({str(verdicts.get(item.name, (CostarIdentity.UNKNOWN,))[0])}),
-                    confirmed_by=verdicts.get(item.name, ("", frozenset()))[1],
-                    ts_signal=_costar_protected(state, _listed_extra(item, sources, matcher.same), film=False),
-                    ts_film=is_trans_film(_costar_texts(state)),
-                    off_era=off_era(state.actor_identity.get(item.name), state.result.release),
-                )[0]
-                is not CostarStatus.ADOPTED
+        for item in state.result.actors:
+            if item.name not in names or any(matcher.same(item.name, n) for n in state.suppressed_costars):
+                continue
+            entity = state.actor_identity.get(item.name)
+            extra = dataclasses.replace(
+                _listed_extra(item, sources, matcher.same), ambiguous=bool(entity and entity.ambiguous)
             )
-        ]
+            verdict, sites = verdicts.get(item.name, (CostarIdentity.UNKNOWN, frozenset()))
+            status, _ = judge_costar(
+                extra,
+                _strongest_identity({str(verdict)}),
+                confirmed_by=sites,
+                ts_signal=_costar_protected(state, extra, film=False),
+                ts_film=is_trans_film(_costar_texts(state)),
+                off_era=off_era(entity, state.result.release),
+            )
+            if status is CostarStatus.ADOPTED:
+                backed.append(extra)
     if not names:
-        return []
-    gone = [item for item in state.result.actors if item.name in names]
+        return [], []
+    again = {extra.actor.name for extra in backed}
+    gone = [item for item in state.result.actors if item.name in names and item.name not in again]
     _drop_listed(state, names)
     state.costars.extend(
         costar_entry(_listed_extra(item, sources, matcher.same), CostarStatus.PENDING, CostarReason.REFERENCE_ONLY)
         for item in gone
         if not any(matcher.same(item.name, name) for name in state.suppressed_costars)  # 用户撤回过的不再进待审
     )
-    current().info("costar held: listed only by a reference site", number=state.number, names=names)
-    return names
+    if gone:
+        held = [item.name for item in gone]
+        current().info("costar held: listed only by a reference site", number=state.number, names=held)
+    return names, backed
 
 
 def _costar_lists(
@@ -6263,6 +6271,32 @@ def _drop_listed(state: ExecutionState, names: Collection[str]) -> None:
         state.actor_sources.pop(name, None)
 
 
+def _restore_listed(
+    state: ExecutionState,
+    names: Collection[str],
+    actors: Sequence[FilmActor],
+    primary: Sequence[str],
+    item_sources: Mapping[str, Any],
+    actor_sources: Mapping[str, list[SourceKey]],
+) -> None:
+    """(fork, Q563) 原在名单上、按单一来源补入流程核过又补回的人: 放回原来的位置, 主选与逐人来源照旧."""
+    back = {item.name for item in state.result.actors} & set(names)
+    if not back:
+        return
+    order = {item.name: index for index, item in enumerate(actors)}
+    state.result.actors = sorted(state.result.actors, key=lambda item: order.get(item.name, len(order)))
+    current_names = {item.name for item in state.result.actors}
+    kept = [name for name in primary if name in current_names]
+    state.primary_actors = list(dict.fromkeys([*kept, *state.primary_actors]))
+    for name in back:
+        if name in item_sources:
+            state.result.item_sources.setdefault("actors", {})[name] = item_sources[name]
+        if name in actor_sources:
+            state.actor_sources[name] = list(actor_sources[name])
+        else:
+            state.actor_sources.pop(name, None)
+
+
 def _log_headcount_mismatch(state: ExecutionState, stated: int | None, adopted: Sequence[str]) -> None:
     """(fork) 片名写了人数、补完之后名单人数仍对不上 (多站名单本来就多 / 身份确认的人让人数超过或仍不够): 不留沉默分支, 方便事后按番号找出来复核."""
     if stated is None:
@@ -6414,7 +6448,13 @@ async def _supplement_costars(
                 state.actor_sources.setdefault(name, []).extend(sorted(support[name]))
         state.replaced_costars.extend(_replaced_costar_entry(item) for item in replaced)
         state.primary_actors = [n for n in state.primary_actors if n not in before - {a.name for a in swapped}]
-    references = await _hold_unbacked_references(state, sources, check_costar_identity)
+    # (fork, Q563) 转出名单前记下原状: 核过又补回的人照原位置、原来源放回 (``_restore_listed``)
+    before_actors = list(state.result.actors)
+    before_primary = list(state.primary_actors)
+    before_item_sources = dict(state.result.item_sources.get("actors", {}))
+    before_actor_sources = {name: list(keys) for name, keys in state.actor_sources.items()}
+    references, reference_backed = await _hold_unbacked_references(state, sources, check_costar_identity)
+    backed_names = {extra.actor.name for extra in reference_backed}
     # (fork) 主合并后已按官方名单转了待审的人 (``state.official_held``) 与刚转待审的人不再当候选: 待审行已记, 补不补已由官方名单 / 完整演员表定了
     extras = find_extra_costars(
         state.result.actors,
@@ -6423,6 +6463,7 @@ async def _supplement_costars(
         [*state.suppressed_costars, *state.official_held, *references],
         include_renamed=True,  # (fork) 配成改名的人兜底来源列了时转待审, 不无声丢掉
     )
+    extras = [*extras, *reference_backed]  # (fork, Q563) 与别的补入候选走同一套判定
     # 「是不是用户采纳过的那个人」「在不在名单里」与找候选用同一套口径 (繁简、括号别名、演员库实体).
     matcher = costar_matcher(state.actor_identity, _costar_lists(state, sources))
     verdicts: Mapping[str, tuple[str, frozenset[str]]] = {}
@@ -6453,7 +6494,12 @@ async def _supplement_costars(
     for extra in extras:
         approved = any(matcher.same(extra.actor.name, name) for name in approved_names)
         via_rescue = any(key in by_key for key in extra.sources)
-        if not via_rescue and not approved and len(extra.groups) >= MIN_COSTAR_GROUPS:
+        if (
+            not via_rescue
+            and not approved
+            and extra.actor.name not in backed_names
+            and len(extra.groups) >= MIN_COSTAR_GROUPS
+        ):
             continue  # 前两段自己够票却没补上: 主合并有它的理由 (改名 / 小超集等), 这里不重判, 也不记待审
         results = [verdicts.get(n, (CostarIdentity.UNKNOWN, frozenset())) for n in extra.written.values()]
         found = {str(verdict) for verdict, _ in results}
@@ -6557,7 +6603,10 @@ async def _supplement_costars(
             # 两个以上站点组都列了、名字照补, 但演员库几个实体都有这个名字、本片证据也定不出是谁: 待审交人指认挂哪个实体 (名字留在名单里)
             state.costars.append(costar_entry(extra, CostarStatus.PENDING, reason))
         else:
-            state.costars.append(costar_entry(extra, status, reason))
+            entry = costar_entry(extra, status, reason)
+            if status is CostarStatus.ADOPTED and extra.actor.name in backed_names:
+                entry["basis"] = "只有参考站列出; 演员库确认过这个人, 她别的作品有独立来源署她 (Q563)"
+            state.costars.append(entry)
         if status is CostarStatus.ADOPTED:
             # 同名异人按本片证据定出了实体的: 名单里写那个实体的展示名, 落库才挂得准
             shown = settle_display_names([extra.actor], state.actor_identity)[0]
@@ -6577,6 +6626,7 @@ async def _supplement_costars(
         current().info("costars pending review", number=state.number, names=[e["name"] for e in state.costars])
         return
     keys = _apply_rescue_actors(state, adopted)
+    _restore_listed(state, backed_names, before_actors, before_primary, before_item_sources, before_actor_sources)
     # 补入的全名与名单里已有的短名是同一人 (演员库认得出; 短名同名多人时 find_extra_costars 认不出): 只留全名
     collapsed_list, collapsed = collapse_short_duplicates(state.result.actors, sources, state.actor_identity)
     if collapsed:
