@@ -57,8 +57,8 @@ async def tags_of(repo: Repository, metadata_id: int) -> list[str]:
     return meta.tags
 
 
-async def run(repo: Repository, *works: AvbaseWork) -> None:
-    await recompute(repo, await load_library(repo), works)
+async def run(repo: Repository, *works: AvbaseWork):
+    return await recompute(repo, await load_library(repo), works)
 
 
 async def test_library_reads_original_text_and_ignores_legacy_nfo(repo: Repository) -> None:
@@ -79,7 +79,8 @@ async def test_tags_follow_the_result_without_touching_others(repo: Repository) 
     clips = await add(repo, "BAZX-268", tags=["人妻"])
     locked = await add(repo, "BAZX-269")
     await repo.update_metadata(locked, mode=WriteMode.MANUAL, tags=["人妻"])
-    await run(repo, merged("BAZX-268", "ETQR-1", "ETQR-2"), merged("BAZX-269", "ETQR-3", "ETQR-4"))
+    stats = await run(repo, merged("BAZX-268", "ETQR-1", "ETQR-2"), merged("BAZX-269", "ETQR-3", "ETQR-4"))
+    assert stats.locked_skipped == 1  # (fork, Q584) 锁住的记进「锁住未改」, 不悄悄跳过
     assert await tags_of(repo, clips) == ["人妻", "短片合并"]
     assert await tags_of(repo, locked) == ["人妻"]
     await run(repo)

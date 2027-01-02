@@ -163,6 +163,7 @@ class ForumHub:
         """后台任务顺利用上了登录态: 状态回到已登录, 清掉告警 (最近登录时间不动)."""
         if self.state.get().status is not LoginStatus.LOGGED_IN:
             self.state.mark(LoginStatus.LOGGED_IN)
+        self.state.visited()  # (fork, Q588)
         self._clear_alerts()
 
     def _clear_alerts(self) -> None:

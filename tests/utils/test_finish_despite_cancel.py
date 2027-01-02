@@ -3,6 +3,7 @@
 import asyncio
 
 import pytest
+from structlog.testing import capture_logs
 
 from amane.utils.settle import finish_despite_cancel
 
@@ -48,5 +49,7 @@ async def test_cancel_still_raises_when_the_last_step_fails() -> None:
     await asyncio.sleep(0)
     release.set()
 
-    with pytest.raises(asyncio.CancelledError):
+    with capture_logs() as logs, pytest.raises(asyncio.CancelledError):
         await task
+    # 任务记的是取消, 写入自己的错只剩日志里看得到
+    assert [e["event"] for e in logs] == ["write failed after cancel"]

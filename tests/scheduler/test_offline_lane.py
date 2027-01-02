@@ -17,7 +17,7 @@ from amane.db.repository import Repository
 from amane.handlers.protocol import TaskHandler, TaskResult
 from amane.scheduler.offline_lane import OfflineLane
 from amane.scheduler.worker import AsyncWorker
-from tests.helpers import LOAD_TOLERANT_TIMEOUT
+from tests.helpers import LOAD_TOLERANT_TIMEOUT, record_claims
 from tests.scheduler.test_worker import recv, stop_worker
 
 pytestmark = pytest.mark.asyncio(loop_scope="function")
@@ -57,8 +57,7 @@ class _Gate(TaskHandler):
 
 def _config(tmp_path: Path, **worker: object) -> ConfigManager:
     config = ConfigManager.with_cold(ColdSettings(data_dir=tmp_path / "data", log_dir=tmp_path / "logs"))
-    if worker:
-        config.update({"worker": worker})
+    config.update({"worker": {"held_types": [], **(worker or {})}})  # 新装默认扣住整理 (D-01), 这里的用例要它能认领
     return config
 
 
@@ -95,7 +94,10 @@ async def _finish(worker: AsyncWorker, gate: _Gate) -> None:
     await stop_worker(worker)
 
 
-async def test_offline_skips_interval_and_does_not_delay_online(repo: Repository, tmp_path: Path) -> None:
+async def test_offline_skips_interval_and_does_not_delay_online(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    claims = record_claims(repo, monkeypatch)
     config = _config(tmp_path)
     gate = _Gate()
     worker = _worker(repo, config, gate, start_interval=2.0)
@@ -108,9 +110,10 @@ async def test_offline_skips_interval_and_does_not_delay_online(repo: Repository
     await recv(worker, 5)
     await stop_worker(worker)
     assert [k for k, _, _ in gate.started] == ["on", "off", "off", "off", "on"]
-    first, *offline, second = gate.started
-    assert second[1] - first[1] >= 2.0 * 0.9  # 联网照旧等间隔
-    assert offline[-1][1] - first[1] < 2.0  # 离线不等
+    first, *offline, _second = gate.started
+    at = [when for _, when in claims]
+    assert at[-1] - at[0] >= 2.0 * 0.9  # 联网照旧等间隔
+    assert at[-2] - at[0] < 2.0  # 离线不等
     assert all(p == first[2] for _, _, p in offline)  # 认领离线不重新计时
 
 
@@ -205,7 +208,10 @@ async def test_offline_slot_is_returned_after_success_error_and_cancel(repo: Rep
     await stop_worker(worker)
 
 
-async def test_online_claimed_when_interval_ends_while_offline_is_full(repo: Repository, tmp_path: Path) -> None:
+async def test_online_claimed_when_interval_ends_while_offline_is_full(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    claims = record_claims(repo, monkeypatch)
     config = _config(tmp_path, offline_scrape_concurrency=1)
     gate = _Gate()
     # poll_interval 很长: 只能靠「间隔到点」醒来
@@ -216,7 +222,7 @@ async def test_online_claimed_when_interval_ends_while_offline_is_full(repo: Rep
     await _settled(gate, {"on": 1, "off": 1})
     await _queue(repo, TaskType.SCRAPE, {"k": "vip"}, priority=10)
     await _settled(gate, {"on": 1, "off": 1, "vip": 1})
-    at = {key: when for key, when, _ in gate.started}
+    at = {task.payload["k"]: when for task, when in claims}
     assert 1.5 * 0.9 <= at["vip"] - at["on"] < 8.0
     await _finish(worker, gate)
 

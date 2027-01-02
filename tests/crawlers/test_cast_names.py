@@ -258,6 +258,21 @@ def test_fully_dropped_names_are_logged() -> None:
     assert [entry["event"] for entry in logs] == ["cast name dropped", "cast name dropped"]
 
 
+def test_a_task_logs_the_same_dropped_name_once() -> None:
+    from structlog.testing import capture_logs
+
+    from amane.observability.recorder import _task_id_ctx
+
+    token = _task_id_ctx.set(-492)
+    try:
+        with capture_logs() as logs:
+            for _ in range(3):
+                assert clean_cast_names("(るみ)") == []
+    finally:
+        _task_id_ctx.reset(token)
+    assert [entry["event"] for entry in logs] == ["cast name dropped"]
+
+
 def test_costar_display_name_keeps_the_current_name_of_a_dmm_style_old_name_bracket() -> None:
     from amane.crawlers.cast_names import costar_display_name
 

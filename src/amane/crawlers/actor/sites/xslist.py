@@ -1,7 +1,7 @@
 """(fork) XsList (https://xslist.org) 演员资料来源: 生日 / 身高 / 三围 / 罩杯 / 简介 / 头像 / 作品番号.
 
-站点在质询页后面, ``profile()`` 声明 ``needs_browser`` 与 ``solver_only``: 取页一律走 ``client.get_html``, 只用盾服务 (solver) 后端,
-不用本机浏览器引擎, 不进角落小窗, 不退回普通直连. solver 过盾拿到 clearance 后按该后端原有机制经同一出口直连复用 (失效回 solver,
+站点在质询页后面, ``profile()`` 声明 ``needs_browser``: 取页一律走 ``client.get_html``, 站点默认后端只有盾服务 (solver); 默认归角落小窗管,
+同 JavLibrary: 远端 solver 连不上才问要不要开本机小窗. solver 过盾拿到 clearance 后按该后端原有机制经同一出口直连复用 (失效回 solver,
 与 JavLibrary 相同). 头像图片同在质询后面: 下载带同一份过盾记录、与取页面走同一路 (``clearance_downloads``); 只在她本地没有够大的
 头像时才取 (``aggregate/actor_avatar.py``).
 
@@ -175,7 +175,6 @@ class XsListActorCrawler(ActorCrawler):
             name=SiteName.XSLIST,
             base_url="https://xslist.org",
             needs_browser=True,
-            solver_only=True,
             persist_clearance=True,
             clearance_downloads=True,
             solver_fresh_session=True,

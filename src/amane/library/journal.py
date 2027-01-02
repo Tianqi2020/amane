@@ -311,7 +311,7 @@ class ChangeJournal:
                             target.ok = done.ok
                             target.fingerprint = done.fingerprint
                 except ValueError, KeyError, ValidationError, AttributeError:
-                    logger.warning("journal line skipped", journal=str(self._path))
+                    logger.warning("journal line skipped", journal=str(self._path), exc_info=True)
         return [entries[seq] for seq in sorted(entries)]
 
     def entries(self) -> list[JournalEntry]:

@@ -182,7 +182,8 @@ async def trigger_for_task(
             tasks[task_id] = TaskInfo(
                 id=task_id, type="scrape", payload={"offline": True, "adopt_run_id": adopt_run_id}
             )
-        run_ids = [r for r in (adopt_run_id, *(_result_run_id(t) for t in tasks.values())) if r]
+        also = _adopt_also(tasks.get(task_id)) if task_id is not None else ()  # (fork, Q337)
+        run_ids = [r for r in (adopt_run_id, *also, *(_result_run_id(t) for t in tasks.values())) if r]
         runs = await load_runs(store, run_ids) if store is not None else {}
         if task_id in tasks:
             trigger = resolve_trigger(task_id, tasks=tasks, runs=runs)
@@ -190,6 +191,8 @@ async def trigger_for_task(
             rule_ids = _rule_ids(adopt_run_id, runs, None)
             kind = TriggerKind.RULE_RERUN if rule_ids else TriggerKind.ADOPT
             trigger = CastTrigger(kind=kind, task_id=task_id, run_id=adopt_run_id, rule_change_ids=rule_ids)
+        if also:
+            trigger = _merge_also(trigger, also, runs)
     except Exception:
         logger.warning("cast trigger lookup failed", task_id=task_id, exc_info=True)
     if operator is None:
@@ -199,6 +202,22 @@ async def trigger_for_task(
         operator=None if operator == operator_context.UNKNOWN else operator,
         approval=approval if approval is not None else operator_context.current_approval(),
     )
+
+
+def _adopt_also(info: TaskInfo | None) -> tuple[str, ...]:
+    """(fork, Q337) 排着时并进这个任务的其它采用来源 (载荷 ``adopt_also``)."""
+    found = info.payload.get("adopt_also") if info is not None else None
+    return tuple(str(item) for item in found) if isinstance(found, list) else ()
+
+
+def _merge_also(trigger: CastTrigger, also: Sequence[str], runs: Mapping[str, Mapping[str, Any]]) -> CastTrigger:
+    """(fork, Q337) 并进来的来源也算: 规则登记取并集, 全部来源写进 ``refs["adopt_also"]``."""
+    rule_ids = dict.fromkeys(trigger.rule_change_ids)
+    for run_id in also:
+        if run_id in runs:
+            rule_ids.update(dict.fromkeys(_rule_ids(run_id, runs, None)))
+    kind = TriggerKind.RULE_RERUN if rule_ids and trigger.kind is TriggerKind.ADOPT else trigger.kind
+    return replace(trigger, kind=kind, rule_change_ids=tuple(rule_ids), refs={**trigger.refs, "adopt_also": list(also)})
 
 
 def trigger_for_origin(

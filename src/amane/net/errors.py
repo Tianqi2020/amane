@@ -47,6 +47,8 @@ class RequestFailure:
     """重试也不会好的失败 (TLS 证书校验失败、重定向超限、出站策略拒绝); 调用方据此不必按瞬时失败重试."""
     retry_after: float | None = None
     """应答带 ``Retry-After`` 头时换算成的秒数 (整数秒或 HTTP 日期; 缺失 / 无法解析为 ``None``)."""
+    solver_unreachable: bool = False
+    """(fork) 够不着过盾服务 (连接失败 / 超时 / 网关错). 服务自己回报的过盾超时、目标站错误、没过盾都不算; 角落小窗只在这时转本机."""
 
 
 class FailureReason(StrEnum):

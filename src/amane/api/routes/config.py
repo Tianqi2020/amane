@@ -17,6 +17,7 @@ from ...config.restart_pending import pending_restart
 from ...config.secrets import (
     CONFIRM_KEY,
     SECRET_PLACEHOLDER,
+    SecretConfigError,
     check_cross_bindings,
     collect_submitted_secrets,
     redact_secrets,
@@ -258,6 +259,10 @@ async def _save_config_patch(
         # 逐字段的中文说明: 前端挂到对应字段下 (见 config_errors.py); 日志里仍记原文 (已脱敏)
         logger.warning("config update rejected", error=scrub(str(e)), sections=changed_sections)
         raise HTTPException(status_code=422, detail=validation_error_items(e, scrub)) from e
+    except SecretConfigError as e:  # (fork) 知道是哪一项就挂到字段下, 形状同上
+        logger.warning("config update rejected", error=scrub(str(e)), sections=changed_sections)
+        detail: Any = [{"field_path": scrub(".".join(e.path)), "message": scrub(str(e))}] if e.path else scrub(str(e))
+        raise HTTPException(status_code=422, detail=detail) from e
     except (KeyError, ValueError, DiscardError) as e:
         logger.warning(
             "config update rejected", error=scrub(type(e).__name__ + ": " + str(e)), sections=changed_sections

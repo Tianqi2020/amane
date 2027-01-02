@@ -97,11 +97,11 @@ CI 的 Python 测试按文件分成几份, 每份一台机器同时跑: Linux 6 
 
 ## CI 里跑不到的用例 (fork)
 
-下面这些在 Linux、Windows 两边 CI 都会跳过, 跳过理由写在各用例上. 改到相关代码时在满足条件的电脑上跑.
+下面这些在 Linux、Windows 两边 CI 都会跳过, 跳过理由写在各用例上. 改到相关代码时在满足条件的电脑上跑. 这些原因与条数登记在 `tests/ci_skip_limits.json`: 两个平台都跑了的轮次里, `scripts/check_skips.py` 发现没登记的原因或条数超了就让 CI 失败; 确实要新增时改登记并写明原因.
 
 | 用例 | 条件 | 为什么 CI 不跑 |
 |------|------|----------------|
-| 真 rar: `tests/library/test_rar.py`、`tests/media/test_packs.py`、`tests/api/test_discard_key_export.py`; `tests/cloud115/repack/test_real_rar.py` 另要 `AMANE_REAL_RAR` | WinRAR / rar 7.12+ (解档工具不够, 这些用例要建档) | rar 是收费软件 (免费试用 40 天) |
+| 真 rar: `tests/library/test_rar.py`、`tests/media/test_packs.py`、`tests/api/test_discard_key_export.py`; `tests/cloud115/repack/test_real_rar.py` 另要 `AMANE_REAL_RAR` | WinRAR / rar 7.12+ (解档工具不够, 这些用例要建档) | rar 是收费软件 (免费试用 40 天); 仓库变量 `CI_INSTALL_RAR` 设为 `true` 时 Linux 分片从 Ubuntu 源安装并跑这些用例 |
 | 超分 `tests/sr/test_run.py` | `SR/` 里有 waifu2x、realesrgan, 有 Vulkan 显卡 | CI 机器没有显卡 |
 | 爬虫夹具: `tests/crawlers/test_crawlers.py`、`test_actor_crawlers.py`、`test_giga.py` 与 `test_prestige.py` 的一部分、`tests/observability/test_runner.py` | `just fixtures` 能取到私有仓库 amane-testdata | fork 的 CI 没有部署密钥 |
 | `tests/llm/test_claude_cli.py` 的真调用 | `AMANE_REAL_CLAUDE_CLI=1` 与已登录的 claude | 要账号、产生用量 |

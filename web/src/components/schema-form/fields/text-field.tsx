@@ -140,6 +140,7 @@ function PlainTextField({
   form,
   variant,
 }: FieldProps<TextJSONSchema>) {
+  const { t: ts } = useTranslation("settings"); // (fork)
   const { t } = useTranslation("common"); // (fork)
   const id = useFieldDomId(name);
   const nullable = isNullable(schema);
@@ -189,6 +190,11 @@ function PlainTextField({
               </Button>
             )}
           </Group>
+          {schema["x-secret"] === "dsn" && (field.state.value as string | null)?.includes("***") ? (
+            <Text size="xs" c={field.state.meta.isDirty ? "orange" : "dimmed"} mt={4}>
+              {ts("secretField.dsnMasked")}
+            </Text>
+          ) : null}
         </FieldChrome>
       )}
     </form.Field>

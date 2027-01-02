@@ -13,6 +13,7 @@ from ...db.review_sort import RecomputeResultSortField
 from ...handlers import RecomputePayload, ScrapePayload
 from ...handlers.rule_rerun import adopt_payload  # (fork) 与自动重跑的采用同一份载荷
 from ...lineage import recompute as store_api
+from ...lineage.store import LineageStore
 from ...reviews.rejudge.service import rescrape_payload_for
 from ...scheduler.interactive import interactive_priority
 from ..deps import ConfigDep, RepoDep, RuntimeDep
@@ -35,10 +36,10 @@ logger = structlog.get_logger()
 router = APIRouter(prefix="/recompute", tags=["recompute"])
 
 
-def _store(runtime: RuntimeDep):
+def _store(runtime: RuntimeDep) -> LineageStore:
     store = runtime.lineage_store
     if store is None:
-        raise HTTPException(status_code=503, detail="lineage store unavailable")
+        raise HTTPException(status_code=503, detail="来源记录库没有启动")
     return store
 
 
@@ -134,7 +135,7 @@ async def recompute_adopt(body: RecomputeAdoptRequest, repo: RepoDep, runtime: R
         if payloads
         else None
     )
-    tasks = await repo.create_tasks(TaskType.SCRAPE, payloads, group_id=group.id if group else None) if payloads else []
+    tasks = await repo.submit_adopt_scrapes(payloads, group_id=group.id if group else None)  # (fork, Q337)
     task_ids = [t.id for t in tasks if t.id is not None]
     logger.info("recompute adopt submitted", submitted=len(task_ids), skipped=len(skipped), stale=len(stale))
     return RecomputeAdoptResponse(submitted=len(task_ids), skipped=skipped, stale=stale, task_ids=task_ids)

@@ -149,6 +149,14 @@ jobs:
           uv run --no-project python scripts/ci_ffmpeg.py "$RUNNER_TEMP/test-ffmpeg"
           echo "$RUNNER_TEMP/test-ffmpeg" >> "$GITHUB_PATH"
 
+      # (fork, Q348) rar 是收费软件 (免费试用 40 天), 装不装由仓库拥有者定: 仓库变量 CI_INSTALL_RAR 设为 true 才装.
+      - name: Setup rar
+        if: vars.CI_INSTALL_RAR == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends rar
+          echo "AMANE_REAL_RAR=$(command -v rar)" >> "$GITHUB_ENV"
+
       - name: just ci-test-shard
         env:
           FIXTURES_DEPLOY_KEY: ${{ secrets.FIXTURES_DEPLOY_KEY }}
@@ -282,6 +290,31 @@ jobs:
           name: junit-windows-${{ matrix.shard }}
           path: junit.xml
           retention-days: 7
+
+  # (fork, Q348, Q472) 两个平台都跑完后核「哪边都没跑到」的用例: 原因与条数登记在 tests/ci_skip_limits.json, 超了就红.
+  # 只跑 Linux 的那些轮次这个任务跟着跳过 (没有 Windows 的结果没法判).
+  skips:
+    name: tests that ran nowhere
+    needs: [test, windows]
+    if: needs.test.result == 'success' && needs.windows.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup UV
+        uses: astral-sh/setup-uv@v9.0.0
+        with:
+          enable-cache: false
+
+      - name: Download junit results
+        uses: actions/download-artifact@v8
+        with:
+          pattern: junit-*
+          path: junit-results
+
+      - name: Check tests that ran nowhere
+        run: uv run --no-project python scripts/check_skips.py junit-results
 
   # APP 的编译与单测要装 JDK 与 Android SDK 再跑 Gradle (一次一两分钟, 冷缓存更久), 而 APP 的改动很少:
   # 先判断这次改动是否碰到 APP, 没碰到就整块跳过下面的 job.

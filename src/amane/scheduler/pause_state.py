@@ -38,7 +38,7 @@ def load(data_dir: Path) -> PauseState | None:
         data = json.loads(raw)
         return PauseState(by=str(data["by"]), at=datetime.fromisoformat(data["at"]))
     except ValueError, KeyError, TypeError:
-        logger.warning("worker pause state unreadable, staying paused", path=str(path))
+        logger.warning("worker pause state unreadable, staying paused", path=str(path), exc_info=True)
         return PauseState(by="system", at=datetime.fromtimestamp(path.stat().st_mtime, tz=UTC))
 
 

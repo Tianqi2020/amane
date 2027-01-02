@@ -10,6 +10,7 @@ import pytest
 from amane.aggregate.actor_avatar import gfriends_file_name
 from amane.config import ActorScrapingConfig, HotSettings
 from amane.crawlers.actor import ActorMetadata
+from amane.db.models import ActorAlias
 from amane.enums import SiteName
 from amane.handlers.actor_avatar import borrowed_image_owner
 from amane.handlers.actor_scrape import ActorScrapeHandler
@@ -104,3 +105,22 @@ async def test_gfriends_file_named_by_an_alias_of_another_actor(repo: Repository
     assert me is not None
     page = ActorMetadata(name="架空あかり", source_url=url, content_path="Content/x/はるかみらい.jpg")
     assert (await borrowed_image_owner(repo, me, page, aliases=[]) is not None) is borrowed
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(("born", "owner"), [("1987-05-01", "朝倉ことみ"), ("1996-05-01", None)])
+async def test_alias_link_does_not_make_two_birth_years_one_person(
+    repo: Repository, born: str, owner: str | None
+) -> None:
+    """(fork, Q530) 文件名是另一位的展示名, 那一位的别名里写着她: 生日年份差得远时仍是那一位的图."""
+    other = await repo.get_actor(await _actor_id(repo, "朝倉ことみ"))
+    actor = await repo.get_actor(await _actor_id(repo, "美咲あや"))
+    assert other is not None and other.id is not None and actor is not None
+    other.birthday, actor.birthday = born, "1996-08-01"
+    await repo.save_actor(other)
+    await repo.save_actor(actor)
+    async with repo._write_session() as session:
+        session.add(ActorAlias(actor_id=other.id, name="美咲あや", position=0))
+        await session.commit()
+    page = ActorMetadata(name="美咲あや", content_path="Content/2-x/朝倉ことみ.jpg")
+    assert await borrowed_image_owner(repo, actor, page, aliases=[]) == owner

@@ -13,11 +13,11 @@ from pathlib import Path
 import pytest
 
 from amane.config import ColdSettings, ConfigManager
-from amane.db.models import TaskType
+from amane.db.models import Task, TaskType
 from amane.db.repository import Repository
 from amane.handlers.protocol import TaskHandler, TaskResult
 from amane.scheduler.worker import AsyncWorker
-from tests.helpers import LOAD_TOLERANT_TIMEOUT
+from tests.helpers import LOAD_TOLERANT_TIMEOUT, record_claims
 from tests.scheduler.test_worker import recv, stop_worker
 
 INTERVAL = 0.4
@@ -69,17 +69,19 @@ async def _until(cond: Callable[[], bool]) -> None:
 
 def _config(tmp_path: Path, worker: dict | None = None) -> ConfigManager:
     config = ConfigManager.with_cold(ColdSettings(data_dir=tmp_path / "data", log_dir=tmp_path / "logs"))
-    if worker:
-        config.update({"worker": worker})
+    config.update({"worker": {"held_types": [], **(worker or {})}})  # 新装默认扣住整理 (D-01), 这里的用例要它能认领
     return config
 
 
-def _times(log: list[tuple[str, float, float]], name: str) -> list[float]:
-    return [t for n, t, _ in log if n == name]
+def _claimed_at(claims: list[tuple[Task, float]], task_type: TaskType) -> list[float]:
+    return [when for task, when in claims if task.type == task_type]
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_default_organize_still_waits_for_interval(repo: Repository, tmp_path: Path) -> None:
+async def test_default_organize_still_waits_for_interval(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    claims = record_claims(repo, monkeypatch)
     log: list[tuple[str, float, float]] = []
     config = _config(tmp_path)
     worker = AsyncWorker(
@@ -94,12 +96,16 @@ async def test_default_organize_still_waits_for_interval(repo: Repository, tmp_p
     worker.start()
     await recv(worker, 3)
     await stop_worker(worker)
-    org = _times(log, "organize")
+    org = _claimed_at(claims, TaskType.ORGANIZE)
+    assert len(org) == 3
     assert all(b - a >= INTERVAL * 0.9 for a, b in pairwise(org)), org
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_exempt_type_claimed_without_waiting_scrape_keeps_interval(repo: Repository, tmp_path: Path) -> None:
+async def test_exempt_type_claimed_without_waiting_scrape_keeps_interval(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    claims = record_claims(repo, monkeypatch)
     log: list[tuple[str, float, float]] = []
     config = _config(tmp_path, {"start_interval_exempt_types": ["organize"]})
     worker = AsyncWorker(
@@ -119,8 +125,8 @@ async def test_exempt_type_claimed_without_waiting_scrape_keeps_interval(repo: R
     worker.start()
     await recv(worker, 7)
     await stop_worker(worker)
-    org = _times(log, "organize")
-    scrape = _times(log, "scrape")
+    org = _claimed_at(claims, TaskType.ORGANIZE)
+    scrape = _claimed_at(claims, TaskType.SCRAPE)
     assert len(org) == 4 and len(scrape) == 3
     # 整理在第一个刮削的间隔内就连续领完 (回归时要 4 个间隔)
     assert org[-1] - org[0] < LONG_INTERVAL, org
@@ -188,8 +194,11 @@ async def test_type_concurrency_hot_change_applies_on_next_claim(repo: Repositor
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_exempt_claim_miss_does_not_delay_restricted_beyond_interval(repo: Repository, tmp_path: Path) -> None:
+async def test_exempt_claim_miss_does_not_delay_restricted_beyond_interval(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """只有受限类型在排队时, 间隔一满就领下一个, 不额外多等一个 poll_interval."""
+    claims = record_claims(repo, monkeypatch)
     log: list[tuple[str, float, float]] = []
     config = _config(tmp_path, {"start_interval_exempt_types": ["organize"]})
     worker = AsyncWorker(
@@ -204,7 +213,8 @@ async def test_exempt_claim_miss_does_not_delay_restricted_beyond_interval(repo:
     worker.start()
     await recv(worker, 3)
     await stop_worker(worker)
-    scrape = _times(log, "scrape")
+    scrape = _claimed_at(claims, TaskType.SCRAPE)
+    assert len(scrape) == 3
     # 回归时每个间隔要多等一个 poll_interval (5 秒)
     assert all(INTERVAL * 0.9 <= b - a < INTERVAL + 2.0 for a, b in pairwise(scrape)), scrape
 

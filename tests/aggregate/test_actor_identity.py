@@ -1659,7 +1659,7 @@ def test_old_name_page_is_taken_to_fill_gaps_when_the_birthday_is_backed(
         LIBRARY,
         display_name="天月叶菜",
         order=["wikipedia", backer],
-        known_names={known: frozenset({"wikipedia"})},
+        known_names={known: frozenset({"javdb"})},
         placeholders=PlaceholderTable(month_days={"wikipedia": frozenset({"06-19"})}) if placeholder else None,
     )
 
@@ -1671,6 +1671,34 @@ def test_old_name_page_is_taken_to_fill_gaps_when_the_birthday_is_backed(
         assert _merge(results, res).overview == "简介"
         both = merge_actor_checked(results, res, profile_sites=["wikipedia", backer], image_sites=[])
         assert both.overview == "别站简介"  # 只填空的页排在前面也不挤掉别站的值
+
+
+@pytest.mark.parametrize(
+    ("origin", "ids", "filled"),
+    [
+        ({"wikipedia"}, {"fanza": "1"}, False),
+        ({"wikipedia", "javdb"}, {"fanza": "1"}, True),
+        ({"wikipedia"}, {}, True),  # 没有编号可认的页照旧只填空, 不能变成不采用
+    ],
+)
+def test_a_name_only_this_site_recorded_does_not_demote_its_own_page(
+    origin: set[str], ids: dict[str, str], filled: bool
+) -> None:
+    """(fork, Q327) 别名只由本站记过时, 带 DMM 编号的本站页不走只填空: 否则页面主名第一次被记成别名, 下一次这页就降级."""
+    results = {
+        "av_league": ActorMetadata(name="天月叶菜", birthday=_DAY, film_numbers=["AAA-001", "AAA-002"]),
+        "wikipedia": ActorMetadata(name="なごみ", aliases=["和美"], birthday=_DAY, overview="简介", provider_ids=ids),
+    }
+    res = resolve_site_results(
+        results,
+        LIBRARY,
+        display_name="天月叶菜",
+        order=["wikipedia", "av_league"],
+        known_names={"なごみ": frozenset(origin)},
+    )
+    assert res.fill_only_sites == (frozenset({"wikipedia"}) if filled else frozenset())
+    if filled:
+        assert res.status["wikipedia"] is SiteStatus.ACCEPTED  # 只填空的页照原样采用
 
 
 @pytest.mark.parametrize(
@@ -1991,7 +2019,7 @@ def test_q538_identity_checks_compare_xslist_page_values_not_the_shifted_day(
         LIBRARY,
         display_name="天月叶菜",
         order=[page_site, "xslist"],
-        known_names={"なごみ": frozenset({page_site})},
+        known_names={"なごみ": frozenset({"javdb"})},
     )
     assert res.status["xslist"] is SiteStatus.ACCEPTED
     assert (res.status[page_site] is SiteStatus.ACCEPTED) is filled

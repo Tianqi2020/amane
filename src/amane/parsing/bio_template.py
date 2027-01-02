@@ -54,6 +54,16 @@ _NOT_A_NAME = re.compile(
 _EVENT = re.compile(r"(?<![^\s,。.;:/])(?:出道|引退|デビュー)(?=\s*(?:[,。.;/]|\n|$))")
 
 
+_RENAME_PART = r"[「『]?[^「」『』()（）\[\]→]{1,24}[」』]?\s*[(（\[][^()（）\[\]]{1,40}[)）\]]"
+_RENAME_CHAIN = re.compile(rf"{_RENAME_PART}(?:\s*→\s*{_RENAME_PART})+")
+
+
+def rename_chain_only(text: str) -> bool:
+    """(fork, Q330) 整篇只是改名与所属事务所的箭头记录 (「甲(事务所)→乙(フリー)」): 全是专名, 没有可翻译的话."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    return bool(lines) and all(_RENAME_CHAIN.fullmatch(line) for line in lines)
+
+
 def figures_only(text: str) -> bool:
     """除去身高三围与日期后至多剩一个名字 (「月見伊織. 156cm / 35 - 25 - 35. 1995-08-29」)."""
     rest, found = _FIGURES.subn("/", unicodedata.normalize("NFKC", text))

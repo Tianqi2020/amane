@@ -30,6 +30,8 @@ class TestModeStatusResponse(BaseModel):
     """存放处 (.amane_undo) 里保留的原文件占用."""
     undo_running: bool
     """有撤回任务在排队或运行."""
+    undo_held: bool = False
+    """(fork) 撤回只是排着队、现在认领不了 (队列暂停或类型被挡住)."""
     residues: list[TestModeResidue] = []
     """库根 ``.amane_undo`` 下账本没记的存放目录 (清空记录时没删净的, 或账本丢失后遗留的)."""
 

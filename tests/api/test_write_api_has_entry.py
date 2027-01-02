@@ -7,6 +7,8 @@ import re
 from pathlib import Path
 from typing import NamedTuple
 
+import pytest
+
 from amane.api.app import create_app
 
 PROGRAM_ONLY = "只给程序 / 脚本用"
@@ -15,7 +17,10 @@ _WRITES = {"POST", "PUT", "PATCH", "DELETE"}
 
 #: 前端没调用、也不写上面那句的接口, 各写理由 (键是接口函数名).
 _EXCEPTIONS: dict[str, str] = {
-    "manual_merge_facets": "人工确认重名组直接合并: 给脚本用, 那个路由文件这一批有别人在改, 说明下一批补",
+    "manual_merge_facets": "只给程序用: 人工确认的重名组直接合并, 由脚本调",
+    "cancel_download": "只给程序用: 按番号取消一个下载请求; 界面走 POST /downloads/cancel",
+    "pair": "只给程序用: 由后端自带的配对页调, 页面不在 web/src 里",
+    "scrape_actor": "只给程序用 (已弃用): 界面走 POST /tasks/batch/submit",
 }
 
 
@@ -51,17 +56,23 @@ def _routes() -> list[_Op]:
     return ops
 
 
+def _words(source: str) -> set[str]:
+    """代码里的标识符. 引号字符串先去掉: 文案键 (如 ``browse.scrapeActor``) 不算调用."""
+    return set(re.findall(r"\w+", re.sub(r""""[^"\n]*"|'[^'\n]*'""", '""', source)))
+
+
 def _called(route: _Op, source: str, words: set[str]) -> bool:
     name = _camel(route.name)
     if words & {name, f"{name}Mutation", f"{name}Options"}:
         return True
     pattern = re.sub(r"\\\{[^}]+\\\}", r"[^`\"']*?", re.escape(route.path.removeprefix("/api")))
-    return re.search(pattern + r"(?=[`\"'?])", source) is not None
+    # 路径要从引号、反引号或模板插值后开始 (可带 /api): import 路径里的同名目录不算
+    return re.search(r"[`\"'}](?:/api)?" + pattern + r"(?=[`\"'?])", source) is not None
 
 
 def test_every_write_api_has_a_ui_entry_or_says_program_only() -> None:
     source = _hand_written()
-    words = set(re.findall(r"\w+", source))
+    words = _words(source)
     missing = sorted(
         f"{r.method} {r.path} ({r.name})"
         for r in _routes()
@@ -72,7 +83,22 @@ def test_every_write_api_has_a_ui_entry_or_says_program_only() -> None:
 
 def test_exceptions_are_still_needed() -> None:
     source = _hand_written()
-    words = set(re.findall(r"\w+", source))
+    words = _words(source)
     routes = {r.name: r for r in _routes()}
     stale = sorted(n for n in _EXCEPTIONS if n not in routes or _called(routes[n], source, words))
     assert not stale, f"例外清单里的接口已不需要: {stale}"
+
+
+@pytest.mark.parametrize(
+    ("source", "called"),
+    [
+        pytest.param('import { useIt } from "@/components/downloads/use-download-actions";', False, id="import-path"),
+        pytest.param('label={t("browse.cancelDownload")}', False, id="i18n-key"),
+        pytest.param("fetch(`/api/downloads/${number}`, init)", True, id="template-path"),
+        pytest.param("fetch(`${base}/downloads/${number}`, init)", True, id="interpolated-base"),
+        pytest.param("useMutation({ ...cancelDownloadMutation() })", True, id="generated-call"),
+    ],
+)
+def test_only_real_calls_count_as_an_entry(source: str, called: bool) -> None:
+    route = _Op("DELETE", "/api/downloads/{number}", "cancel_download", "")
+    assert _called(route, source, _words(source)) is called

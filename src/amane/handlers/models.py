@@ -182,6 +182,8 @@ class ScrapePayload(BaseModel):
     adopt_run_id: str | None = Field(default=None, exclude_if=lambda v: v is None)
     """(fork, Q336) 离线采用来自哪次离线重算 (``recompute_runs.run_id``): ``rule_rerun.adopt_payload`` 与 ``POST /api/recompute/adopt`` 填,
     演员表改动记录 (``cast_changes.triggered_by``) 据此记运行编号与规则登记. 为空不序列化, 旧载荷照常加载."""
+    adopt_also: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """(fork, Q337) 排着的时候又并进来的采用来源: 别的重算运行编号, 或来源名 (``costar_adopt``). 改动记录的触发一并读."""
 
 
 def build_feed_scrape_payload(feed: Feed, number: str) -> ScrapePayload:
@@ -2811,6 +2813,8 @@ class ForumSearchPayload(BaseModel):
     """论坛按番号搜帖、下载附件、抽出链接. ``numbers`` 给了就只搜这些 (手动指定, 立刻搜); 空 = 处理全部到期的追踪项."""
 
     numbers: list[str] = Field(default_factory=list)
+    keepalive: bool = False
+    """(fork, Q588) 只打开会员页保持登录, 不搜不下."""
 
 
 class ForumBoardQuota(BaseModel):

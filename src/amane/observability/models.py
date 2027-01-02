@@ -1,5 +1,6 @@
 """config.hot.json 直接复用 HotSettings dump, 不在此平行建模."""
 
+from collections.abc import Iterable
 from datetime import datetime
 from enum import StrEnum
 from typing import Any, Literal
@@ -154,3 +155,14 @@ class HttpExchangeMeta(BaseModel):
     """等并发名额与限速许可的时间 (毫秒); 旧记录与没有排队信息的调用为空."""
     exit: str | None = None
     """(fork) 这次请求走的出口名: 代理池里的名字, 或 ``direct`` / ``site`` (站点专用代理) / ``global`` (全局代理); 不含地址."""
+
+
+def failed_site_reasons(failed_sites: Iterable[str], outcomes: Iterable[SiteOutcomeRecord]) -> dict[str, str]:
+    """(fork, Q492) 失败站点各自的原因 (原因类别, HTTP 错误带状态码), 给任务结束时的汇总 WARNING 用."""
+    by_site = {row.site: row for row in outcomes}
+    reasons: dict[str, str] = {}
+    for site in failed_sites:
+        row = by_site.get(site)
+        parts = [str(row.reason or ""), str(row.http_status or "")] if row is not None else []
+        reasons[site] = " ".join(part for part in parts if part) or "unknown"
+    return reasons
