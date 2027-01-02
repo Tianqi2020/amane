@@ -33,6 +33,7 @@ from ..aggregate.actor_identity import (
     identity_key,
     is_other_birthday,
     is_unnamed_page,
+    known_name_origins,
     second_source_tier,
     source_group,
     witness_group,
@@ -2673,3 +2674,31 @@ async def _b07_second_source_rename(repo: Repository, actor_ids: Sequence[int]) 
 
 
 ACTOR_TARGETS["actor-b07-second-source"] = _b07_second_source_rename
+
+
+async def _q327_self_alias_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork, Q327) 有一页只填空、这页带 DMM 女优编号、页面主名是只由本站 (同一来源组) 记过的别名的演员."""
+    wanted = set(actor_ids)
+    filled: dict[int, set[str]] = {}
+    for record in await repo.list_actor_identity_records():
+        if record.actor_id in wanted and (record.detail or {}).get(FILL_ONLY):
+            filled.setdefault(record.actor_id, set()).add(record.site)
+    found: set[int] = set()
+    for actor in await repo.get_actors(sorted(filled)):
+        if actor.id is None:
+            continue
+        raw = (actor.raw or {}).items()
+        stored = {site: page for site, snapshot in raw if (page := _stored_snapshot(snapshot)) is not None}
+        origins = known_name_origins(await repo.get_actor_aliases(actor.id), stored)
+        for site in filled[actor.id]:
+            page = stored.get(site)
+            if page is None or not page.name or not (page.provider_ids or {}).get("fanza"):
+                continue
+            key = identity_key(page.name)
+            origin = {s for alias, sites in origins.items() if identity_key(alias) == key for s in sites}
+            if origin and all(source_group(s) == source_group(site) for s in origin):
+                found.add(actor.id)
+    return found
+
+
+ACTOR_TARGETS["actor-q327-self-alias-dmm-page"] = _q327_self_alias_pages

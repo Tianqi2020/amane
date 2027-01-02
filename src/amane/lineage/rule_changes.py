@@ -991,6 +991,15 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         affected_only=True,
     ),
     RuleChange(
+        id="actor-q327-self-alias-dmm-page",
+        title="只有本站记过的别名不再让带 DMM 女优编号的本站页只填空",
+        effective_at=datetime(2027, 1, 2, 1, 30, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
+    RuleChange(
         id="actor-b07-second-source",
         title="最新艺名: 合辑不计, 换主名要两个独立来源, 员工名排除",
         effective_at=datetime(2027, 1, 1, 20, 0, tzinfo=UTC),

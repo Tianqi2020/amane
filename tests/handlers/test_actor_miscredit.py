@@ -17,7 +17,7 @@ from amane.aggregate.actor_identity import (
 )
 from amane.config import ActorScrapingConfig, HotSettings
 from amane.crawlers.actor import ActorFetcher, ActorMetadata
-from amane.db.models import FacetDedupSource, FacetDedupStatus, FacetKind
+from amane.db.models import ActorAlias, ActorIdentityRecord, FacetDedupSource, FacetDedupStatus, FacetKind
 from amane.db.repo_types import FacetGroupDraft
 from amane.db.repos import ActorIdentityDraft
 from amane.enums import ActorGender, SiteName
@@ -588,3 +588,25 @@ def test_an_adopted_page_without_work_evidence_is_not_rejudged_by_dmm_id() -> No
     resolution = resolve_site_results(results, dict.fromkeys(results, refs), display_name=_HERS, order=[*results])
     assert resolution.status["wikipedia"] is SiteStatus.ACCEPTED
     assert _rescued_by_dmm_id(results, resolution, ("11",)) == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_q327_rerun_picks_only_pages_that_carry_a_dmm_number(repo: Repository) -> None:
+    """(fork, Q327) 重跑只挑只填空、带 DMM 编号、主名只由本站记过的页所属的演员."""
+    ids = []
+    for name, extra in (("架空甲", {"provider_ids": {"fanza": "1"}}), ("架空乙", {})):
+        await repo.upsert_metadata(number=f"ZQ-{len(ids) + 1}", actors=[name])
+        [actor] = await repo.get_actors_by_names([name])
+        assert actor.id is not None
+        actor.raw = {"wikipedia": {"name": f"{name}別", **extra}}
+        await repo.save_actor(actor)
+        async with repo._write_session() as session:
+            session.add(ActorAlias(actor_id=actor.id, name=f"{name}別"))
+            session.add(
+                ActorIdentityRecord(
+                    actor_id=actor.id, site="wikipedia", evidence="none", status="accepted", detail={"fill_only": True}
+                )
+            )
+            await session.commit()
+        ids.append(actor.id)
+    assert await ACTOR_TARGETS["actor-q327-self-alias-dmm-page"](repo, ids) == {ids[0]}
