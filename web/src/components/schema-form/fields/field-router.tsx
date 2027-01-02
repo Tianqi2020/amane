@@ -21,6 +21,7 @@ import {
   isTaskModelTable, // (fork)
   isText,
   isTranscodeProfilePicker, // (fork)
+  isUtcCron, // (fork)
 } from "../schema";
 import { ApplyTimingContext } from "./apply-note";
 import { FieldServerErrorContext, ServerErrorsContext } from "./server-errors";
@@ -37,6 +38,7 @@ import { PathField } from "./path-field";
 import { SimpleArrayField } from "./simple-array-field";
 import { TaskModelTable } from "./task-model-table"; // (fork)
 import { TextField } from "./text-field";
+import { UtcCronField } from "./utc-cron-field"; // (fork)
 import { ProxyExitPicker } from "@/components/proxy-exits/proxy-exit-picker"; // (fork)
 import { SurfsharkNodePicker } from "@/components/proxy-exits/surfshark-node-picker"; // (fork)
 import { TranscodeProfilePicker } from "@/components/transcode/profile-picker"; // (fork)
@@ -167,6 +169,12 @@ function FieldRouterBody({
     // (fork) 画质档位
     devLog.info(TAG, `→ TranscodeProfilePicker: ${name}`);
     return <TranscodeProfilePicker schema={schema} {...basic} />;
+  }
+
+  if (isUtcCron(schema)) {
+    // (fork) 按 UTC 存的定时
+    devLog.info(TAG, `→ UtcCronField: ${name}`);
+    return <UtcCronField schema={schema} {...basic} />;
   }
 
   if (isText(schema)) {

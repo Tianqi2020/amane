@@ -334,3 +334,15 @@ async def test_a_change_of_watch_source_makes_the_seen_list_stale(repo: Reposito
     after = (await review(repo, details=False)).rows
     assert [r.number for r in after] == ["EMBY-002"]
     assert snapshot(after) != before
+
+
+async def test_item_decisions_leave_differences_that_appeared_later(repo: Repository) -> None:
+    """(Q431) 逐条决定只处理点名的条目: 清单看过之后新冒出的差异不动."""
+    await repo.javlibrary_remote_replace([RemoteRow("CLOUD-001", owned=True)])
+    shown = [(r.number, r.category) for r in (await review(repo, details=False)).rows]
+    await repo.javlibrary_remote_replace([RemoteRow("CLOUD-001", owned=True), RemoteRow("CLOUD-002", owned=True)])
+
+    result = await decide(repo, _service(repo), DiffAction.IGNORE, items=shown)
+
+    assert result.recorded == 1
+    assert [r.number for r in (await review(repo, details=False)).rows] == ["CLOUD-002"]

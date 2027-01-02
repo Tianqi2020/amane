@@ -5,6 +5,8 @@ import type { ReactElement } from "react";
 import { describe, expect, it } from "vitest";
 import type { SeriesWorkActorHints, SeriesWorkItem, WorkSource } from "@/client/types.gen";
 import { WorkCard } from "@/components/series/series-works-section";
+import enSeriesGaps from "@/i18n/locales/en/seriesGaps.json";
+import zhSeriesGaps from "@/i18n/locales/zh-CN/seriesGaps.json";
 import {
   SeriesWorkCover,
   type SeriesWorkImages,
@@ -105,6 +107,11 @@ describe("作品卡: 一览没列出的影片", () => {
     expect(screen.queryAllByLabelText("kindMenu.title")).toHaveLength(kindMenus);
     expect(screen.queryByText("source.mgstage")).toBeNull();
   });
+});
+
+it("(Q612) 漏列作品的提示不只说 DMM: 系列还可能有 MGStage 来源", () => {
+  for (const text of [zhSeriesGaps.unlisted, enSeriesGaps.unlisted])
+    expect(text).not.toContain("DMM");
 });
 
 describe("作品卡: 其它版本", () => {

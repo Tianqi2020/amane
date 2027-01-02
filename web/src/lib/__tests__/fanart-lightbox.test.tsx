@@ -46,9 +46,10 @@ function selectSomeText(): Selection {
 describe("看图: 点哪里关闭", () => {
   const cases: Array<{ target: string; click: () => void; closes: boolean; after: string }> = [
     {
+      // (C-18, D0617) 图片点开已是最大化显示, 再点关闭
       target: "图片本身",
       click: () => fireEvent.click(screen.getByRole("img")),
-      closes: false,
+      closes: true,
       after: "fanart-0",
     },
     {
@@ -90,15 +91,15 @@ describe("看图: 点哪里关闭", () => {
     expect(shown()).toBe(after);
   });
 
-  it("只有一张时没有翻页按钮, 点图不关、点黑底关闭", () => {
+  it("只有一张时没有翻页按钮, 点图与点黑底都关闭 (C-18)", () => {
     const onClose = vi.fn();
     render(<FanartLightbox images={["/a.jpg"]} onClose={onClose} />);
     expect(screen.queryByLabelText("actions.next")).toBeNull();
     expect(screen.queryByLabelText("actions.previous")).toBeNull();
     fireEvent.click(screen.getByRole("img"));
-    expect(onClose).not.toHaveBeenCalled();
-    fireEvent.click(overlay());
     expect(onClose).toHaveBeenCalledTimes(1);
+    fireEvent.click(overlay());
+    expect(onClose).toHaveBeenCalledTimes(2);
   });
 
   it("刚滑动完补来的 click 不关闭", () => {
@@ -211,12 +212,15 @@ describe("看图: 原尺寸", () => {
     expect(onClose).not.toHaveBeenCalled();
     fireEvent.keyDown(document.documentElement, { key: "ArrowDown" });
     expect(shown()).toBe("fanart-0");
-    fireEvent.click(screen.getByRole("img"));
-    expect(onClose).not.toHaveBeenCalled();
     fireEvent.click(screen.getByLabelText("lightbox.fitWindow"));
     expect(screen.getByLabelText("lightbox.actualSize")).toBeTruthy();
     fireEvent.keyDown(document.documentElement, { key: "ArrowRight" });
     expect(shown()).toBe("fanart-1");
+    // (C-18) 放大看的时候再点图也关闭
+    fireEvent.click(screen.getByLabelText("lightbox.actualSize"));
+    loadAs(2000, 1500);
+    fireEvent.click(screen.getByRole("img"));
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });
 

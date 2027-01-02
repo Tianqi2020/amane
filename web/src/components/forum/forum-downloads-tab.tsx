@@ -1,15 +1,4 @@
-import {
-  Alert,
-  Badge,
-  Button,
-  Center,
-  Group,
-  Loader,
-  Stack,
-  Table,
-  Text,
-  TextInput,
-} from "@mantine/core";
+import { Alert, Badge, Button, Center, Group, Loader, Stack, Table, Text } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import {
   IconAlertCircle,
@@ -41,8 +30,7 @@ import { useLocalEnumPref } from "@/lib/ui-prefs";
 import { extractErrorMessage } from "@/lib/api-error";
 import { javlibraryFailureLabel } from "@/lib/javlibrary-failure";
 import { notificationColor, toneColor } from "@/lib/ui-colors";
-import { CronPicker } from "@/components/cron-picker/cron-picker";
-import { localExpressionToUtc, parseCron, utcExpressionToLocal } from "@/lib/cron";
+import { UtcCronInput } from "@/components/forum/utc-cron-input";
 
 const VIEWS = ["active", "ended"] as const;
 type View = (typeof VIEWS)[number];
@@ -102,9 +90,7 @@ function EnableForumModal({
 }) {
   const { t } = useTranslation(["forum", "common"]);
   const queryClient = useQueryClient();
-  // (fork) 设置里按 UTC 存; 每天 / 每周的换成本机时间用选择器改, 其它写法仍按 UTC 手填.
-  const picker = ["daily", "weekly"].includes(parseCron(cron).kind);
-  const [value, setValue] = useState(() => (picker ? utcExpressionToLocal(cron) : cron));
+  const [value, setValue] = useState(cron); // (fork) UTC, 见 UtcCronInput
   const save = useMutation({
     ...updateConfigMutation(),
     onSuccess: () => {
@@ -127,28 +113,12 @@ function EnableForumModal({
       submitDisabled={value.trim() === ""}
       submitLabel={t("forum:download.enable.confirm")}
       onSubmit={() => {
-        const stored = picker ? localExpressionToUtc(value) : value.trim();
-        save.mutate({ body: { forum: { enabled: true, cron: stored } } });
+        save.mutate({ body: { forum: { enabled: true, cron: value.trim() } } });
       }}
     >
       <Stack gap="sm">
         <Text size="sm">{t("forum:download.enable.body")}</Text>
-        {picker ? (
-          <CronPicker
-            label={t("forum:download.enable.timeLabel")}
-            value={value}
-            onChange={setValue}
-            kinds={["daily", "weekly"]}
-          />
-        ) : (
-          <TextInput
-            label={t("forum:download.enable.cronLabel")}
-            description={t("forum:download.enable.cronHint")}
-            value={value}
-            onChange={(event) => setValue(event.currentTarget.value)}
-            data-autofocus
-          />
-        )}
+        <UtcCronInput value={value} onChange={setValue} />
       </Stack>
     </FormModal>
   );

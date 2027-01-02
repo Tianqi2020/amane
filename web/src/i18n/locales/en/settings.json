@@ -4404,8 +4404,8 @@
         "description": "Empty = direct connection (this site is normally browsed directly)"
       },
       "cron": {
-        "label": "Scheduled search time (cron, UTC)",
-        "description": "5-field cron in UTC; the default 10 16 * * * is 00:10 Beijing time every day (the site's quota resets at 00:00 Beijing time). Not triggered while the master switch is off; changes apply immediately"
+        "label": "Scheduled search time",
+        "description": "Picked in this computer's time; the default equals 00:10 Beijing time daily (the site resets its quota at 00:00 Beijing time). Not triggered while the main switch is off; changes apply immediately"
       },
       "stop_min_quality": {
         "label": "Minimum quality to stop tracking",

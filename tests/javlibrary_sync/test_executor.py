@@ -1123,3 +1123,18 @@ async def test_a_write_that_went_out_after_the_cancel_stays_in_the_history(repo:
     # 「已取消但已写」(N-07⑧): 任务结果和账本也要算上这次写入
     assert report.added == 1
     assert "AAA-001" in await repo.javlibrary_ledger()
+
+
+async def test_half_a_wanted_list_keeps_the_stored_wanted_rows(repo: Repository) -> None:
+    """(Q355) 后面某份清单读不全时, 上次存的想要清单不动, 前面读全的清单也不拿来存快照."""
+    await repo.javlibrary_wanted_replace([("WWW-001", "javwww001"), ("WWW-002", "javwww002")])
+
+    class HalfWanted(FakeGateway):
+        async def fetch_list(self, kind: ListKind, page: int) -> ListPage:
+            got = await super().fetch_list(kind, page)
+            return replace(got, entries=(), total=2) if kind is ListKind.WANTED else got
+
+    report = await _executor(repo, HalfWanted(wanted=["WWW-001"]), Clock(), approve=False).run()
+
+    assert report.stopped is StopReason.PAGE_UNRECOGNIZED
+    assert await repo.javlibrary_wanted_count() == 2 and await repo.javlibrary_remote_read_at() is None
