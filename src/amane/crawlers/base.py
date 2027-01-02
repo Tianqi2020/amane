@@ -2,7 +2,7 @@ import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from functools import cached_property
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar, Protocol, runtime_checkable
 
 import structlog
 
@@ -48,9 +48,14 @@ if TYPE_CHECKING:
     from .models import FetchOptions, MediaMetadata, SearchQuery
 
 
+@runtime_checkable
+class _HasClient(Protocol):  # (fork)
+    client: HttpClient
+
+
 def account_picker(crawler: object) -> AccountPicker | None:
     """(fork) 多账号站的账号选择 (``net/site_accounts.py``); 别的站与测试替身为 ``None``."""
-    client = getattr(crawler, "client", None)
+    client = crawler.client if isinstance(crawler, _HasClient) else None
     return client.account_picker() if isinstance(client, HttpClient) else None
 
 
@@ -60,23 +65,15 @@ async def with_account[T](crawler: object, call: Callable[[], Awaitable[T]]) -> 
     return await run_with_account(picker, call, before_retry=page_rewinder() if picker is not None else None)
 
 
-def guard_login_circuit(client: HttpClient | None, url: str) -> None:
-    """配了 cookie 的来源已判定登录失效时直接跳过 (不发请求); outcome 是 ``login_required`` 加 ``detail="circuit_open"``."""
-    if client is not None and client.login_circuit_open() is True:
-        raise SourceError(FailureReason.LOGIN_REQUIRED, url=url, detail=CIRCUIT_OPEN_DETAIL)
-
-
 def guard_site_access(client: HttpClient | None, url: str) -> bool:
     """发请求前的总闸: 账号停用 (outcome ``account_suspended``) → 登录熔断 (``login_required`` / ``circuit_open``) → 请求预算 (``rate_limited`` / ``budget_exhausted``).
 
     任何一种都是「没发请求」, 由引擎按冻结处理 (不算失败). 返回值是本次是否占了探测位 (账号停用到期后的探测, 或匿名登录墙冷却到期后的探测;
     调用方结束时无论成败都要 ``client.end_probe()``, 它会把两种探测位一并释放).
     """
-    gate = getattr(client, "access_gate", None)
-    if client is None or gate is None:
-        guard_login_circuit(client, url)
+    if client is None:
         return False
-    detail, probe = gate()
+    detail, probe = client.access_gate()
     if detail is None and (site := anon_site(client)) is not None:
         anon_detail, anon_probe = anon_walls().gate_probe(site)
         if anon_detail is not None:
@@ -97,9 +94,8 @@ def anon_site(client: HttpClient | None) -> str | None:
     """没配登录 Cookie 的来源名 (匿名登录墙暂停只管这样的站); 配了 Cookie 的站归登录熔断管."""
     if client is None:
         return None
-    name = getattr(client, "source_name", None)
-    anonymous = getattr(client, "is_anonymous", None)
-    if not isinstance(name, str) or not name or anonymous is None or not anonymous():
+    name = client.source_name
+    if not isinstance(name, str) or not name or not client.is_anonymous():
         return None
     return name
 
@@ -310,8 +306,8 @@ class Crawler(ABC):
         return await with_account(self, lambda: self._fetch_guarded(query, options))  # (fork)
 
     async def _fetch_guarded(self, query: SearchQuery, options: FetchOptions | None) -> MediaMetadata | None:
-        client = getattr(self, "client", None)
-        probe = guard_site_access(client, getattr(self, "base_url", ""))
+        client = self.client
+        probe = guard_site_access(client, self.base_url)
         seq = login_seq(client)
         try:
             return await self._fetch(query, options)
@@ -327,8 +323,8 @@ class Crawler(ABC):
         return await with_account(self, lambda: self._pinned_guarded(url, options))
 
     async def _pinned_guarded(self, url: str, options: FetchOptions | None) -> MediaMetadata | None:
-        client = getattr(self, "client", None)
-        probe = guard_site_access(client, getattr(self, "base_url", ""))
+        client = self.client
+        probe = guard_site_access(client, self.base_url)
         seq = login_seq(client)
         try:
             with capture_detail():
@@ -558,3 +554,24 @@ if TYPE_CHECKING:
     # 结构性协议没有运行期检查: 在此静态断言实例满足聚合引擎与连通性编排声明的协议.
     _crawler_like: type[CrawlerLike] = Crawler
     _connectivity_probe: type[ConnectivityProbe] = Crawler
+
+
+class SingleRequestCrawler(Crawler):  # (fork)
+    """详情地址由番号直接拼出、整部片只发一次请求的站: 基类的 ``_search`` → ``_scrape`` 会对同一页取两次."""
+
+    @abstractmethod
+    def _detail_url(self, number: str) -> str | None:
+        """番号对应的详情页地址; 不是本站的番号返回 ``None`` (不发请求)."""
+
+    @abstractmethod
+    async def _load(self, url: str) -> MediaMetadata | None: ...
+
+    async def _fetch_detail(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
+        url = self._detail_url(query.number)
+        return None if url is None else await self._load(url)
+
+    async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
+        return self._detail_url(query.number)
+
+    async def _scrape(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:
+        return await self._load(url)

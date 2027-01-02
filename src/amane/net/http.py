@@ -680,6 +680,9 @@ def _is_tls_verify_error(error: CurlError) -> bool:
 class WebClient:
     """出站 HTTP 通道. 代理按 host 解析 (站点级覆盖全局), 指纹按 host 选用, 被拦后换下一个."""
 
+    offline_replay = False  # (fork)
+    """只有回放存档网页的子类 (``sources/reparse.py``) 是 ``True``: 主机限速门见到就不排队."""
+
     def __init__(
         self,
         *,

@@ -30,6 +30,7 @@ from ..actor.sites.avwiki_perfect import WIKI_PATH, WikiWork, actor_page_works, 
 from ..base import Crawler, CrawlerProfile
 from ..http import CapturedPage, capture_detail, replay_captured
 from ..models import FetchOptions, FilmActor, MediaMetadata, SearchQuery
+from ..page_cache import put_bounded
 from ..parsing import is_same_name, prefix_digits, select_number_index
 from ..seesaawiki import encode_page_name, get_wiki_html
 
@@ -81,14 +82,8 @@ PAGE_CACHE_MAX = 128
 
 
 def _cache_put(url: str, works: list[WikiWork], pages: list[CapturedPage]) -> None:
-    """写作品页缓存并限制条数 (同 ``_actor_cache_put``)."""
-    now = time.monotonic()
-    for key in [k for k, (at, _w, _p) in _CACHE.items() if now - at >= CACHE_TTL]:
-        del _CACHE[key]
-    _CACHE.pop(url, None)
-    _CACHE[url] = (now, works, pages)
-    while len(_CACHE) > PAGE_CACHE_MAX:
-        del _CACHE[next(iter(_CACHE))]
+    """写页面缓存并限制条数."""
+    put_bounded(_CACHE, url, works, pages, ttl=CACHE_TTL, limit=PAGE_CACHE_MAX)
 
 
 def clear_cache() -> None:

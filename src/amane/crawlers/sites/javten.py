@@ -31,7 +31,6 @@
 from __future__ import annotations
 
 import re
-from functools import cached_property
 from typing import override
 from urllib.parse import quote, unquote, urljoin, urlsplit
 
@@ -118,11 +117,6 @@ def parse_runtime(text: str) -> int | None:
 class JavtenCrawler(Crawler):
     """兜底来源: 不进字段链, 只在第三段由引擎按需请求, 结果还要过身份核对才补空字段."""
 
-    @cached_property  # (fork)
-    def _detail_pages(self) -> dict[str, str]:
-        """检索时已取到、留给刮削阶段用的详情页 (按实例, 用时才建)."""
-        return {}
-
     @classmethod
     def profile(cls) -> CrawlerProfile:
         return CrawlerProfile(
@@ -172,9 +166,9 @@ class JavtenCrawler(Crawler):
             if not is_same_number(found, number):
                 return None
             if lang in (None, "ja"):
-                self._detail_pages[detail_url] = text
-                while len(self._detail_pages) > _DETAIL_PAGE_KEEP:
-                    self._detail_pages.pop(next(iter(self._detail_pages)))
+                self._searched_pages[detail_url] = text
+                while len(self._searched_pages) > _DETAIL_PAGE_KEEP:
+                    self._searched_pages.pop(next(iter(self._searched_pages)))
             return detail_url
 
         links = [
@@ -211,7 +205,7 @@ class JavtenCrawler(Crawler):
         if link is None:
             return None
         _, _, number = link
-        text = self._detail_pages.pop(url, None)
+        text = self._searched_pages.pop(url, None)
         if text is None:
             text = await self.client.get_html(url)
         else:  # 检索已经取到的详情页: 照样交给详情阶段的页面截取

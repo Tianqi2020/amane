@@ -24,23 +24,16 @@ from ..base import Crawler, CrawlerProfile
 from ..http import capture_detail, discard_captured
 from ..models import FetchOptions, MediaMetadata, SearchQuery, film_actors
 from ..number_prefix_data import NAGAE_PREFIXES
-from ..parsing import extract_all_texts, extract_text, prefix_digits
+from ..parsing import dashed_number, extract_all_texts, extract_text, prefix_digits
 
-_NUMBER = re.compile(r"^([A-Za-z]+)[\s_-]*(\d+)$")
 #: 站点番号的数字至少 3 位 (``NSFS-001`` / ``NGVR-019``).
-_DIGITS = 3
 #: 一次检索最多逐个核对的候选数, 防止模糊检索把请求数放大.
 _MAX_CANDIDATES = 3
 _MINUTES = re.compile(r"\d+")
 _WORK_URL = re.compile(r"/works/\d+/?$")
 
 
-def page_number(number: str) -> str | None:
-    """番号 → 站内写法 (大写, 带短横线, 数字补到 3 位); 形态不符返回 None."""
-    match = _NUMBER.match(number.strip())
-    if match is None:
-        return None
-    return f"{match.group(1).upper()}-{match.group(2).zfill(_DIGITS)}"
+page_number = dashed_number  # (fork)
 
 
 def _info(label_prefix: str) -> str:

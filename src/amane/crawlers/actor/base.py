@@ -168,8 +168,8 @@ class ActorCrawler(ABC):
     async def _guarded_call(self, call: Callable[[], Awaitable[ActorMetadata | None]]) -> ActorMetadata | None:
         from ..base import guard_site_access, login_seq, note_login_failure  # noqa: PLC0415  # 成环: crawlers.base 依赖回本模块
 
-        client = getattr(self, "client", None)
-        probe = guard_site_access(client, getattr(self, "base_url", ""))
+        client = self.client
+        probe = guard_site_access(client, self.base_url)
         seq = login_seq(client)
         token = actor_request.set(True)  # (fork) 主机门里演员请求先于影片请求
         try:

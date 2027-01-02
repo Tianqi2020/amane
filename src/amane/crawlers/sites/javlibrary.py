@@ -1,5 +1,4 @@
 import re
-from functools import cached_property
 from urllib.parse import urljoin
 
 from parsel import Selector
@@ -64,11 +63,6 @@ _DETAIL_PAGE_KEEP = 8
 
 
 class JavLibraryCrawler(Crawler):
-    @cached_property  # (fork)
-    def _detail_pages(self) -> dict[str, str]:
-        """检索时已取到、留给刮削阶段用的详情页 (按实例, 用时才建)."""
-        return {}
-
     @classmethod
     def profile(cls) -> CrawlerProfile:
         return CrawlerProfile(  # (fork)
@@ -113,9 +107,9 @@ class JavLibraryCrawler(Crawler):
             canonical = html.xpath('//link[@rel="canonical"]/@href').get()
             if canonical and is_listed_number(detail_number, number):
                 detail_url = urljoin(url, canonical)
-                self._detail_pages[detail_url] = text  # 检索已经取到详情页: ``_scrape`` 直接用, 不再请求一次
-                while len(self._detail_pages) > _DETAIL_PAGE_KEEP:
-                    self._detail_pages.pop(next(iter(self._detail_pages)))
+                self._searched_pages[detail_url] = text  # 检索已经取到详情页: ``_scrape`` 直接用, 不再请求一次
+                while len(self._searched_pages) > _DETAIL_PAGE_KEEP:
+                    self._searched_pages.pop(next(iter(self._searched_pages)))
                 return [detail_url]
             # (fork) 只有站点明说没有结果、或完整地给了另一个番号的详情页才算「没有」; 半截页 / 出错页按暂时失败, 会再试.
             if _NO_RESULT in text or (detail_number and canonical):
@@ -145,7 +139,7 @@ class JavLibraryCrawler(Crawler):
         self, url: str, options: FetchOptions | None = None, *, from_search: bool = False
     ) -> MediaMetadata | None:
         # 站内唯一命中时检索直接给了详情页 (``_search_all``): 用它, 省一次请求 (站点预算按小时算, 每部片原来要 4~6 次)
-        text = self._detail_pages.pop(url, None)
+        text = self._searched_pages.pop(url, None)
         if text is None:
             text = await self.client.get_html(url)
         else:  # 详情阶段的页面截取 (留存详情页原文供状态同步取 ajax_id) 照旧收到这一份

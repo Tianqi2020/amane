@@ -334,3 +334,12 @@ def leading_token(text: str) -> str:
     """取空白分隔的首个词 (条目标题常以番号开头); 无词返回空串."""
     parts = text.split()
     return parts[0] if parts else ""
+
+
+_DASHED = re.compile(r"^([A-Za-z]+)[\s_-]*(\d+)$")  # (fork)
+
+
+def dashed_number(number: str) -> str | None:  # (fork)
+    """番号 → 片商官网写法 (大写, 带短横线, 数字补到 3 位); 形态不符返回 None."""
+    match = _DASHED.match(number.strip())
+    return f"{match.group(1).upper()}-{match.group(2).zfill(3)}" if match else None

@@ -21,7 +21,7 @@ from parsel import Selector
 from ...enums import SiteName
 from ...net.connectivity import ConnectivityOutcome
 from ...net.errors import FailureReason, RequestError
-from ..base import Crawler, CrawlerProfile
+from ..base import CrawlerProfile, SingleRequestCrawler
 from ..http import capture_detail
 from ..models import FetchOptions, MediaMetadata, SearchQuery, film_actors
 from ..parsing import extract_all_texts, extract_text
@@ -46,7 +46,7 @@ _GALLERY_ITEM = '//div[contains(@class,"movie-gallery")]//a[contains(@class,"gal
 _MEMBER_PREFIX = "/member/"
 
 
-class CaribbeanComCrawler(Crawler):
+class CaribbeanComCrawler(SingleRequestCrawler):  # (fork)
     @classmethod
     def profile(cls) -> CrawlerProfile:
         return CrawlerProfile(name=SiteName.CARIBBEANCOM, base_url="https://www.caribbeancom.com")
@@ -57,23 +57,10 @@ class CaribbeanComCrawler(Crawler):
         with capture_detail():  # (fork)
             return await self._fetch_detail(query, options)
 
-    async def _fetch_detail(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
-        # 只有一次请求: 基类的 _search → _scrape 会对同一页取两次.
-        url = self._detail_url(query.number)
-        if url is None:
-            return None
-        return await self._load(url)
-
     @override
     async def check_connectivity(self) -> ConnectivityOutcome:
         """根路径是年龄门, 影片列表页才反映站点是否可达."""
         return await self.client.check(f"{self.base_url}/index2.htm", cookies=self.cookies, headers=self.headers)
-
-    async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
-        return self._detail_url(query.number)
-
-    async def _scrape(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:
-        return await self._load(url)
 
     def _detail_url(self, number: str) -> str | None:
         value = number.strip()

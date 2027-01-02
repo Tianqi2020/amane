@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 from weakref import WeakKeyDictionary
 
 from ..concurrency.priority import PrioritySemaphore
-from ..net.errors import RequestError
+from ..net.errors import FailureReason, RequestError
 from ..net.proxy_pool import EXIT_PACED_HOSTS, ExitRouter, host_interval
 from .archive import COOLDOWN_DEFAULT, COOLDOWN_MAX, ArchiveGate, gate_scope
 from .queue_clock import queued_semaphore
@@ -54,13 +54,13 @@ def gate_for(client: HttpClient, host: str) -> ArchiveGate:
     if gate is None:
         gate = per_host[host] = ArchiveGate()
     # (fork) 每次取门都按当前设置刷新: 演员刮削的请求优先 (``network.host_gate_actor_first``)
-    gate.actor_first = getattr(client.web_client, "host_gate_actor_first", True)
+    gate.actor_first = client.web_client.host_gate_actor_first
     return gate
 
 
 def _lanes(client: HttpClient, host: str) -> int:
     """(fork) ``host`` 正在用几个 IP 请求 (见 ``ExitRouter.lanes``)."""
-    router = getattr(client.web_client, "exit_router", None)
+    router = client.web_client.exit_router
     return router.lanes(host) if isinstance(router, ExitRouter) else 1
 
 
@@ -110,8 +110,7 @@ def site_interval(client: HttpClient, host: str, config: SiteConfig | None, site
     是该站默认限速的几倍, 间隔就缩短几倍. 调慢由限速器管, 门间隔仍是 ``default``."""
     from ..config.manager import default_site_rate  # noqa: PLC0415  # 成环: config 依赖回本模块
 
-    lookup = getattr(client.web_client, "network_rate", None)
-    override = lookup(host) if callable(lookup) else None
+    override = client.web_client.network_rate(host)
     rate = override if isinstance(override, float | int) else config.rate_limit if config else None
     base = default_site_rate(site)
     return default * min(1.0, base / rate) if rate and base else default
@@ -119,14 +118,14 @@ def site_interval(client: HttpClient, host: str, config: SiteConfig | None, site
 
 async def paced[T](client: HttpClient, host: str, interval: float, call: Callable[[], Awaitable[T]]) -> T:
     """在主机门里执行 ``call``: 与上一次该主机的请求至少相隔 ``interval`` 秒 (``EXIT_PACED_HOSTS`` 与节点按每个 IP 算)."""
-    if getattr(client.web_client, "offline_replay", False) is True:  # (fork) 重新解析只读存着的网页, 不排队
+    if client.web_client.offline_replay is True:  # (fork) 重新解析只读存着的网页, 不排队
         return await call()
     slot_interval = SLOT_PACED_HOSTS.get(host)
     interval = host_interval(host, interval)  # (fork, Q576) 间隔按设置
     if slot_interval is not None:
         slot_interval = host_interval(host, slot_interval)
     gate = gate_for(client, host)
-    exits = getattr(client.web_client, "exit_router", None)  # (fork)
+    exits = client.web_client.exit_router  # (fork)
     request = call
 
     def check() -> None:  # (fork) 整站暂停中不进门; 排队中的轮到时直接失败, 不再等间隔
@@ -153,7 +152,7 @@ async def paced[T](client: HttpClient, host: str, interval: float, call: Callabl
             return await call()
         except RequestError as exc:
             if exc.http_status == 429:  # 限速: 门冷却 (取 Retry-After, 没有就 COOLDOWN_DEFAULT, 封顶 COOLDOWN_MAX)
-                router = getattr(client.web_client, "exit_router", None)
+                router = client.web_client.exit_router
                 left = router.rest_left(host) if isinstance(router, ExitRouter) else None  # (fork)
                 if isinstance(router, ExitRouter) and router.halted_for(host) > 0:
                     pass  # (fork) 整站暂停由路由记着, 门不另外冷却
@@ -177,3 +176,15 @@ async def paced[T](client: HttpClient, host: str, interval: float, call: Callabl
         max_in_flight=SLOT_MAX_IN_FLIGHT * lanes,
         check=check,
     )
+
+
+async def paced_page(
+    client: HttpClient, url: str, cookies: dict[str, str] | None, *, host: str, interval: float
+) -> str | None:  # (fork)
+    """经主机门取一页; 404 是「站内没有」(``None``), 其它失败冒泡."""
+    try:
+        return await paced(client, host, interval, lambda: client.get_html(url, cookies=cookies))
+    except RequestError as exc:
+        if exc.reason is FailureReason.NOT_FOUND:
+            return None
+        raise

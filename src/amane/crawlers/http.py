@@ -22,11 +22,18 @@ from __future__ import annotations
 
 import asyncio
 import time
-from contextlib import AbstractContextManager, AsyncExitStack, asynccontextmanager, contextmanager, nullcontext
+from contextlib import (
+    AbstractAsyncContextManager,
+    AbstractContextManager,
+    AsyncExitStack,
+    asynccontextmanager,
+    contextmanager,
+    nullcontext,
+)
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 from urllib.parse import urlparse
 
 import structlog
@@ -92,6 +99,38 @@ CAPTURE_MAX_BYTES = 5 * 1024 * 1024
 """单个响应体的截取上限; 超过只记元信息, 不存 body."""
 
 _TEXT_MARKERS = ("html", "json", "xml", "text", "javascript")
+
+
+# (fork) 通道与浏览器的可选能力 (测试替身可以没有): ``isinstance`` 判有没有, 有才调用.
+@runtime_checkable
+class _ClearanceBrowser(Protocol):
+    def has_clearance(self, scope: str) -> bool: ...
+
+
+@runtime_checkable
+class _PausableBrowser(Protocol):
+    def paused(self, scope: str) -> bool: ...
+
+
+@runtime_checkable
+class _ProxiedBrowser(Protocol):
+    @property
+    def has_default_proxy(self) -> bool: ...
+
+
+@runtime_checkable
+class _SlottedChannel(Protocol):
+    def slot(self, url: str) -> AbstractAsyncContextManager[Any]: ...
+
+
+@runtime_checkable
+class _ExclusiveChannel(Protocol):
+    host_exclusive: HostExclusive
+
+
+@runtime_checkable
+class _PermitChannel(Protocol):
+    def paid_permit(self) -> AbstractContextManager[None]: ...
 
 
 @dataclass(frozen=True)
@@ -511,7 +550,7 @@ class HttpClient:
 
     def account_picker(self) -> AccountPicker | None:
         """(fork) 本站配了其他账号时, 刮削入口用它选账号 (``crawlers/base.py``); 否则 ``None``."""
-        router = getattr(self._web, "exit_router", None)
+        router = self._web.exit_router
         if self._sessions is None or self._source is None or not isinstance(router, ExitRouter):
             return None
         if self._source not in router.account_hosts:
@@ -908,8 +947,7 @@ class HttpClient:
     def _reprobe_due(self, scope: str, signature: str) -> bool:
         if not self._policy.memory.probe_pending(scope, signature):
             return False
-        has_clearance = getattr(self._browser, "has_clearance", None)
-        if callable(has_clearance) and has_clearance(scope) is True:
+        if isinstance(self._browser, _ClearanceBrowser) and self._browser.has_clearance(scope) is True:
             return False
         return self._policy.memory.probe_due(scope, signature)
 
@@ -1085,8 +1123,7 @@ class HttpClient:
                 detail="solver not configured (network.browser.solver_url)",
             )
         # (fork, Q229) 来源被失败暂停时在占名额、排限速队之前就拒绝 (池里还会再判一次, 兜住排队期间才暂停的请求)
-        paused = getattr(self._browser, "paused", None)
-        if callable(paused) and paused(self._scope(url)) is True:
+        if isinstance(self._browser, _PausableBrowser) and self._browser.paused(self._scope(url)) is True:
             raise RequestError(
                 url,
                 RequestFailure(
@@ -1175,7 +1212,7 @@ class HttpClient:
 
     def _reject_halted(self, url: str) -> None:
         """(fork) 几个 IP 接连被限而整站暂停的主机: 浏览器与 solver 不走出口路由, 发出前在这里挡住."""
-        router = getattr(self._web, "exit_router", None)
+        router = self._web.exit_router
         if isinstance(router, ExitRouter) and (left := router.halted_for(urlparse(url).hostname)) > 0:
             failure = RequestFailure(
                 kind=FailureKind.HTTP_STATUS,
@@ -1198,7 +1235,7 @@ class HttpClient:
     def _render_proxy(self, url: str) -> str | None:
         """浏览器取这一页走的代理: 站点代理 (``None`` = 不逐请求指定: 本机浏览器直连 (Q588 ①), 过盾服务走过盾复用代理, 没设也直连).
         (fork) 多账号站走主账号现在的出口: 站点代理可能正是别的账号的出口."""
-        router = getattr(self._web, "exit_router", None)
+        router = self._web.exit_router
         spec = router.bound_exit(urlparse(url).hostname) if isinstance(router, ExitRouter) else None
         if spec is None:
             return self._browser_proxy
@@ -1210,13 +1247,13 @@ class HttpClient:
         """(fork) 这一视图的渲染可能交给过盾服务, 而过盾服务没有逐请求代理时经过盾复用代理发出.
         只用本机浏览器 (没给代理就直连) 时不算."""
         browser = self._browser
-        if browser is None or not getattr(browser, "has_default_proxy", False):
+        if not isinstance(browser, _ProxiedBrowser) or not browser.has_default_proxy:
             return False
         return self._solver_only or BrowserBackendName.SOLVER in browser.resolve(self._browser_backend)
 
     def _skipped_backends(self, url: str) -> dict[str, Any]:
         """(fork) 多账号站不用 bsk: 它是用户自己的浏览器, 不听代理设置, 主账号的 cookie 会从别的线路发出. 返回给 ``get_page`` 的附加参数."""
-        router = getattr(self._web, "exit_router", None)
+        router = self._web.exit_router
         plan = router.plan_for(urlparse(url).hostname) if isinstance(router, ExitRouter) else None
         if self._browser is None or plan is None or not plan.accounts:
             return {}
@@ -1230,13 +1267,12 @@ class HttpClient:
         if self._session is not self._own_session:  # (fork) 浏览器走主账号的代理: 别的账号的登录态不能从那里发
             raise SourceError(FailureReason.CRAWLER_UNAVAILABLE, url=url, detail=NO_BROWSER_DETAIL)
         self._render_proxy(url)  # 走不了主账号的出口时不排队
-        slot = getattr(self._web, "slot", None)
-        manager: Any = slot(url) if callable(slot) else None
-        if manager is None or not hasattr(manager, "__aenter__"):
+        manager: Any = self._web.slot(url) if isinstance(self._web, _SlottedChannel) else None
+        if not isinstance(manager, AbstractAsyncContextManager):
             if asyncio.iscoroutine(manager):
                 manager.close()
             manager = None
-        exclusive = getattr(self._web, "host_exclusive", None)
+        exclusive = self._web.host_exclusive if isinstance(self._web, _ExclusiveChannel) else None
         async with AsyncExitStack() as stack:
             # 等独占段、等并发名额都是在站点门前排队: 记进本任务的排队数 (任务层让位, ``concurrency/net_activity``), 否则 N 个任务挤在
             # 同一个并发名额前时只有拿到名额、等限速许可的那一个算「排队」, 其余 N-1 个不让位、占着工作位 (12-18 开发版 JavLibrary 现场).
@@ -1250,9 +1286,8 @@ class HttpClient:
     def _paid(self) -> AbstractContextManager[None]:
         """外层已取过限速许可的这次浏览器取回: 通道里再 ``acquire`` 一次 (带凭证的直连) 免付, 同一个页面只占一个许可、计一次预算.
         通道对象没有 ``paid_permit`` (测试替身) 时不免."""
-        paid = getattr(self._web, "paid_permit", None)
-        manager: Any = paid() if callable(paid) else None
-        if manager is None or not hasattr(manager, "__enter__"):
+        manager: Any = self._web.paid_permit() if isinstance(self._web, _PermitChannel) else None
+        if not isinstance(manager, AbstractContextManager):
             if asyncio.iscoroutine(manager):
                 manager.close()
             return nullcontext()

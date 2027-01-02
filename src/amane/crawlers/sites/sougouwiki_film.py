@@ -44,6 +44,7 @@ from ..cast_names import clean_cast_names, split_role_labels  # (fork)
 from ..host_gate import SEESAAWIKI_HOST, SEESAAWIKI_INTERVAL, paced
 from ..http import capture_detail, discard_captured, replay_captured
 from ..models import FetchOptions, FilmActor, MediaMetadata, SearchQuery
+from ..page_cache import put_bounded
 from ..parsing import is_same_name
 from ..same_number import norm_text
 from ..work_number import canonical_number
@@ -127,13 +128,7 @@ PAGE_CACHE_MAX = 128
 
 def _cache_put(url: str, page: TablePage, pages: list[CapturedPage]) -> None:
     """写页面缓存并限制条数."""
-    now = time.monotonic()
-    for key in [k for k, (at, _t, _p) in _CACHE.items() if now - at >= CACHE_TTL]:
-        del _CACHE[key]
-    _CACHE.pop(url, None)
-    _CACHE[url] = (now, page, pages)
-    while len(_CACHE) > PAGE_CACHE_MAX:
-        del _CACHE[next(iter(_CACHE))]
+    put_bounded(_CACHE, url, page, pages, ttl=CACHE_TTL, limit=PAGE_CACHE_MAX)
 
 
 def clear_cache() -> None:

@@ -29,7 +29,7 @@ from parsel import Selector
 from ...enums import SiteName
 from ...net.connectivity import ConnectivityOutcome
 from ...net.errors import FailureReason, RequestError
-from ..base import Crawler, CrawlerProfile
+from ..base import CrawlerProfile, SingleRequestCrawler
 from ..http import capture_detail
 from ..models import FetchOptions, MediaMetadata, SearchQuery, film_actors
 from ..parsing import extract_all_texts, extract_text
@@ -43,7 +43,7 @@ _ACCEPT = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
 _START_DATE = re.compile(r"(?P<year>\d{4})年(?P<month>\d{1,2})月(?P<day>\d{1,2})日")
 
 
-class HeyzoCrawler(Crawler):
+class HeyzoCrawler(SingleRequestCrawler):  # (fork)
     @classmethod
     def profile(cls) -> CrawlerProfile:
         return CrawlerProfile(
@@ -58,23 +58,10 @@ class HeyzoCrawler(Crawler):
         with capture_detail():  # (fork)
             return await self._fetch_detail(query, options)
 
-    async def _fetch_detail(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
-        # 只有一次请求: 基类的 _search → _scrape 会对同一页取两次.
-        url = self._detail_url(query.number)
-        if url is None:
-            return None
-        return await self._load(url)
-
     @override
     async def check_connectivity(self) -> ConnectivityOutcome:
         """根路径是年龄门; 详情页需要具体 id, 因此探一个固定存在的条目."""
         return await self.client.check(f"{self.base_url}/movie/0001", cookies=self.cookies, headers=self.headers)
-
-    async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
-        return self._detail_url(query.number)
-
-    async def _scrape(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:
-        return await self._load(url)
 
     def _detail_url(self, number: str) -> str | None:
         """只认带本站前缀的番号: 裸 4 位序号属于别的站的 id 空间, 不发请求."""

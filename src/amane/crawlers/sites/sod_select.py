@@ -33,7 +33,7 @@ from ...net.errors import SourceError
 from ...plugins.models import SourceTrait
 from ..base import Crawler, CrawlerProfile
 from ..models import FetchOptions, MediaMetadata, SearchQuery, film_actors
-from ..parsing import extract_all_texts, extract_text, is_listed_number, prefix_digits
+from ..parsing import dashed_number, extract_all_texts, extract_text, is_listed_number, prefix_digits
 
 #: SOD 系番号前缀 (大写字母部分). **手工整理, 不是离线导出表**: 来源是 www.sod.co.jp 首页 / 新作页列出的 SOD 系作品 (2026-12-18) 与
 #: SOD select 详情页自报的品番; 漏掉的前缀用户经站点设置 ``extra_number_prefixes`` 补. 新增前缀只增不删.
@@ -51,9 +51,7 @@ SOD_SELECT_PREFIXES: frozenset[str] = frozenset(
     }
 )  # fmt: skip
 
-_NUMBER = re.compile(r"^([A-Za-z]+)[\s_-]*(\d+)$")
 #: 站点品番的数字至少 3 位 (``SDNM-534``).
-_DIGITS = 3
 #: 检索结果里最多核对几条候选 (每条一次详情页请求).
 _MAX_CANDIDATES = 5
 #: 已取回、等 ``_scrape`` 来取的详情页最多留几份 (超出丢最早的; 搜索到了却没有被取走的页面不会无限累积).
@@ -74,12 +72,7 @@ _MASKS = frozenset("●○〇◯")
 _EDITION_SUFFIX = re.compile(r"^(.*\d)-[A-Z]{1,3}$")
 
 
-def page_number(number: str) -> str | None:
-    """番号 → 站内写法 (大写, 带横杠, 数字补到 3 位); 形态不符返回 None."""
-    match = _NUMBER.match(number.strip())
-    if match is None:
-        return None
-    return f"{match.group(1).upper()}-{match.group(2).zfill(_DIGITS)}"
+page_number = dashed_number  # (fork)
 
 
 def candidate_ids(html: str) -> list[str]:

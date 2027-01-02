@@ -243,8 +243,7 @@ _GATES: WeakKeyDictionary[Any, ArchiveGate] = WeakKeyDictionary()
 
 def gate_scope(client: HttpClient) -> Any:
     """(fork) 门按它共用: 会话级对象 (跨设置重建不变); 没给的是 ``WebClient`` 自己."""
-    web = client.web_client
-    return getattr(web, "gate_scope", web)
+    return client.web_client.gate_scope
 
 
 def _gate_for(client: HttpClient) -> ArchiveGate:
@@ -274,7 +273,7 @@ async def _gated[T](client: HttpClient, request: Callable[[], Awaitable[T]], *, 
     ``COOLDOWN_DEFAULT``, 封顶 ``COOLDOWN_MAX``); 冷却期内排队中的和新来的存档请求都直接以 ``rate_limited`` (``cooldown``) 失败, 不再发出.
 
     ``url`` 是这次请求的网址: 代理池给它的主机配了不止一个出口时 (``archive_pool.pooled_plan``) 改走多出口门, 否则是上面的旧门."""
-    if getattr(client.web_client, "offline_replay", False) is True:  # (fork) 重新解析只读存着的网页, 不排队
+    if client.web_client.offline_replay is True:  # (fork) 重新解析只读存着的网页, 不排队
         return await request()
     pooled = pooled_plan(client, url)  # (fork) 多出口
     gate = _gate_for(client)

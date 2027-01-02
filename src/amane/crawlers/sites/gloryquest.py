@@ -20,19 +20,12 @@ from ...net.errors import FailureReason, SourceError
 from ..base import Crawler, CrawlerProfile
 from ..models import FetchOptions, MediaMetadata, SearchQuery, film_actors
 from ..number_prefix_data import GLORYQUEST_PREFIXES
-from ..parsing import extract_all_texts, extract_text, prefix_digits
+from ..parsing import dashed_number, extract_all_texts, extract_text, prefix_digits
 
-_NUMBER = re.compile(r"^([A-Za-z]+)[\s_-]*(\d+)$")
 #: 站点番号的数字至少 3 位 (``GVH-801``).
-_DIGITS = 3
 
 
-def page_number(number: str) -> str | None:
-    """番号 → 站内写法 (大写, 带短横线, 数字补到 3 位); 形态不符返回 None."""
-    match = _NUMBER.match(number.strip())
-    if match is None:
-        return None
-    return f"{match.group(1).upper()}-{match.group(2).zfill(_DIGITS)}"
+page_number = dashed_number  # (fork)
 
 
 def _field(label: str) -> str:

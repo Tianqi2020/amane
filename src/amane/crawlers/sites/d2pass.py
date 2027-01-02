@@ -28,7 +28,7 @@ from ...enums import SiteName
 from ...net.connectivity import ConnectivityOutcome
 from ...net.errors import FailureReason, RequestError, SourceError, parse_detail
 from .. import partial  # (fork)
-from ..base import Crawler, CrawlerProfile
+from ..base import CrawlerProfile, SingleRequestCrawler
 from ..http import capture_detail
 from ..models import FetchOptions, MediaMetadata, ResponseModel, SearchQuery, film_actors
 
@@ -85,7 +85,7 @@ class D2PassLegacyGallery(ResponseModel):
     Rows: list[D2PassLegacyGalleryRow] = Field(default_factory=list)
 
 
-class D2PassCrawler(Crawler):
+class D2PassCrawler(SingleRequestCrawler):  # (fork)
     """番号形态与厂牌名由子类给出."""
 
     number_pattern: ClassVar[re.Pattern[str]]
@@ -102,25 +102,12 @@ class D2PassCrawler(Crawler):
         with capture_detail():  # (fork)
             return await self._fetch_detail(query, options)
 
-    async def _fetch_detail(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
-        # 只有一次请求: 基类的 _search → _scrape 会对同一份 JSON 取两次.
-        url = self._detail_url(query.number)
-        if url is None:
-            return None
-        return await self._load(url)
-
     @override
     async def check_connectivity(self) -> ConnectivityOutcome:
         """站首页只是 SPA 外壳; 元数据全在同源的 `/dyn/phpauto/` 下, 探测该目录的主数据接口."""
         return await self.client.check(
             f"{self.base_url}/dyn/phpauto/category.json", cookies=self.cookies, headers=self.headers
         )
-
-    async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
-        return self._detail_url(query.number)
-
-    async def _scrape(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:
-        return await self._load(url)
 
     def _detail_url(self, number: str) -> str | None:
         value = number.strip()
