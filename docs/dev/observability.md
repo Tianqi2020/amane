@@ -71,7 +71,7 @@ Feed 失败记在源的 `last_error`, 不写入站点 outcome 表.
 
 站点级结果 (成功 / 失败 / 缓存命中) 是任务事实的一手结构化数据. `Recorder.record_site_outcome` 是落盘 API; **来源 fetch 的记账只发生在** `invoke_source` (`observability/source.py`): 有数据 → OK, `None` → `no_usable_metadata`, `SourceError` → 异常上的 `reason` / `http_status` / `detail`, 其它 `Exception` → `unexpected` (继续其它源). 响应结构不符合读模型属 `parse_error`, 必须抛 `SourceError` 并带字段路径; 返回 `None` 会被记成 `no_usable_metadata`, 具体原因随之丢失. 影片聚合与演员 Handler 均经由它, 爬虫和插件不 import Recorder. 同站点多次上报按语义合并 (outcome 取更差), 已写入的 `reason` / `http_status` / `detail` 不被后续兜底覆盖. `FailureReason` 是封闭枚举 (`net/errors.py`, 与前端 i18n 对应), 自定义句子只写入 `detail`.
 
-**新增字段时只修改一处**: 扩展 `SiteOutcomeRecord` 字段 → 上游上报点补参数 → summary.json 与任务结果 / 前端同步获得, 无需跨层拼接字符串. SCRAPE 的 `config.hot.json` 含 `scraping` / `network` / `llm` / `r18` / `plugins`, 插件配置按字段名中的 `api_key` / `token` / `secret` / `password` / `cookie` / `credential` / `dsn` 规则脱敏.
+**新增字段时只修改一处**: 扩展 `SiteOutcomeRecord` 字段 → 上游上报点补参数 → summary.json 与任务结果 / 前端同步获得, 无需跨层拼接字符串. SCRAPE 的 `config.hot.json` 含 `scraping` / `network` / `llm` / `nfo_import` / `r18` / `plugins`, 插件配置按字段名中的 `api_key` / `token` / `secret` / `password` / `cookie` / `credential` / `dsn` 规则脱敏.
 
 ### 落盘时机
 
@@ -96,7 +96,7 @@ Feed 失败记在源的 `last_error`, 不写入站点 outcome 表.
 
 旧版本 (Q116 修复前) 在每个有密钥的任务目录里写过明文 `.secrets.hot.json`: 新版本不再写, `begin` 遇到同 id 目录里的旧文件会删掉并记一行 info, 导出包永远不含它; 已存在的旧文件不会被自动清理, 用 `scripts/list_plaintext_secret_files.py DIR...` (只读, 只列路径 / 大小 / 时间 / 字段路径, 不含值) 清点后由使用者决定. 回放 (`just repro`) 只读 `config.hot.json`, 不依赖旁路文件, 要在线访问需用当前配置补全占位符.
 
-`redact_hot` 按 section 硬编码 (`llm` / `nfo_import` / `agent` / `media_server` / `network` / `r18` / `scraping.site_config`), 新增携带凭据的 section 或字段必须同步这里, 否则明文进入 `config.hot.json`. 代理与 DSN 是复合值, 走 `redact_proxy` / `redact_dsn` 保留结构只脱凭据: 代理留 `***@` 在 userinfo 位置, DSN 保留用户名, 以便读记录的人看出该字段被改过; 解析失败整体打码. 没有凭据的值原样保留, 不因脱敏多出标记. `tests/observability/test_redact.py` 的标记串与占位符用例覆盖全部任务类型, 漏改会直接失败.
+凭据字段在配置模型上标 `x-secret`, `redact_hot` 按标注统一遮蔽 (`config/secrets.py::redact_secrets`), 新增凭据字段标注即可, 不必在 `observability/redact.py` 里另行登记; 几个旧 section 另有逐段处理, URL 类的值和键名像密钥的字段还有兜底. 代理与 DSN 是复合值, 走 `redact_proxy` / `redact_dsn` 保留结构只脱凭据: 代理留 `***@` 在 userinfo 位置, DSN 保留用户名, 以便读记录的人看出该字段被改过; 解析失败整体打码. 没有凭据的值原样保留, 不因脱敏多出标记. `tests/observability/test_redact.py` 的标记串与占位符用例覆盖全部任务类型, 漏改会直接失败.
 
 ### 回放 CLI
 

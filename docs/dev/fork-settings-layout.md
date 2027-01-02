@@ -26,7 +26,7 @@
 | `web/src/components/settings-layout/settings-layout-view.tsx` | fork 新增 | 分组导航 (窄屏是带分组的下拉框) 与页面内容; section 专属卡片 (测试模式、变性类演员标记) 在 `SECTION_CARDS` 里挂, 具名块的卡片 (代理池、Surfshark 节点、本机翻译服务) 在 `BLOCK_CARDS` 里挂; 整页自己画的 (依赖项、账号与密钥、插件、封面标记) 在 `PAGE_SHELLS` 里挂; `javlibrary_sync` 页例外: 登记表里标 `hidden`, 不进侧栏与分页, 界面在「下载」页的 JavLibrary 同步分页 (见 [javlibrary-sync.md](javlibrary-sync.md)) |
 | `web/src/components/settings-layout/settings-search.ts` | fork 新增 | 设置搜索的索引与匹配: 从 schema、登记表与文案自动生成, 新设置不用登记; 页与块的旧名、口语叫法写在 `settings:layout.aliases`, 成组的同义词写在 `SYNONYMS`. 点结果带 `?field=<设置路径>` 跳转, 滚动与展开「高级」见 `settings-focus.ts` |
 | `web/src/components/settings-layout/accounts-page.tsx` | fork 新增 | 「账号与密钥」页: 登记表里 `accounts` 的各块加上各站凭据 (`site-credentials-form.tsx`, 仍存在 `scraping.site_config`; 归谁看 `site-credential-keys.ts`) |
-| `web/src/routes/settings.tsx` | 上游文件, 改了 | 只把原来的「section 列表 + 逐节渲染」换成上面两个组件; 取数、保存、地址改动确认、受影响的片提示都没动; 侧栏只取非 `hidden` 的页 (fork) |
+| `web/src/routes/settings.tsx` | 上游文件, 改了 | 把原来的「section 列表 + 逐节渲染」换成上面两个组件, 侧栏只取非 `hidden` 的页; 取数沿用上游; 保存流程里的地址改动确认 (改绑 / 清空)、需重启提示和保存后提示是 fork 加的 (标 `(fork)`) |
 | `web/src/components/schema-form/schema-form.tsx` | 上游文件, 改了 | 加了两个可选属性 `advancedKeys` / `advancedLabel` (注释标 `(fork)`), 不传时行为与上游相同 |
 | `web/src/i18n/locales/*/settings.json` | 上游文件, 加了键 | `layout` 组 (大类、页、块的名字与块说明、「高级」「其它」) 和 `tabs.r18`, 以及补的十几条字段说明 |
 
@@ -70,7 +70,7 @@
 1. **上游加了设置字段或 section**: 合并后跑 `just generate` (同步 `schemas.gen.ts`), 再 `pnpm check`. tsc 报出的路径照上一节登记到 `layout.ts`. 万一没重新生成客户端就上线, 运行时这些字段出现在设置页最后的「其它」页, 照常能改.
 2. **上游删了或改名字段**: tsc 在 `layout.ts` 的 `fields` / `advanced` 处报类型错误 (名字不在可选值里), 删掉或改成新名即可. 运行时 `resolve.ts` 会跳过 schema 里已经没有的项, 不会报错.
 3. **上游改了 `routes/settings.tsx`**:
-   - 改的是取数、保存、确认弹窗、提示 (文件上半部分): 一般可以直接合.
+   - 改的是取数、保存 (文件上半部分): 保存流程里的改绑 / 清空确认、需重启与保存后提示是本 fork 加的, 合并时保留标 `(fork)` 的部分, 不能整段接受上游版本.
    - 改的是左侧导航或逐节渲染 (原 `sectionKeys` 与 `.map` 那段, 本 fork 已换成 `SettingsNav` / `SettingsPageBody`): 保留本 fork 的写法, 把上游的新意图搬进 `settings-layout-view.tsx`. 例如上游给某一节加了卡片 (类似 `key === "llm" ? <LlmServiceCard />`), 就在 `SECTION_CARDS` 里加一行.
 4. **上游改了 `schema-form.tsx`**: 冲突只会在标 `(fork)` 的两个属性、`basicProps / advancedProps` 拆分和底部折叠区附近; 保留上游改动, 再把这几处加回去.
 5. **上游改了 `settings.json`**: 冲突通常只是相邻行; 两边的键都保留. 本 fork 的 `layout` 组整块放在 `tabs` 后面.

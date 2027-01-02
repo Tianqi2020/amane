@@ -31,7 +31,7 @@
 - **缓存语义不变**: `Metadata.raw` 仍存**源语言**站点快照; 译文是派生值, 写入 `Metadata` 标量字段.
 - **独立限速**: LLM 端点用自己的 `AsyncLimiter`, 与站点 host 限速器隔离.
 - **覆盖字段**: 由 `llm.translate_fields` 控制, 取值只有标题、简介、标签; `llm.field_prompts` 的键同样只限这三项 (PATCH 拒绝其它值, 加载磁盘配置时剔除); 新增字段须在 `_translate_metadata` 显式列出 (项目禁反射). 系列不翻译, 文件夹名与 NFO 合集用原文.
-- **取自旧 NFO 的标题 / 简介不翻译**: 只有网上完全没有值时才取旧 NFO 的值 (落库值与 NFO 一致); 来自旧 NFO 的库内译文不顶替网上原文. 译文含 U+FFFD (截断字节) 或开头是明确拒答 (与裁决共用 `llm/adjudicator.py::is_refusal`) 视为没拿到译文, 记 `invalid_output`, 不写缓存, 旧缓存里的同类译文按未命中重译.
+- **取自旧 NFO 的标题 / 简介不翻译**: 只有网上完全没有值时才取旧 NFO 的值 (落库值与 NFO 一致); 来自旧 NFO 的库内译文不顶替网上原文. 译文含 U+FFFD (截断字节) 或开头是明确拒答 (`utils/refusal.py::is_translation_refusal`) 视为没拿到译文, 记 `invalid_output`, 不写缓存, 旧缓存里的同类译文按未命中重译.
 - **标签走译名表**, 不逐字段直译 (见下节).
 
 ## 人名保护 (台账 Q139)
@@ -88,8 +88,8 @@
 
 翻译接在 `aggregate()` 下游, 输入是从 `raw` 重建的**源语言** metadata; 译文从不回写 `raw`. 无缓存时, **全缓存命中 + 配置不变的重刮仍会逐次重新翻译** — 既烧 token, 又因 `temperature>0` 让译文在多次重刮间漂移. `TranslationCache` (`llm/cache.py`) 补上这一层:
 
-- **键 = `(源文本 sha256, 目标语言, 字段, system 提示词 sha256)`**. 不含 number (翻译输出只取决于文本, 系列共用简介天然去重), 含 field (不同字段用不同说明), 含实际发给模型的 system 提示词的指纹; 不含 temperature.
-- **独立 SQLite 文件** (`data_dir/translations.db`), **不纳入主库、不经由 Alembic**: 纯缓存, 仅 `CREATE TABLE IF NOT EXISTS`, 可安全直接删除并在下次自动重建. 现有表的列集合与当前 schema 不符时整表 `DROP` 重建. v1 -> v2 迁移 (`llm/cache.py::_migrate`) 在一个 `BEGIN IMMEDIATE` 事务里建新表、搬行、改名, 中途失败整体回滚, 建表前先清掉上次遗留的半成品 `translations_v2_new`. 迁移时也认回带 v2 列的 `translations_old_*` 表 (老版本代码按列集合不符把 v2 表改名留下的): 行并回缓存、表改名 `translations_recovered_*`. 开发版切回旧代码再切回来, 或开发版数据交给正式版后, 已翻译的缓存不会全库重译; 切换前后各看一次缓存行数即可确认.
+- **命中键 = `(源文本 sha256, 目标语言, 字段)`**. 不含 number (翻译输出只取决于文本, 系列共用简介天然去重), 含 field (不同字段用不同说明); 提示词指纹与模型只作记录, 不参与命中 (见 `llm/cache.py` 模块说明); 不含 temperature.
+- **独立 SQLite 文件** (`data_dir/translations.db`), **不纳入主库、不经由 Alembic**: 纯缓存, 可安全直接删除并在下次自动重建. 现有表的列集合与当前 schema 不符时改名保留旧表 (`translations_old_*`) 再新建, 不删数据. v1 -> v2 迁移 (`llm/cache.py::_migrate`) 在一个 `BEGIN IMMEDIATE` 事务里建新表、搬行、改名, 中途失败整体回滚, 建表前先清掉上次遗留的半成品 `translations_v2_new`. 迁移时也认回带 v2 列的 `translations_old_*` 表 (老版本代码按列集合不符把 v2 表改名留下的): 行并回缓存、表改名 `translations_recovered_*`. 开发版切回旧代码再切回来, 或开发版数据交给正式版后, 已翻译的缓存不会全库重译; 切换前后各看一次缓存行数即可确认.
 - **会话级注入**: `start_app` 创建 → `AppRuntime.translation_cache` → 穿过 `build_handlers` / `build_translator`; 与 `ResourceStore` 同属不随热重载重建的对象, `_rebuild()` 复用同一实例 (修改 LLM 配置不会丢弃缓存).
 - **只缓存 LLM 路径**: 中文简繁 (内置 zhconv) 廉价且确定, 不进缓存; 模型返回空也不写, 下次重试.
 - **并发合并**: 同一键的并发翻译只发出一次请求, 后到的调用等待并复用其结果. 合并范围包含缓存读取, 否则命中与登记之间仍会各自请求一次; 合并键与缓存键相同, 跨番号的相同文本一并合并. 状态与会话同生命周期 (`llm/coalescer.py::TranslationCoalescer`), 热重载重建 translator 时复用.
@@ -135,7 +135,7 @@
 
 ## 本机翻译服务的启停
 
-`src/amane/llm/local_service.py::LocalServiceManager` (进程层 `service_process.py`, 接口 `api/routes/llm_service.py`) 只响应界面操作, 禁止加任何「需要时自动拉起」.
+`src/amane/llm/local_service.py::LocalServiceManager` (进程层 `service_process.py`, 接口 `api/routes/llm_service.py`) 起服务只有两种时机: 界面操作, 以及翻译请求连不上或 404 模型不存在之后 (`llm/service_guard.py`, 用户 12-20 定; 只在 `llm.local_service.enabled` 时).
 
 - 命令只来自 `llm.local_service` 配置, 请求体不接受命令或参数; 仅 `llm.base_url` 主机为 127.0.0.1 / localhost / ::1 时可用.
 - 服务必须脱离 Amane 进程树 (开发版重启按父进程号杀整棵树): Windows 经 WMI `Win32_Process.Create`, POSIX 用新会话.

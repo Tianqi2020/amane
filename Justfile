@@ -50,6 +50,7 @@ _web-install-ci:
 lint:
     uv run ruff check {{ CHECK_DIRS }}
     uv run ruff format --check {{ CHECK_DIRS }}
+    uv run python scripts/fork_lint.py --only py  # (fork) 只查 fork 加的行
 
 fix: fix-python fix-web
 
@@ -80,6 +81,7 @@ typecheck-ty:
 check-web: generate
     pnpm check
     pnpm test
+    uv run --project .. python ../scripts/fork_lint.py --only web
 
 # worker 数按逻辑核计: `-n auto` 按物理核计, 在超线程机器 (含 GitHub runner, 4 vCPU / 2 物理核) 上只开一半
 test: fixtures

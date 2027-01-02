@@ -32,6 +32,8 @@ indent-width = 4
 
 
 [lint]
+# (fork) PLC0415 / PLW0603 只查 fork 加的行 (scripts/fork_lint.py), 全库不开; 登记在这里 RUF100 才不删它们的抑制
+external = ["PLC0415", "PLW0603"]
 # https://docs.astral.sh/ruff/rules
 select = [
     # "D", # pydocstyle
