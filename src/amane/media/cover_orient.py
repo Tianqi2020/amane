@@ -39,7 +39,7 @@ from .cover_ratio import short_hash
 from .cover_watermark import is_watermarked_url
 from .duga_cover import NEAR_FRONT, SAME_FRONT, clearly_larger, front_correlation, same_front, same_shape
 from .images import probe_oriented_size
-from .placeholders import extrafanart_kind
+from .placeholders import ImageKind, extrafanart_kind
 from .resource_store import META_PLACEHOLDER, RESOURCE_URL_PREFIX, internal_url_hash
 
 if TYPE_CHECKING:
@@ -438,8 +438,9 @@ async def sample_jacket(
     client: WebClient | None = None,
     size_policy: SizePolicy | None = None,
     notes: list[str] | None = None,
+    kind: ImageKind | None = None,
 ) -> tuple[str, Size] | None:
-    """(fork) ``samples`` (DMM 剧照首张) 里第一张是本片封套扫描图的 (见模块说明) 与它的尺寸; 没有返回 ``None``.
+    """(fork) ``samples`` (DMM 剧照首张; 给 ``kind`` 时是同样要核对正面的别的候选, 如 DUGA 大封面) 里第一张是本片封套扫描图的 (见模块说明) 与它的尺寸; 没有返回 ``None``.
 
     ``fronts`` 是本片的封面 / 海报网址, 只拿其中缓存里有的竖图比正面; 一张都没有时无从核对, 不认.
     不给 ``client`` 时只看缓存, 不发请求. 没认出来、但有图正面「差一点」(``duga_cover.NEAR_FRONT``) 时往 ``notes`` 记一笔."""
@@ -460,7 +461,7 @@ async def sample_jacket(
             await store.resolve(url)
             if client is None
             else await store.acquire(
-                url, client, recheck_hours=None, kind=extrafanart_kind(url), size_policy=size_policy
+                url, client, recheck_hours=None, kind=kind or extrafanart_kind(url), size_policy=size_policy
             )
         )
         size = await asyncio.to_thread(probe_oriented_size, local) if local is not None else None

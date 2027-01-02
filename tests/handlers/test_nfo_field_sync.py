@@ -270,3 +270,33 @@ async def test_only_files_that_could_not_be_written_are_redone(
 
     assert result.retry is not None and result.retry.payload is not None
     assert result.retry.payload["metadata_ids"] == [broken]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_redo_does_not_count_the_files_that_had_no_nfo_again(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(Q395 G02b-03) 同一部片一份写不进、一份没有 NFO: 重做只做写不进的那份."""
+    lib_root = tmp_path / "lib"
+    library = await repo.create_library(name="lib", path=str(lib_root))
+    assert library.id is not None
+    meta, _, nfo = await _film(repo, library.id, lib_root, "NFS-040", nfo=NFO)
+    other = lib_root / "other" / "NFS-040-cd2.mp4"
+    other.parent.mkdir()
+    other.write_bytes(b"v")
+    await repo.create_media_file(library.id, path=str(other), metadata_id=meta, number="NFS-040")
+
+    async def patch(video: Path, **_: object) -> FileMarksNfoResult:
+        outcome = FileMarksNfoOutcome.FAILED if video.parent == nfo.parent else FileMarksNfoOutcome.NO_NFO
+        return FileMarksNfoResult(outcome=outcome)
+
+    monkeypatch.setattr(nfo_field_sync, "patch_nfo_facet_renames", patch)
+    handler = NfoFieldSyncHandler(repo, HotSettings())
+    first = await handler.handle(
+        NfoFieldSyncPayload(renames=[_rename(FacetKind.STUDIO, OLD, NEW)], metadata_ids=[meta])
+    )
+    assert first.retry is not None and first.retry.payload is not None
+
+    again = await handler.handle(NfoFieldSyncPayload.model_validate(first.retry.payload))
+
+    assert again.result is not None and (again.result.failed, again.result.not_found) == (1, 0)

@@ -71,7 +71,6 @@ from ..models import (
     NfoFieldReview,
     NfoReviewChoice,
     NfoReviewStatus,
-    OrganizeIntent,
     Publisher,
     Resource,
     Series,
@@ -1921,11 +1920,6 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 ).all()
                 for row_id, created in gone:  # (fork)
                     record_media(row_id, created)
-                # 整理意图表无外键: 删行时一并删掉, 免得 id 复用后被对账套到别的片上.
-                if deleted_ids := [row[0] for row in gone]:
-                    await session.exec(
-                        sqla_delete(OrganizeIntent).where(col(OrganizeIntent.media_file_id).in_(deleted_ids))
-                    )
             await session.commit()
             await session.refresh(metadata)
             return metadata

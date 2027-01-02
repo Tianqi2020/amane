@@ -4,10 +4,19 @@ from __future__ import annotations
 
 import json
 import os
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+import structlog
 
 from .models import TaskLogEntry, TaskLogPage
 from .recorder import task_dir_for
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+logger = structlog.get_logger()
 
 _TAIL_CHUNK_SIZE = 64 * 1024
 _MAX_TAIL_BYTES = 8 * 1024 * 1024
@@ -82,3 +91,23 @@ def read_task_log(log_dir: Path, task_id: int, *, limit: int) -> TaskLogPage:
         return TaskLogPage()
     entries = [entry for line in lines if (entry := _parse_line(line)) is not None]
     return TaskLogPage(entries=entries, truncated=truncated)
+
+
+def note_interrupted(log_dir: Path, swept: Iterable[tuple[int, bool]], error: str) -> None:
+    """(fork, Q491) 给被清扫的任务在自己的 ``task.log`` 里补一行结局; 没有日志的跳过."""
+    for task_id, requeued in swept:
+        path = task_dir_for(log_dir, task_id) / "task.log"
+        line = {
+            "event": "task interrupted",
+            "level": "warning",
+            "logger": "amane.task",
+            "timestamp": datetime.now(UTC).isoformat(),
+            "outcome": "requeued" if requeued else "failed",
+            "error": None if requeued else error,
+        }
+        try:
+            if path.is_file():
+                with path.open("a", encoding="utf-8") as f:
+                    f.write(json.dumps(line, ensure_ascii=False) + "\n")
+        except OSError as exc:
+            logger.warning("task log outcome not written", task_id=task_id, error=str(exc))

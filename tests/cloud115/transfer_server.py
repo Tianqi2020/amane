@@ -12,6 +12,7 @@ import threading
 import time
 from base64 import b64decode, b64encode
 from collections import Counter
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -79,6 +80,8 @@ class Fake115:
     open_by_link: Counter[str] = field(default_factory=Counter)
     refused: int = 0
     delay_s: float = 0.0
+    release_when: Callable[[], bool] | None = None
+    released: threading.Event = field(default_factory=threading.Event)
     private: rsa.RSAPrivateNumbers = field(
         default_factory=lambda: rsa.generate_private_key(65537, 1024).private_numbers()
     )
@@ -226,6 +229,12 @@ def _handler(fake: Fake115) -> type[BaseHTTPRequestHandler]:
                 fake.active += 1
                 fake.most_active = max(fake.most_active, fake.active)
                 cut = fake.cut_after.pop(0) if fake.cut_after else None
+            if fake.release_when is not None:  # (fork, Q343) 放行的连接先不回应, 等要看的情形都出现了
+                deadline = time.monotonic() + 10
+                while not fake.released.is_set() and time.monotonic() < deadline:
+                    if fake.release_when():
+                        fake.released.set()
+                    time.sleep(0.01)
             time.sleep(fake.delay_s)
             self.send_response(206)
             self.send_header("Content-Range", f"bytes {start}-{end}/{len(content)}")

@@ -91,3 +91,31 @@ async def test_translation_log_before_is_read_with_the_write(
     assert (await client.patch(f"tag-translations/{row.id}", json={"translated": "最后"})).status_code == 200
     [entry] = (await client.get("genres/changes")).json()
     assert entry["before"]["translated"] == "中途改的"
+
+
+@pytest.mark.parametrize("when", ["before_request", "during_request"])
+async def test_reverting_an_overwritten_display_name_is_refused(
+    client: AsyncClient, repo: Repository, monkeypatch: pytest.MonkeyPatch, when: str
+) -> None:
+    """(Q432, Q37) 显示名之后又改过 (含接口读过之后才改): 撤回回 409, 不盖掉后来的名字."""
+    assert (await client.put(f"genres/{CHEER}/name", json={"zh_cn": "第一次"})).status_code == 200
+    [first] = (await client.get("genres/changes")).json()
+    if when == "before_request":
+        await repo.set_genre_name_override(CHEER, "第二次", None)
+    else:
+        read = repo.list_genre_name_overrides
+        changed = False
+
+        async def read_then_change() -> Any:
+            nonlocal changed
+            found = await read()
+            if not changed:
+                changed = True
+                await repo.set_genre_name_override(CHEER, "第二次", None)
+            return found
+
+        monkeypatch.setattr(repo, "list_genre_name_overrides", read_then_change)
+
+    assert (await client.post(f"genres/changes/{first['id']}/revert")).status_code == 409
+    monkeypatch.undo()
+    assert (await repo.list_genre_name_overrides())[CHEER] == ("第二次", None)

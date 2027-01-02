@@ -22,6 +22,7 @@ from unicodedata import category
 import structlog
 
 from .. import task_issues  # (fork)
+from ..concurrency import stall  # (fork, Q425)
 from ..db.discard import PackFile
 from ..utils.path import path_is_under, resolved_path
 from . import fsops, outputs
@@ -55,7 +56,8 @@ class FileSnapshot:
 
 
 def snapshot_of(path: Path) -> FileSnapshot:
-    info = path.stat()
+    with stall.watched(path):  # (fork, Q425)
+        info = path.stat()
     return FileSnapshot(size=info.st_size, mtime_ns=info.st_mtime_ns)
 
 
@@ -131,8 +133,13 @@ def _digest(
     """读一遍 ``source`` 得出 SHA-1 与字节数, 要换名字的顺手写一份到 ``copy_to``."""
     digest = hashlib.sha1(usedforsecurity=False)
     size = 0
-    with source.open("rb") as handle, copy_to.open("wb") if copy_to is not None else nullcontext() as out:
+    with (
+        stall.watched(source),  # (fork, Q425)
+        source.open("rb") as handle,
+        copy_to.open("wb") if copy_to is not None else nullcontext() as out,
+    ):
         while chunk := handle.read(_CHUNK):
+            stall.beat()
             if cancel.is_set():
                 raise RarCancelled("计算 SHA-1 时已取消")
             digest.update(chunk)

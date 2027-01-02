@@ -46,6 +46,7 @@ from ..crawlers.queue_clock import QueueClock, bind_queue_clock, queue_wait
 from ..net.errors import FailureKind, FailureReason, RequestError, RequestFailure, SourceError
 from ..sources import resource_context as rc
 from ..utils.dmm_images import is_sample_name
+from ..utils.maker_images import is_maker_image
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable
@@ -81,7 +82,10 @@ _MONO_CATEGORY = "adult"
 
 
 def archive_original_url(url: str) -> str | None:
-    """DMM 剧照大图地址 → 存档里存在的 ``pics.dmm.co.jp`` 原址; 不是 DMM 的剧照大图 (其他站、小样图) 返回 ``None``."""
+    """DMM 剧照大图地址 → 存档里存在的 ``pics.dmm.co.jp`` 原址; (fork, Q46) 片商官网的图原样返回;
+    其他 (别的站、DMM 小样图) 返回 ``None``."""
+    if is_maker_image(url):
+        return url
     clean = url.split("?", 1)[0].split("#", 1)[0]
     # 只看开头, 不拆网址: 数据占用与清理要对全库几十万个地址各问一次
     if not clean.startswith((_AWS, f"{_PICS}/")) or is_sample_name(clean.rsplit("/", 1)[-1]):
@@ -100,14 +104,15 @@ def archive_key(original_url: str) -> str:
 
 
 def archive_candidates(urls_by_site: dict[str, list[str]], *, limit: int | None = None) -> list[str]:
-    """各站地址里的 DMM 剧照大图, 转成存档原址并按出现顺序去重 (pics 与 aws 副本是同一张)."""
+    """各站地址里的 DMM 剧照大图, 转成存档原址并按出现顺序去重 (pics 与 aws 副本是同一张);
+    (fork, Q46) 片商官网的剧照排在全部 DMM 图之后."""
     seen: dict[str, None] = {}
     for urls in urls_by_site.values():
         for url in urls:
             original = archive_original_url(url)
             if original is not None:
                 seen.setdefault(original)
-    found = list(seen)
+    found = sorted(seen, key=is_maker_image)  # 稳定排序: DMM 在前
     return found if limit is None else found[:limit]
 
 
@@ -287,6 +292,8 @@ async def acquire_archived_stills(
     budget = _Budget(budget_for(len(originals)))
     paths: list[Path] = []
     misses = 0
+    maker_from = sum(not is_maker_image(o) for o in originals)  # (fork, Q46) 这个下标起是片商官网的
+    gave_up_dmm = False
     stopped_at: int | None = None
     stop: str | None = None
     if report is not None:
@@ -304,6 +311,12 @@ async def acquire_archived_stills(
 
                 try:
                     for index, original in enumerate(originals):
+                        if index == maker_from and index:  # (fork, Q46) DMM 的取到了就不再取官网的 (同一批画面)
+                            if paths:
+                                break
+                            misses, gave_up_dmm = 0, False
+                        if gave_up_dmm and index < maker_from:
+                            continue
                         key = archive_key(original)
                         cached = await store.resolve(key)
                         if cached is not None:
@@ -328,6 +341,9 @@ async def acquire_archived_stills(
                             misses += 1
                             if misses >= ARCHIVE_STILL_MAX_MISSES:
                                 logger.info("extrafanart web archive has no snapshots, giving up", original=original)
+                                if index < maker_from < len(originals) and not paths:  # (fork, Q46) 还有官网的可试
+                                    gave_up_dmm = True
+                                    continue
                                 break
                             continue
                         misses = 0

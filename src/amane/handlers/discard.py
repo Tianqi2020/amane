@@ -233,8 +233,11 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
         involved = [m.library_id for m in await self._repo.get_media_by_metadata_id(payload.metadata_id)]
         if waiting := await stalled_postpone(self._repo, involved, extra=[config.archive_root]):  # (fork, Q425)
             return waiting
-        archive_root = await asyncio.to_thread(
-            files.check_archive_root, config.archive_root, [Path(r) for lib in all_libraries for r in lib.roots]
+        archive_root = await stall.look(  # (fork, Q425) 还没动任何文件: 盘没有响应时放下
+            partial(
+                files.check_archive_root, config.archive_root, [Path(r) for lib in all_libraries for r in lib.roots]
+            ),
+            path=Path(config.archive_root),
         )
 
         async with AsyncExitStack() as stack:
@@ -246,9 +249,10 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
             names = await self._pack_names(metadata, sources)
             # (fork) 上次弃置后撤销留下的包: 沿用或移进回收目录
             old = await find_leftovers(self._repo, config, metadata, sources, archive_root, names)
-            plans = await asyncio.to_thread(
+            check = partial(  # (fork, Q425) 还没动任何文件: 盘没有响应时放下, 交回库锁
                 files.precheck_sources, sources, archive_root, config.recovery_percent, names, old.replaceable
             )
+            plans = await stall.look_long(check, path=sources[0].video)
             await old.clear(archive_root)
             return await self._execute(
                 payload, metadata, config, archive_root, media_files, libraries, plans, old.reuse

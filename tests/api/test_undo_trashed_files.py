@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from amane.db.models import DuplicateReviewStatus
 from amane.handlers import DeleteHandler, DeletePayload
 from amane.library import InventoryStore
 from tests.api.test_duplicate_reviews import NUMBER, _seed, _trashed
@@ -107,3 +108,60 @@ async def test_restore_moves_deleted_files_back(repo: Repository, tmp_path: Path
 
     assert not result.missing
     assert ad.read_bytes() == b"x" * 10 and await repo.get_media_file_by_path(str(ad)) is not None
+
+
+@pytest.mark.parametrize("action", ["keep_old", "replace"])
+async def test_restore_of_restore_puts_files_back_in_trash(
+    client: AsyncClient, repo: Repository, tmp_path: Path, stop_worker: None, action: str
+) -> None:
+    """(fork, Q305) 还原、撤销还原、再放回: 文件和记录、审核项每一步一起走, 回收目录不留空批次."""
+    seed = await _seed(repo, tmp_path)
+    video, sub, row_id = (
+        (seed.new, seed.new_sub, seed.new_id) if action == "keep_old" else (seed.old, seed.old_sub, seed.old_id)
+    )
+    assert (await client.post(seed.url, json={"action": action})).status_code == 200
+    handled = await repo.get_duplicate_review(seed.review_id)
+    assert handled is not None
+
+    await _restore(repo, (await _latest(repo)).id or 0)
+    assert video.exists() and sub.exists()
+    review = await repo.get_duplicate_review(seed.review_id)
+    assert review is not None and review.status is DuplicateReviewStatus.PENDING
+    assert _batches(seed.root) == []
+
+    [undo_of_restore], _ = await repo.list_undo_records(limit=1)
+    result = await _restore(repo, undo_of_restore.id or 0)
+    assert not result.missing
+    assert await repo.get_media_file(row_id) is None
+    assert not video.exists() and not sub.exists()
+    assert len(_trashed(seed.root)) >= 2
+    review = await repo.get_duplicate_review(seed.review_id)
+    assert review is not None and review.status is handled.status
+
+    [redo], _ = await repo.list_undo_records(limit=1)
+    result = await _restore(repo, redo.id or 0)
+    assert not result.missing
+    assert video.exists() and sub.exists() and await repo.get_media_file_by_path(str(video)) is not None
+    assert _batches(seed.root) == []
+
+
+def _batches(root: Path) -> list[str]:
+    trash = root / ".amane_trash"
+    return sorted(p.name for p in trash.iterdir() if p.is_dir()) if trash.is_dir() else []
+
+
+async def test_restore_of_restore_leaves_a_newly_registered_file_alone(
+    client: AsyncClient, repo: Repository, tmp_path: Path, stop_worker: None
+) -> None:
+    """(fork, Q305) 放回之后同一路径换登记了另一份: 撤销放回不把它挪走, 也不删它的记录."""
+    seed = await _seed(repo, tmp_path)
+    assert (await client.post(seed.url, json={"action": "replace"})).status_code == 200
+    await _restore(repo, (await _latest(repo)).id or 0)
+    [undo_of_restore], _ = await repo.list_undo_records(limit=1)
+    await repo.delete_media_file(seed.old_id, record=False)
+    again = await repo.create_media_file(seed.lib_id, path=str(seed.old), number=NUMBER, size=5)
+
+    await _restore(repo, undo_of_restore.id or 0)
+
+    assert seed.old.exists()
+    assert await repo.get_media_file(again.id or 0) is not None

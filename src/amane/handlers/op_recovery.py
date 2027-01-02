@@ -225,6 +225,9 @@ async def _delete(repo: Repository, record: dict[str, Any], report: RecoveryRepo
         return _keep(record, report, f"{label}: 片库读不到 ({root}), 接上后再试", offline=True)
     targets: list[str] = record["targets"]
     found = await confirm_missing({path: path for path in targets}, root)
+    # (fork, Q370) 空库根也可能是挂载点没挂上: 一行不删, 记录留着
+    if found.root is RootState.EMPTY and found.absent:
+        return _keep(record, report, f"{label}: 片库文件夹是空的 ({root}), 盘可能没挂上, 库记录保留", offline=True)
     gone = [Path(p) for p in found.absent]
     await delete_index_rows(repo, None, record["library_id"], gone)
     if found.unknown:

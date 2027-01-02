@@ -235,6 +235,7 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
     ("b0102-title-typo", "2027-01-02T03:00:00Z", "", "片名取自片商官网而两个以上独立站点组在同一处写着同一个别的字时按多数改这一个字 (Q409)"),
     ("b0102-fresh-site-refs", "2027-01-02T03:00:00Z", "", "来源快照在库而评分、链接、站内编号没进影片的重算并进 (Q516)"),
     ("b0102-avbase-verified-stills", "2027-01-02T03:00:00Z", "", "avbase 快照按现行解析器补出核对过的剧照, 剧照一张都没下到的片补取 avbase (Q284)"),
+    ("duga-cover-fill", "2027-01-02T00:00:00Z", "", "封套仍空时 DUGA 横版封套补上 (正面与竖版封面是同一幅画才用); 封套空着、快照里有 DUGA 封面的片重做图片"),
 )
 # fmt: on
 
@@ -383,6 +384,7 @@ MOVIE_RULES_AFFECTED_ONLY: frozenset[str] = frozenset(
         "cover-hd-first-download",
         "portrait-cover-rescue",
         "sample-picture-jacket",
+        "duga-cover-fill",
         "costar-given-full",
         "costar-cast-notes",
         "cast-wiki-listed-verified",

@@ -1176,6 +1176,29 @@ async def test_q411_q499_same_number_films_keep_their_own_current_snapshot(store
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("archive")
+async def test_write_during_film_delete_leaves_no_orphan_seen_rows(stores) -> None:
+    """(fork, Q464) 删片备份期间同号又写进来: 删完不能留下指着已删快照的行."""
+    store, _ = stores
+    await _record(store, [_obs(title="甲")], metadata_id=2)
+    writes: list[asyncio.Task] = []
+
+    async def keep(_rows: object) -> None:
+        writes.append(asyncio.create_task(_record(store, [_obs(title="甲")], metadata_id=2)))
+        await asyncio.wait(writes, timeout=1)
+
+    await _delete(store, [2], alive=(), siblings=(), keep=keep)
+    await writes[0]
+
+    snapshots = {r["id"] for r in await _all(store, "snapshots")}
+    conn = await store.connection()
+    async with conn.execute("SELECT snapshot_id FROM snapshot_seen") as cur:
+        orphans = [r[0] async for r in cur if r[0] not in snapshots]
+    assert orphans == []
+    await store.close()
+
+
+@pytest.mark.asyncio
 async def test_two_same_number_first_scrapes_do_not_take_each_others_rows(stores) -> None:
     """Q545: 同号两部片并发首刮看到同一份内容: 先写下的任务认领, 后来的任务不抢."""
     store, _ = stores

@@ -378,3 +378,54 @@ def test_tag_rename_never_touches_vr_spellings(genre: str, rename: tuple[str, st
     patched = _patch(text, _rename(FacetKind.TAG, *rename))
 
     assert f"<genre>{expected}</genre>" in patched
+
+
+# ---- (Q37) 按实体不按比对键: 同键的另一个实体不能挡住加回, 也不能被连带改掉
+
+
+@pytest.mark.parametrize("name", ["3P、4P", "3P・4P"])
+def test_add_back_is_not_blocked_by_another_entity_with_the_same_key(name: str) -> None:
+    """撤销合并: 两个实体比对键相同, NFO 里已有其中一个, 另一个照样加回."""
+    other = "3P・4P" if name == "3P、4P" else "3P、4P"
+    nfo = f"<movie>\n  <genre>{other}</genre>\n</movie>\n"
+    rendered = f"<movie>\n  <genre>{other}</genre>\n  <genre>{name}</genre>\n</movie>\n"
+    add = _rename(FacetKind.TAG, "", name)
+    keep = {FacetKind.TAG: {other, name}}
+    result = rename_facets_in_text(nfo, [add], _cfg(), keep, rendered).text
+    assert result == f"<movie>\n  <genre>{other}</genre>\n  <genre>{name}</genre>\n</movie>\n"
+    assert rename_facets_in_text(result, [add], _cfg(), keep, rendered).outcome is PatchOutcome.UNCHANGED
+
+
+def test_add_back_skips_a_spelling_variant_the_film_does_not_hold() -> None:
+    nfo = "<movie>\n  <genre>3P、4P</genre>\n</movie>\n"
+    rendered = "<movie>\n  <genre>3P・4P</genre>\n</movie>\n"
+    keep = {FacetKind.TAG: {"3P・4P"}}
+    result = rename_facets_in_text(nfo, [_rename(FacetKind.TAG, "", "3P・4P")], _cfg(), keep, rendered)
+    assert result.outcome is PatchOutcome.UNCHANGED
+
+
+def test_split_back_writes_every_entity_even_when_keys_are_equal() -> None:
+    """撤销合并: 一个名字拆回两个比对键相同的实体, 两个都写出."""
+    nfo = "<movie>\n  <genre>3P4P合</genre>\n</movie>\n"
+    rename = FacetRename(kind=FacetKind.TAG, old="3P4P合", new="3P、4P", extra=["3P・4P"])
+    keep = {FacetKind.TAG: {"3P、4P", "3P・4P"}}
+    result = rename_facets_in_text(nfo, [rename], _cfg(), keep).text
+    assert result == "<movie>\n  <genre>3P、4P</genre>\n  <genre>3P・4P</genre>\n</movie>\n"
+    assert rename_facets_in_text(result, [rename], _cfg(), keep).text == result
+
+
+def test_split_back_from_a_name_with_the_same_key() -> None:
+    nfo = "<movie>\n  <genre>3P·4P</genre>\n</movie>\n"
+    rename = FacetRename(kind=FacetKind.TAG, old="3P·4P", new="3P、4P", extra=["3P・4P"])
+    keep = {FacetKind.TAG: {"3P、4P", "3P・4P"}}
+    result = rename_facets_in_text(nfo, [rename], _cfg(), keep).text
+    assert result == "<movie>\n  <genre>3P、4P</genre>\n  <genre>3P・4P</genre>\n</movie>\n"
+
+
+@pytest.mark.parametrize("new", ["字幕版", ""])
+def test_renaming_a_tag_leaves_the_subtitle_mark_and_other_held_names(new: str) -> None:
+    nfo = "<movie>\n  <tag>中文字幕</tag>\n  <tag>3P、4P</tag>\n  <tag>3P・4P</tag>\n</movie>\n"
+    keep = {FacetKind.TAG: {"中文字幕", "3P、4P"}}
+    renames = [_rename(FacetKind.TAG, "3P・4P", new)]
+    result = rename_facets_in_text(nfo, renames, _cfg(), keep).text
+    assert "<tag>中文字幕</tag>" in result and "<tag>3P、4P</tag>" in result and "3P・4P" not in result

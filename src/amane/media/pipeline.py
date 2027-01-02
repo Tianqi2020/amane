@@ -47,7 +47,9 @@ from .cover_ratio import (  # (fork) 来源取舍
 )
 from .cover_watermark import clean_first, is_watermarked_url  # (fork) 封面水印
 from .duga_cover import (  # (fork)
+    DUGA_SOURCE,
     EDITION_NOTE,
+    USED_NOTE,
     CoverPick,
     clearly_larger,
     larger_cover,
@@ -1265,17 +1267,37 @@ async def _materialize_images(
                 size_policy=policy,
                 notes=orient_notes,
             )
+            # (fork, Q46) 封套仍空: DUGA 横版封套补上. avbase 挂的 DUGA 编号不能凭编号认, 同样要正面与竖版封面是同一幅画.
+            filled = False
+            if jacket is None and duga_covers and (no_cover or thumb_winner is None):
+                jacket = await sample_jacket(
+                    store,
+                    duga_covers,
+                    [*result_poster_urls, *thumb_urls],
+                    front_ratio=config.scraping.poster_ratio,
+                    client=client,
+                    size_policy=policy,
+                    kind="cover",
+                )
+                filled = jacket is not None
             if jacket is not None:
                 url, size = jacket
                 # 按剧照的站点顺序认来源: 几个站首张相同时记排在前面的那个
-                site = next(site for site, urls in (extrafanart_urls or {}).items() if urls[:1] == [url])
+                site = (
+                    DUGA_SOURCE
+                    if filled
+                    else next(site for site, urls in (extrafanart_urls or {}).items() if urls[:1] == [url])
+                )
                 ordered_thumbs = [url, *(u for u in ordered_thumbs if u != url)]
                 thumb_winner, no_cover = url, False
                 borrowed[url] = site
-                orient_notes.append(f"cover_orient:sample_jacket:{site}:{size[0]}x{size[1]}:{short_hash(url)}")
-                logger.info("sample picture used as jacket", url=url, site=site, size=size)
+                if not filled:
+                    orient_notes.append(f"cover_orient:sample_jacket:{site}:{size[0]}x{size[1]}:{short_hash(url)}")
+                logger.info("verified picture used as jacket", url=url, site=site, size=size)
                 if (local := await store.resolve(url)) is not None:
                     larger_notes.clear()  # 换成借来的封套重比, 拿原来那张比出的留痕作废
+                    if filled:  # 认身份与主选核对靠这个记号知道这张比对过 (``duga_was_compared``)
+                        larger_notes.append(f"{USED_NOTE}:{size[0]}x{size[1]}:filled:{short_hash(url)}")
                     edition_upgrade: str | None = None
                     for note, pick in await larger_picks((url, local, size)):
                         ordered_thumbs = [pick.url, *(u for u in ordered_thumbs if u != pick.url)]
