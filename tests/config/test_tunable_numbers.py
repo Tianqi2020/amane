@@ -15,14 +15,22 @@ from amane.crawlers import archive, host_gate
 from amane.crawlers.actor import actor_registry
 from amane.crawlers.archive import find_snapshot
 from amane.crawlers.queue_clock import QueueClock, bind_queue_clock
+from amane.db.models import ImageReviewKind
 from amane.forum import offscreen
+from amane.library.outputs import OutputsStore
+from amane.media import archive_still
+from amane.media.cover_orient import is_dvd_jacket
+from amane.media.cover_ratio import RatioKind, meets_standard
 from amane.net.errors import SourceError
 from amane.net.proxy_pool import host_limits
+from amane.reviews.rejudge.image import judge_image
+from amane.reviews.rejudge.protocol import RejudgeOutcome
 from amane.scheduler.translation_hold import TranslationHold
 from tests.crawlers.test_archive_pool import EXITS, URL, Clock, _429, _setup
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
+    from pathlib import Path
 
 MINNANO = "www.minnano-av.com"
 
@@ -230,3 +238,56 @@ def test_defaults_pass_their_own_validation() -> None:
     assert HotSettings.model_validate(HotSettings().model_dump()).cloud115.read_retry_waits == "5,15,45,90,180,300"
     with pytest.raises(ValueError, match="read_retry_waits"):
         HotSettings.model_validate({"cloud115": {"read_retry_waits": "a,b"}})
+
+
+def test_jacket_ratio_limit_follows_the_settings() -> None:
+    size = (800, 494)  # 宽高比 1.619
+
+    def seen() -> tuple[bool, bool]:
+        return is_dvd_jacket(size), meets_standard(RatioKind.JACKET, size, poster_ratio=0.7, tolerance=0.03)
+
+    assert seen() == (False, False)
+    _bind(scraping={"jacket_ratio_max": 1.65})
+    assert seen() == (True, True)
+
+
+def test_cover_mismatch_distance_follows_the_settings() -> None:
+    row: Any = MagicMock(kind=ImageReviewKind.COVER_MISMATCH)
+    row.candidates = [
+        {"url": "https://a.example/x.jpg", "role": "primary", "width": 800, "height": 538, "distance": 0},
+        {"url": "https://b.example/y.jpg", "role": "other", "width": 800, "height": 538, "distance": 20},
+    ]
+
+    def judge() -> RejudgeOutcome:
+        return judge_image(row, thumb_urls=["https://a.example/x.jpg"], keep_existing=True)[0]
+
+    assert judge() is RejudgeOutcome.KEEP
+    _bind(scraping={"cover_mismatch_distance": 30})
+    assert judge() is RejudgeOutcome.WITHDRAW
+
+
+def test_outputs_busy_timeout_follows_the_settings(tmp_path: Path) -> None:
+    _bind(nfo={"outputs_busy_timeout_seconds": 7.0})
+    store = OutputsStore(tmp_path / "outputs.db")
+    try:
+        conn = store._connect(create=True)
+        assert conn is not None
+        assert conn.execute("PRAGMA busy_timeout").fetchone()[0] == 7000
+    finally:
+        store.close()
+
+
+@pytest.mark.asyncio
+async def test_archive_still_limit_follows_the_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[int | None] = []
+
+    def candidates(_urls: object, *, limit: int | None = None) -> list[str]:
+        seen.append(limit)
+        return []
+
+    monkeypatch.setattr(archive_still, "archive_candidates", candidates)
+    stub: Any = MagicMock()
+    await archive_still.acquire_archived_stills(stub, {}, stub)
+    _bind(scraping={"archive_still_max": 7})
+    await archive_still.acquire_archived_stills(stub, {}, stub)
+    assert seen == [60, 7]

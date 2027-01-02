@@ -1395,6 +1395,15 @@ class ScrapingConfig(SettingsModel):
     stills_compare_count: int = Field(default=3, ge=1, le=10)  # (fork)
     """上面的比对拿版次不同那组的前几张."""
 
+    archive_still_max: int = Field(default=60, ge=1, le=200)  # (fork, Q576)
+    """下架片剧照的存档兜底每部片最多取几张 (张), 只防异常长的列表."""
+
+    jacket_ratio_max: float = Field(default=1.61, ge=1.49, le=1.65)  # (fork, Q576)
+    """算作 DVD 封套的最大宽高比 (宽 ÷ 高, 倍). 更宽的 (如 16:9) 排在封套后面, 也不拿来裁海报."""
+
+    cover_mismatch_distance: int = Field(default=16, ge=1, le=64)  # (fork, Q576)
+    """两张封面的感知哈希 (64 位) 汉明距离 (位) 达到它算差别很大: 记封面待审、占位图与别站封面比对都按它判."""
+
     poster_crop_skip_ratio: float = Field(default=0.9, ge=0.5, le=1.0)
     """海报裁剪跳过阈值. 当 poster 候选高度已达 thumb 高度的此比例以上时, 视为候选够用, 不再从 thumb 裁剪
     (裁剪有错位风险, 非必要不做). 默认 0.9."""
@@ -3210,6 +3219,9 @@ class NfoConfig(SettingsModel):
         ),
         json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
     )
+    outputs_busy_timeout_seconds: float = Field(default=1.0, ge=0.1, le=30.0)  # (fork, Q576)
+    """写出清单库被别的进程占着时最多等几秒 (秒); 下次打开清单库时生效."""
+
     series_folder_check: bool = Field(
         default=False,
         description=("整理前检查视频所在的「系列文件夹\\番号文件夹」: 文件夹名与系列不一致时暂不整理, 转入待处理"),

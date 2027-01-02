@@ -20,7 +20,7 @@ from urllib.parse import urlsplit
 
 import structlog
 
-from .cover_hash import MISMATCH_DISTANCE, CoverFacts, distance, read_cover
+from .cover_hash import CoverFacts, distance, mismatch_distance, read_cover
 from .placeholder_scan import RowInfo, ScanHit, ScanReport, Usage
 from .placeholders import REASON_UNCALIBRATED, SizePolicy, calibration_key, size_calibrated
 from .resource_store import META_PLACEHOLDER
@@ -151,14 +151,16 @@ async def judge_small_by_other_sites(
                         alternatives += 1
         if not distances:
             continue  # 没有可比的图: 留着请用户裁决
-        if min(distances) < MISMATCH_DISTANCE:
+        if min(distances) < mismatch_distance():
             out.append(
-                AutoVerdict(RULE_SAME_AS_OTHER_SITE, sha, url, "normal", f"dhash<{MISMATCH_DISTANCE}:{min(distances)}")
+                AutoVerdict(
+                    RULE_SAME_AS_OTHER_SITE, sha, url, "normal", f"dhash<{mismatch_distance()}:{min(distances)}"
+                )
             )
         elif alternatives:  # 判占位要求同类里还有别的候选 (别站的另一张可用), 只有跨类可比的图时留给用户裁决
             out.append(
                 AutoVerdict(
-                    RULE_SAME_AS_OTHER_SITE, sha, url, "placeholder", f"dhash>={MISMATCH_DISTANCE}:{min(distances)}"
+                    RULE_SAME_AS_OTHER_SITE, sha, url, "placeholder", f"dhash>={mismatch_distance()}:{min(distances)}"
                 )
             )
     return out

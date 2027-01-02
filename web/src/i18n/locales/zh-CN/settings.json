@@ -349,6 +349,18 @@
         "label": "剧照版次比对张数",
         "description": "上面的比对拿版次不同那组的前几张, 过半能在同版次组里找到才算同一批画面"
       },
+      "archive_still_max": {
+        "label": "存档兜底最多取几张剧照",
+        "description": "下架片剧照走网页存档时每部片最多取几张, 单位张, 范围 1~200, 默认 60; 只防异常长的列表"
+      },
+      "jacket_ratio_max": {
+        "label": "DVD 封套最大宽高比",
+        "description": "宽高比 (宽 ÷ 高, 倍) 超过它的横图不算 DVD 封套, 排在封套后面, 也不拿来裁海报; 范围 1.49~1.65, 默认 1.61"
+      },
+      "cover_mismatch_distance": {
+        "label": "封面差别很大的门槛",
+        "description": "两张封面感知哈希 (64 位) 的汉明距离达到它算差别很大, 单位位, 范围 1~64, 默认 16; 越大越不容易记封面待审"
+      },
       "poster_crop_skip_ratio": {
         "label": "海报裁切跳过阈值比例",
         "description": "已有海报与封面高度之比超过此值则不裁切"
@@ -1926,6 +1938,10 @@
       "male_actors": {
         "label": "NFO 写入男演员",
         "description": "关闭时 NFO 只写女演员与性别未知的演员; 男演员不写 (演员库标男, 或站点 / 演员资料明确标男且没有任何女性证据); 开启则全部写入"
+      },
+      "outputs_busy_timeout_seconds": {
+        "label": "写出清单库等待时间 (秒)",
+        "description": "写出清单库被别的进程占着时最多等多久, 单位秒, 范围 0.1~30, 默认 1; 下次打开清单库时生效"
       },
       "series_folder_check": {
         "label": "检查系列文件夹",

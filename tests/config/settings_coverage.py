@@ -89,6 +89,18 @@ _VIDEO_DURATION = "tests/handlers/test_video_duration.py"
 
 
 BEHAVIOR: dict[str, tuple[str, ...]] = {
+    "scraping.archive_still_max": (
+        "tests/config/test_tunable_numbers.py::test_archive_still_limit_follows_the_settings",
+    ),  # (fork, Q576)
+    "scraping.jacket_ratio_max": (
+        "tests/config/test_tunable_numbers.py::test_jacket_ratio_limit_follows_the_settings",
+    ),  # (fork, Q576)
+    "scraping.cover_mismatch_distance": (
+        "tests/config/test_tunable_numbers.py::test_cover_mismatch_distance_follows_the_settings",
+    ),  # (fork, Q576)
+    "nfo.outputs_busy_timeout_seconds": (
+        "tests/config/test_tunable_numbers.py::test_outputs_busy_timeout_follows_the_settings",
+    ),  # (fork, Q576)
     "llm.retry_hold_streak": (
         "tests/config/test_tunable_numbers.py::test_translation_hold_follows_the_settings",
     ),  # (fork, Q576)

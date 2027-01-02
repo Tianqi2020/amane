@@ -25,7 +25,7 @@ import structlog
 from ..crawlers.sites.dmm_cdn import HIGH_RES_CDN, PICS_CDN
 from ..enums import SiteName
 from ..sources import resource_context as rc
-from .cover_check import JACKET_RATIO_MAX, JACKET_RATIO_MIN
+from .cover_check import JACKET_RATIO_MIN, jacket_ratio_max
 from .images import probe_oriented_size
 from .placeholders import is_placeholder_url
 from .resource_store import IMAGE_FETCH_EGRESS, META_PLACEHOLDER
@@ -103,7 +103,7 @@ def within(a: float, b: float, tolerance: float) -> bool:
 def meets_standard(kind: RatioKind, size: Size, *, poster_ratio: float, tolerance: float) -> bool:
     ratio = ratio_of(size)
     if kind is RatioKind.JACKET:
-        return JACKET_RATIO_MIN <= ratio <= JACKET_RATIO_MAX
+        return JACKET_RATIO_MIN <= ratio <= jacket_ratio_max()
     return within(ratio, poster_ratio, tolerance)
 
 

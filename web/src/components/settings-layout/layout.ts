@@ -332,6 +332,9 @@ export const SETTINGS_LAYOUT = [
               "poster_crop_skip_ratio",
               "stills_same_picture_distance",
               "stills_compare_count",
+              "archive_still_max",
+              "jacket_ratio_max",
+              "cover_mismatch_distance",
               "placeholder_min_bytes",
               "placeholder_min_ratio",
               "extrafanart_archive_fallback",
@@ -346,6 +349,9 @@ export const SETTINGS_LAYOUT = [
               "poster_crop_skip_ratio",
               "stills_same_picture_distance",
               "stills_compare_count",
+              "archive_still_max",
+              "jacket_ratio_max",
+              "cover_mismatch_distance",
               "placeholder_min_bytes",
               "placeholder_min_ratio",
               "extrafanart_archive_fallback",
@@ -517,7 +523,16 @@ export const SETTINGS_LAYOUT = [
         blocks: [
           {
             section: "nfo",
-            fields: ["tags", "write_set", "male_actors", "lockdata", "mpaa", "backup_existing"],
+            fields: [
+              "tags",
+              "write_set",
+              "male_actors",
+              "lockdata",
+              "mpaa",
+              "backup_existing",
+              "outputs_busy_timeout_seconds",
+            ],
+            advanced: ["outputs_busy_timeout_seconds"],
           },
           {
             section: "nfo",
