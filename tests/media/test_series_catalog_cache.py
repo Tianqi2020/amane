@@ -829,3 +829,24 @@ async def test_loop_keeps_running_while_nothing_is_due(tmp_path: Path) -> None:
             assert await cache.fill(work) is None
     assert monitor.alive == {"due": True}
     assert len(client.calls) == calls
+
+
+@pytest.mark.asyncio
+async def test_downloaded_image_is_read_off_the_event_loop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """(fork, Q248) 下好的图整份读回来核哈希与大小: 放线程里读, 不在事件循环上读盘."""
+    import threading
+
+    on_loop: list[str] = []
+    real = Path.read_bytes
+
+    def spy(self: Path) -> bytes:
+        if threading.current_thread() is threading.main_thread():
+            on_loop.append(self.name)
+        return real(self)
+
+    cache = _cache(tmp_path, _Client({DIGITAL: _jpeg(150_000)}))
+    monkeypatch.setattr(Path, "read_bytes", spy)
+    result = await cache.fill(_work([DIGITAL]))
+
+    assert result is not None and result.status == "cached"
+    assert on_loop == []

@@ -50,6 +50,8 @@ class RepackReport:
     problems: Counter[Cloud115OriginalProblem] = field(default_factory=Counter)
     uploaded: int = 0
     """这一次传上去的字节数."""
+    in_use: int = 0
+    """(fork, Q253) 文件或文件夹正被别的程序占用 (拒绝访问), 这次跳过的份数; 下次再做."""
     stopped: StopReason | None = None
     error: str | None = None
 
@@ -92,6 +94,7 @@ class RepackRunner:
         self._sleep = sleep
         self._started = 0
         self._waited: set[int] = set()  # (fork)
+        self._in_use: set[int] = set()  # (fork, Q253) 这次跳过的 (文件被占用)
         self._refused = 0
         self._offline = 0
         self._resume_at = 0.0
@@ -140,7 +143,9 @@ class RepackRunner:
             self.blocked = self._blocked is not None and await self._blocked()
             if self.blocked or self.offline or await self._over_daily():
                 return False
-            rows = await self._repo.cloud115_next_originals(1, skip=list(running.values()), levels=self._limits.levels)
+            rows = await self._repo.cloud115_next_originals(
+                1, skip=[*running.values(), *self._in_use], levels=self._limits.levels
+            )
             if not rows or rows[0].id is None:
                 return True
             self._started += 1
@@ -171,6 +176,12 @@ class RepackRunner:
                 logger.warning("cloud115 repack offline, waiting", error=str(exc), times=self._offline)
             if self._offline > OFFLINE_TRIES:
                 report.stopped, report.error = StopReason.UNREACHABLE, str(exc)
+            return
+        except PermissionError as exc:  # (fork, Q253) 只是这一份的文件被占用: 这次跳过, 别的照做, 不整个停
+            self._started -= 1
+            self._in_use.add(original_id)
+            report.in_use += 1
+            logger.warning("cloud115 repack file in use, skipped this run", original_id=original_id, error=str(exc))
             return
         except Cloud115Error as exc:
             if report.stopped is not StopReason.LOGIN_LOST:
