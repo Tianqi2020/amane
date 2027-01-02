@@ -77,7 +77,7 @@ async def test_still_is_used_as_the_jacket(
         cast("WebClient", _FrontClient(sizes, other)), HotSettings(), tmp_path, content_type=ContentType.CENSORED,
         extrafanart_urls={"javbus": [OTHER_SITE_STILL], "dmm": [STILL]},
     )  # fmt: skip
-    assert out.thumb_urls[:1] == ([expected] if expected else [])
+    assert out.thumb_urls[:1] == [expected or PORTRAIT_URL]  # 借不到封套: 竖图兜底 (清单 A-10)
     assert out.cover_missing is (expected is None)
     assert out.borrowed_thumbs == ({STILL: "dmm"} if expected == STILL else {})
     assert out.poster_urls[0] == PORTRAIT_URL

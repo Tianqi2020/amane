@@ -5,7 +5,8 @@
 - fanart 主选 (``thumb_urls[0]``) 应是横图: 拼好候选后首张是竖图, 而后面有横图, 就把第一张横图提到最前 (``lift_landscape``).
   只在已经进了候选表的图之间重排: 竖图不删、横图之间保持原来的站点顺序、比例被换掉的 (``excluded``) 不提;
   取不到尺寸的图不动. 尺寸只取资源缓存里已有的文件, 不联网 (``cached_sizes``).
-- 竖图一律不当封套 (``arrange_cover``): 有横图就用横图 (降级站 / 比例被换掉 / 带水印的只在没有别的横图时才用);
+- 有横图时竖图不当封套 (``arrange_cover``); 一张横版 / 方形封套都没拿到时, 物化最后用海报那张大竖图当封套
+  (``usable_portrait``, 优先级最低, 兜底回合照样找横版; 以后有了横版即换掉). 具体: 有横图就用横图 (降级站 / 比例被换掉 / 带水印的只在没有别的横图时才用);
   一张横图都没有时竖图从封套候选里去掉 (方图与取不到尺寸的照旧留着), 改当海报: 取最大的一张,
   长边不到 ``PORTRAIT_MIN_LONG_SIDE`` 的不用.
 - 横图分两档: DVD 封套比例 (``DVD_JACKET_MIN`` ~ ``DVD_JACKET_MAX``) 排在 16:9 这类更宽的前面, 同档保持站点顺序.
@@ -354,6 +355,21 @@ async def has_real_poster(store: ResourceStore, posters: Sequence[str]) -> bool:
         return False
     size = (await cached_sizes(store, posters[:1]))[posters[0]]
     return size is not None and not is_small_portrait(size)
+
+
+async def usable_portrait(store: ResourceStore, posters: Sequence[str]) -> bool:
+    """(fork, 清单 A-10) 首张海报能当兜底封套: 缓存里的大竖图, 不带水印、不是占位图或判定不采用的."""
+    if not posters:
+        return False
+    url = posters[0]
+    size = (await cached_sizes(store, [url]))[url]
+    return (
+        orientation_of(size) is Orientation.PORTRAIT
+        and not is_small_portrait(size)
+        and not is_watermarked_url(url)
+        and not store.not_adopted(url)
+        and not await placeholder_urls(store, [url])
+    )
 
 
 def pick_portrait(urls: Sequence[str], sizes: Mapping[str, Size | None], barred: Collection[str] = ()) -> str | None:

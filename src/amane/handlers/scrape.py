@@ -215,7 +215,7 @@ from ..llm.translator import (
 )
 from ..media import MaterializedImages, RatioGate, materialize_images
 from ..media.cover_hash import CoverFacts
-from ..media.cover_orient import has_real_poster, poster_crop_origin, sample_jacket, settled_hd_covers
+from ..media.cover_orient import has_real_poster, poster_crop_origin, sample_jacket, settled_hd_covers, usable_portrait
 from ..media.dmm_dvd_cover import (
     PROBED_SOURCE,
     DvdCoverMemory,
@@ -1857,7 +1857,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     result.metadata.item_sources.setdefault("thumb_urls", {}).update(materialized.borrowed_thumbs)
                 self._note_materialized_origins(result.metadata, materialized.origins)
                 images_materialized = True
-                cover_missing = materialized.cover_missing
+                cover_missing = self._cover_still_missing(result.metadata, materialized)  # (fork)
             except Exception as exc:
                 image_step_failed = True  # (fork)
                 task_issues.warn("图片没处理成", payload.number, exc)  # (fork)
@@ -4632,10 +4632,21 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         except Exception:
             current().warning("image materialization record failed", number=meta.number, exc_info=True)
 
+    def _cover_still_missing(self, data: AggregatedMetadata, materialized: MaterializedImages) -> bool:
+        """(fork, 清单 A-10) 要不要按「封面没下到」记问题. 竖图兜底的封套出自海报的来源; 除它之外没有一时下不到的封套就不算缺图."""
+        if not materialized.portrait_cover:
+            return materialized.cover_missing
+        url, *rest = materialized.thumb_urls
+        if source := data.item_sources.get("poster_urls", {}).get(url):
+            data.item_sources.setdefault("thumb_urls", {})[url] = source
+        return any((problem := self._resource_store.problem(u)) is not None and problem.transient for u in rest)
+
     async def restorable_images(
         self, prior: Metadata, raw: Mapping[str, Any], candidate: AggregatedMetadata
     ) -> dict[str, list[str]]:
         """(fork, Q573) 现用网址是占位图、能换回记过的那张的图片字段 (``scrape_keep.restored_images``); 出错当没有.
+
+        (fork, 清单 A-10) 封套空着而首张海报是缓存里的大竖图也算 (竖图兜底).
 
         (fork, Q625) 封套空着而缓存里 DMM 剧照首张就是本片封套的 (``cover_orient.sample_jacket``) 也算: 重算据此排重做图片."""
         jacket: dict[str, list[str]] = {}
@@ -4654,6 +4665,13 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 )
             ):
                 jacket[str(MetadataField.THUMB_URLS)] = [picked[0]]
+            elif (
+                not prior.thumb_urls
+                and str(MetadataField.THUMB_URLS) not in (prior.locked_fields or [])
+                and DownloadableResource.thumb in self._hot().scraping.download_resources
+                and await usable_portrait(self._resource_store, prior.poster_urls or [])
+            ):
+                jacket[str(MetadataField.THUMB_URLS)] = [prior.poster_urls[0]]
             found = await restored_images(
                 self._resource_store,
                 lineage_runtime.get_store(),
