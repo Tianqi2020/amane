@@ -996,3 +996,16 @@ async def test_solo_credit_row_is_merged_by_rejudge_only_with_three_groups(repo:
     if enough:
         assert await repo.undo_facet_group(row) is not None
         assert await repo.get_actors_by_names([_GONE])
+
+
+async def test_sync_nfo_needs_the_request_too(repo: Repository) -> None:
+    """(Q429) 设置开着但这次重审没勾同步 NFO 时, 也不改片库."""
+    from amane.db.models import TaskType
+
+    hot = _hot()
+    assert hot.facet_dedup.sync_nfo is True
+    await _pending_pair(repo)
+    await repo.upsert_metadata("B-1", actors=["乙"])
+    await repo.upsert_metadata("B-2", actors=["乙"])
+    await run(repo, RejudgeKind.FACET_DEDUP, hot, sync_nfo=False)
+    assert not await repo.list_tasks(task_types=[TaskType.NFO_FIELD_SYNC], limit=5)
