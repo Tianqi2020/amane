@@ -227,6 +227,7 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
     ("cast-q517-strangers", "2026-12-31T23:00:00Z", "", "出演名单: 名单上已有的人, 资料页条目的共演者与现名单零交集或认不出是本片时撤下记待审"),
     ("cast-q567-counter", "2026-12-31T23:00:00Z", "", "出演名单: 程序查到说得死的反证 (条目共演者对不上、位置上另有其人、年代对不上、同番号另一部片、发行早于出道) 的新人直接不补、留依据, 判成另一部片的条目带出的共演一并不补; 可能是名单里某人的、名单上原有的 (撤下记 page_unmatched_listed) 仍进待审"),
     ("sample-picture-jacket", "2027-01-01T10:00:00Z", "", "没有横版封套候选时, DMM 剧照首张是本片封套扫描图 (DVD 封套比例, 正面与竖版封面是同一幅画) 就当封套; 封套空着、缓存里有这样剧照的片重做图片"),
+    ("avwikidb-source", "2027-01-01T12:00:00Z", "", "新来源 avwikidb (只在名单为空时补演员): 共演待审里缺第二来源的片点名问一次, 结果只存快照, 不当第二票"),
 )
 # fmt: on
 
@@ -289,6 +290,7 @@ MOVIE_RULES_REFETCH: dict[str, tuple[str, ...]] = {
     "dmm-catalog-cover-cid": ("dmm",),
     "portrait-cover-rescue": ("dmm",),
     "film-q566-editions": ("javdb",),
+    "avwikidb-source": ("avwikidb",),  # (fork)
 }
 """影片登记 -> 重算与采用做完后联网补取一次的来源 (``handlers/facet_rule_rerun.py``): 默认只给因「没取到它的名单」进了共演待审的片各排一次,
 存档站只给取到过网页却记成「没有」的片排; 列在 ``MOVIE_RULES_REFETCH_DATED`` 里的按日期挑, 列在 ``MOVIE_RULES_REFETCH_TARGETED`` 里的只取 ``handlers/rule_targets.py`` 挑中的片."""
@@ -310,6 +312,10 @@ MOVIE_RULES_REFETCH_TARGETED: frozenset[str] = frozenset(
 
 MOVIE_RULES_REFETCH_PENDING: frozenset[str] = frozenset({"costar-own-rows"})
 """(fork) ``MOVIE_RULES_REFETCH`` 里对象按「有待审共演、完整演员表来源没问全」挑的 (``RuleChange.refetch_pending``)."""
+
+MOVIE_RULES_REFETCH_UNCONFIRMED: frozenset[str] = frozenset({"avwikidb-source"})
+"""(fork) ``MOVIE_RULES_REFETCH`` 里对象按「有待审共演、缺第二来源」(``db/repos/rule_reruns.UNCONFIRMED_COSTAR_REASONS``) 且还没有该站快照挑的
+(``RuleChange.refetch_unconfirmed``)."""
 
 MOVIE_RULES_AFTER: dict[str, tuple[str, ...]] = {
     "PR367-weak-alias": ("PR367-actor",),
@@ -387,6 +393,7 @@ MOVIE_RULES_AFFECTED_ONLY: frozenset[str] = frozenset(
         "film-q566-editions",
         "cast-q517-strangers",
         "cast-q567-counter",
+        "avwikidb-source",
     }
 )
 """只算受影响的片的影片登记 (用户 12-25 定), 各自的范围见 ``handlers/rule_targets.py``. 这一轮待跑的登记全带它才缩小, 有一条不带照旧整库.

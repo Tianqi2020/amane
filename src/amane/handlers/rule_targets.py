@@ -178,7 +178,9 @@ __all__ = [
     "weak_casts",
 ]
 
-_NOT_FRONT_SITES = COMPLETE_CAST_SITES | ARCHIVE_RESCUE_SITES | NON_INDEPENDENT_SITES | {"javtrailers", "surugaya"}
+_NOT_FRONT_SITES = (
+    COMPLETE_CAST_SITES | ARCHIVE_RESCUE_SITES | NON_INDEPENDENT_SITES | {"javtrailers", "surugaya", "avwikidb"}
+)
 """不算前两段名单来源的站 (兜底站与旧 NFO)."""
 
 
@@ -1954,6 +1956,11 @@ async def _edition_conflict_films(
     return found
 
 
+async def _no_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork) 只为排联网补问的登记 (新接的来源库里还没有快照): 没有要离线重算的片."""
+    return set()
+
+
 MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None], Awaitable[set[int]]]] = {
     "PR425-cast2": _costar_pages,
     "lineage-sources": _unmatched_records,
@@ -2006,6 +2013,7 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "unmask-unequal-source": _unmask_unequal_films,
     "unmask-official-series": _unmask_official_series_films,
     "unmask-pending-reask": _unmask_pending_films,
+    "avwikidb-source": _no_films,  # (fork)
 }
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
     "actor-films-cap-rest": _truncated_sougouwiki,

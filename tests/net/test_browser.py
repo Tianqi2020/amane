@@ -2264,7 +2264,7 @@ async def test_solver_fresh_session_kept_on_site_answers(status: int) -> None:
 
 @pytest.mark.asyncio
 async def test_solver_javlibrary_keeps_session_and_does_not_wait() -> None:
-    assert fresh_session_scopes() == {"xslist"}
+    assert fresh_session_scopes() == {"xslist", "avwikidb"}
     clock = _SpacingClock()
     solver, web = _scripted_solver([_SOLVER_BAD, _SOLVER_BAD, _SOLVER_OK], clock)
 
@@ -2513,3 +2513,39 @@ async def test_solver_loopback_proxy_skipped_only_for_declared_scopes(
 )
 def test_loopback_means_this_machine_only(url: str, expected: bool):
     assert _is_loopback(url) is expected
+
+
+@pytest.mark.asyncio
+async def test_solver_warmup_and_page_take_separate_permits() -> None:
+    """(fork) Q372: 没有过盾记录时 warmup 页与目标页各占一个限速许可, 不在一次许可里连发."""
+    home = {
+        "status": "ok",
+        "solution": {
+            "response": "<html>home</html>",
+            "status": 200,
+            "userAgent": "Firefox",
+            "cookies": [{"name": "cf_clearance", "value": "abc", "domain": ".xslist.org"}],
+        },
+    }
+    sent: list[str] = []
+
+    async def acquire(url: str) -> None:
+        sent.append("permit")
+
+    async def fetcher(url: str, *args: object) -> tuple[int, str]:
+        sent.append("direct")
+        return 200, "No results found."
+
+    solver, _ = _scripted_solver(
+        [home],
+        _SpacingClock(),
+        reuse_clearance=True,
+        clearance_fetcher=fetcher,
+        warmup_urls=solver_warmup_urls(),
+        acquire=acquire,
+    )
+
+    await solver.get_page("https://xslist.org/search?query=x&lg=en", scope="xslist")
+
+    # warmup 算在调用方已取的许可上; 直连目标页之前另取一个
+    assert sent == ["permit", "direct"]

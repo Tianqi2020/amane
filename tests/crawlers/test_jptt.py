@@ -66,7 +66,7 @@ def test_default_routes(content_type: ContentType) -> None:
     rescue = [str(s) for s in scraping.rescue_routes.get(content_type, [])]
     assert ("jptt" in rescue) is (content_type is ContentType.CENSORED)
     if content_type is ContentType.CENSORED:
-        assert rescue[-2:] == ["jptt", "javten"]
+        assert rescue[-3:] == ["jptt", "javten", "avwikidb"]
     assert "jptt" not in [str(s) for s in scraping.content_routes.get(content_type, [])]
     assert ScrapingConfig().site_config[SiteName.JPTT].use_proxy is False
 

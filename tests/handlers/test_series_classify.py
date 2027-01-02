@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from pydantic import ValidationError
+from sqlalchemy import text
 
 from amane import task_issues
 from amane.crawlers.factory import CrawlerFactory
@@ -544,3 +545,17 @@ async def test_unanswered_batch_is_reported(repo: Repository, monkeypatch: pytes
     catalog_id = await _catalog(repo, _mixed())
     await SeriesKindClassifier(repo, _Judge(fail=True)).classify([catalog_id], _source())
     assert warned == [("请模型判定系列类型", "3 部作品")]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_llm_answers_from_rule_version_5_are_asked_again(repo: Repository) -> None:
+    """(fork) Q392: 规则改过 (#431 / #435 / #439) 之后, 版本 5 记下的大模型回答重问."""
+    catalog_id = await _catalog(repo, _mixed())
+    judge = _Judge({"DUP-010": _ruling("DUP-010", SeriesWorkKind.REISSUE, 0.9)})
+    await SeriesKindClassifier(repo, judge).classify([catalog_id], _source())
+    async with repo._write_session() as session:
+        await session.execute(text("UPDATE series_catalog_works SET kind_version = 5 WHERE kind_source = 'LLM'"))
+        await session.commit()
+    again = _Judge({"DUP-010": _ruling("DUP-010", SeriesWorkKind.REISSUE, 0.9)})
+    await SeriesKindClassifier(repo, again).classify([catalog_id], _source())
+    assert any("DUP-010" in batch for batch in again.batches)

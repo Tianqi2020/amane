@@ -3074,6 +3074,8 @@ def _title_candidates(
             continue
         if site in barred or key in demoted:
             continue
+        if site == SiteName.AVWIKIDB:  # (fork) 它只补演员, 标题只供身份核对
+            continue
         title = strip_number_prefix(strip_title_noise(data.title, _TITLE_NOISE.get()), data.number)
         if title and site.startswith("sougouwiki"):
             title = _WIKI_TITLE_TAIL.sub("", title)
@@ -5309,7 +5311,12 @@ async def _collect_rescue(
                 continue
             # (fork) 简介为空时也补简介: 这页就是文件对应的 MGS 配信版 (含特典) 的商品页, 简介比旧 NFO 里存的更可靠 (旧 NFO 不是真源); 其它字段只供核对.
             wanted = frozenset({MetadataField.RUNTIME}) | (wanted & {MetadataField.PLOT})
-        if node.site in named and MetadataField.ACTORS in allowed[node.site]:  # (fork)
+        if (
+            node.site in named
+            and MetadataField.ACTORS in allowed[node.site]
+            # (fork) 只填空名单的站点名问到了也不给已有名单当第二个来源, 结果只存进快照
+            and not (node.site in EMPTY_CAST_ONLY_SITES and MetadataField.ACTORS not in base_empty)
+        ):  # (fork)
             wanted = wanted | {MetadataField.ACTORS}
             state.costar_triggered = True
         if not wanted and node.site not in named and not (is_on_demand and (identity_wanted or stale_wanted)):
@@ -5632,7 +5639,8 @@ async def _collect_rescue(
             state.rescue_reports[key] = RescueSiteReport(node.site, key, RescueStatus.SKIPPED, FILLED_BY_EARLIER)
             current().debug("rescue source skipped: filled by earlier round", site=node.site, number=query.number)
             continue
-        cast = {MetadataField.ACTORS} if node.site in named else set()  # (fork) 同第一轮
+        # (fork) 同第一轮
+        cast = {MetadataField.ACTORS} if node.site in named and node.site not in EMPTY_CAST_ONLY_SITES else set()
         wanted_by_key[key] = frozenset(allowed[node.site] & (now_empty | cast))
         run_late.append(node)
     if run_late:
