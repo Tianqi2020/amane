@@ -133,7 +133,7 @@ from ..lineage.store import TRANSLATIONS, VALUES
 from ..lineage.translation_link import made_from_voided_text
 from ..llm.translator import echoes_source
 from ..media.cover_orient import hd_cover_group, is_dmm_dvd, is_hd_host
-from ..media.duga_cover import DIFFERENT_PICTURE_NOTE, UNREADABLE_NOTE, USED_NOTE
+from ..media.duga_cover import DIFFERENT_PICTURE_NOTE, UNREADABLE_NOTE, USED_NOTE, duga_covers
 from ..media.pipeline import first_samples
 from ..media.placeholders import is_placeholder_url
 from ..parsing.bio_template import figures_only  # (fork)
@@ -516,6 +516,11 @@ async def _coverless_films(repo: Repository, lineage: LineageStore, sources: Sou
 async def _sample_jacket_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
     """(fork, Q625) 封套空着、有 DMM 剧照首张的片: 首张是不是本片封套要看图 (``cover_orient.sample_jacket``), 重算时按缓存判."""
     return {metadata_id for metadata_id, stills in await repo.coverless_stills() if first_samples(stills)}
+
+
+async def _duga_coverless_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork, Q46) 封套空着、快照里有 DUGA 封面的片: 能不能用要与竖版封面比正面, 重算时判."""
+    return {metadata_id for metadata_id, raw in await repo.coverless_jacket_raws() if duga_covers(raw)}
 
 
 async def _legacy_marked_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
@@ -1994,6 +1999,7 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "cover-hd-first-download": _hd_cover_download_films,
     "portrait-cover-rescue": _coverless_films,
     "sample-picture-jacket": _sample_jacket_films,
+    "duga-cover-fill": _duga_coverless_films,
     "costar-given-full": _given_cast_films,
     "costar-cast-notes": _noted_page_costar_films,
     "costar-group-notes": _noted_page_costar_films,
