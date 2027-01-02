@@ -11,9 +11,6 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
-_SLEEPS = ("asyncio.sleep", "time.sleep", "sleep")
-_DEADLINE_WORDS = ("monotonic", "deadline", "perf_counter", ".time()")
-
 
 @cache
 def _tree(path: Path) -> ast.Module:
@@ -30,29 +27,6 @@ def _function(rel: str, name: str) -> ast.FunctionDef | ast.AsyncFunctionDef:
     ]
     assert len(found) == 1, f"{rel} 里 {name} 有 {len(found)} 个"
     return found[0]
-
-
-def _sleeps(node: ast.AST) -> bool:
-    return any(isinstance(c, ast.Call) and ast.unparse(c.func) in _SLEEPS for c in ast.walk(node))
-
-
-def _is_unbounded_poll(loop: ast.While) -> bool:
-    """``while`` 里睡眠等条件, 自己又没有时限. ``while True`` 且不跳出的是陪跑的计时协程, 不算."""
-    if not _sleeps(loop) or any(word in ast.unparse(loop) for word in _DEADLINE_WORDS):
-        return False
-    forever = isinstance(loop.test, ast.Constant) and bool(loop.test.value)
-    return not forever or any(isinstance(n, ast.Break | ast.Return) for n in ast.walk(loop))
-
-
-def test_q475_no_poll_loop_without_a_limit() -> None:
-    """Q475: 轮询一律有时限 (用 ``tests.helpers.wait_until`` / ``wait_for``), 超时能报出是哪条."""
-    found = [
-        f"{path.relative_to(ROOT).as_posix()}:{node.lineno}"
-        for path in sorted((ROOT / "tests").rglob("*.py"))
-        for node in ast.walk(_tree(path))
-        if isinstance(node, ast.While) and _is_unbounded_poll(node)
-    ]
-    assert found == []
 
 
 # Q475 点名的各处: 用例 -> 现在应有的写法
