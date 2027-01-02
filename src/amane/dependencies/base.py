@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 
     from ..config import HotSettings
     from .fetch import Fetch
-    from .records import RecordBook
+    from .records import Check, RecordBook
 
 
 class DependencyKind(StrEnum):
@@ -104,6 +104,8 @@ class Dependency:
     kind: DependencyKind
     service = False
     """常驻的服务: 没有运行时要提示."""
+    latest_label = "官方最新版是"
+    """(fork, Q630) 操作记录里怎么称呼 ``latest()`` 查到的版本."""
 
     def __init__(self, context: Context) -> None:
         self.context = context
@@ -136,6 +138,12 @@ class Dependency:
     def updates(self) -> bool:
         """能不能由本程序更新; 不能的只提醒."""
         return type(self).update is not Dependency.update
+
+    def outdated(self, probe: Probe, check: Check) -> bool:
+        """(fork, Q630) 查到过版本、现在也装着: 该不该提醒换. 默认只认更新的版本号."""
+        from .programs import is_newer  # 函数内导入: ``programs`` 顶层导入本模块
+
+        return check.latest is not None and probe.version is not None and is_newer(check.latest, probe.version)
 
     async def busy(self) -> str | None:
         """现在不能更新的原因, 如正在传输; 空 = 可以."""

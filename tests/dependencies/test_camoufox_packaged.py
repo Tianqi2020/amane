@@ -23,9 +23,13 @@ import pytest
 from amane.app.alerts import AlertBoard, refresh_dependency_alerts
 from amane.config import HotSettings
 from amane.dependencies.base import Context, DependencyAction, DependencyError, DependencyState, TrialError
+from amane.dependencies.journal import Journal
 from amane.dependencies.programs import Asset, GithubProgram
 from amane.dependencies.records import RecordBook
 from amane.dependencies.registry import build_dependencies
+from amane.dependencies.service import DependencyService
+from amane.enums import BrowserBackendName
+from amane.net.backends import _module_probe
 from amane.net.browser import CamoufoxBackend
 from amane.net.corner_window import default_available
 from tests.dependencies.fakes import HERE, Site, Steps, sha, zipped
@@ -357,3 +361,54 @@ async def test_packaged_missing_package_hint_has_no_uv(monkeypatch: pytest.Monke
 def test_alert_text_leaves_the_command_to_the_server(language: str) -> None:
     texts = (ROOT / f"web/src/i18n/locales/{language}/common.json").read_text(encoding="utf-8")
     assert "uv sync" not in texts
+
+
+@pytest.mark.usefixtures("packaged")
+def test_network_check_does_not_call_camoufox_usable_without_the_browser(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from amane.net.camoufox_program import configure
+
+    monkeypatch.setattr("amane.net.backends.module_available", lambda module: True)
+    configure(tmp_path)
+    probe = _module_probe(BrowserBackendName.CAMOUFOX, "camoufox")
+
+    assert (probe.available, probe.detail) == (False, "camoufox 浏览器本体还没下载, 请到「依赖项」页下载")
+    assert _module_probe(BrowserBackendName.PATCHRIGHT, "patchright").available
+
+
+# ---------------------------------------------------------------- 提醒 (R-61: 只提醒, 不自动换)
+
+
+def service(ctx: Context, browser: Dependency) -> DependencyService:
+    return DependencyService([browser], ctx.hot, ctx.records, Journal(ctx.data_dir / "logs"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("packaged")
+async def test_reminds_when_the_package_pairs_with_another_browser(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    await installed(monkeypatch, tmp_path, "2.0.0")
+    ctx = context(tmp_path, pin(monkeypatch, "2.0.0"))
+    watched = service(ctx, item(ctx, "camoufox"))
+    await watched.check(everything=False)
+    assert not (await watched.overview()).rows[0].newer
+
+    # 程序升级后配套的浏览器换了 (版本号比装着的小也算: 要的是配套, 不是更新)
+    pin(monkeypatch, "1.0.0")
+    await watched.tick()  # 间隔没到: 不重查
+    assert not (await watched.overview()).rows[0].newer
+    await watched.check(everything=False)
+    row = (await watched.overview()).rows[0]
+
+    assert row.newer and watched.newer() == {"camoufox"}
+    assert row.check is not None and row.check.latest == "1.0.0"
+    assert row.auto_update is None
+    assert DependencyAction.UPDATE not in row.probe.actions
+    assert DependencyAction.INSTALL in row.probe.actions
+    await watched.tick()
+    assert active(tmp_path) == "2.0.0"  # 只提醒, 不自动换
+
+    await installed(monkeypatch, tmp_path, "1.0.0")
+    assert not (await watched.overview()).rows[0].newer
