@@ -218,10 +218,3 @@ export function findSettingsTarget(
   const first = pages[0];
   return first ? { page: first, anchor: null } : null;
 }
-
-export function findSettingsPage(
-  groups: ResolvedGroup[],
-  id: string | undefined,
-): ResolvedPage | null {
-  return findSettingsTarget(groups, id)?.page ?? null;
-}

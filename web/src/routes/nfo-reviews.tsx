@@ -50,6 +50,7 @@ import { RejudgeButton } from "@/components/reviews/rejudge-button";
 import { RejudgeNote } from "@/components/reviews/rejudge-note";
 import { RetryAllButton, RetryToolbar } from "@/components/reviews/retry-toolbar";
 import { ReviewTabLayout } from "@/components/reviews/review-tab-layout";
+import { usePageSelection } from "@/components/reviews/use-page-selection";
 import { useReviewRetry } from "@/components/reviews/use-review-retry";
 import { OutputsCard } from "@/components/data-usage/outputs-card"; // (fork)
 import { PlaceholderReviewCard } from "@/components/data-usage/placeholder-review-card"; // (fork)
@@ -502,7 +503,6 @@ function NfoConflicts({ film }: { film?: number }) {
   const [page, setPage] = useUrlPage();
   const { sortBy, order, onSort } = useUrlSort(SORT_FIELDS);
   const [customTarget, setCustomTarget] = useState<NfoReviewItem | null>(null);
-  const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());
   const retry = useReviewRetry();
 
   const { data, isPending, error, refetch } = useQuery(
@@ -518,35 +518,16 @@ function NfoConflicts({ film }: { film?: number }) {
     }),
   );
   const items = data?.items ?? [];
+  const { selected, allOnPage, toggle, togglePage, clear } = usePageSelection(
+    items.map((i) => i.id),
+  );
   const totalPages = Math.max(1, Math.ceil((data?.total ?? 0) / PAGE_SIZE));
   const canRetry = status === "pending";
-  const allOnPage = items.length > 0 && items.every((i) => selected.has(i.id));
 
   /** 换排序即清空多选: 原先勾的行可能已经不在眼前. */
   function sortBySelecting(field: Parameters<typeof onSort>[0]) {
-    setSelected(new Set());
+    clear();
     onSort(field);
-  }
-
-  function toggle(id: number, on: boolean) {
-    setSelected((prev) => {
-      const next = new Set(prev);
-      if (on) next.add(id);
-      else next.delete(id);
-      return next;
-    });
-  }
-
-  /** 表头复选框只作用于本页, 不动其它页已选的条目. */
-  function togglePage(on: boolean) {
-    setSelected((prev) => {
-      const next = new Set(prev);
-      for (const i of items) {
-        if (on) next.add(i.id);
-        else next.delete(i.id);
-      }
-      return next;
-    });
   }
 
   const resolve = useMutation({
@@ -595,7 +576,7 @@ function NfoConflicts({ film }: { film?: number }) {
             getLabel={(s) => t(STATUS_I18N_KEY[s])}
             onChange={(next) => {
               setStatus(next);
-              setSelected(new Set());
+              clear();
             }}
           />
         }
@@ -606,7 +587,7 @@ function NfoConflicts({ film }: { film?: number }) {
               <RetryAllButton
                 retry={retry}
                 kind="field"
-                onAccepted={() => setSelected(new Set())}
+                onAccepted={() => clear()}
               />
               <RejudgeButton
                 kind="nfo_field"
@@ -622,7 +603,7 @@ function NfoConflicts({ film }: { film?: number }) {
               retry={retry}
               kind="field"
               selected={[...selected]}
-              onAccepted={() => setSelected(new Set())}
+              onAccepted={() => clear()}
             />
           )
         }

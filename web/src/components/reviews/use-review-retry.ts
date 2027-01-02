@@ -11,6 +11,7 @@ import {
   retryNfoReviewsMutation,
 } from "@/client/@tanstack/react-query.gen";
 import type { NfoRetryRequest, NfoRetryResponse, NfoRetryStatus } from "@/client/types.gen";
+import { notifyOrganize } from "@/components/reviews/organize-notice";
 import { extractErrorMessage } from "@/lib/api-error";
 
 const POLL_MS = 1500;
@@ -122,12 +123,7 @@ export function useReviewRetry(): ReviewRetry {
       } else {
         notifications.show({ message: t("retry.nothingHandled"), color: "yellow" });
       }
-      if (res.organize_task_ids.length > 0) {
-        notifications.show({
-          message: t("organizeQueued", { num: res.organize_task_ids.length }),
-          color: "blue",
-        });
-      }
+      notifyOrganize(res);
     },
     onError: (err) =>
       notifications.show({

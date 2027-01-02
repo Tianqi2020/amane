@@ -2,6 +2,7 @@ import { Badge, Button, Card, Group, Stack, Table, Text } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { ReviewFilmCell } from "@/components/reviews/review-film-cell";
 import { useUrlEnum, useUrlPage, useUrlSort } from "@/lib/url-state";
 import { useTranslation } from "react-i18next";
 import {
@@ -344,22 +345,7 @@ export function CostarReviews({ film }: { film?: number }) {
             {items.map((item) => (
               <Table.Tr key={item.id} id={`review-costars-${item.id}`}>
                 <Table.Td>
-                  <OriginLink
-                    kind="meta"
-                    id={item.metadata_id}
-                    style={{
-                      color: "var(--mantine-color-anchor)",
-                      fontWeight: 600,
-                      fontSize: "var(--mantine-font-size-sm)",
-                    }}
-                  >
-                    {item.number}
-                  </OriginLink>
-                  {item.title != null && (
-                    <Text size="xs" c="dimmed" lineClamp={2}>
-                      {item.title}
-                    </Text>
-                  )}
+                  <ReviewFilmCell metadataId={item.metadata_id} number={item.number} title={item.title} />
                 </Table.Td>
                 <Table.Td>
                   <Text size="sm" fw={600}>

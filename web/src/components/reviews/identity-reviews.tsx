@@ -3,6 +3,9 @@ import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ParseKeys } from "i18next";
 import { useState } from "react";
+import { notifyOrganize } from "@/components/reviews/organize-notice";
+import { ReviewFilmCell } from "@/components/reviews/review-film-cell";
+import { usePageSelection } from "@/components/reviews/use-page-selection";
 import { useUrlEnum, useUrlPage, useUrlSort } from "@/lib/url-state";
 import { useTranslation } from "react-i18next";
 import {
@@ -31,7 +34,6 @@ import { confirm } from "@/lib/confirm";
 import { exhaustiveRecord } from "@/lib/exhaustive";
 import { invalidateTaskGroupQueries } from "@/lib/connection";
 import { toneColor } from "@/lib/ui-colors";
-import { OriginLink } from "@/components/common/origin-link";
 
 const PAGE_SIZE = 50;
 const STATUSES = ["pending", "resolved"] as const satisfies readonly IdentityReviewStatus[];
@@ -88,7 +90,6 @@ export function IdentityReviews() {
   const [status, setStatus] = useUrlEnum("status", STATUSES, "pending");
   const [page, setPage] = useUrlPage();
   const { sortBy, order, onSort } = useUrlSort(SORT_FIELDS);
-  const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());
   const retry = useReviewRetry();
 
   const { data, isPending, error, refetch } = useQuery(
@@ -97,35 +98,16 @@ export function IdentityReviews() {
     }),
   );
   const items = data?.items ?? [];
+  const { selected, allOnPage, toggle, togglePage, clear } = usePageSelection(
+    items.map((i) => i.id),
+  );
   const totalPages = Math.max(1, Math.ceil((data?.total ?? 0) / PAGE_SIZE));
   const canRetry = status === "pending";
-  const allOnPage = items.length > 0 && items.every((i) => selected.has(i.id));
 
   /** 换排序即清空多选: 原先勾的行可能已经不在眼前. */
   function sortBySelecting(field: Parameters<typeof onSort>[0]) {
-    setSelected(new Set());
+    clear();
     onSort(field);
-  }
-
-  function toggle(id: number, on: boolean) {
-    setSelected((prev) => {
-      const next = new Set(prev);
-      if (on) next.add(id);
-      else next.delete(id);
-      return next;
-    });
-  }
-
-  /** 表头复选框只作用于本页, 不动其它页已选的条目. */
-  function togglePage(on: boolean) {
-    setSelected((prev) => {
-      const next = new Set(prev);
-      for (const i of items) {
-        if (on) next.add(i.id);
-        else next.delete(i.id);
-      }
-      return next;
-    });
   }
 
   const resolve = useMutation({
@@ -139,12 +121,7 @@ export function IdentityReviews() {
       if (res.organize_ready) {
         notifications.show({ message: t("identity.readyToOrganize"), color: "blue" });
       }
-      if (res.organize_task_ids.length > 0) {
-        notifications.show({
-          message: t("organizeQueued", { num: res.organize_task_ids.length }),
-          color: "blue",
-        });
-      }
+      notifyOrganize(res);
     },
     onError: (err) =>
       notifications.show({
@@ -166,7 +143,7 @@ export function IdentityReviews() {
           getLabel={(s) => t(STATUS_I18N_KEY[s])}
           onChange={(next) => {
             setStatus(next);
-            setSelected(new Set());
+            clear();
           }}
         />
       }
@@ -177,7 +154,7 @@ export function IdentityReviews() {
             <RetryAllButton
               retry={retry}
               kind="identity"
-              onAccepted={() => setSelected(new Set())}
+              onAccepted={() => clear()}
             />
             <RejudgeButton kind="identity" />
           </>
@@ -189,7 +166,7 @@ export function IdentityReviews() {
             retry={retry}
             kind="identity"
             selected={[...selected]}
-            onAccepted={() => setSelected(new Set())}
+            onAccepted={() => clear()}
           />
         )
       }
@@ -365,22 +342,7 @@ function ReviewRow({
         </Table.Td>
       )}
       <Table.Td>
-        <OriginLink
-          kind="meta"
-          id={item.metadata_id}
-          style={{
-            color: "var(--mantine-color-anchor)",
-            fontWeight: 600,
-            fontSize: "var(--mantine-font-size-sm)",
-          }}
-        >
-          {item.number}
-        </OriginLink>
-        {item.title != null && (
-          <Text size="xs" c="dimmed" lineClamp={2}>
-            {item.title}
-          </Text>
-        )}
+        <ReviewFilmCell metadataId={item.metadata_id} number={item.number} title={item.title} />
       </Table.Td>
       <Table.Td>
         <Text size="sm" style={{ wordBreak: "break-all" }}>

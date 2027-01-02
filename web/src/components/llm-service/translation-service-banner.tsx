@@ -11,7 +11,7 @@ import {
 } from "@/client/@tanstack/react-query.gen";
 import { useAppMutation } from "@/hooks/use-app-mutation";
 import { useLlmServiceStatus } from "@/hooks/use-llm-service";
-import { toneColor } from "@/lib/ui-colors";
+import { notificationColor, toneColor } from "@/lib/ui-colors";
 
 /**
  * 全局提示: 翻译会发请求、服务在本机且交给 Amane 管理, 但服务没在运行时, 每一页顶部都显示.
@@ -28,7 +28,7 @@ export function TranslationServiceBanner() {
     onSuccess: (result) => {
       if (!result.ok) {
         notifications.show({
-          color: "red",
+          color: notificationColor("error"),
           title: t("translationService.startFailed"),
           message: result.message,
         });

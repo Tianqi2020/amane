@@ -36,7 +36,7 @@ function staleLabel(t: TFunction<"dataUsage">, item: OutputItem): string {
   if (item.stale_status === "stale_settings") return t("outputs.stale.needsRewriteSettings");
   let fields: string[] = [];
   try {
-    fields = JSON.parse(item.stale_fields ?? "[]") as string[];
+    fields = JSON.parse(item.stale_fields ?? "[]");
   } catch {
     fields = [];
   }

@@ -30,7 +30,7 @@ import { ListPagination } from "@/components/common/list-pagination";
 import { SortableTh } from "@/components/common/sortable-th";
 import { useLocalSort } from "@/lib/table-sort";
 import { confirm } from "@/lib/confirm";
-import { toneColor } from "@/lib/ui-colors";
+import { notificationColor, toneColor } from "@/lib/ui-colors";
 
 const SHOWN_KEYS = 3;
 // (fork) 排序字段即接口的 StaleProvenanceSortField; 服务端分页, 排序交给接口 (改动项由接口算出, 不排).
@@ -102,7 +102,7 @@ export function AffectedFilmsCard({ focus }: AffectedFilmsCardProps) {
     if (result.no_file > 0) parts.push(t("provenance.result.noFile", { count: result.no_file }));
     if (result.missing > 0) parts.push(t("provenance.result.missing", { count: result.missing }));
     notifications.show({
-      color: "teal",
+      color: notificationColor("success"),
       message: parts.join(t("provenance.result.separator")),
     });
     setSelected(new Set());

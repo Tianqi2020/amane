@@ -58,7 +58,7 @@ export function LlmServiceDetect() {
         </Button>
       </Group>
       {error ? (
-        <Alert color="red" variant="light">
+        <Alert color={toneColor("danger")} variant="light">
           {error}
         </Alert>
       ) : null}
