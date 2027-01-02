@@ -85,3 +85,42 @@ it("keeps the first change when a second row is edited before the list has reloa
   expect(patches).toHaveLength(2);
   expect(patches[1].cloud115.folder_rules.map((rule) => rule.path)).toEqual(["/片/甲", "/片/乙"]);
 });
+
+it("Q466: disables every row's controls until the saved list has been read back", async () => {
+  let reads = 0;
+  apiClient.setConfig({
+    baseUrl: "http://localhost",
+    fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      const path = new URL(request.url).pathname;
+      let body: unknown = STATUS;
+      if (request.method === "PATCH") body = {};
+      else if (path.endsWith("/sources")) {
+        reads += 1;
+        if (reads > 1) return new Promise<Response>(() => {});
+        body = SOURCES;
+      }
+      return new Response(JSON.stringify(body), {
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as typeof fetch,
+  });
+  await renderAt(
+    "/page",
+    <QueryClientProvider client={new QueryClient()}>
+      <Cloud115SourcesTab />
+    </QueryClientProvider>,
+  );
+  const boxes = (await screen.findAllByRole("checkbox")) as HTMLInputElement[];
+  await act(async () => {
+    fireEvent.click(boxes[0]);
+  });
+  await waitFor(() => expect(reads).toBe(2));
+
+  await waitFor(() =>
+    expect((screen.getAllByRole("checkbox") as HTMLInputElement[]).map((box) => box.disabled)).toEqual([
+      true,
+      true,
+    ]),
+  );
+});
