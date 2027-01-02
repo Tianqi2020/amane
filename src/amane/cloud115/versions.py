@@ -24,7 +24,13 @@ from typing import TYPE_CHECKING
 
 from ..config.manager import Cloud115Grade
 from ..parsing import Mosaic
-from ..parsing.file_info import combine_marks, folder_mosaic, judge_mosaic, parse_file_info
+from ..parsing.file_info import (
+    combine_marks,
+    folder_mosaic,
+    judge_mosaic,
+    parse_file_info,
+    says_uncensored_leak,
+)
 from .classify import MAX_NAME_BYTES, match_key
 
 if TYPE_CHECKING:
@@ -228,7 +234,8 @@ class Versions:
             return model
         if mosaic is Mosaic.CRACKED or ambiguous:
             return self._entries.get(CRACKED)
-        return self._entries.get(LEAKED) if mosaic is Mosaic.LEAKED else None
+        # 「无码流出」是这个版本文件夹自己的名字; 查重的版本归无码是另一回事
+        return self._entries.get(LEAKED) if mosaic is Mosaic.LEAKED or says_uncensored_leak(stem) else None
 
     def crack_model(self, parts: Iterable[str]) -> str | None:
         """路径各级名字 (文件名去掉扩展名, 由近到远) 里写着哪个破解模型; 没有或分不清为空."""

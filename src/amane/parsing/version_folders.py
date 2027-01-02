@@ -4,7 +4,7 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from ..utils.path import path_is_under
-from .file_info import Mosaic, folder_mosaic, name_mosaic
+from .file_info import Mosaic, folder_mosaic, name_mosaic, says_uncensored_leak
 
 _folders: tuple[tuple[str, str], ...] = ()
 
@@ -21,6 +21,8 @@ def folder_version(path: str | Path) -> str | None:
     if hits:
         return max(hits, key=lambda hit: len(Path(hit[0]).parts))[1]
     mark = folder_mosaic(Path(path).parent.parts)
+    if mark is Mosaic.UNCENSORED and says_uncensored_leak(Path(path).parent):
+        return mark.value
     # 文件夹名只写「无码」而文件名写着破解或流出的, 合起来就是无码破解 / 无码流出, 按文件名
     if mark is None or (mark is Mosaic.UNCENSORED and name_mosaic(Path(path).name) in (Mosaic.CRACKED, Mosaic.LEAKED)):
         return None

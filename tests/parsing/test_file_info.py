@@ -77,7 +77,7 @@ CASES: list[object] = [
     _Case("MIDV-123-LEAKED.mp4", mosaic="leaked", number="MIDV-123"),
     _Case("MIDV-123流出.mp4", mosaic="leaked", number="MIDV-123"),
     # 同名多标记: 破解优先于流出, 流出优先于无码
-    _Case("MIDV-123-無碼流出.mp4", mosaic="leaked", number="MIDV-123"),
+    _Case("MIDV-123-無碼流出.mp4", mosaic="uncensored", number="MIDV-123"),  # (fork, D1265)
     _Case("MIDV-123-無碼破解.mp4", mosaic="cracked", number="MIDV-123"),
     _Case("MIDV-123-破解流出.mp4", mosaic="cracked", number="MIDV-123"),
     # -U / -UC 是破解; -UC 同时是中字. 后面还可跟分片或分辨率
@@ -301,7 +301,7 @@ CASES: list[object] = [
     _Case("/media/LEAKED/MIDV-123.mp4", mosaic="leaked", number="MIDV-123"),
     _Case("/media/破解/MIDV-123.mp4", mosaic="cracked", number="MIDV-123"),
     _Case("/media/流出/MIDV-123.mp4", mosaic="leaked", number="MIDV-123"),
-    _Case("/media/无码流出/MIDV-123.mp4", mosaic="leaked", number="MIDV-123"),
+    _Case("/media/无码流出/MIDV-123.mp4", mosaic="uncensored", number="MIDV-123"),  # (fork, D1265)
     _Case("/media/[无码]/MIDV-123.mp4", mosaic="uncensored", number="MIDV-123"),
     _Case("/media/【破解】/MIDV-123.mp4", mosaic="cracked", number="MIDV-123"),
     # (fork, Q628) 有版本标记的目录优先于文件名; 「无码」是修饰, 让位给破解 / 流出
