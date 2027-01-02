@@ -20,6 +20,7 @@ from ..javlibrary_sync_models import JavlibraryWantedEntry
 from ..models import MediaFile, MediaFileStatus, Metadata, SortOrder
 from ..review_sort import ForumTrackingSortField, order_clauses
 from ..search_pattern import LIKE_ESCAPE, contains_pattern  # (fork)
+from ..sql_casefold import folded_upper  # (fork)
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 
 if TYPE_CHECKING:
@@ -116,7 +117,9 @@ def _link_conditions(number: str | None, sources: Collection[str] | None) -> lis
     conditions = []
     if number:
         conditions.append(
-            func.upper(col(ForumLink.number)).like(contains_pattern(number_key(number)), escape=LIKE_ESCAPE)
+            folded_upper(col(ForumLink.number), number_key(number)).like(
+                contains_pattern(number_key(number)), escape=LIKE_ESCAPE
+            )
         )
     if sources:
         conditions.append(col(ForumLink.source).in_(sorted(sources)))
@@ -623,7 +626,7 @@ class ForumRepoMixin(RepositoryMixinBase):
                     await session.exec(
                         select(MediaFile.number, MediaFile.path)
                         .where(
-                            func.upper(col(MediaFile.number)).in_(chunk),
+                            folded_upper(col(MediaFile.number), "".join(chunk)).in_(chunk),
                             col(MediaFile.status).not_in([MediaFileStatus.FAILED, MediaFileStatus.SKIP]),
                         )
                         .order_by(col(MediaFile.id))

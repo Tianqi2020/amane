@@ -615,7 +615,7 @@ class Cloud115OriginalsRepoMixin(RepositoryMixinBase):
 
     async def cloud115_runtimes(self, tail: str) -> list[tuple[str, int]]:
         """片库里比对键以 ``tail`` 结尾的各部片: 番号与标称片长 (分钟). 没有片长的不列."""
-        numbers = func.replace(func.replace(func.lower(col(Metadata.number)), "-", ""), " ", "")
+        numbers = func.replace(func.replace(folded(col(Metadata.number), tail), "-", ""), " ", "")
         # 先只凭番号的索引找到条目: 直接扫表要把每一行体积很大的 ``raw`` 都读一遍.
         ids = select(Metadata.id).where(numbers.endswith(tail, autoescape=True))
         async with self._session() as session:
