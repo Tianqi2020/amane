@@ -55,6 +55,7 @@ select = [
     "SLOT",     # flake8-slots
     "FLY",      # flynt
     "DTZ",      # flake8-datetimez
+    "PLC0415",  # (fork) 禁止函数内 import (AGENTS.md); 改不了的 noqa 写明原因
 ]
 
 ignore = [
@@ -84,6 +85,8 @@ dummy-variable-rgx = "^(_+|(_+[a-zA-Z0-9_]*[a-zA-Z0-9]+?))$"
 [lint.per-file-ignores]
 # Ignore import violations in all `__init__.py` files.
 "__init__.py" = ["E402", "F401", "F403", "F811"]
+# (fork) 函数内 import 先在这几个目录里查, 其余目录清完后删掉这一行.
+"!src/amane/{aggregate,crawlers,sources,reviews,parsing,semantic,llm,net,forum,javlibrary_sync}/**" = ["PLC0415"]
 
 [format]
 # Like Black, use double quotes for strings.

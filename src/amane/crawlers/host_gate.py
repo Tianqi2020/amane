@@ -108,7 +108,7 @@ def visits_waiting(client: HttpClient, host: str) -> int:
 def site_interval(client: HttpClient, host: str, config: SiteConfig | None, site: SiteName, default: float) -> float:
     """(fork, Q577) 来源的门间隔跟着限速设置调快: 生效限速 (``network.rate_limits`` 里的主机优先于站点 ``rate_limit``)
     是该站默认限速的几倍, 间隔就缩短几倍. 调慢由限速器管, 门间隔仍是 ``default``."""
-    from ..config.manager import default_site_rate
+    from ..config.manager import default_site_rate  # noqa: PLC0415  # 成环: config 依赖回本模块
 
     lookup = getattr(client.web_client, "network_rate", None)
     override = lookup(host) if callable(lookup) else None

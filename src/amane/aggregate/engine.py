@@ -685,7 +685,7 @@ async def aggregate(
     warnings.extend(state.actor_merge_warnings)
     for text in warnings:
         current().warning("actors may be incomplete", number=query.number, detail=text)
-    from .stills_rescue import capture_stills_context  # (fork) 下架片剧照兜底 (引擎在它之前加载, 不能放模块顶部)
+    from .stills_rescue import capture_stills_context  # noqa: PLC0415  # 成环: aggregate.stills_rescue 依赖回本模块
 
     drop_unusable_media(state.result, state.usable, query.number)  # (fork) 空地址图片与挂错的预告片
 

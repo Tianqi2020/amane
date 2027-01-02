@@ -13,7 +13,7 @@ import contextlib
 import math
 import re
 import unicodedata
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from functools import lru_cache  # (fork)
@@ -240,20 +240,20 @@ _TRAILING_CD = re.compile(rf"-([1-9]){CD_MARKER_TAIL}")
 _DATE_TAIL = re.compile(r"(?<!\d)\d{4}[-_.]\d{1,2}[-_.]\d{1,2}$")
 _DIR_BRACKET_STRIP = "[]【】()（）"
 
-_MOSAIC_DIR_TOKENS: dict[str, Mosaic] = {
-    k.casefold(): v
-    for k, v in (
-        ("uncensored", Mosaic.UNCENSORED),
-        ("無碼", Mosaic.UNCENSORED),
-        ("无码", Mosaic.UNCENSORED),
-        ("cracked", Mosaic.CRACKED),
-        ("破解", Mosaic.CRACKED),
-        ("leaked", Mosaic.LEAKED),
-        ("流出", Mosaic.LEAKED),
-        ("无码流出", Mosaic.LEAKED),  # (fork)
-        ("無碼流出", Mosaic.LEAKED),
-    )
-}
+#: (fork) 版本文件夹名里的版本词.
+_FOLDER_WORD = r"(?:无码|無碼|uncensored|流出|leaked|ai[ ._-]?破解|破解|克破|cracked)"
+#: 文件夹名整个由版本词组成才算版本标记 (「流出物」「破解合集」不算); 末尾可带「-模型名版」「-NAS版」.
+_FOLDER_MARKS = re.compile(
+    rf"(?:{_FOLDER_WORD}版?[-_ .+&、·]*)+(?:(?<=[-_ ])(?:[^-_ ]+[-_ ]+)*[^-_ ]*版)?",
+)
+#: 番号文件夹名开头的番号; 之后的部分按版本词判, 文件名里的简写也认 (``ABC-123-U``).
+_FOLDER_NUMBER = re.compile(r"[a-z0-9]*?[a-z]{2,}-?\d{2,}[\]】)）]?[-_ .]*")
+_FOLDER_NUMBER_SHORT = {"u": Mosaic.CRACKED, "uc": Mosaic.CRACKED, "ltx": Mosaic.CRACKED, "restored": Mosaic.CRACKED}
+_FOLDER_WORD_MARKS: tuple[tuple[Mosaic, re.Pattern[str]], ...] = (
+    (Mosaic.CRACKED, re.compile(r"破解|克破|cracked")),
+    (Mosaic.LEAKED, re.compile(r"流出|leaked")),
+    (Mosaic.UNCENSORED, re.compile(r"无码|無碼|uncensored")),
+)
 MOSAIC_VALUES: tuple[Mosaic, ...] = tuple(Mosaic)
 MOSAIC_NATURE_VALUES: tuple[MosaicNature, ...] = tuple(MosaicNature)
 CONTENT_TYPE_VALUES: tuple[ContentType, ...] = tuple(ContentType)
@@ -483,7 +483,7 @@ def parse_file_info(
         cd = _detect_cd(basename)
         if cd is None and dirs:
             cd = _detect_cd_from_parent(dirs[-1])
-        mosaic = _detect_mosaic(basename) or _detect_mosaic_from_dirs(dirs)
+        mosaic = judge_mosaic(folder_mosaic(dirs), _detect_mosaic(basename))  # (fork)
     else:
         # 文本: 只执行番号规则; 未命中则 number 为 None, 相位只依据该字符串.
         assert text is not None
@@ -639,7 +639,7 @@ class SubtitleIndex:
     def _other_films(self, number: str) -> bool:
         """(fork) 这一层除了番号 ``number`` 的正片外还有没有别的正片 (分段、两个版本算同一部; 预告片不算)."""
         if self._films is None:
-            from ..library.rules import MEDIA_EXTENSIONS  # library 反过来依赖本模块
+            from ..library.rules import MEDIA_EXTENSIONS  # noqa: PLC0415  # 成环: library 依赖回本模块
 
             self._films = set()
             for name in self._names:
@@ -1117,12 +1117,50 @@ def _detect_mosaic(basename: str) -> Mosaic | None:
     return None
 
 
-def _detect_mosaic_from_dirs(dir_names: tuple[str, ...]) -> Mosaic | None:
-    for name in reversed(dir_names):
-        token = name.strip().strip(_DIR_BRACKET_STRIP).casefold()
-        if token in _MOSAIC_DIR_TOKENS:
-            return _MOSAIC_DIR_TOKENS[token]
-    return None
+def _one_folder_marks(name: str) -> tuple[Mosaic, ...]:
+    """(fork) 一级文件夹名上的版本标记, 按优先级 (破解、流出、无码) 排; 没有为空."""
+    token = name.strip().strip(_DIR_BRACKET_STRIP).casefold()
+    number = _FOLDER_NUMBER.match(token)
+    if number:
+        token = token[number.end() :].strip(_DIR_BRACKET_STRIP + "-_ ")
+        if token in _FOLDER_NUMBER_SHORT:
+            return (_FOLDER_NUMBER_SHORT[token],)
+    if not token or _FOLDER_MARKS.fullmatch(token) is None:
+        return ()
+    marks = tuple(mark for mark, words in _FOLDER_WORD_MARKS if words.search(token))
+    # 番号文件夹上单写「无码」说的是番号的类型, 不是这一份的版本
+    return () if number and marks == (Mosaic.UNCENSORED,) else marks
+
+
+def combine_marks(*marks: Mosaic | None) -> Mosaic | None:
+    """(fork) 同时写着破解和流出算破解 (D1279); 「无码」是修饰 (无码破解、无码流出), 有破解或流出时取后者;
+    否则取第一个非空的.
+    """
+    if Mosaic.CRACKED in marks and Mosaic.LEAKED in marks:
+        return Mosaic.CRACKED
+    found = [mark for mark in marks if mark is not None]
+    return next((mark for mark in found if mark is not Mosaic.UNCENSORED), next(iter(found), None))
+
+
+def folder_mosaic(dir_names: Sequence[str]) -> Mosaic | None:
+    """(fork) 文件夹名给出的版本标记: 取最近一层有标记的; 各层合起来既有破解又有流出的算破解."""
+    levels = [marks for name in reversed(dir_names) if (marks := _one_folder_marks(name))]
+    found = {mark for marks in levels for mark in marks}
+    if Mosaic.CRACKED in found and Mosaic.LEAKED in found:
+        return Mosaic.CRACKED
+    return levels[0][0] if levels else None
+
+
+def name_mosaic(name: str) -> Mosaic | None:
+    """(fork) 文件名上的版本标记 (可带扩展名)."""
+    return _detect_mosaic(Path(name).stem.upper())
+
+
+def judge_mosaic(folder: Mosaic | None, named: Mosaic | None) -> Mosaic | None:
+    """(fork) 版本判定 (A-37), 整理查重、115 归档与文件相位共用: 有版本标记的文件夹 (名字或设置) 为主,
+    没标记的按文件名; 两边合起来既有破解又有流出的算破解. 两边不同时由调用方列出待确认.
+    """
+    return combine_marks(folder, named)
 
 
 def _normalize_markers(text: str) -> str:

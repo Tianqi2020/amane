@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from ...db.models import TaskType
 from ...parsing import ContentType
 from .protocol import (
     WRITING_OUTCOMES,
@@ -168,9 +169,8 @@ class RescrapeNeeds:
         """(fork) 排只用库里快照的离线演员重算."""
         if not self.actors:
             return
-        from ...db.models import TaskType
-        from ...handlers.actor_refresh import BACKFILL_PRIORITY
-        from ...handlers.models import ActorScrapePayload
+        from ...handlers.actor_refresh import BACKFILL_PRIORITY  # noqa: PLC0415  # 成环: handlers 依赖回本模块
+        from ...handlers.models import ActorScrapePayload  # noqa: PLC0415  # 成环: handlers 依赖回本模块
 
         await ctx.repo.create_tasks(
             TaskType.ACTOR_SCRAPE,
@@ -211,7 +211,7 @@ async def rescrape_payload_for(
     ``only_sites`` 非空时只补抓这些站 (它们发请求, 其余站仍只读快照), 且只重做元数据一块 (不动图片).
     ``fresh`` 为真时这些站强制重新请求 (``fresh_sites``: 不借库里旧快照记着的详情页地址), 离线重算「选错片的站」定向重刮用;
     ``hint`` 是离线重算记下的胜出那部片的线索, 点名的站第一次请求就带上."""
-    from ...handlers.models import CacheKind, ScrapePart, ScrapePayload
+    from ...handlers.models import CacheKind, ScrapePart, ScrapePayload  # noqa: PLC0415  # 成环: handlers 依赖回本模块
 
     meta = await repo.get_metadata(metadata_id)
     if meta is None:

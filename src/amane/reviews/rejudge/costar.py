@@ -38,6 +38,7 @@ from ...aggregate.stale import current_sources
 from ...crawlers.cast_names import cast_roster_scope, clean_cast_names, costar_display_name  # (fork)
 from ...crawlers.models import FilmActor
 from ...db.models import CostarRecord, CostarStatus
+from ...db.repo_types import _utcnow
 from ...db.repos.costars import costar_change_trigger  # (fork, Q336)
 from ...handlers.cast_roster import CastRosterCache  # (fork)
 from ...handlers.conflict_rules import load_actor_identity  # (fork)
@@ -348,7 +349,6 @@ class CostarRejudger(RowRejudger):
         return result
 
     def mutate_for(self, verdict: RejudgeVerdict) -> Callable[[CostarRecord], None]:
-        from ...db.repo_types import _utcnow
 
         new_reason = verdict.detail.get("new_reason")
 

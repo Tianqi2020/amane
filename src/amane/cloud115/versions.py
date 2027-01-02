@@ -3,9 +3,12 @@
 来源与破解模型登记在设置 (``cloud115.sources`` / ``crack_models``). 一个文件属于哪个版本, 取第一个能定的:
 
 1. 用户给这个文件选的;
-2. 文件名里的破解 / 流出标记;
-3. 从最近的文件夹往上逐级看: 用户给文件夹定的 (``cloud115.folder_rules``) → 名字就是版本文件夹 → 名字里有识别词.
+2. 文件夹上的破解 / 流出标记 (判定与整理查重同一口径, ``parsing.file_info.judge_mosaic``);
+3. 文件名里的破解 / 流出标记;
+4. 从最近的文件夹往上逐级看: 用户给文件夹定的 (``cloud115.folder_rules``) → 名字就是版本文件夹 → 名字里有识别词.
    同一级命中几个不同的来源时不猜, 按定不了处理. 凭识别词认出来源时, 同级或再往上有破解 / 流出的识别词就以那个为准.
+
+同时有破解和流出的算破解. 文件名写的与文件夹的标记一个是破解、一个是流出时先放「待审核」.
 
 看的是文件**原来**的路径 (归档前的, 见 ``Cloud115Mark.origin``): 归档后原文件夹名已不在路径里. 设置改了以后按原路径重算, 已归档的随之换位置.
 转码后的文件 (文件夹规则标明) 不看识别词: 它所在的文件夹说的是媒体库分类, 不是来源.
@@ -14,14 +17,14 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
 from ..config.manager import Cloud115Grade
 from ..parsing import Mosaic
-from ..parsing.file_info import parse_file_info
+from ..parsing.file_info import combine_marks, folder_mosaic, judge_mosaic, parse_file_info
 from .classify import MAX_NAME_BYTES, match_key
 
 if TYPE_CHECKING:
@@ -116,7 +119,9 @@ class Version:
     grade: Cloud115Grade | None = None
     """破解的没有级别."""
     review: bool = False
-    """登记表里标明先放「待审核」."""
+    """登记表里标明先放「待审核」, 或文件名与文件夹的标记不符."""
+    conflict: str | None = None
+    """(fork) 文件名与文件夹的标记不符时, 文件名写的那个版本."""
 
     @property
     def level(self) -> int:
@@ -251,8 +256,32 @@ class Versions:
         if picked is not None and (entry := self._entries.get(picked)) is not None:
             return self._version(entry, transcoded)
         *folders, name = path.split("/")[1:]
-        entry = self._by_file_name(name) or self._by_folders(tuple(folders), transcoded)
-        return self._version(entry, transcoded) if entry is not None else None
+        named = self._by_file_name(name)
+        found = self._by_folders(tuple(folders), transcoded)
+        marked = found if self._mark_of(found) is not None else None
+        folder_mark = combine_marks(self._mark_of(marked), folder_mosaic(folders))
+        if folder_mark is Mosaic.UNCENSORED:
+            folder_mark = None  # 无码是番号的属性, 115 的版本文件夹只分破解与流出
+        judged = judge_mosaic(folder_mark, self._mark_of(named))
+        if judged is None:
+            entry = named or found
+        else:
+            # 同一类里认得出破解模型的优先: 文件夹的, 再是文件名的.
+            alike = [e for e in (marked, named) if e is not None and self._mark_of(e) is judged]
+            entry = next((e for e in alike if e in self._cracks), None) or next(iter(alike), None)
+            entry = entry or self._entries.get(CRACKED if judged is Mosaic.CRACKED else LEAKED)
+        if entry is None:
+            return None
+        version = self._version(entry, transcoded)
+        if named is None or folder_mark is None or self._mark_of(named) is folder_mark:
+            return version
+        return replace(version, review=True, conflict=named.name)
+
+    def _mark_of(self, entry: _Entry | None) -> Mosaic | None:
+        """破解 / 流出的登记项对应的标记; 来源 (DMM 等) 与没有登记项为空."""
+        if entry is None or entry not in self._contents:
+            return None
+        return Mosaic.LEAKED if entry.name == LEAKED else Mosaic.CRACKED
 
     def _by_folders(self, folders: tuple[str, ...], transcoded: bool) -> _Entry | None:
         key = (folders, transcoded)
@@ -273,7 +302,10 @@ class Versions:
             entry, ambiguous = self._by_words(folders[depth - 1], self._entries.values())
             if entry is not None or ambiguous:
                 contents = (self._by_words(folder, self._contents)[0] for folder in reversed(folders[:depth]))
-                return next((content for content in contents if content is not None), entry)
+                found = [content for content in contents if content is not None]
+                # 「流出/破解」两层分着写的算破解.
+                best = next((e for e in found if self._mark_of(e) is Mosaic.CRACKED), None)
+                return best or next(iter(found), entry)
         return None
 
     def source_folder(self, path: str, number: str) -> str:

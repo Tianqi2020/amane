@@ -304,8 +304,8 @@ CASES: list[object] = [
     _Case("/media/无码流出/MIDV-123.mp4", mosaic="leaked", number="MIDV-123"),
     _Case("/media/[无码]/MIDV-123.mp4", mosaic="uncensored", number="MIDV-123"),
     _Case("/media/【破解】/MIDV-123.mp4", mosaic="cracked", number="MIDV-123"),
-    # 文件名优先于目录
-    _Case("/media/cracked/MIDV-123-无码.mp4", mosaic="uncensored", number="MIDV-123"),
+    # (fork, Q628) 有版本标记的目录优先于文件名; 「无码」是修饰, 让位给破解 / 流出
+    _Case("/media/cracked/MIDV-123-无码.mp4", mosaic="cracked", number="MIDV-123"),
     _Case("/media/uncensored/MIDV-123-LEAKED.mp4", mosaic="leaked", number="MIDV-123"),
     # 近目录优先
     _Case("/media/uncensored/流出/MIDV-123.mp4", mosaic="leaked", number="MIDV-123"),
@@ -314,7 +314,7 @@ CASES: list[object] = [
     _Case("/media/uncensored-guide/MIDV-123.mp4", number="MIDV-123"),
     _Case("/media/JAV-uncensored/MIDV-123.mp4", number="MIDV-123"),
     _Case("/media/leaked-info/MIDV-123.mp4", number="MIDV-123"),
-    _Case("/media/无码破解/MIDV-123.mp4", number="MIDV-123"),
+    _Case("/media/无码破解/MIDV-123.mp4", mosaic="cracked", number="MIDV-123"),  # (fork, Q628) 版本文件夹
     _Case("/media/流出物/MIDV-123.mp4", number="MIDV-123"),
     _Case("/media/UC/MIDV-123.mp4", number="MIDV-123"),
     _Case("/media/documentation/MIDV-123.mp4", number="MIDV-123"),
