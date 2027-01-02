@@ -922,6 +922,18 @@ def test_q561_a_similar_name_with_other_evidence_is_the_same_person(evidence: st
     assert listed in next(e["basis"] for e in result.entries if e["name"] == "海野ふたば")
 
 
+@pytest.mark.parametrize("evidence", ["birthday", "kin"])
+def test_q561_an_approved_actress_is_not_closed_as_the_same_person(evidence: str) -> None:
+    """(fork, Q561) 用户在待审里采纳过的人不能再按「与名单里某位是同一人」结案: 照样补进名单."""
+    listed = "白石ふたば"
+    identity = {listed: ActorEntity(ids=frozenset({1}), birthday="1998-03-04")}
+    extra: dict = {"birthday": "1998-03-04"} if evidence == "birthday" else {"kin": (listed,)}
+    person = _page("海野ふたば", ("javdb",), **extra)
+    result = _rule([listed], {"dmm": [listed]}, identity=identity, pages=[person], approved=("海野ふたば",))
+    assert "海野ふたば" in [a.name for a, _ in result.added]
+    assert _by_name(result).get("海野ふたば", ("", ""))[1] != "same_person"
+
+
 def test_q561_a_similar_name_without_other_evidence_still_waits() -> None:
     """(fork, Q561) 只有名字相近: 照旧待审."""
     person = _page("海野ふたば", ("javdb",))

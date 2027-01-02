@@ -1090,7 +1090,8 @@ def rule_cast(
             continue
         if any(film.has(n, [p.name for p in joining]) for n in names):
             continue
-        if proof := _same_person_proof(film, person, listed):  # (fork, Q561, 用户 12-31) 名字相近且另有证据
+        # (fork, Q561, 用户 12-31) 名字相近且另有证据; 用户在待审里采纳过的不判 (往下照常补进)
+        if not film.has(person.name, list(approved)) and (proof := _same_person_proof(film, person, listed)):
             same_as[person.name] = proof
             close(person.name, "same_person")
             continue
