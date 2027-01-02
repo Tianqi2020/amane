@@ -568,7 +568,7 @@ async def test_an_open_failure_is_not_a_missing_source(
     repo: Repository, store: SourcesStore, answer: str, reason: str, outcome: str
 ) -> None:
     """(Q333) 这个站有没结的失败时不判「来源没有」: 不管此前是查无、认错片、空页还是补问过."""
-    snapshot = {"raw": {"dmm": {"title": "t", "actors": []}, "javbus": {"title": "t"}}}
+    snapshot: dict[str, Any] = {"raw": {"dmm": {"title": "t", "actors": []}, "javbus": {"title": "t"}}}
     meta = await _film(repo, **(snapshot if answer == "snapshot" else {}))
     await _answered(store, "dmm")
     answers = dict((await load_movie_answers(store, ["ABC-123"])).get("ABC-123", {}))
