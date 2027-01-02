@@ -1195,6 +1195,7 @@ async def test_an_undone_withdrawal_is_not_repeated(repo: Repository) -> None:
         (["2020-01-01", "2026-01-01"], True, True),
     ],
 )
+@pytest.mark.asyncio
 async def test_a_rename_is_withdrawn_only_when_something_is_wrong_with_it(
     repo: Repository, credits: list[str], backed: bool, kept: bool
 ) -> None:
@@ -1261,6 +1262,7 @@ async def test_withdrawing_counts_the_sougouwiki_page_like_renaming_does(repo: R
     assert await _name(repo, actor_id) == "月島新子"
 
 
+@pytest.mark.asyncio
 async def test_q360_a_title_name_of_the_other_gender_is_not_merged_into_the_holder(repo: Repository) -> None:
     """(fork, Q360) 本演员已并进最新艺名那一位之后, 标题里的下一个艺名是男性: 查得出来, 只进待审."""
     actor_id = await _actor(repo, "架空一花", ["OWN-31", "OWN-32"])
