@@ -16,9 +16,11 @@ from structlog.testing import capture_logs
 
 from amane import task_issues
 from amane.aggregate.reconcile import compare_field
+from amane.aggregate.review_suggest import SuggestQuestion
 from amane.aggregate.unmask_llm import UnmaskQuestion
 from amane.config import NfoImportConfig, NfoLlmProvider
 from amane.config.manager import LlmTask, TaskModel
+from amane.db.models import ReviewSuggestionKind
 from amane.enums import ApiType, MetadataField
 from amane.handlers.protocol import TaskResult
 from amane.llm import claude_cli
@@ -418,3 +420,31 @@ async def test_items_the_primary_answered_keep_its_answer_when_the_backup_fills_
     got = await _unmask_adjudicator(tmp_path).adjudicate_unmask("ABC-123", "片名", _questions([1, 2]))
     assert got is not None and {i: r.model for i, r in got.items()} == {1: _PRIMARY, 2: _BACKUP}
     assert [model for model, *_ in fake.calls] == [_PRIMARY, _BACKUP]
+
+
+def _suggestions(*reasons: str) -> str:
+    rulings = [{"id": i + 1, "choice": "adopt", "confidence": 0.9, "reason": r} for i, r in enumerate(reasons)]
+    return json.dumps({"rulings": rulings}, ensure_ascii=False)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("backup_answers", [True, False], ids=["备用答出", "两个都没作答"])
+async def test_a_declined_suggestion_goes_to_the_backup(
+    claude: Any, store: RulingStore, tmp_path: Path, backup_answers: bool
+) -> None:
+    fake = claude(
+        claude_opus_5_5=_ok(_suggestions("我不能协助", "资料一致"), _PRIMARY),
+        claude_sonnet_5_5=_ok(_suggestions("别名对得上" if backup_answers else "我不能协助", "备用理由"), _BACKUP),
+    )
+    adjudicator = build_adjudicator(_config(tmp_path, model=_PRIMARY, fallback_model=_BACKUP), store=store)
+    assert adjudicator is not None
+    questions = [SuggestQuestion(i, f"ABC-123 · {i}", ("来源写法",)) for i in (1, 2)]
+
+    got = await adjudicator.suggest_reviews(ReviewSuggestionKind.COSTAR, questions)
+
+    assert got is not None and [model for model, *_ in fake.calls] == [_PRIMARY, _BACKUP]
+    assert got[2].reason == "资料一致"  # 主用答过的题用主用的
+    if backup_answers:
+        assert got[1].reason == "别名对得上" and len(_rows(tmp_path, "rulings")) == 1
+    else:
+        assert 1 not in got and _rows(tmp_path, "rulings") == []
