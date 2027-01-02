@@ -298,3 +298,17 @@ def test_low_tier_is_not_a_second_source_for_a_far_new_birthday(sites: tuple[str
     )["birthday"]
     assert vote.single_source is review
     assert vote.winner == (None if review else "1995-03-03")
+
+
+def test_q304_a_low_tier_site_does_not_help_a_far_new_birthday_past_review() -> None:
+    """(fork, Q304, 清单 B-16) 高档一家加低档一家给出与库内差几年的新生日: 仍按单一来源转人工审."""
+    sites = ("av_league", "javdb")
+    vote = vote_fields(
+        {site: _m("1999-08-07") for site in sites},
+        dict.fromkeys(sites, Evidence.NONE),
+        order=list(sites),
+        fields=["birthday"],
+        stored={"birthday": LibraryValue("1992-01-02", "javbus")},
+        tiers=DEFAULT_BIRTHDAY_TIERS,
+    )["birthday"]
+    assert vote.single_source and vote.winner is None

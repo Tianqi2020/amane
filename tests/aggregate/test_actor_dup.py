@@ -1049,3 +1049,20 @@ def test_ids_apart_but_identical_profile_is_left_to_a_person(body: dict[str, int
         for i, name, ident in ((1, "甲野花子", "a1"), (2, "乙川春香", "b2"))
     ]
     assert _only(judge_actor_duplicates(actors)).weak_kind is kind
+
+
+def test_q332_two_pages_each_with_the_same_profile_are_not_rejected_outright() -> None:
+    """(fork, Q332) 各站分别立页、编号不同, 而生日身高三围相同: 进待审, 不直接记「不是同一人」."""
+    body = {"height": 158, "bust": 89, "waist": 58, "hip": 98}
+    actors = [
+        _a(
+            i,
+            name,
+            site_ids={"javdb": {"javdb": ident}, "avbase": {"avbase": ident}},
+            source_urls={"gfriends": "https://github.com/gfriends/gfriends/blob/master/Content/a/q332.jpg"},
+            birthday="1998-07-29",
+            body=body,
+        )
+        for i, name, ident in ((1, "甲野架空", "a1"), (2, "乙川架空", "b2"))
+    ]
+    assert _only(judge_actor_duplicates(actors)).weak_kind is WeakKind.CONTRADICTORY
