@@ -99,7 +99,7 @@ from ..organize import (
     video_dest,
 )
 from ..organize.bif import discover_bif, place_bif  # (fork) 整理时带走 Emby 缩略图轨
-from ..organize.duplicates import DuplicateVersion, file_version, nfo_mosaic
+from ..organize.duplicates import DuplicateVersion, file_version, nfo_mosaic, recorded_mosaic
 from ..organize.legacy_assets import LegacyAssets, LegacyContext, find_legacy_assets, snapshot_titles
 from ..organize.link import create_video_link
 from ..organize.misfit import is_misfit, is_series_entry
@@ -1530,12 +1530,14 @@ async def _with_folder_version(
     return replace(file_info, mosaic=_VERSION_MOSAIC[version.version])
 
 
-async def record_nfo_version_as_mosaic(repo: Repository, media: MediaFile, trailer_pattern: str | None) -> None:
+async def record_nfo_version_as_mosaic(
+    repo: Repository, media: MediaFile, trailer_pattern: str | None, content_type: ContentType | None
+) -> None:
     """整理前把片源文件夹下这份文件的版本记进 ``MediaFile.mosaic``: 与整理时用的同一来源 (``file_version``:
     Amane 写的 NFO 优先, 没标的按片源文件夹的设置), 设为普通的清掉原记的标记.
 
     整理按模板改名、移出片源文件夹, 版本不先记下来, 整理后查重就把它当普通版; 必须在移动之前 (移动后读不到源 NFO).
-    记的是原始标记, 不是换算后的值: 有码番号上的「无码」由读的一方套 ``effective_mosaic``, 条目类型改正后能跟着恢复.
+    有码番号上单写「无码」的记成破解 (``recorded_mosaic``); 其余记原始标记.
     不在片源文件夹下的文件不读盘, 库里记的标记保持原样.
     """
     if media.id is None or (ruled := folder_version(media.path)) is None:
@@ -1543,6 +1545,7 @@ async def record_nfo_version_as_mosaic(repo: Repository, media: MediaFile, trail
     mosaic = await asyncio.to_thread(nfo_mosaic, Path(media.path), trailer_pattern)
     if mosaic is None and ruled != DuplicateVersion.NORMAL:
         mosaic = Mosaic(ruled)
+    mosaic = await asyncio.to_thread(recorded_mosaic, Path(media.path), content_type, trailer_pattern, mosaic)
     if mosaic is media.mosaic:
         return
     await repo.update_media_file(media.id, mosaic=mosaic)
@@ -2954,7 +2957,9 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                             else (result.error or ""),
                         )
 
-                    await record_nfo_version_as_mosaic(self._repo, media_file, library.trailer_pattern)
+                    await record_nfo_version_as_mosaic(
+                        self._repo, media_file, library.trailer_pattern, metadata.content_type
+                    )
                     prefer_token = PREFER_LOCAL_IMAGES.set(keep_local_cover)
                     try:
                         fop_result = await self._place_and_commit(

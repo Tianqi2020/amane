@@ -5,6 +5,7 @@ import pytest
 from amane.cloud115.versions import Versions
 from amane.config.manager import Cloud115Config
 from amane.db.models import MediaFile
+from amane.handlers.file import record_nfo_version_as_mosaic
 from amane.organize.duplicates import DuplicateVersion as V
 from amane.organize.duplicates import FileVersion, are_duplicates, file_version
 from amane.parsing import ContentType, file_phase_from_path, version_folders
@@ -146,3 +147,57 @@ def test_q628_decorated_crack_folder_is_not_a_duplicate_of_normal(folder):
 def test_q628_uncensored_leak_is_uncensored_not_leaked(path):
     """D1265: 「无码流出」归无码, 不归流出; 有码番号上也一样."""
     assert _version(path).version is V.UNCENSORED
+
+
+def _typed(path: str, content_type: ContentType) -> FileVersion:
+    stored = file_phase_from_path(path)["mosaic"]
+    media = MediaFile(id=1, path=path, path_key=path, library_id=1, metadata_id=1, mosaic=stored)
+    return file_version(media, content_type, disk=False)
+
+
+@pytest.mark.parametrize("path", ["/lib/HEYZO-1234-无码.mp4", "/lib/无码/HEYZO-1234.mp4", "/lib/HEYZO-1234.mp4"])
+def test_q628_plain_uncensored_word_on_uncensored_number_is_normal(path):
+    """无码番号上单写「无码」算普通版 (用户 12-27 16:07), 与没写的是同一版本."""
+    got = _typed(path, ContentType.UNCENSORED)
+    assert (got.version, got.conflict) == (V.NORMAL, None)
+
+
+@pytest.mark.parametrize("path", ["/lib/HEYZO-1234-无码流出.mp4", "/lib/无码/HEYZO-1234-无码流出.mp4"])
+def test_q628_uncensored_leak_stays_uncensored_on_uncensored_number(path):
+    got = _typed(path, ContentType.UNCENSORED)
+    assert (got.version, got.conflict) == (V.UNCENSORED, None)
+
+
+def test_q628_cracked_and_leaked_on_uncensored_number_is_cracked():
+    assert _typed("/lib/HEYZO-1234-破解-流出.mp4", ContentType.UNCENSORED).version is V.CRACKED
+
+
+class _Repo:
+    async def update_media_file(self, media_id: int, **values: object) -> None:
+        pass
+
+
+@pytest.mark.parametrize(
+    ("path", "content_type", "stored"),
+    [
+        ("/lib/无码/ABC-123.mp4", ContentType.CENSORED, "cracked"),
+        ("/lib/无码/ABC-123-无码.mp4", ContentType.CENSORED, "cracked"),
+        ("/lib/无码流出/ABC-123.mp4", ContentType.CENSORED, "uncensored"),
+        ("/lib/无码/HEYZO-1234.mp4", ContentType.UNCENSORED, "uncensored"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_q628_recorded_mosaic_of_plain_uncensored_word(path, content_type, stored):
+    """有码番号上单写「无码」记成已有的破解值; 无码流出与无码番号照记原值."""
+    media = MediaFile(id=1, path=path, path_key=path, library_id=1, metadata_id=1, mosaic=None)
+    extra = {}
+    if "content_type" in record_nfo_version_as_mosaic.__code__.co_varnames:
+        extra["content_type"] = content_type
+    await record_nfo_version_as_mosaic(_Repo(), media, None, **extra)
+    assert media.mosaic == stored
+
+
+def test_q628_cloud115_plain_uncensored_word_on_censored_number_is_cracked():
+    got = _VS.resolve("/片/ABC-001-无码.mp4")
+    assert got is not None
+    assert (got.name, got.review) == ("破解", False)

@@ -210,7 +210,7 @@ def test_version_priority_and_source(tmp_path: Path) -> None:
     plain = _mf(2, "x.mp4")
     plain.path = str(video)
     assert file_version(plain, ContentType.UNCENSORED) == FileVersion(
-        DuplicateVersion.UNCENSORED, VersionSource.CONTENT_TYPE
+        DuplicateVersion.NORMAL, VersionSource.CONTENT_TYPE
     )
     assert file_version(plain, ContentType.CENSORED) == FileVersion(DuplicateVersion.NORMAL, VersionSource.NONE)
     # NFO 优先于文件名.
@@ -641,7 +641,7 @@ def folders(monkeypatch: pytest.MonkeyPatch) -> None:
         ("/src/l/n/ABC-123-破解.mp4", ContentType.CENSORED, DuplicateVersion.NORMAL, DuplicateVersion.CRACKED),
         # 文件夹名上的字让位给设置.
         ("/src/c/流出/ABC-123.mp4", ContentType.CENSORED, DuplicateVersion.CRACKED, None),
-        ("/src/u/ABC-123-无码.mp4", ContentType.UNCENSORED, DuplicateVersion.UNCENSORED, None),
+        ("/src/u/ABC-123-无码.mp4", ContentType.UNCENSORED, DuplicateVersion.NORMAL, None),
         # 有码番号放在标「无码」的文件夹: 按破解.
         ("/src/u/ABC-123.mp4", ContentType.CENSORED, DuplicateVersion.CRACKED, None),
         ("/src/u/ABC-123-无码.mp4", ContentType.CENSORED, DuplicateVersion.CRACKED, None),

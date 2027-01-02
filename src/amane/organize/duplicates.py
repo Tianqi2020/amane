@@ -102,13 +102,14 @@ def _text_mark(text: str) -> Mosaic | None:
 def _version_of_mark(mark: Mosaic, content_type: ContentType | None) -> DuplicateVersion:
     """马赛克标记归到版本, 换算与角标 / 路径模板 / 列表筛选同一口径 (``effective_mosaic``).
 
-    只写「无码」(没写流出) 的: 只有有码番号上的按破解; 其余类型 (无码、FC2、欧美、国产、素人、动画) 与类型未知的就是无码.
+    只写「无码」(没写流出) 的: 有码番号上按破解, 无码番号上是普通版; 其余类型 (FC2、欧美、国产、素人、动画) 与类型未知的是无码.
+    「无码流出」由调用方另行归无码.
     """
     effective = effective_mosaic(mark, content_type)
     if effective is Mosaic.LEAKED:
         return DuplicateVersion.LEAKED
     if effective is Mosaic.UNCENSORED:
-        return DuplicateVersion.UNCENSORED
+        return DuplicateVersion.NORMAL if content_type is ContentType.UNCENSORED else DuplicateVersion.UNCENSORED
     return DuplicateVersion.CRACKED
 
 
@@ -399,14 +400,24 @@ def compare_content(
 
 
 def ruled_version(path: str | Path, content_type: ContentType | None) -> DuplicateVersion | None:
-    """文件夹 (设置或名字) 给这个文件定的版本; 文件夹没有版本标记为 None. 有码番号标「无码」按破解 (无码只指番号本来无码)."""
+    """文件夹 (设置或名字) 给这个文件定的版本; 文件夹没有版本标记为 None. 只标「无码」的: 有码番号按破解, 无码番号是普通版."""
     if (ruled := folder_version(path)) is None:
         return None
     version = DuplicateVersion(ruled)
-    censored = content_type is ContentType.CENSORED and not says_uncensored_leak(Path(path).parent)
-    if version is DuplicateVersion.UNCENSORED and censored:
-        return DuplicateVersion.CRACKED
+    if version is DuplicateVersion.UNCENSORED and not says_uncensored_leak(Path(path).parent):
+        return _version_of_mark(Mosaic.UNCENSORED, content_type)
     return version
+
+
+def recorded_mosaic(
+    path: Path, content_type: ContentType | None, trailer_pattern: str | None, mosaic: Mosaic | None
+) -> Mosaic | None:
+    """(fork) 记进库的标记: 有码番号上单写「无码」的记成破解; 「无码流出」与其它情形照原值. 读 NFO 是磁盘 I/O."""
+    if mosaic is not Mosaic.UNCENSORED or content_type is not ContentType.CENSORED:
+        return mosaic
+    if says_uncensored_leak(path) or _nfo_says_uncensored_leak(path, trailer_pattern):
+        return mosaic
+    return Mosaic.CRACKED
 
 
 def file_version(
@@ -417,6 +428,7 @@ def file_version(
 
     文件名写的版本与文件夹定的不一致时 ``conflict`` 记下文件名的那个, 整理时暂缓、等人工确认.
     ``content_type`` 决定没有标记时是普通还是无码, 以及「无码」两字怎么解读. 读 NFO 是磁盘 I/O, 调用方应在线程里跑.
+    (fork) 无码番号没有版本标记或单写「无码」都是普通版.
     (fork) ``disk=False`` 时不读盘, 只看路径与库里记的标记.
     """
     mark, special = nfo_marks(Path(media.path), trailer_pattern) if disk else (None, False)
@@ -428,6 +440,9 @@ def file_version(
     named = name_mosaic(Path(media.path).name)
     name_leak = says_uncensored_leak(Path(media.path).name)  # (fork) D1265: 有码番号上也归无码
     if (ruled := ruled_version(media.path, content_type)) is not None:
+        # 无码番号: 「无码」文件夹里写着无码流出的是无码流出
+        if name_leak and ruled is DuplicateVersion.NORMAL and folder_version(media.path) == Mosaic.UNCENSORED:
+            ruled = DuplicateVersion.UNCENSORED
         # 文件名只写「无码」、文件夹写着破解或流出的不算不符 (无码破解、无码流出)
         marked = (DuplicateVersion.CRACKED, DuplicateVersion.LEAKED)
         absorbs = (*marked, DuplicateVersion.UNCENSORED)
@@ -449,7 +464,7 @@ def file_version(
             return FileVersion(DuplicateVersion.UNCENSORED, VersionSource.FILENAME, special)
         return FileVersion(_version_of_mark(stored_mark, content_type), VersionSource.FILENAME, special)
     if content_type is ContentType.UNCENSORED:
-        return FileVersion(DuplicateVersion.UNCENSORED, VersionSource.CONTENT_TYPE, special)
+        return FileVersion(DuplicateVersion.NORMAL, VersionSource.CONTENT_TYPE, special)
     return FileVersion(DuplicateVersion.NORMAL, VersionSource.NONE, special)
 
 

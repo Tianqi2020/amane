@@ -23,7 +23,7 @@ from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
 from ..config.manager import Cloud115Grade
-from ..parsing import Mosaic
+from ..parsing import ContentType, Mosaic
 from ..parsing.file_info import (
     combine_marks,
     folder_mosaic,
@@ -272,6 +272,11 @@ class Versions:
         judged = judge_mosaic(folder_mark, self._mark_of(named))
         if judged is None:
             entry = named or found
+            # (fork) 有码番号的文件名单写「无码」算破解 (用户 12-27); 文件夹或文件名另写着版本的按那个
+            stem = PurePosixPath(name).stem
+            plain = named is None and _mosaic(stem) is Mosaic.UNCENSORED and not says_uncensored_leak(stem)
+            if plain and parse_file_info(name).content_type is ContentType.CENSORED:
+                entry = self._entries.get(CRACKED) or found
         else:
             # 同一类里认得出破解模型的优先: 文件夹的, 再是文件名的.
             alike = [e for e in (marked, named) if e is not None and self._mark_of(e) is judged]
