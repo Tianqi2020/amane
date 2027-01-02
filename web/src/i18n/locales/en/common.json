@@ -389,7 +389,7 @@
     },
     "missingDependency": {
       "title": "Missing optional package: {{package}}",
-      "body": "The settings use a browser backend that needs {{package}}, but it is not installed (a plain `uv sync` removes the browser extra). Fix: {{fix}}. Challenge solving will fail until then."
+      "body": "The settings use a browser backend that needs {{package}}, but it is not installed. Fix: {{fix}}. Challenge solving will fail until then."
     },
     "repackStopped": {
       "title": "115 background repacking stopped",

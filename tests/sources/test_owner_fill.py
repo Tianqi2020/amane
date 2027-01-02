@@ -124,3 +124,15 @@ async def test_nothing_is_filled_until_the_row_list_is_archived(repo: Repository
     assert [line["pairs"] for line in lines if line["kind"] == "snapshot_owner:v1"] == [[[out.filled[0], film.id]]]
     await store.close()
     await lineage.close()
+
+
+@pytest.mark.asyncio
+async def test_q499_no_unowned_current_row_remains_for_single_films(tmp_path: Path) -> None:
+    """(Q499) 番号只对应一部片的当前行补完后都有归属."""
+    store = SourcesStore(tmp_path / SOURCES_DB_NAME)
+    for number in ("AAA-001", "BBB-002"):
+        await _write(store, number, "标题")
+    await fill_unowned_owners(store, [(1, "AAA-001"), (2, "BBB-002")])
+
+    assert [row[2] for row in await _owners(store) if row[3]] == [1, 2]
+    await store.close()
