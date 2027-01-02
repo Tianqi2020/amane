@@ -315,6 +315,8 @@ WAITING = [
     "actor-split-films",
     "cast-q517-strangers",
     "cast-q567-counter",
+    "cast-q565-mentions",
+    "cast-q563-reference",
 ]
 """等演员做完才重算的影片登记 (``RuleChange.after``), 按登记顺序."""
 

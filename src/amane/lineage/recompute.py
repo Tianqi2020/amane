@@ -263,9 +263,9 @@ class Comparison:
     edition_reviews: list[str] = field(default_factory=list)
     """(fork) 该新增版次待审行而库里没有的字段; 采用后建行."""
     costar_changes: list[str] = field(default_factory=list)
+    """(fork) 待审的共演与库里不同 (``+名字|原因`` / ``-名字|原因``): 影片字段没变也要采用, 写库刮削整组替换共演记录才会更新. 演员字段锁着或要模型时不比."""
     cast_changes: list[dict[str, Any]] = field(default_factory=list)
     """(fork, Q336) 采用后演员表会怎么变、各是什么原因 (只是预览, 不参与状态与候选哈希)."""
-    """(fork) 待审的共演与库里不同 (``+名字|原因`` / ``-名字|原因``): 影片字段没变也要采用, 写库刮削整组替换共演记录才会更新. 演员字段锁着或要模型时不比."""
 
 
 def barred_sites(outcome: SandboxOutcome) -> frozenset[str]:

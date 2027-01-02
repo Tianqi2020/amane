@@ -18,9 +18,17 @@ from dataclasses import dataclass
 import structlog
 
 from ..aggregate.actor_dup import is_short_kana, is_weak_name, profile_evidence
-from ..aggregate.actor_identity import FILL_ONLY, SiteStatus  # (fork)
+from ..aggregate.actor_identity import FILL_ONLY, RIVAL_PAGE, SiteStatus  # (fork)
 from ..aggregate.actor_identity_rules import has_real_profile
-from ..aggregate.actor_pair_settle import PageList, PairSide, common_names, pages_listing_both, settle_pair  # (fork)
+from ..aggregate.actor_pair_settle import (  # (fork)
+    PageList,
+    PairSide,
+    common_names,
+    pages_listing_both,
+    pages_sharing_id,
+    profiles_apart,
+    settle_pair,
+)
 from ..aggregate.actor_second_evidence import (
     PairCast,
     SecondEvidence,
@@ -254,6 +262,14 @@ class StageNameUpdater:
                         own_evidence < MIN_MERGE_FILMS
                         and await self._link_weakness(holder, meta, own_evidence, actor.name) is not None
                     ) or (unbacked and is_generic_name(actor.name) and not check.second.strong)  # (fork)
+                    # (fork, Q273) 规则定出的现名就是另一位的展示名 (全名): 不能因为没有 sougouwiki 页可作连接就什么都不记, 提待审交人
+                    held_by_rule = (
+                        skip
+                        and basis != SOUGOUWIKI_BASIS
+                        and match_key(holder.name) == match_key(current)
+                        and not is_generic_name(current)
+                        and not is_short_kana(current)
+                    )
                     if skip:
                         reason = ""
                     elif conflict:
@@ -267,7 +283,7 @@ class StageNameUpdater:
                             reason = f"{reason}; {single}"
                     elif single := self.single_source_note(own_evidence, profile=backed):
                         reason = f"{reason}; {single}"
-                    if skip:
+                    if skip and not held_by_rule:
                         outcome.shared_alias_skipped += 1
                     elif reason:
                         merged = await self._repo.merge_facet_group(
@@ -290,7 +306,9 @@ class StageNameUpdater:
                                 page_ids.add(survivor.id)
                             await self._follow_nfo(merged.change, sync_nfo)
                     else:
-                        await self._add_pending(outcome, [actor.name, holder.name], conflict)
+                        await self._add_pending(
+                            outcome, [actor.name, holder.name], check.hard if held_by_rule else conflict
+                        )
 
         for name in dict.fromkeys([meta.name or "", *meta.aliases]):
             if not name:
@@ -597,6 +615,8 @@ class StageNameUpdater:
         same_page: Collection[str] = (),
     ) -> tuple[str | None, str | None]:
         """(fork) 按库里已有的材料看这一对是不是不构成同一人的证据 (``settle_pair``); 返回看 ``same_page`` 与不看它的两个结论."""
+        if why := profiles_apart((await self._held_pages(first), await self._held_pages(second))):  # (fork, Q569)
+            return why, why
         a, b = await self._pair_side(first, side_a), await self._pair_side(second, side_b)
         pair = (a.name, b.name)
         shared = [n for n in common_names(a, b) if await alias_is_shared(self._repo, n, ignore=pair)]
@@ -643,14 +663,25 @@ class StageNameUpdater:
         ids = [a.id for a in await self._repo.get_actors_by_names(list(names)) if a.id is not None]
         return (await self.pair_check(ids[0], ids[1])).settled if len(ids) == 2 else None
 
+    async def shared_id_sites(self, names: Sequence[str]) -> list[str]:
+        """(fork, Q328) 两位在库的演员手里的快照给着同一个站点编号 (``pages_sharing_id``)、且一方那页因合并审核未结而挂起
+        (身份记录 ``held`` 带 ``RIVAL_PAGE``) 的站; 不是正好两位时为空. 因别的原因没用上的页 (已判给对方) 不算."""
+        actors = await self._repo.get_actors_by_names(list(names))
+        if len(actors) != 2:
+            return []
+        held = (await self._held_pages(actors[0]), await self._held_pages(actors[1]))
+        waiting = {
+            r.site
+            for a in actors
+            if a.id is not None
+            for r in await self._repo.list_actor_identity_records(a.id)
+            if r.status == SiteStatus.HELD and r.detail.get(RIVAL_PAGE)
+        }
+        return [site for site in pages_sharing_id(held) if site in waiting]
+
     async def second_evidence(self, first_id: int, second_id: int) -> SecondEvidence:
         """两个演员之间的第二条独立证据 (只读库里已存的快照, 不联网); 演员不存在时为空."""
         return (await self.pair_check(first_id, second_id)).second
-
-    async def hard_contradictions(self, first_id: int, second_id: int) -> list[str]:
-        """不论独立作品够不够都不能自动合并的冲突 (交人工): 性别不同; 某个来源的出演名单把两人分开列且没被多站别名推翻
-        (名单分列是软反证, 见 ``find_second_evidence``)."""
-        return (await self.pair_check(first_id, second_id)).hard
 
     @staticmethod
     def _draft(names: list[str], reason: str, canonical: str) -> FacetGroupDraft:

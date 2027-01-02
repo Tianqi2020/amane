@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Literal, cast
 
 import structlog
@@ -27,6 +28,7 @@ from ..aggregate.actor_dup import (
     DupGroup,
     FilmCredits,
     Verdict,
+    WeakKind,
     judge_actor_duplicates,
 )
 from ..aggregate.actor_merge import is_capped_javlibrary
@@ -34,7 +36,8 @@ from ..db.models import FacetDedupSource, FacetDedupStatus, FacetKind
 from ..db.raw_archive import REASON_MERGE_DISCARDED, ArchiveWriteError, archive_snapshot
 from ..db.repo_types import FacetGroupDraft, MergeRecord
 from ..db.repos.declined_split import split_declined
-from ..enums import ActorGender
+from ..db.repos.tasks import ACTOR_FOLLOWUP_PRIORITY
+from ..enums import ActorGender, TaskType
 from ..observability.recorder import get_task_id
 from ..sources import runtime as sources_runtime
 from ..sources.safeopen import DatabaseUnavailable
@@ -49,7 +52,7 @@ from .actor_dup_refine import (
     weak_of,
 )
 from .actor_stage_name import StageNameUpdater
-from .models import ActorDupGroupItem, ActorDupMember, ActorDupMergePayload, ActorDupMergeResult
+from .models import ActorDupGroupItem, ActorDupMember, ActorDupMergePayload, ActorDupMergeResult, ActorScrapePayload
 from .nfo_follow import follow_nfo
 from .protocol import TaskHandler, TaskResult
 
@@ -155,6 +158,8 @@ class ActorDupMergeHandler(TaskHandler[ActorDupMergePayload, ActorDupMergeResult
             plan = plans[i]
             plan.group = weak_of(plan.group, [why])
             plan.action = RefinedAction.PENDING
+        if not payload.dry_run:
+            await self._look_up_alias_pairs(plans, by_id)  # (fork, Q562)
         for plan in plans:
             group, names, refined = plan.group, plan.names, plan.refined
             if plan.user_declined or refined is None:
@@ -201,6 +206,36 @@ class ActorDupMergeHandler(TaskHandler[ActorDupMergePayload, ActorDupMergeResult
             pending_added=result.pending_added,
         )
         return TaskResult(success=True, result=result)
+
+    async def _look_up_alias_pairs(self, plans: Sequence[_Plan], by_id: Mapping[int, ActorDupInput]) -> None:
+        """(fork, Q562, 用户 12-31「应该去查更多的信息」) 只靠别名对上、没有共同作品、要进待审的一对: 两人里资料过期 / 没查过的排一次
+        演员资料刮削 (各站资料页、作品表、生日、头像), 待审里写明; 查完由下一次核对 / 重审重判, 仍定不下才留待审."""
+        if not self._hot.actor_scraping.auto_scrape:
+            return
+        stale_before = datetime.now(UTC).replace(tzinfo=None) - timedelta(
+            days=self._hot.actor_scraping.cache_max_age_days
+        )
+        wanted: dict[int, _Plan] = {}
+        for plan in plans:
+            if plan.action is not RefinedAction.PENDING or plan.group.weak_kind is not WeakKind.ALIAS_ONLY:
+                continue
+            first, second = (by_id[m] for m in plan.group.members)
+            if first.films & second.films:
+                continue
+            for member in plan.group.members:
+                actor = await self._repo.get_actor(member)
+                seen = actor.last_scraped_at if actor is not None else None
+                if actor is not None and (seen is None or seen.replace(tzinfo=None) < stale_before):
+                    wanted[member] = plan
+        if not wanted:
+            return
+        await self._repo.create_tasks(
+            TaskType.ACTOR_SCRAPE,
+            [ActorScrapePayload(actor_id=i, no_organize=True) for i in wanted],  # 已在排队的由入队合并
+            priority=ACTOR_FOLLOWUP_PRIORITY,
+        )
+        for plan in {id(p): p for p in wanted.values()}.values():
+            plan.group.weak_reasons = [*plan.group.weak_reasons, "已排补查 (演员资料刮削), 查完重判"]
 
     @staticmethod
     def _item(group: DupGroup, by_id: Mapping[int, ActorDupInput], action: str) -> ActorDupGroupItem:

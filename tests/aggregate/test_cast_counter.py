@@ -145,9 +145,13 @@ def test_full_names_with_different_birthdays_are_two_people() -> None:
         return _rule([listed], [_page(name, birthday=hers)], {listed: entity})
 
     assert _added(judge("水谷あおい", "枢木あおい", "1995-01-02", "1998-03-04")) == ["枢木あおい"]
-    # 生日相同、缺一边、或有一边只写名: 照旧算反证
+    # (Q561, 用户 12-31) 名字相近且生日相同: 另有证据, 认作名单里那位, 不补
+    same = judge("水谷あおい", "枢木あおい", "1995-01-02", "1995-01-02")
+    assert not same.added
+    assert (same.entries[0]["status"], same.entries[0]["reason"]) == ("withdrawn", "same_person")
+    assert "1995-01-02" in same.entries[0]["basis"]
+    # 缺一边生日、或有一边只写名: 照旧算反证
     for listed, name, hers, theirs in [
-        ("水谷あおい", "枢木あおい", "1995-01-02", "1995-01-02"),
         ("水谷あおい", "枢木あおい", "", "1998-03-04"),
         ("水谷あおい", "枢木あおい", "1995-01-02", ""),
         ("水谷あおい", "あおい", "1995-01-02", "1998-03-04"),

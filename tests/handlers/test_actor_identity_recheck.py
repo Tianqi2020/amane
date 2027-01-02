@@ -521,3 +521,25 @@ async def test_new_old_name_credit_rechecks_a_fill_only_actor(repo: Repository) 
     assert await queued() == []
     await repo.upsert_metadata(number="UC-601", actors=["甲乙"], raw={"javlibrary": {"actors": [{"name": "旧名花子"}]}})
     assert await queued() == [True]
+
+
+async def test_q595_rerun_leaves_actors_whose_gender_is_still_unknown(repo: Repository) -> None:
+    """(fork, Q595) 性别还没定下的, 重核了也还是 ``unchecked``: 登记挑人不挑."""
+    unknown = await _actor(repo, "甲丙", "UC-21", gender=ActorGender.UNKNOWN)
+    known = await _actor(repo, "甲丁", "UC-22", gender=ActorGender.FEMALE)
+    draft = ActorIdentityDraft("javdatabase", "none", "unchecked", 0, 0, "性别未知, 没有作品佐证", {}, None)
+    for actor_id in (unknown, known):
+        await repo.replace_actor_identity_records(actor_id, [draft])
+    picked = await rule_targets.actor_targets(["actor-q595-gender-settled"], repo, [unknown, known])
+    assert set(picked) == {known}
+
+
+async def test_q319_rerun_picks_pages_released_despite_an_official_conflict(repo: Repository) -> None:
+    """(fork, Q319) 已有数据: 有官方名单冲突却靠作品号重合放回的, 按登记挑中重判."""
+    released = await _actor(repo, "甲戊", "UC-31", gender=ActorGender.FEMALE)
+    plain = await _actor(repo, "甲己", "UC-32", gender=ActorGender.FEMALE)
+    for actor_id, detail in ((released, {"official_conflict_count": 3, "cross_site_with": "javdb"}), (plain, {})):
+        draft = ActorIdentityDraft("avwiki_perfect", "none", "accepted", 0, 2, "放回", detail, None)
+        await repo.replace_actor_identity_records(actor_id, [draft])
+    picked = await rule_targets.actor_targets(["actor-q319-conflict-release"], repo, [released, plain])
+    assert set(picked) == {released}

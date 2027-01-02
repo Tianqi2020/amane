@@ -19,6 +19,7 @@ import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { z } from "zod";
 import { type ReactNode, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { QueryError } from "@/components/common/query-error";
 import { PerformerFlagNotice } from "@/components/media/performer-flag-hint";
 import { ActorCastChanges } from "@/components/lineage/cast-changes-table";
 import {
@@ -136,12 +137,13 @@ function ActorDetailPage() {
     ? actorWorksSort
     : DEFAULT_METADATA_SORT_PREFERENCE;
 
-  const { data: actor, isLoading: actorLoading } = useQuery({
+  const actorQuery = useQuery({
     ...getActorOptions({ path: { actor_id: id } }),
     enabled: validId,
   });
+  const { data: actor, isLoading: actorLoading } = actorQuery;
 
-  const { data, isLoading, hasNextPage, isFetchingNextPage, fetchNextPage } = useInfiniteQuery({
+  const worksQuery = useInfiniteQuery({
     ...listMetadataInfiniteOptions({
       query: {
         limit: CHUNK,
@@ -155,6 +157,7 @@ function ActorDetailPage() {
     getNextPageParam: nextOffsetPageParam,
     gcTime: BROWSE_GC_TIME,
   });
+  const { data, isLoading, hasNextPage, isFetchingNextPage, fetchNextPage } = worksQuery;
 
   const invalidate = () => {
     void queryClient.invalidateQueries({
@@ -426,6 +429,10 @@ function ActorDetailPage() {
           onSetDisplay={(alias) => void handleSetDisplay(alias)}
         />
       ) : null}
+      {/* (fork, Q451) 读取失败要说出来, 不显示成空 */}
+      {actorQuery.isError && !actor && (
+        <QueryError error={actorQuery.error} onRetry={() => void actorQuery.refetch()} />
+      )}
 
       {actor && <ActorIdentityPanel actorId={id} />}
       {actor && <ActorCastChanges key={id} actorId={id} />}
@@ -449,12 +456,16 @@ function ActorDetailPage() {
         />
       </Group>
 
-      <PosterGrid
-        items={items}
-        loading={isLoading && items.length === 0}
-        emptyMessage={t("empty")}
-        actorBirthday={actor?.birthday}
-      />
+      {worksQuery.isError && items.length === 0 ? (
+        <QueryError error={worksQuery.error} onRetry={() => void worksQuery.refetch()} />
+      ) : (
+        <PosterGrid
+          items={items}
+          loading={isLoading && items.length === 0}
+          emptyMessage={t("empty")}
+          actorBirthday={actor?.birthday}
+        />
+      )}
 
       {items.length > 0 && (
         <InfiniteScrollSentinel

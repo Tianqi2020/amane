@@ -1195,6 +1195,7 @@ async def test_an_undone_withdrawal_is_not_repeated(repo: Repository) -> None:
         (["2020-01-01", "2026-01-01"], True, True),
     ],
 )
+@pytest.mark.asyncio
 async def test_a_rename_is_withdrawn_only_when_something_is_wrong_with_it(
     repo: Repository, credits: list[str], backed: bool, kept: bool
 ) -> None:
@@ -1259,3 +1260,40 @@ async def test_withdrawing_counts_the_sougouwiki_page_like_renaming_does(repo: R
     updater._settle_from = AsyncMock(return_value=None)
     await updater._withdraw_rename(actor, _meta(names=["月島新子"], current="月島新子", films=["CAWD-089"]), False)
     assert await _name(repo, actor_id) == "月島新子"
+
+
+@pytest.mark.asyncio
+async def test_q360_a_title_name_of_the_other_gender_is_not_merged_into_the_holder(repo: Repository) -> None:
+    """(fork, Q360) 本演员已并进最新艺名那一位之后, 标题里的下一个艺名是男性: 查得出来, 只进待审."""
+    actor_id = await _actor(repo, "架空一花", ["OWN-31", "OWN-32"])
+    await _actor(repo, "架空二葉", ["NEW-31", "NEW-32"])
+    other_id = await _actor(repo, "架空三咲", ["OTH-31", "OTH-32"])
+    await _male(repo, other_id)
+    meta = _meta(
+        names=["架空一花", "架空二葉", "架空三咲"],
+        current="架空二葉",
+        films=["OWN-31", "OWN-32", "NEW-31", "NEW-32", "OTH-31", "OTH-32"],
+    )
+    outcome = await StageNameUpdater(repo, _hot()).apply(actor_id, meta)
+    assert await _name(repo, other_id) == "架空三咲"
+    assert (outcome.merged, outcome.pending) == (1, 1)
+
+
+@pytest.mark.asyncio
+async def test_q273_newest_name_held_by_another_actor_is_not_dropped_silently(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(fork, Q273) 规则定出的现名已是另一位演员的展示名, 又没有 sougouwiki 页可作连接: 不改名, 但要进待审."""
+    actor_id = await _actor(repo, "架空旧花", ["OWN-41", "OWN-42"])
+    await _actor(repo, "架空新花", ["NEW-41", "NEW-42"])
+    updater = StageNameUpdater(repo, _hot())
+
+    async def latest(*_: object) -> CurrentName:
+        return CurrentName("架空新花", "单人作品上最新的名字")
+
+    monkeypatch.setattr(updater, "latest_name", latest)
+    outcome = await updater.apply(actor_id, ActorMetadata())
+    assert await _name(repo, actor_id) == "架空旧花"
+    assert (outcome.merged, outcome.pending) == (0, 1)
+    rows, _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    assert [sorted(row.names) for row in rows] == [sorted(["架空旧花", "架空新花"])]

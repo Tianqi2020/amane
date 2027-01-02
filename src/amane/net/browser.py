@@ -90,6 +90,7 @@ def _queued(semaphore: asyncio.Semaphore) -> AbstractAsyncContextManager[None]:
 
 
 BrowserPageResult = tuple[str | None, RequestFailure | None]
+"""(html, failure): 成功时 failure 为 None, 失败时 html 为 None."""
 
 
 # (fork)
@@ -100,8 +101,6 @@ class FormPostResult:
     status: int
     body: str
 
-
-"""(html, failure): 成功时 failure 为 None, 失败时 html 为 None."""
 
 # 挑战页轮询间隔与浏览器空闲关闭时限 (秒).
 _CHALLENGE_POLL_S = 1.0

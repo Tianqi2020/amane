@@ -188,3 +188,19 @@ describe("后端代号译成文字", () => {
     expect(forumFailureLabel(t, "brand_new_code")).toBe("brand_new_code");
   });
 });
+
+describe("演员身份核对读取失败 (Q442)", () => {
+  it("演员页 (Q442): 出错时说明原因, 点重试能读回来", async () => {
+    serve(/./, () => ({}));
+    await show(<ActorIdentityPanel actorId={1} />);
+    const retries = await screen.findAllByRole("button", { name: i18n.t("common:actions.retry") });
+    serve(/$^/, () => ({ records: [], reviews: [], sites: [] }));
+    for (const retry of retries) fireEvent.click(retry);
+    await waitFor(() => {
+      // 身份读回来之后, 采信名单那条的出错提示才露出来, 也点一下.
+      for (const retry of screen.queryAllByRole("button", { name: i18n.t("common:actions.retry") }))
+        fireEvent.click(retry);
+      expect(screen.queryByText("boom")).toBeNull();
+    });
+  });
+});

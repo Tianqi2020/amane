@@ -540,3 +540,24 @@ async def test_actor_work_spans_skip_this_film_and_nfo_lists(repo: Repository) -
     assert actor.id and cur.id
     found = await repo.get_actor_work_spans([actor.id], exclude_metadata_id=cur.id, number="ERA-NEW")
     assert found == {actor.id: ("2015-03-01", "2017-05-02")}
+
+
+@pytest.mark.asyncio
+async def test_q563_identity_check_marks_works_listed_by_independent_sources(repo: Repository) -> None:
+    """(fork, Q563) 别的片的名单来自独立来源才算「她的作品别的来源也署她」; 只有 JavLibrary / HMV / 旧 NFO 的不算."""
+    cur = await repo.upsert_metadata(number="JL-000", actors=["参考花子"])
+    for i, site in enumerate(("javlibrary", "hmv", "local_nfo"), 1):
+        await repo.upsert_metadata(number=f"JL-00{i}", actors=["参考花子"], field_sources={"actors": site})
+    async with repo._session() as session:
+        actor = (await session.exec(select(Actor).where(Actor.name == "参考花子"))).one()
+    actor.height = 160
+    async with repo._session() as session:
+        session.add(actor)
+        await session.commit()
+    assert actor.id and cur.id
+    ids = {"参考花子": {actor.id}}
+    verdict, sites = (await repo.costar_identity_check(ids, "JL-000", exclude_metadata_id=cur.id))["参考花子"]
+    assert verdict == "profiled" and "independent_works" not in sites
+    await repo.upsert_metadata(number="JL-009", actors=["参考花子"], field_sources={"actors": "avbase"})
+    _, sites = (await repo.costar_identity_check(ids, "JL-000", exclude_metadata_id=cur.id))["参考花子"]
+    assert "independent_works" in sites

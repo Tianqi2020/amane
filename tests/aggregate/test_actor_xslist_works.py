@@ -96,3 +96,9 @@ def test_its_works_are_second_evidence() -> None:
     found = find_second_evidence(mine, theirs)
     assert [(e.kind, e.site) for e in found.items] == [("films", "xslist")]
     assert found.groups == {"xslist"}
+
+
+def test_q283_verified_xslist_works_vouch_for_another_page() -> None:
+    """(fork, Q283, 用户 12-27「全部置信判断都用」) xslist 作品表核对通过时, 替别的页面的主名作证."""
+    results = {"javdb": _page(_OTHER, height=160), "xslist": _page(_OTHER, film_numbers=_WORKS)}
+    assert _resolve(results, _refs("AAA-001")).status["javdb"] is SiteStatus.ACCEPTED

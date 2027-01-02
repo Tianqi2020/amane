@@ -109,7 +109,8 @@
     "unmask_decisions": "unmask decision",
     "unmask_records": "unmask record",
     "files": "file",
-    "facet_locked_skips": "change held by lock"
+    "facet_locked_skips": "change held by lock",
+    "actor_merge_films": "film touched by a performer merge"
   },
   "fieldChanges": {
     "title": "Field changes",
@@ -515,7 +516,8 @@
     "write_nfo": "write NFO",
     "written": "written",
     "added": "new names",
-    "nfo_renames": "NFO renames"
+    "nfo_renames": "NFO renames",
+    "review_id": "merge record"
   },
   "values": {
     "SCRAPE": "scrape",

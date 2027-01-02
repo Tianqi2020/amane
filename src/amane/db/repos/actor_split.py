@@ -16,6 +16,7 @@ from sqlalchemy import func
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from ...aggregate.actor import PROFILE_FIELDS  # (fork)
 from ...aggregate.actor_basis import basis_key
 from ...aggregate.actor_dup import normalize_id
 from ...aggregate.actor_id_vote import stored_form
@@ -62,8 +63,7 @@ from .base import acquire_write_lock
 __all__ = ["SPLIT_KIND", "SPLIT_REVIEW_FIELD", "ActorSplitRepoMixin", "revert_split_in_session"]
 
 SPLIT_KIND = "split"
-_SCALARS = ("birthday", "birthplace", "height", "bust", "waist", "hip", "cup", "overview", "tagline")
-_SAVED = (*_SCALARS, "image_urls", "raw", "source_urls", "provider_ids", "field_sources")
+_SAVED = (*PROFILE_FIELDS, "image_urls", "raw", "source_urls", "provider_ids", "field_sources")
 
 
 def _page(site: str, payload: object, *, adopted: bool = True) -> SplitPage | None:
@@ -573,7 +573,7 @@ class ActorSplitRepoMixin(ActorFieldReviewsRepoMixin):
             gone = {*plan.move_sites, *plan.drop_sites}
             kept_raw = {s: v for s, v in (actor.raw or {}).items() if s not in gone}
             sources = dict(actor.field_sources or {})
-            for key in (*_SCALARS, "image_urls"):
+            for key in (*PROFILE_FIELDS, "image_urls"):
                 if sources.get(key) in gone and ActorField(key) not in locked_fields_of(actor):
                     setattr(actor, key, [] if key == "image_urls" else None)
                     sources.pop(key, None)
@@ -766,7 +766,7 @@ def _restore_values(actor: Actor, old: dict[str, Any], sites: set[str], new: Act
     kept: list[str] = []
     old_sources = saved.get("field_sources") or {}
     sources = dict(actor.field_sources or {})
-    for key in (*_SCALARS, "image_urls"):
+    for key in (*PROFILE_FIELDS, "image_urls"):
         if old_sources.get(key) not in sites or saved.get(key) in (None, "", []):
             continue
         if ActorField(key) in locked or getattr(actor, key) not in (None, "", []):

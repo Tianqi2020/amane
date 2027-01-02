@@ -472,3 +472,35 @@ def test_original_under_the_current_name_after_the_new_name_keeps_it_for_review(
         assert decided is not None
         assert decided.name == (other if renamed else mine)
         assert renamed or "ZZB-399" in decided.doubt
+
+
+def test_q273_alternating_names_without_overlap_take_the_newest_including_amateur_work() -> None:
+    """(fork, Q273, 用户 12-27「如果这几个没有重叠的时间的话，那就取最新的」) 2552 的时间线: 三个名字前后交替, 最新一部是素人频道的单人作品."""
+    first, middle, third = "逢坂架空", "中田架空", "野々架空"
+    solo = {
+        first: [["2020-11-01", "ZZA-001"], ["2021-10-01", "ZZA-002"], ["2026-05-08", "MGFX-952"]],
+        middle: [["2022-04-01", "ZZA-003"], ["2022-09-10", "ZZA-004"], ["2023-10-06", "ZZA-005"]],
+        third: [["2023-12-15", "ZZA-006"]],
+    }
+    pages = {
+        "avbase": ActorMetadata(name=third, solo_credits=solo),
+        "minnano": ActorMetadata(name=third, aliases=[first, middle]),
+    }
+    decided = settle_current_name(pages, None, middle)
+    assert decided is not None and decided.name == first and not decided.doubt
+
+
+def test_q288_a_reissue_is_not_the_newest_work() -> None:
+    """(fork, Q288, 用户 12-27「不算，改回月島花」) 展示名停在只靠一部再版排到最后的名字上: 改回最近一部新作的署名."""
+    current, reissued = "月野花子", "小森桃果"
+    solo = {
+        reissued: [["2019-05-01", "ZZA-001"], ["2023-11-24", "ZZB-294"]],
+        current: [["2022-03-01", "ZZA-002"], ["2022-05-01", "ZZA-003"]],
+    }
+    pages = {
+        "avbase": ActorMetadata(name=current, solo_credits=solo),
+        "minnano": ActorMetadata(name=current, aliases=[reissued]),
+    }
+    index = WorkIndex([WorkRecord("ZZB-294", date(2023, 11, 24), "【廉価版】ある日", "甲")])
+    decided = settle_current_name(pages, None, reissued, works_index=index)
+    assert decided is not None and decided.name == current

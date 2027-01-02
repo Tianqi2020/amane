@@ -315,7 +315,14 @@ async def test_no_films_skip_is_counted(repo: Repository) -> None:
 
 
 async def _give_snapshot(
-    repo: Repository, actor_id: int, site: str, meta: ActorMetadata, *, status: str = "accepted", common: int = 1
+    repo: Repository,
+    actor_id: int,
+    site: str,
+    meta: ActorMetadata,
+    *,
+    status: str = "accepted",
+    common: int = 1,
+    detail: dict[str, object] | None = None,
 ) -> None:
     """给演员存一份其它站的快照与身份核对记录 (离线判定只读这些)."""
     from amane.db.repos import ActorIdentityDraft
@@ -329,7 +336,7 @@ async def _give_snapshot(
         for r in await repo.list_actor_identity_records(actor_id)
         if r.site != site
     ]
-    records.append(ActorIdentityDraft(site, "confirmed", status, common, 5, "测试", {}, None))
+    records.append(ActorIdentityDraft(site, "confirmed", status, common, 5, "测试", detail or {}, None))
     await repo.replace_actor_identity_records(actor_id, records)
 
 
@@ -996,3 +1003,83 @@ async def test_solo_credit_row_is_merged_by_rejudge_only_with_three_groups(repo:
     if enough:
         assert await repo.undo_facet_group(row) is not None
         assert await repo.get_actors_by_names([_GONE])
+
+
+@pytest.mark.parametrize(
+    ("linked", "detail", "expected"),
+    [
+        (True, {"rival_page": True}, RejudgeOutcome.KEEP),
+        (False, {"rival_page": True}, RejudgeOutcome.KEEP),
+        (True, {}, RejudgeOutcome.WITHDRAW),
+    ],
+    ids=["alias-linked", "names-unrelated", "page-already-given-away"],
+)
+async def test_q328_site_id_row_stays_only_while_a_page_waits_for_it(
+    repo: Repository, linked: bool, detail: dict[str, object], expected: RejudgeOutcome
+) -> None:
+    """(fork, Q328) 两人同一站点编号的待审: 一方那页因它挂起 (``rival_page``) 才不撤回, 名字连不连得上都一样; 页已判给对方的照旧撤."""
+    await repo.upsert_metadata("Q328-1", actors=["甲野なつき"])
+    await repo.upsert_metadata("Q328-2", actors=["なつき"])
+    first, second = await _female(repo, "甲野なつき"), await _female(repo, "なつき")
+    if linked:
+        await repo.update_actor(first, aliases=["なつき"])
+    for actor_id, name, status in ((first, "甲野なつき", "accepted"), (second, "なつき", "held")):
+        page = ActorMetadata(name=name, provider_ids={"javdb": "AbCdE"})
+        await _give_snapshot(repo, actor_id, "javdb", page, status=status, detail=detail if status == "held" else None)
+    row = await repo.add_pending_facet_dedup(
+        FacetGroupDraft(
+            kind=FacetKind.ACTOR,
+            names=["甲野なつき", "なつき"],
+            reason="两人给着同一个 javdb 编号",
+            source=FacetDedupSource.SITE_ID,
+        )
+    )
+    assert row is not None and row.id is not None
+    p = await preview(repo, RejudgeKind.FACET_DEDUP, _hot())
+    assert outcome_of(p, row.id) is expected, {k: [s.reason for s in v] for k, v in p.samples.items()}
+
+
+async def test_q328_rerun_picks_actors_whose_held_page_lost_its_review(repo: Repository) -> None:
+    """(fork, Q328) 存量: 页挂着 (``rival_page``) 而这一对已没有待审的挑出来重刮; 还有待审的不挑."""
+    from amane.handlers import rule_targets
+
+    ids: dict[str, int] = {}
+    for number, name in enumerate(("甲野花子", "乙川春香", "丙田夏美", "丁山秋子")):
+        await repo.upsert_metadata(f"Q328-R{number}", actors=[name])
+        ids[name] = await _female(repo, name)
+    for name, other in (("乙川春香", "甲野花子"), ("丁山秋子", "丙田夏美")):
+        page = ActorMetadata(name=other, provider_ids={"javdb": name})
+        detail: dict[str, object] = {"rival_page": True, "page_claims": [ids[other]]}
+        await _give_snapshot(repo, ids[name], "javdb", page, status="held", detail=detail)
+    await repo.add_pending_facet_dedup(
+        FacetGroupDraft(
+            kind=FacetKind.ACTOR,
+            names=["丙田夏美", "丁山秋子"],
+            reason="两人给着同一个 javdb 编号",
+            source=FacetDedupSource.SITE_ID,
+        )
+    )
+    assert "actor-q328-stranded-page" in rule_targets.ACTOR_TARGETS
+    picked = await rule_targets.actor_targets(["actor-q328-stranded-page"], repo, sorted(ids.values()))
+    assert list(picked) == [ids["乙川春香"]]
+
+
+async def test_q569_pair_with_settled_and_differing_profiles_is_withdrawn(repo: Repository) -> None:
+    """(fork, Q569) 两边各有三个独立站点组写定不同的生日与身高, 只有一个站把两个名字挂在同一页: 重审撤回."""
+    names = ("春野さくら子", "夏川ひまわり")
+    for number, name in zip(("Q569-1", "Q569-2"), names, strict=True):
+        await repo.upsert_metadata(number, actors=[name])
+    for name, birthday, height in ((names[0], "2001-11-08", 155), (names[1], "1998-06-30", 161)):
+        actor_id = await _female(repo, name)
+        for site in ("minnano", "javstash", "av_league"):
+            page = ActorMetadata(name=name, birthday=birthday, height=height)
+            await _give_snapshot(repo, actor_id, site, page)
+        await _give_snapshot(repo, actor_id, "javdb", ActorMetadata(name=name, provider_ids={"javdb": "AbCdE"}))
+    row = await repo.add_pending_facet_dedup(
+        FacetGroupDraft(
+            kind=FacetKind.ACTOR, names=list(names), reason="两人给着同一个 javdb 编号", source=FacetDedupSource.SITE_ID
+        )
+    )
+    assert row is not None and row.id is not None
+    p = await preview(repo, RejudgeKind.FACET_DEDUP, _hot())
+    assert outcome_of(p, row.id) is RejudgeOutcome.WITHDRAW, {k: [s.reason for s in v] for k, v in p.samples.items()}

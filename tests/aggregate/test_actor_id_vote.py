@@ -214,3 +214,16 @@ def test_q529_the_dmm_page_proves_the_id_foreign_only_by_name(
     assert is_foreign_page(page, "1008718", ["羽月結菜(2019)", "柏木あみ"]) is foreign
     assert is_foreign_page(page, "5", ["羽月結菜"]) is False  # 不是按库里这个号取的页
     assert is_foreign_page(None, "1008718", ["羽月結菜"]) is False
+
+
+def test_q321_an_id_only_a_name_only_page_backs_is_dropped_on_a_tie() -> None:
+    """(fork, Q321) 只凭名字采用的页不写编号; 两个来源组打平时, 只由它给着的现值也撤下."""
+    claims = {"wikipedia": "Q2", "minnano": "Q3"}
+    fetched = AggregatedActor(provider_ids={"wikidata": "Q2"}, id_claims={"wikidata": claims})
+    current = AggregatedActor(provider_ids={"wikidata": "Q1"})
+    name_only = {"javstash": ActorMetadata(name="甲", provider_ids={"wikidata": "Q1"})}
+    unadopted: set[str] = set()
+    merged = settle_provider_ids(
+        AggregatedActor(provider_ids={"wikidata": "Q1"}), fetched, current, name_only, unadopted
+    )
+    assert "wikidata" not in merged.provider_ids and unadopted == {"wikidata"}

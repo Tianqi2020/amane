@@ -816,10 +816,6 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
                 runtimes[site] = runtime
         return runtimes
 
-    @classmethod
-    def _site_runtimes(cls, raw: dict[str, dict[str, Any]]) -> list[int | None]:
-        return list(cls._site_runtime_map(raw).values())
-
     @staticmethod
     def _mgs_context(site_map: dict[str, int | None], hits: dict[str, int]) -> list[dict[str, Any]]:
         """MGS 配信页的片长说明 (「上下文」项): ``matched`` 为真 = 文件对上的是 MGS 片长 (MGS 配信版, 可能含特典), 不是不符;

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from random import Random
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -17,11 +18,15 @@ from amane.aggregate.actor_dup import (
     birthday_conflict,
     is_group_name,
     judge_actor_duplicates,
+    nfo_only_cast,
     normalize_id,
     normalize_provider_ids,
     one_char_candidates,
 )
 from amane.utils.name_key import has_han_or_kana, match_key
+
+if TYPE_CHECKING:
+    from amane.db.repository import Repository
 
 MINNANO = {"minnano": "https://www.minnano-av.com/actress100.html"}
 
@@ -1049,3 +1054,52 @@ def test_ids_apart_but_identical_profile_is_left_to_a_person(body: dict[str, int
         for i, name, ident in ((1, "甲野花子", "a1"), (2, "乙川春香", "b2"))
     ]
     assert _only(judge_actor_duplicates(actors)).weak_kind is kind
+
+
+def test_q332_two_pages_each_with_the_same_profile_are_not_rejected_outright() -> None:
+    """(fork, Q332) 各站分别立页、编号不同, 而生日身高三围相同: 进待审, 不直接记「不是同一人」."""
+    body = {"height": 158, "bust": 89, "waist": 58, "hip": 98}
+    actors = [
+        _a(
+            i,
+            name,
+            site_ids={"javdb": {"javdb": ident}, "avbase": {"avbase": ident}},
+            source_urls={"gfriends": "https://github.com/gfriends/gfriends/blob/master/Content/a/q332.jpg"},
+            birthday="1998-07-29",
+            body=body,
+        )
+        for i, name, ident in ((1, "甲野架空", "a1"), (2, "乙川架空", "b2"))
+    ]
+    assert _only(judge_actor_duplicates(actors)).weak_kind is WeakKind.CONTRADICTORY
+
+
+def test_q548_films_attached_only_by_legacy_nfo_are_not_overlap() -> None:
+    """(fork, Q548) 只靠旧 NFO 挂上的共同作品不算「有作品重合」."""
+    one = ActorDupInput(id=1, name="甲野花子", films=frozenset({7}), nfo_films=frozenset({7}))
+    two = ActorDupInput(id=2, name="甲野華子", films=frozenset({7}))
+    assert one_char_candidates([one, two]) == {}
+    assert nfo_only_cast(
+        {"local_nfo": {"actors": [{"name": "甲野花子"}]}, "dmm": {"actors": [{"name": "乙"}]}}, ["甲野花子"]
+    )
+    assert not nfo_only_cast(
+        {"local_nfo": {"actors": [{"name": "甲野花子"}]}, "dmm": {"actors": [{"name": "甲野花子"}]}}, ["甲野花子"]
+    )
+    assert not nfo_only_cast({"dmm": {"actors": [{"name": "乙"}]}}, ["甲野花子"])
+
+
+@pytest.mark.asyncio
+async def test_q548_loader_marks_films_only_the_legacy_nfo_attached(repo: Repository) -> None:
+    """(fork, Q548) 读快照那一层: 只靠旧 NFO 挂上的共同作品记进 ``nfo_films``, 不算「有作品重合」."""
+    await repo.upsert_metadata("Q548-0", actors=["春野さくら"])  # 只在旧 NFO 里的名字不建实体, 先让她在别的片上有实体
+    await repo.upsert_metadata(
+        "Q548-1",
+        actors=["春野さくら", "春野さくや"],
+        raw={
+            "local_nfo": {"number": "Q548-1", "actors": [{"name": "春野さくら"}]},
+            "dmm": {"number": "Q548-1", "actors": [{"name": "春野さくや"}]},
+        },
+    )
+    inputs = await repo.list_actor_dup_inputs()
+    marked = {a.name: len(a.nfo_films) for a in inputs}
+    assert marked == {"春野さくら": 1, "春野さくや": 0}
+    assert one_char_candidates(inputs) == {}

@@ -13,7 +13,7 @@ from sqlalchemy import exists
 from sqlmodel import col, func, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from ..models import Actor, ActorCorrection, FacetDedupReview, FacetDedupStatus, FacetKind
+from ..models import Actor, ActorCorrection, ActorMergeFilm, FacetDedupReview, FacetDedupStatus, FacetKind
 from ..repo_types import MergeRecord
 
 _MERGED = (FacetDedupStatus.MERGED, FacetDedupStatus.AUTO_MERGED)
@@ -36,11 +36,13 @@ async def merged_actor_names(session: AsyncSession, metadata_id: int | None) -> 
     留着作废的方向, 等以后拆分又建出同名演员, 整位演员的片都会被改挂过去."""
     if metadata_id is None:
         return {}
-    changes = func.json_each(col(FacetDedupReview.affected), "$.changes").table_valued("value")
     merged = (col(FacetDedupReview.kind) == FacetKind.ACTOR, col(FacetDedupReview.status).in_(_MERGED))
     stmt = select(col(FacetDedupReview.id), col(FacetDedupReview.affected)).where(
         *merged,
-        exists().where(func.json_extract(changes.c.value, "$.metadata_id") == metadata_id).correlate(FacetDedupReview),
+        # (fork, Q494) 经反查表 (触发器维护) 找改写过这部片的记录, 不逐条展开合并记录的 JSON
+        col(FacetDedupReview.id).in_(
+            select(col(ActorMergeFilm.review_id)).where(col(ActorMergeFilm.metadata_id) == metadata_id)
+        ),
     )
     here = {review_id: MergeRecord.model_validate(affected) for review_id, affected in (await session.exec(stmt)).all()}
     if not here:

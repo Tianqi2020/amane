@@ -7,7 +7,7 @@
 没读旧 NFO 文件的普通刮削用库里存的 NFO 快照走同一套兜底.
 """
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -22,11 +22,6 @@ from ..parsing.generated_tags import NfoTagRules, clean_imported_tags
 from ..utils.name_key import is_placeholder_name, strip_custom_marker
 
 NFO_SOURCE = str(SiteName.LOCAL_NFO)
-
-
-def site_evidence(evidence: Mapping[str, FieldValue]) -> dict[str, FieldValue]:
-    """判定行的站点证据 (去掉下划线开头的内部记录)."""
-    return {key: value for key, value in evidence.items() if not key.startswith("_")}
 
 
 @dataclass
