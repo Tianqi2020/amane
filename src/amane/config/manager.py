@@ -4855,6 +4855,7 @@ class ForumConfig(SettingsModel):
     cron: str = Field(
         default="10 16 * * *",
         description="定时搜索的 cron (UTC, 5 段); 默认 UTC 16:10 = 北京时间每天 0:10 (站方每日次数 0 点重置, 晚 10 分钟). 总开关关闭时不触发",
+        json_schema_extra={"x-widget": "UtcCron"},  # (fork, Q452) 界面按本机时间选
     )
     request_gap_min_s: int = Field(default=15, ge=5, le=3600, description="两次页面请求之间间隔的下限 (秒, 随机取值)")
     request_gap_max_s: int = Field(default=30, ge=5, le=3600, description="两次页面请求之间间隔的上限 (秒, 随机取值)")
