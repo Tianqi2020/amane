@@ -1954,6 +1954,85 @@ async def _edition_conflict_films(
     return found
 
 
+# ---- (fork) B 批 0102 第 2 组的登记 ----
+
+
+async def _excluded_ref_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(Q316) 链接 / 站内编号里还有被身份核对排除掉的来源键的片."""
+    found: set[int] = set()
+    async for metadata_id, raw in repo.iter_identity_marked_raws():
+        excluded = {
+            key
+            for key, snap in raw.items()
+            if isinstance(snap, Mapping)
+            and isinstance(mark := snap.get(IDENTITY_MARK), Mapping)
+            and mark.get("state") == "excluded"
+        }
+        meta = await repo.get_metadata(metadata_id) if excluded else None
+        if meta is not None and excluded & {*(meta.source_urls or {}), *(meta.external_ids or {})}:
+            found.add(metadata_id)
+    return found
+
+
+async def _split_release_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(Q409) 各来源写的发售日期不止一个的片 (只有这些片的取值随多数规则变)."""
+    return {
+        metadata_id
+        async for metadata_id, _, raw in repo.iter_live_raws()
+        if len(
+            {
+                day
+                for snap in raw.values()
+                if isinstance(snap, Mapping)
+                for name in ("release", "release_physical", "release_digital")
+                if (day := snap.get(name))
+            }
+        )
+        > 1
+    }
+
+
+async def _maker_title_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(Q409) 片名取自片商官网的片."""
+    found: set[int] = set()
+    for site in STUDIO_OFFICIAL_SITES:
+        found |= await repo.metadata_ids_sourced_from(site, "title")
+    return found
+
+
+async def _unmerged_ref_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(Q516) 快照里有评分 / 链接 / 站内编号而影片现值里没有这个来源键的片; 带身份标记的来源不算."""
+    found: set[int] = set()
+    async for metadata_id, _, raw in repo.iter_live_raws():
+        offered = [
+            (key, snap) for key, snap in raw.items() if isinstance(snap, Mapping) and not snap.get(IDENTITY_MARK)
+        ]
+        if not any(s.get("score") is not None or s.get("source_url") or s.get("external_id") for _, s in offered):
+            continue
+        if (meta := await repo.get_metadata(metadata_id)) is None:
+            continue
+        if any(
+            (snap.get("score") is not None and key not in (meta.scores or {}))
+            or (snap.get("source_url") and key not in (meta.source_urls or {}))
+            or (snap.get("external_id") and key not in (meta.external_ids or {}))
+            for key, snap in offered
+        ):
+            found.add(metadata_id)
+    return found
+
+
+async def _avbase_unpictured_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(Q284) 有 avbase 快照、剧照一组都没下到 (没有剧照, 或首张全不在缓存里) 的片. 不看快照里有没有
+    ``verified_stills``: 这批挑片在重新解析之后还要再用一次 (定向补取)."""
+    with_avbase = {metadata_id async for metadata_id, _, raw in repo.iter_live_raws() if "avbase" in raw}
+    firsts: dict[int, set[str]] = {}
+    for metadata_id in with_avbase:
+        if (meta := await repo.get_metadata(metadata_id)) is not None:
+            firsts[metadata_id] = {urls[0] for urls in (meta.extrafanart_urls or {}).values() if urls}
+    cached = await repo.cached_resource_urls(set().union(*firsts.values()))
+    return {metadata_id for metadata_id, urls in firsts.items() if not urls & cached}
+
+
 MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None], Awaitable[set[int]]]] = {
     "PR425-cast2": _costar_pages,
     "lineage-sources": _unmatched_records,
@@ -1994,6 +2073,11 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "cover-hd-first-download": _hd_cover_download_films,
     "portrait-cover-rescue": _coverless_films,
     "sample-picture-jacket": _sample_jacket_films,
+    "b0102-excluded-refs": _excluded_ref_films,
+    "b0102-release-majority": _split_release_films,
+    "b0102-title-typo": _maker_title_films,
+    "b0102-fresh-site-refs": _unmerged_ref_films,
+    "b0102-avbase-verified-stills": _avbase_unpictured_films,
     "costar-given-full": _given_cast_films,
     "costar-cast-notes": _noted_page_costar_films,
     "costar-group-notes": _noted_page_costar_films,

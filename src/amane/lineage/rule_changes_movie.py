@@ -227,10 +227,16 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
     ("cast-q517-strangers", "2026-12-31T23:00:00Z", "", "出演名单: 名单上已有的人, 资料页条目的共演者与现名单零交集或认不出是本片时撤下记待审"),
     ("cast-q567-counter", "2026-12-31T23:00:00Z", "", "出演名单: 程序查到说得死的反证 (条目共演者对不上、位置上另有其人、年代对不上、同番号另一部片、发行早于出道) 的新人直接不补、留依据, 判成另一部片的条目带出的共演一并不补; 可能是名单里某人的、名单上原有的 (撤下记 page_unmatched_listed) 仍进待审"),
     ("sample-picture-jacket", "2027-01-01T10:00:00Z", "", "没有横版封套候选时, DMM 剧照首张是本片封套扫描图 (DVD 封套比例, 正面与竖版封面是同一幅画) 就当封套; 封套空着、缓存里有这样剧照的片重做图片"),
+    ("b0102-excluded-refs", "2027-01-02T03:00:00Z", "", "身份核对排除掉的来源不再留页面链接与站内编号 (Q316)"),
+    ("b0102-release-majority", "2027-01-02T03:00:00Z", "", "实体发售日没有两个独立组支持时: DMM 页面优先, 否则取写同一天的独立组最多的 (Q409)"),
+    ("b0102-title-typo", "2027-01-02T03:00:00Z", "", "片名取自片商官网而两个以上独立站点组在同一处写着同一个别的字时按多数改这一个字 (Q409)"),
+    ("b0102-fresh-site-refs", "2027-01-02T03:00:00Z", "", "来源快照在库而评分、链接、站内编号没进影片的重算并进 (Q516)"),
+    ("b0102-avbase-verified-stills", "2027-01-02T03:00:00Z", "", "avbase 快照按现行解析器补出核对过的剧照, 剧照一张都没下到的片补取 avbase (Q284)"),
 )
 # fmt: on
 
 MOVIE_RULES_REPARSE: dict[str, tuple[str, ...]] = {
+    "b0102-avbase-verified-stills": ("avbase",),
     "part7a-parsers": ("deeps", "hmv", "avbase", "surugaya", "avwiki", "javtrailers"),
     "part7a-reparse-gaps": (
         "dmm",
@@ -279,6 +285,7 @@ MOVIE_RULES_REPARSE: dict[str, tuple[str, ...]] = {
 """影片登记 -> 解析代码改了的来源: 自动重跑时先用存着的原文把这些来源的快照重新解析 (``sources/reparse.py``), 再重算."""
 
 MOVIE_RULES_REFETCH: dict[str, tuple[str, ...]] = {
+    "b0102-avbase-verified-stills": ("avbase",),
     "PR425-cast2": ("sougouwiki_film",),
     "PR425-nagae-rental": ("nagae",),
     "wayback-snapshots": ("wayback_official", "wayback_dmm"),
@@ -304,7 +311,13 @@ MOVIE_RULES_REFETCH_WEAK: frozenset[str] = frozenset({"weak-cast"})
 """补取对象是名单支持不足、还没问过完整演员表来源的片 (``aggregate/costar_gate.weakly_supported``); 不强制重取, 两站一致就停."""
 
 MOVIE_RULES_REFETCH_TARGETED: frozenset[str] = frozenset(
-    {"dmm-catalog-dvd-cid", "dmm-catalog-cover-cid", "portrait-cover-rescue", "film-q566-editions"}
+    {
+        "dmm-catalog-dvd-cid",
+        "dmm-catalog-cover-cid",
+        "portrait-cover-rescue",
+        "film-q566-editions",
+        "b0102-avbase-verified-stills",
+    }
 )
 """(fork) 补取对象就是 ``handlers/rule_targets.py`` 为这条登记挑中的片 (``RuleChange.refetch_targeted``)."""
 
@@ -387,6 +400,11 @@ MOVIE_RULES_AFFECTED_ONLY: frozenset[str] = frozenset(
         "film-q566-editions",
         "cast-q517-strangers",
         "cast-q567-counter",
+        "b0102-excluded-refs",
+        "b0102-release-majority",
+        "b0102-title-typo",
+        "b0102-fresh-site-refs",
+        "b0102-avbase-verified-stills",
     }
 )
 """只算受影响的片的影片登记 (用户 12-25 定), 各自的范围见 ``handlers/rule_targets.py``. 这一轮待跑的登记全带它才缩小, 有一条不带照旧整库.
