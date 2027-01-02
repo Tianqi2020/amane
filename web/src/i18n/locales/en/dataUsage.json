@@ -109,7 +109,7 @@
     },
     "database_backup": {
       "name": "Database backups",
-      "note": "Database copies taken daily and before upgrades and bulk changes. Backups are only added for now; move old ones away yourself. They are in the backups subfolder of the data folder (a few taken before upgrades sit directly in the data folder)."
+      "note": "Database copies taken daily and before upgrades and bulk changes. Unless automatic cleanup is on, backups are only added; move old ones away yourself. They are in the backups subfolder of the data folder (a few taken before upgrades sit directly in the data folder)."
     },
     "config": {
       "name": "Config and access tokens",

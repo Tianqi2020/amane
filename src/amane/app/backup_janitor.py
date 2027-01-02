@@ -95,6 +95,7 @@ async def report_backup_disk(config: ConfigManager, alerts: AlertBoard) -> None:
         size=_gb(size),
         percent=f"{size * 100 / total:.0f}" if total else "?",
         free=_gb(free),
+        cleanup="on" if config.hot.backup.auto_cleanup else "off",  # (fork, Q619) 说明按开没开来说
     )
 
 
