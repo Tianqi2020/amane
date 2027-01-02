@@ -2940,6 +2940,15 @@ def _normalize_fallback(value: str) -> str:
     return FALLBACK_AUTO if text.lower() == FALLBACK_AUTO else text
 
 
+class TranslationProvider(StrEnum):
+    """(fork, Q586) 翻译请求走哪里."""
+
+    API = "api"
+    """按 api_type 调用 HTTP 接口 (默认, 本机模型)."""
+    CLAUDE_CLI = "claude_cli"
+    """本机已登录订阅的 Claude Code (``claude -p``), 型号见 ``llm.cli_model``; 程序位置与超时用 ``nfo_import.cli_*``."""
+
+
 class LLMConfig(SettingsModel):
     """凭据放 Hot, 可在 UI 修改并热生效. 与 agent section 隔离."""
 
@@ -2976,6 +2985,10 @@ class LLMConfig(SettingsModel):
     api_key: str | None = Field(default=None, json_schema_extra={"x-secret": True, "x-secret-bound-to": "base_url"})
     """为空时即使 enabled 也不翻译."""
 
+    provider: TranslationProvider = TranslationProvider.API  # (fork, Q586)
+    """翻译走接口 (本机模型) 还是 Claude 订阅 (清单 A-03, 用户 12-27); 改了不整体重译."""
+    cli_model: str = "claude-sonnet-latest"  # (fork, Q586)
+    """``provider`` 为订阅时用的型号; 罗马字原文也用它 (``english_model`` 只对接口方式生效)."""
     api_type: ApiType = ApiType.CHAT
     base_url: str = Field(default="https://api.openai.com/v1", json_schema_extra={"x-secret": "url"})
     model: str = Field(default="", json_schema_extra={"x-widget": "ModelPicker"})  # (fork) 可选「最新型号」

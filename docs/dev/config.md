@@ -214,6 +214,8 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 | `nfo_import.fallback_skip_minutes` | 30 | 0 ~ 1440. 主用型号不存在 / 下线后, 这么多分钟内直接用备用 |
 | `nfo_import.task_models` | 空 | 按任务覆盖, 键只许 `config/manager.py::LlmTask` (`fields` / `unmask` / `review_suggest` / `facet_dedup` / `genre` / `series_kind`), 未知键 PATCH 422、从磁盘读时剔除. 值为 `TaskModel`: `provider` (缺省 = 跟随统一)、`model` (空 = 跟随统一)、`fallback_model` (缺省 = 跟随统一, 空串 = 这项不用备用, 其余同上). API 地址与密钥只有统一那一份. PATCH 按任务键合并, 删掉一项给 `null` |
 | `llm.fallback_model` | `auto` | 翻译的备用型号, 与 `llm.model` 同一服务地址与密钥, `english_model` 出问题时也按它; 取值同 `nfo_import.fallback_model` |
+| `llm.provider` | `api` | 翻译走接口 (本机模型) 还是 Claude 订阅 (`claude_cli`, 清单 A-03); 订阅方式用 `llm.cli_model` 与 `nfo_import.cli_*`, 改了不整体重译. 别处判「翻译可用」仍看 `llm.api_key` 非空 |
+| `llm.cli_model` | `claude-sonnet-latest` | `llm.provider = claude_cli` 时的型号; `llm.english_model` 此时不用 |
 | `llm.refusal_english_max_chars` | 480 | 80 ~ 5000. 开头像拒答的英文答复, 不超过这么多字符且不超过 4 句才认作拒答; 超过它的真英文拒答会被当成译文写入; 调高会把更长的正常英文也当成拒答; 改值立刻影响已存译文的判定 |
 | `llm.check_min_lost_number` | 3 | (fork) 原文里不小于它的数 (年份除外) 在译文里没了: 译文照用, 排队重译 |
 | `llm.check_min_invented_number` | 10 | (fork) 译文里不小于它、原文推不出的阿拉伯数字: 译文不采用 |

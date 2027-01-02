@@ -49,6 +49,8 @@ from .cache import (
     TranslationCache,
     basis_rank,
 )
+from .claude_cli import ClaudeCliClient
+from .cli_model import cli_translate_model
 from .coalescer import TranslationCoalescer
 from .date_hold import hold_dates, release_dates
 from .failures import (
@@ -1536,11 +1538,28 @@ def build_translator(
     english_model: str = "",
     fallback_model: str = "",
     on_fallback: FallbackSink | None = None,
+    cli_client: ClaudeCliClient | None = None,
+    cli_model: str = "",
 ) -> LLMTranslator | None:
     """未启用或缺密钥时返回 ``None``. ``cache`` 与 ``coalescer`` 热重载时复用同一实例.
     ``english_model``: (fork) 原文是罗马字时用的模型 (同一服务地址与密钥); 空或与 ``model`` 相同时不另建.
     ``fallback_model``: (fork) 备用型号 (设置 ``llm.fallback_model`` 的写法), 空 = 不用备用; 两个主用模型各按自己的型号算.
     ``on_fallback``: (fork) 走了备用的调用记录交给它."""
+    if cli_client is not None:  # (fork, Q586) 订阅方式: 不需要接口密钥, 走 Claude Code
+        return _build_cli_translator(
+            enabled=enabled,
+            client=cli_client,
+            model=cli_model,
+            fallback_model=fallback_model,
+            cache=cache,
+            coalescer=coalescer,
+            rate_limit=rate_limit,
+            max_concurrency=max_concurrency,
+            system_prompt=system_prompt,
+            field_prompts=field_prompts,
+            gate=gate,
+            on_fallback=on_fallback,
+        )
     if not enabled or not api_key:
         return None
     # 翻译路径自建传输客户端 (proxy + 超时) 并交给 provider; 助理不传, 由 pydantic-ai 构造默认客户端.
@@ -1585,4 +1604,42 @@ def build_translator(
         on_fallback=on_fallback,
         primary_setting=model,
         english_setting=english,
+    )
+
+
+def _build_cli_translator(
+    *,
+    enabled: bool,
+    client: ClaudeCliClient,
+    model: str,
+    fallback_model: str,
+    cache: TranslationCache | None,
+    coalescer: TranslationCoalescer | None,
+    rate_limit: float,
+    max_concurrency: int,
+    system_prompt: str | None,
+    field_prompts: Mapping[MetadataField, str] | None,
+    gate: TranslationGate | None,
+    on_fallback: FallbackSink | None,
+) -> LLMTranslator | None:
+    """(fork, Q586) 走订阅的翻译器: 备用型号照 ``llm.fallback_model`` (认不出具体型号时不用备用)."""
+    if not enabled or not model:
+        return None
+    plan = plan_backup(model, fallback_model, ModelSightings())
+    backup = None
+    if plan is not None and plan.model is not None:
+        backup = Backup(cli_translate_model(client, plan.model), plan.name)
+    return LLMTranslator(
+        cli_translate_model(client, model),
+        cache,
+        coalescer=coalescer,
+        rate_limit=rate_limit,
+        max_concurrency=max_concurrency,
+        system_prompt=system_prompt,
+        field_prompts=field_prompts,
+        endpoint="claude_cli",
+        gate=gate,
+        backup=backup,
+        on_fallback=on_fallback,
+        primary_setting=model,
     )
