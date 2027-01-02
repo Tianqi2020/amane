@@ -159,3 +159,35 @@ async def test_q563_a_verified_actress_with_independently_listed_works_stays_lis
     result = await _run([A], [A], check_costar_identity=check)
     assert _names(result) == [A, C]
     assert _costars(result).get(C, ("", None))[0] != "pending"
+
+
+class _Works:
+    """(fork, Q563) 库内数据近似 + 参考站作品表."""
+
+    def __init__(self, identity: str, independent: tuple[str, ...] | None) -> None:
+        self.identity = identity
+        self.independent = independent
+
+    async def __call__(self, ids_by_name: dict[str, object]) -> dict[str, tuple[str, frozenset[str]]]:
+        return dict.fromkeys(ids_by_name, (self.identity, frozenset()))
+
+    async def reference_works(self, name: str) -> object:
+        from amane.aggregate.reference_works import ReferenceWorks
+
+        if self.independent is None:
+            return None
+        return ReferenceWorks(("XYZ-1", "XYZ-2"), self.independent)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("independent", "listed"),
+    [(("XYZ-1",), True), ((), False), (None, False)],
+    ids=["another-source-lists-her", "no-other-source", "works-unavailable"],
+)
+async def test_q563_reference_works_decide_a_name_the_library_does_not_know(
+    independent: tuple[str, ...] | None, listed: bool
+) -> None:
+    """(fork, Q563) 库里没有她: 看参考站她的作品表, 那些作品别的来源也署她才留在名单上; 取不到照旧待审."""
+    result = await _run([A], [A], check_costar_identity=_Works("unknown", independent))
+    assert (C in _names(result)) is listed

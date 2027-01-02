@@ -49,6 +49,7 @@ from ..aggregate.engine import (
     ACTORS_UNKNOWN_NOTE,
     FEMALE_UNKNOWN_NOTE,
     ON_DEMAND_NOT_TRIGGERED,
+    CheckCostarIdentity,
     RoutedCrawler,  # (fork)
     void_rule_marks,
 )
@@ -74,6 +75,7 @@ from ..aggregate.reconcile import (
     base_site,
     reconcile,
 )
+from ..aggregate.reference_works import ReferenceWorks  # (fork, Q563)
 from ..aggregate.rescue import CostarIdentity, CostarReason, CostarStatus, evidence_raw, written_raw
 from ..aggregate.same_number_cache import same_number_states
 from ..aggregate.same_number_consensus import (
@@ -121,11 +123,13 @@ from ..config import NfoConfig
 from ..crawlers.cast_names import cast_roster_scope  # (fork)
 from ..crawlers.hint import can_distinguish
 from ..crawlers.models import FileDuration, FilmActor, MediaMetadata, SearchHint, SearchQuery
+from ..crawlers.parsing import fold_number
 from ..crawlers.r18dev.edition_cache import edition_rows_scope  # (fork) 一次刮削内共用镜像查询 (台账 Q179)
 from ..crawlers.same_number import Candidate, current_undecided, path_years, report_undecided, undecided_scope
 from ..crawlers.series_page import series_page_wanted, stored_series_works  # (fork)
 from ..crawlers.site_roles import RESCUE_SOURCE_IDS, builtin_descriptors
 from ..crawlers.sites.avwiki import alt_slug as avwiki_alt_slug  # (fork)
+from ..crawlers.sites.javlibrary import JavLibraryCrawler  # (fork, Q563)
 from ..crawlers.sites.local_nfo import find_legacy_nfo, is_own_output, nfo_source_page, parse_nfo
 from ..db.facet_rules import RulesByKind
 from ..db.models import (
@@ -651,6 +655,44 @@ NFO_UNREADABLE = "旧 NFO 读不出"
 NFO_UNPARSABLE = "旧 NFO 无法解析"
 
 
+class _CostarChecker:
+    """(fork, Q563) 共演身份核对, 外加「只有参考站列了」的人要用的参考站演员作品表 (``ReferenceWorksLookup``)."""
+
+    def __init__(
+        self,
+        check: CheckCostarIdentity,
+        repo: Repository,
+        factory: CrawlerFactoryLike,
+        number: str,
+        metadata_id: int | None,
+        *,
+        online: bool,
+    ) -> None:
+        self._online = online
+        self._check = check
+        self._repo = repo
+        self._factory = factory
+        self._number = number
+        self._metadata_id = metadata_id
+
+    async def __call__(self, ids_by_name: Mapping[str, Collection[int]]) -> dict[str, tuple[str, frozenset[str]]]:
+        return dict(await self._check(ids_by_name))
+
+    async def reference_works(self, name: str) -> ReferenceWorks | None:
+        if not self._online:
+            return None
+        crawler = (await self._factory.get_crawlers([SiteName.JAVLIBRARY])).get(SiteName.JAVLIBRARY)
+        if not isinstance(crawler, JavLibraryCrawler):
+            return None
+        names = {name, *(actor.name for actor in await self._repo.get_actors_by_names([name]))}
+        found = await crawler.star_works(self._number, names)
+        if found is None:
+            return None
+        numbers = tuple(n for n in found.numbers if fold_number(n) != fold_number(self._number))
+        independent = await self._repo.costar_independent_listing(numbers, names, exclude_metadata_id=self._metadata_id)
+        return ReferenceWorks(numbers, independent)
+
+
 class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
     """不移动库内文件; 库目录落盘由 ORGANIZE 负责."""
 
@@ -991,6 +1033,15 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 checked[name] = (CostarIdentity.MALE.value, frozenset())
             return checked
 
+        checker = _CostarChecker(  # (fork, Q563)
+            check_costar_identity,
+            self._repo,
+            self._factory,
+            payload.number,
+            costar_meta_id,
+            online=sb is None and not payload.offline,  # 离线重算 / 沙盒不请求
+        )
+
         if payload.legacy_nfo and file is None:
             return TaskResult(success=False, error="旧 NFO 导入需要视频文件")
 
@@ -1159,7 +1210,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     suppressed_costars=suppressed_costars,
                     official_cast_min_groups=start_hot.actor_scraping.identity_official_extra_min_groups,
                     approved_costars=approved_costars,
-                    check_costar_identity=check_costar_identity,
+                    check_costar_identity=checker,
                     witness=witness,
                     on_demand_sites=on_demand,
                     on_demand_late_sites=[  # (fork) 第三段第二轮的按需站 (``SiteConfig.on_demand_late``)

@@ -243,6 +243,7 @@ from .page_film import PageFilmFacts  # (fork)
 from .pinned import fetch_pinned, pinned_cache_plan, pinned_url, protect_pinned  # (fork)
 from .reconcile import NFO_NEVER_FIELDS, NFO_ONLINE_EMPTY_FIELDS, base_site
 from .reference_cast import unbacked_reference_names  # (fork)
+from .reference_works import ReferenceWorksLookup
 from .release_dates import DateSource, ReleaseReview, disagrees, pick_dates
 from .release_dates import source_of as date_source_of
 from .rescue import (
@@ -5949,6 +5950,38 @@ def _stored_costar_gap(
     return any(key in keys for extra in extras for key in extra.sources)
 
 
+async def _with_reference_works(
+    lookup: ReferenceWorksLookup,
+    wanted: Mapping[str, Collection[int]],
+    verdicts: Mapping[str, tuple[str, frozenset[str]]],
+) -> dict[str, tuple[str, frozenset[str]]]:
+    """(fork, Q563) 参考站该演员作品表取得到时, 「别的来源也署她」按作品表判; 取不到的保留库内数据的近似 (别的片的独立来源名单)."""
+    out = dict(verdicts)
+    for name, ids in wanted.items():
+        try:
+            works = await lookup.reference_works(name)
+        except Exception as error:
+            current().warning("reference works lookup failed", actor=name, error=str(error))
+            works = None
+        if works is None:
+            current().info("reference-only cast judged on library data", actor=name)
+            continue
+        verdict, sites = out.get(name, (CostarIdentity.UNKNOWN.value, frozenset()))
+        sites = sites - {INDEPENDENT_WORKS}
+        if works.independent:
+            sites = sites | {INDEPENDENT_WORKS}
+            if not ids and str(verdict) == CostarIdentity.UNKNOWN.value:  # 库里没有她: 作品表证实确有其人
+                verdict = CostarIdentity.PROFILED.value
+        current().info(
+            "reference-only cast judged on reference works",
+            actor=name,
+            works=len(works.numbers),
+            independent=list(works.independent),
+        )
+        out[name] = (verdict, sites)
+    return out
+
+
 async def _hold_unbacked_references(
     state: ExecutionState,
     sources: Sequence[tuple[str, Sequence[FilmActor]]],
@@ -5972,6 +6005,8 @@ async def _hold_unbacked_references(
         except Exception as error:
             current().warning("reference-only cast check failed, holding them", error=str(error))
             verdicts = {}
+        if isinstance(check_costar_identity, ReferenceWorksLookup):
+            verdicts = await _with_reference_works(check_costar_identity, wanted, verdicts)
         names = [
             item.name
             for item in state.result.actors
