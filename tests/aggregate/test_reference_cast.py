@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
+from pathlib import Path
 
 import pytest
 
@@ -191,3 +192,48 @@ async def test_q563_reference_works_decide_a_name_the_library_does_not_know(
     """(fork, Q563) 库里没有她: 看参考站她的作品表, 那些作品别的来源也署她才留在名单上; 取不到照旧待审."""
     result = await _run([A], [A], check_costar_identity=_Works("unknown", independent))
     assert (C in _names(result)) is listed
+
+
+@pytest.mark.asyncio
+async def test_q563_works_fetched_online_still_count_in_an_offline_recompute(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(fork, Q563) 在线取过作品表的人, 离线重算读第一层存下来的, 不被打回待审."""
+    from types import SimpleNamespace
+
+    from amane.crawlers.sites.javlibrary import JavLibraryCrawler, StarWorks
+    from amane.handlers.scrape import _CostarChecker
+    from amane.sources import runtime as sources_runtime
+    from amane.sources.store import SourcesStore
+
+    class _Repo:
+        async def get_actors_by_names(self, names: list[str]) -> list[object]:
+            return []
+
+        async def costar_independent_listing(
+            self, numbers: tuple[str, ...], names: set[str], *, exclude_metadata_id: int | None = None
+        ) -> tuple[str, ...]:
+            return tuple(n for n in numbers if n == "XYZ-1")
+
+    async def star_works(self: object, number: str, names: object) -> StarWorks:
+        return StarWorks("https://www.javlibrary.com/cn/vl_star.php?s=ab1", (NUMBER, "XYZ-1"), True)
+
+    monkeypatch.setattr(JavLibraryCrawler, "star_works", star_works)
+
+    async def check(ids_by_name: Mapping[str, Collection[int]]) -> dict[str, tuple[str, frozenset[str]]]:
+        return dict.fromkeys(ids_by_name, ("unknown", frozenset()))
+
+    class _Factory:
+        async def get_crawlers(self, names: object) -> dict[str, object]:
+            return {JL: JavLibraryCrawler(SimpleNamespace())}  # type: ignore[arg-type]
+
+    store = SourcesStore(tmp_path / "sources.db")
+    sources_runtime.set_store(store)
+    try:
+        online = _CostarChecker(check, _Repo(), _Factory(), NUMBER, None, online=True)  # type: ignore[arg-type]
+        assert C in _names(await _run([A], [A], check_costar_identity=online))
+        offline = _CostarChecker(check, _Repo(), _Factory(), NUMBER, None, online=False)  # type: ignore[arg-type]
+        assert C in _names(await _run([A], [A], check_costar_identity=offline))
+    finally:
+        sources_runtime.set_store(None)
+        await store.close()

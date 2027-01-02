@@ -1,7 +1,7 @@
 import re
 from collections.abc import Collection
 from dataclasses import dataclass
-from urllib.parse import urljoin
+from urllib.parse import parse_qs, urljoin, urlsplit
 
 from parsel import Selector
 
@@ -84,6 +84,11 @@ class StarWorks:
     numbers: tuple[str, ...]
     complete: bool
     """翻到了最后一页."""
+
+    @property
+    def person_id(self) -> str:
+        """站内演员编号 (网址里的 ``s=``)."""
+        return parse_qs(urlsplit(self.url).query).get("s", [""])[0]
 
 
 def parse_star_link(text: str, names: Collection[str]) -> str | None:

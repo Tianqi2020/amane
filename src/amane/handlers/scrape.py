@@ -679,18 +679,46 @@ class _CostarChecker:
         return dict(await self._check(ids_by_name))
 
     async def reference_works(self, name: str) -> ReferenceWorks | None:
-        if not self._online:
+        """在线取作品表并存进第一层; 离线 / 沙盒, 或这次没取到, 用存下来的; 没存过返回 ``None``."""
+        works = await self._fetch_works(name) if self._online else None
+        if works is None and (store := sources_runtime.get_store()) is not None:
+            works = await store.latest_reference_works(
+                site_key=SiteName.JAVLIBRARY.value, number=self._number, name=name
+            )
+        if works is None:
             return None
+        names = {name, *(actor.name for actor in await self._repo.get_actors_by_names([name]))}
+        numbers = tuple(n for n in works if fold_number(n) != fold_number(self._number))
+        independent = await self._repo.costar_independent_listing(numbers, names, exclude_metadata_id=self._metadata_id)
+        return ReferenceWorks(numbers, independent)
+
+    async def _fetch_works(self, name: str) -> tuple[str, ...] | None:
         crawler = (await self._factory.get_crawlers([SiteName.JAVLIBRARY])).get(SiteName.JAVLIBRARY)
         if not isinstance(crawler, JavLibraryCrawler):
             return None
         names = {name, *(actor.name for actor in await self._repo.get_actors_by_names([name]))}
-        found = await crawler.star_works(self._number, names)
+        try:
+            found = await crawler.star_works(self._number, names)
+        except Exception as error:
+            current().warning("reference works fetch failed", actor=name, error=str(error))
+            return None
         if found is None:
             return None
-        numbers = tuple(n for n in found.numbers if fold_number(n) != fold_number(self._number))
-        independent = await self._repo.costar_independent_listing(numbers, names, exclude_metadata_id=self._metadata_id)
-        return ReferenceWorks(numbers, independent)
+        if (store := sources_runtime.get_store()) is not None:
+            try:
+                await store.record_reference_works(
+                    site_key=SiteName.JAVLIBRARY.value,
+                    number=self._number,
+                    name=name,
+                    person_id=found.person_id,
+                    url=found.url,
+                    numbers=found.numbers,
+                    complete=found.complete,
+                    task_id=get_task_id(),
+                )
+            except Exception as error:
+                current().warning("reference works not stored", actor=name, error=str(error))
+        return found.numbers
 
 
 class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
