@@ -619,6 +619,16 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         affected_only=True,
         note="不联网、不重算; 名字现在归别的演员的不放回; 放回记在修改记录里, 可撤回",
     ),
+    RuleChange(
+        id="b0102-plain-uncensored-mosaic",
+        title="有码番号上单写「无码」的版本标记改记破解",
+        effective_at=datetime(2027, 1, 2, 9, 30, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+        note="不联网、不重算演员; 只改文件记的版本标记 (Q628), 挂在演员类是因为一次性动作只在这里跑",
+    ),
     *(  # (fork) 影片规则登记 (``lineage/rule_changes_movie.py``)
         RuleChange(
             id=rule_id,
