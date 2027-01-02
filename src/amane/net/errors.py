@@ -207,6 +207,27 @@ _GEO_PHRASES = (
 )
 
 
+_TITLE = re.compile(r"<title[^>]*>(.*?)</title>", re.DOTALL | re.IGNORECASE)
+_OUTAGE_TITLE = re.compile(
+    r"^(?:"
+    r"(?:ただいま|現在|只今)?\s*(?:システム|サイト|サーバー)?\s*メンテナンス(?:作業)?(?:中|のお知らせ)(?:です)?"
+    r"|(?:(?:the\s+)?site\s+|system\s+)?(?:is\s+)?(?:under\s+maintenance|maintenance(?:\s+mode)?)|down\s+for\s+maintenance"
+    r"|(?:系统|网站|系統|網站)?(?:维护中|維護中)"
+    r"|(?:50[0234]\s*[-:]?\s*)?(?:service\s+(?:temporarily\s+)?unavailable|bad\s+gateway|gateway\s+time-?out"
+    r"|internal\s+server\s+error)"
+    r")(?:\s*[|｜:：\-–—].{0,40})?$",
+    re.IGNORECASE,
+)
+"""(fork, Q333) 整个标题就是维护 / 出错字样 (后面只许带站名). 作品标题里含这些词不算."""
+
+
+def _classify_title(text: str) -> FailureReason | None:
+    match = _TITLE.search(text)
+    if match is None or not _OUTAGE_TITLE.match(match.group(1).strip()):
+        return None
+    return FailureReason.SERVER_ERROR
+
+
 def _classify_text(text: str) -> FailureReason | None:
     lower = text.lower()
     # (fork)
@@ -228,6 +249,8 @@ def _classify_text(text: str) -> FailureReason | None:
     # (fork)
     # 正常页面也会在 HTML 注释、脚本、noscript 里写「年齢認証」(GloryQuest、WAAP 的 ``<!--年齢認証JS-->``,
     # 年龄确认弹窗的脚本), 只看浏览器显示的正文 (Q106).
+    if reason := _classify_title(text):  # (fork, Q333) 维护页 / 服务器出错页: 暂时失败, 不当「站内没有」
+        return reason
     visible = _visible_text(text)
     if "年齢認証" in visible or "age verification" in visible.lower():
         return FailureReason.AGE_VERIFICATION
