@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -26,7 +27,9 @@ async def test_q391_default_waap_requests_wait_half_a_second(monkeypatch: pytest
 
     monkeypatch.setattr(archive.ArchiveGate, "run", run)
     web = AsyncMock()
-    web.get_text.return_value = "<html><body></body></html>"
+    web.get_text.return_value = (Path(__file__).parent / "fixtures" / "waap" / "search_ecb173.html").read_text(
+        encoding="utf-8"
+    )
     config = HotSettings().scraping.site_config["waap"]
     await WaapCrawler(HttpClient(web=web), config).fetch(SearchQuery(number="ECB-999"))
     assert used and set(used) == {0.5}
