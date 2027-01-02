@@ -546,7 +546,7 @@ class _SlotWeb:
 
 
 @pytest.mark.asyncio
-async def test_tasks_queued_for_the_site_slot_all_park_not_only_the_holder() -> None:
+async def test_tasks_queued_for_the_site_slot_all_park_not_only_the_holder(timers: _Timers) -> None:
     """N 个任务挤在同一个站点并发名额前: 占着名额的 (在等限速许可) 让位, 排在名额后面的也要让位 —— 之前只有前者算排队, 其余 N-1 个占着工作位."""
     from amane.crawlers.http import HttpClient
 
@@ -563,7 +563,9 @@ async def test_tasks_queued_for_the_site_slot_all_park_not_only_the_holder() -> 
                     await release.wait()
 
     tasks = [asyncio.create_task(run(lease)) for lease in leases]
-    await asyncio.sleep(FAST * 4)
+    for _ in range(20):  # 让各任务跑到各自的等待点 (只让出事件循环, 不等真实时间)
+        await asyncio.sleep(0)
+    timers.advance()
     assert reg.count == 6  # 全部让位 (名额后面排队的 5 个也算)
     release.set()
     await asyncio.gather(*tasks)
