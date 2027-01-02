@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
 
 import pytest
+from sqlalchemy import event
 
 from amane.aggregate.latest_stage_name import CurrentName
 from amane.config import ActorScrapingConfig, FacetDedupConfig, HotSettings
@@ -1208,3 +1209,25 @@ async def test_a_rename_is_withdrawn_only_when_something_is_wrong_with_it(
     updater._settle_from = AsyncMock(return_value=None)
     await updater._withdraw_rename(actor, _meta(names=["月島新子"], current=None, films=["CAWD-089"]), False)
     assert await _name(repo, actor_id) == ("月島新子" if kept else "花野旧子")
+
+
+@pytest.mark.asyncio
+async def test_rename_records_are_not_read_as_a_whole_table_for_each_actor(repo: Repository) -> None:
+    """(fork, B-07) 每刮一位演员只取和这个名字有关的改名记录."""
+    actor_id = await _renamed_by_usage(repo, ["2026-01-01"], "月島新子")
+    statements: list[str] = []
+
+    def record(_conn: object, _cursor: object, statement: str, *_: object) -> None:
+        if statement.lstrip().upper().startswith("SELECT") and "FROM facet_dedup_reviews" in statement:
+            statements.append(statement)
+
+    event.listen(repo._engine.sync_engine, "before_cursor_execute", record)
+    try:
+        await StageNameUpdater(repo, _hot()).apply(
+            actor_id, _meta(names=["月島新子"], current=None, films=["CAWD-089"])
+        )
+    finally:
+        event.remove(repo._engine.sync_engine, "before_cursor_execute", record)
+    history = [s for s in statements if "facet_dedup_reviews.status IN" in s and "facet_dedup_reviews.reason" in s]
+    assert history
+    assert all("facet_dedup_reviews.decided_canonical =" in s for s in history), history

@@ -584,7 +584,8 @@ def _older_than(
         return f"它在 {first[new]} 就署过, 早于现名最早的 {first[old]}"
     pages = [*snapshots.items(), *([(str(SiteName.SOUGOUWIKI), sougouwiki)] if sougouwiki is not None else [])]
     for site, meta in pages:
-        if _renamed_to(meta.overview or "", display, name):
+        # 旧 NFO 的简介也不能用来否掉别的来源给的名字: 那同样是拿它当依据 (用户 12-19)
+        if site not in _NOT_A_NAME_SOURCE and _renamed_to(meta.overview or "", display, name):
             return f"{site} 的简介写着后来改名「{display}」"
     return ""
 
@@ -650,8 +651,7 @@ def rename_unsupported(
     fill_only: Collection[str] = (),
 ) -> str | None:
     """(fork, B-07) 已经从 ``original`` 改成 ``name`` 的现名说得出哪里错时给出理由: 缺第二个独立来源, 或它比原名更早用过.
-    说不出错处的 (只是按现行规则从原名推不出它) 返回 ``None``, 不撤. 旧 NFO 快照整个不看 (用户 12-19)."""
-    snapshots = {site: meta for site, meta in snapshots.items() if site != "local_nfo"}
+    说不出错处的 (只是按现行规则从原名推不出它) 返回 ``None``, 不撤."""
     missing = second_source_missing(name, original, snapshots, None, credits, works_index, fill_only)
     if missing or works_index is None:
         return missing
