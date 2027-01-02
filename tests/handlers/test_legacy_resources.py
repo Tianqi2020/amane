@@ -7,13 +7,14 @@ import pytest
 from PIL import Image
 from structlog.testing import capture_logs
 
+from amane import task_issues
 from amane.config import HotSettings, ScrapingConfig, WatermarkConfig
 from amane.db.models import Library, MediaFile, Metadata
 from amane.enums import WatermarkTarget
 from amane.handlers.file import execute_file_operations
 from amane.media import ResourceStore
 from amane.net.http import WebClient
-from amane.organize import MoveMode, PlaceOutcome, resolve_paths
+from amane.organize import MoveMode, PlaceOutcome, legacy_assets, resolve_paths
 from amane.organize.legacy_assets import LegacyContext, find_legacy_assets, snapshot_titles, sole_title, title_keys
 from amane.parsing import ContentType, parse_file_info
 from amane.utils.path import path_key
@@ -1000,3 +1001,19 @@ async def test_rescue_site_stills_used_when_source_has_no_legacy_stills(resource
     assert [p.name for p in paths.extrafanart_dir.iterdir()] == ["fanart1.jpg"]
     assert _near(paths.extrafanart_dir / "fanart1.jpg", (0, 0, 255))
     assert result.legacy_resources == []
+
+
+def test_unusable_source_templates_are_reported(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """(G06b-05) 源库模板渲染不了时记进任务问题, 不只写日志."""
+
+    def broken(*_args: object, **_kwargs: object) -> None:
+        raise ValueError("bad template")
+
+    warned: list[str] = []
+    monkeypatch.setattr(legacy_assets, "resolve_companion_paths", broken)
+    monkeypatch.setattr(task_issues, "warn", lambda step, *_args, **_kwargs: warned.append(step))
+    src = _source(tmp_path)
+
+    find_legacy_assets(src, Metadata(number="STARS-160"), Library(name="s", path=str(tmp_path / "src")))
+
+    assert warned == ["找旧图 (源库模板用不了, 只按常见文件名找)"]
