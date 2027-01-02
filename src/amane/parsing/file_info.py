@@ -241,16 +241,20 @@ _DATE_TAIL = re.compile(r"(?<!\d)\d{4}[-_.]\d{1,2}[-_.]\d{1,2}$")
 _DIR_BRACKET_STRIP = "[]【】()（）"
 
 #: (fork) 版本文件夹名里的版本词.
-_FOLDER_WORD = r"(?:无码|無碼|uncensored|流出|leaked|ai[ ._-]?破解|破解|克破|cracked)"
-#: 文件夹名整个由版本词组成才算版本标记 (「流出物」「破解合集」不算); 末尾可带「-模型名版」「-NAS版」.
+_FOLDER_WORD = r"(?:无码|無碼|uncensored|流出|leaked|ai[ ._-]?破解|ai(?=版)|破解|克破|cracked)"
+#: 文件夹名由版本词组成才算版本标记 (「流出物」「破解合集」不算); 末尾可带「-模型名版」「-NAS版」.
 _FOLDER_MARKS = re.compile(
     rf"(?:{_FOLDER_WORD}版?[-_ .+&、·]*)+(?:(?<=[-_ ])(?:[^-_ ]+[-_ ]+)*[^-_ ]*版)?",
+)
+#: 「AI破解」或带「版」的版本词后面隔着分隔符的任意修饰 (「破解版-高清」「AI破解版（L2DX）」「AI破解-L2DX」).
+_FOLDER_DECORATED = re.compile(
+    rf"(?:{_FOLDER_WORD}版?[-_ .+&、·]*)*?(?:ai[ ._-]?破解版?|{_FOLDER_WORD}版)(?=[-_ .+&、·（(\[【]).*",
 )
 #: 番号文件夹名开头的番号; 之后的部分按版本词判, 文件名里的简写也认 (``ABC-123-U``).
 _FOLDER_NUMBER = re.compile(r"[a-z0-9]*?[a-z]{2,}-?\d{2,}[\]】)）]?[-_ .]*")
 _FOLDER_NUMBER_SHORT = {"u": Mosaic.CRACKED, "uc": Mosaic.CRACKED, "ltx": Mosaic.CRACKED, "restored": Mosaic.CRACKED}
 _FOLDER_WORD_MARKS: tuple[tuple[Mosaic, re.Pattern[str]], ...] = (
-    (Mosaic.CRACKED, re.compile(r"破解|克破|cracked")),
+    (Mosaic.CRACKED, re.compile(r"破解|克破|cracked|ai版")),
     (Mosaic.LEAKED, re.compile(r"流出|leaked")),
     (Mosaic.UNCENSORED, re.compile(r"无码|無碼|uncensored")),
 )
@@ -484,6 +488,8 @@ def parse_file_info(
         if cd is None and dirs:
             cd = _detect_cd_from_parent(dirs[-1])
         mosaic = judge_mosaic(folder_mosaic(dirs), _detect_mosaic(basename))  # (fork)
+        if mosaic is Mosaic.LEAKED and any(map(says_uncensored_leak, dirs)):  # (fork) 「无码流出」文件夹里的「流出」
+            mosaic = Mosaic.UNCENSORED
     else:
         # 文本: 只执行番号规则; 未命中则 number 为 None, 相位只依据该字符串.
         assert text is not None
@@ -1101,6 +1107,14 @@ def _detect_cd_from_parent(parent: str) -> int | None:
     return n if n >= 1 else None
 
 
+_UNCENSORED_LEAK = re.compile(r"(?:无码|無碼)流出")
+
+
+def says_uncensored_leak(text: str | Path) -> bool:
+    """(fork, D1265) 写着「无码流出」: 归无码, 不归流出, 有码番号上也一样."""
+    return _UNCENSORED_LEAK.search(str(text)) is not None
+
+
 def _detect_mosaic(basename: str) -> Mosaic | None:
     """basename 已大写. 多标记优先级见 docs/dev/data-model.md."""
     if (
@@ -1110,6 +1124,7 @@ def _detect_mosaic(basename: str) -> Mosaic | None:
         or re.search(r"(?<![A-Z0-9])RESTORED(?![A-Z0-9])", basename)
     ):
         return Mosaic.CRACKED
+    basename = _UNCENSORED_LEAK.sub("无码", basename)  # (fork)
     if re.search(r"流出|LEAKED", basename):
         return Mosaic.LEAKED
     if re.search(r"無碼|无码|UNCENSORED", basename):
@@ -1119,13 +1134,13 @@ def _detect_mosaic(basename: str) -> Mosaic | None:
 
 def _one_folder_marks(name: str) -> tuple[Mosaic, ...]:
     """(fork) 一级文件夹名上的版本标记, 按优先级 (破解、流出、无码) 排; 没有为空."""
-    token = name.strip().strip(_DIR_BRACKET_STRIP).casefold()
+    token = _UNCENSORED_LEAK.sub("无码", name.strip().strip(_DIR_BRACKET_STRIP).casefold())
     number = _FOLDER_NUMBER.match(token)
     if number:
         token = token[number.end() :].strip(_DIR_BRACKET_STRIP + "-_ ")
         if token in _FOLDER_NUMBER_SHORT:
             return (_FOLDER_NUMBER_SHORT[token],)
-    if not token or _FOLDER_MARKS.fullmatch(token) is None:
+    if not token or not (_FOLDER_MARKS.fullmatch(token) or _FOLDER_DECORATED.fullmatch(token)):
         return ()
     marks = tuple(mark for mark, words in _FOLDER_WORD_MARKS if words.search(token))
     # 番号文件夹上单写「无码」说的是番号的类型, 不是这一份的版本

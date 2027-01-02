@@ -30,7 +30,7 @@ from ..library import outputs
 from ..media.nfo_backup import NfoLookup
 from ..media.nfo_marks import _locate_nfo
 from ..parsing import ContentType, Mosaic, effective_mosaic, parse_file_info
-from ..parsing.file_info import combine_marks, name_mosaic
+from ..parsing.file_info import combine_marks, name_mosaic, says_uncensored_leak
 from ..parsing.nfo_files import is_nfo_backup, mirror_source_name
 from ..parsing.version_folders import folder_version
 from ..sources.safeopen import DatabaseUnavailable
@@ -90,6 +90,8 @@ def _text_mark(text: str) -> Mosaic | None:
     # 「AI破解」标签是整部片的 (片里任一份是就写进每一份的 NFO), 不当作这一份的标记; 这种文件本身记为破解.
     if _PREFIX_RE.match(text) or _AI_CRACK_TAG.search(text):
         return None
+    if says_uncensored_leak(text) and not any(word in text for word in _NFO_KEYWORDS[0][1]):
+        return Mosaic.UNCENSORED  # (fork) D1265
     lowered = text.casefold()
     for mark, words in _NFO_KEYWORDS:
         if any(word in lowered for word in words):
@@ -108,6 +110,20 @@ def _version_of_mark(mark: Mosaic, content_type: ContentType | None) -> Duplicat
     if effective is Mosaic.UNCENSORED:
         return DuplicateVersion.UNCENSORED
     return DuplicateVersion.CRACKED
+
+
+def _nfo_says_uncensored_leak(video: Path, trailer_pattern: str | None) -> bool:
+    """(fork) Amane 写的 NFO 里有没有「无码流出」的标签."""
+    for nfo in _amane_nfo_candidates(video, trailer_pattern):
+        try:
+            root = _parse_xml(nfo.read_bytes())
+        except OSError:
+            continue
+        if root is not None and any(
+            says_uncensored_leak(e.text or "") for e in (*root.iter("tag"), *root.iter("genre"))
+        ):
+            return True
+    return False
 
 
 def _nfo_marks_of(path: Path) -> tuple[Mosaic | None, bool]:
@@ -387,7 +403,8 @@ def ruled_version(path: str | Path, content_type: ContentType | None) -> Duplica
     if (ruled := folder_version(path)) is None:
         return None
     version = DuplicateVersion(ruled)
-    if version is DuplicateVersion.UNCENSORED and content_type is ContentType.CENSORED:
+    censored = content_type is ContentType.CENSORED and not says_uncensored_leak(Path(path).parent)
+    if version is DuplicateVersion.UNCENSORED and censored:
         return DuplicateVersion.CRACKED
     return version
 
@@ -404,20 +421,32 @@ def file_version(
     """
     mark, special = nfo_marks(Path(media.path), trailer_pattern) if disk else (None, False)
     if mark is not None:
-        return FileVersion(_version_of_mark(mark, content_type), VersionSource.NFO, special)
+        version = _version_of_mark(mark, content_type)
+        if mark is Mosaic.UNCENSORED and _nfo_says_uncensored_leak(Path(media.path), trailer_pattern):
+            version = DuplicateVersion.UNCENSORED
+        return FileVersion(version, VersionSource.NFO, special)
     named = name_mosaic(Path(media.path).name)
+    name_leak = says_uncensored_leak(Path(media.path).name)  # (fork) D1265: 有码番号上也归无码
     if (ruled := ruled_version(media.path, content_type)) is not None:
         # 文件名只写「无码」、文件夹写着破解或流出的不算不符 (无码破解、无码流出)
-        qualifier = named is Mosaic.UNCENSORED and ruled in (DuplicateVersion.CRACKED, DuplicateVersion.LEAKED)
+        marked = (DuplicateVersion.CRACKED, DuplicateVersion.LEAKED)
+        absorbs = (*marked, DuplicateVersion.UNCENSORED)
+        qualifier = named is Mosaic.UNCENSORED and not name_leak and ruled in absorbs
         said = None if named is None or qualifier else _version_of_mark(named, content_type)
+        if name_leak and named is Mosaic.UNCENSORED:
+            said = DuplicateVersion.UNCENSORED
         # 不读库里记的标记: 落盘前推演给的行只有几列
-        both = {DuplicateVersion.CRACKED, DuplicateVersion.LEAKED} <= {ruled, said}
-        version = DuplicateVersion.CRACKED if both else ruled
+        both = set(marked) <= {ruled, said}
+        # 无码 (含无码流出) 文件夹里写着破解的是无码破解, 算破解
+        broken = ruled is DuplicateVersion.UNCENSORED and said is DuplicateVersion.CRACKED
+        version = DuplicateVersion.CRACKED if both or broken else ruled
         conflict = None if said is ruled else said
         return FileVersion(version, VersionSource.FOLDER, special, conflict, ruled)
     if media.mosaic is not None:
         # 以前记的是流出、文件名现在看得出还写着破解的, 按破解
         stored_mark = combine_marks(media.mosaic, named) or media.mosaic
+        if name_leak and stored_mark is Mosaic.UNCENSORED:
+            return FileVersion(DuplicateVersion.UNCENSORED, VersionSource.FILENAME, special)
         return FileVersion(_version_of_mark(stored_mark, content_type), VersionSource.FILENAME, special)
     if content_type is ContentType.UNCENSORED:
         return FileVersion(DuplicateVersion.UNCENSORED, VersionSource.CONTENT_TYPE, special)
