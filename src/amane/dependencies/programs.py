@@ -25,7 +25,6 @@ from typing import TYPE_CHECKING
 import structlog
 from packaging.version import InvalidVersion, Version
 
-from ..sr.tool import normalize_arch
 from .base import DependencyError
 from .fetch import FetchError
 from .records import read_records, tools_dir
@@ -40,6 +39,14 @@ logger = structlog.get_logger()
 
 class ProgramError(DependencyError):
     """下载不到、内容不对或放不进数据文件夹. 内容直接给用户看."""
+
+
+def _arch() -> str:
+    """本机架构的规范写法."""
+    # (fork, Q630) 函数内导入: ``amane.sr`` 的包初始化会反过来导入本模块, 顶层导入在先导入本模块时成环
+    from ..sr.tool import normalize_arch
+
+    return normalize_arch(platform.machine())
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,11 +95,11 @@ class GithubProgram:
     @property
     def supported(self) -> bool:
         """这台机器有没有官方包."""
-        return (sys.platform, normalize_arch(platform.machine())) in self.assets
+        return (sys.platform, _arch()) in self.assets
 
     def asset(self) -> Asset:
         machine = platform.machine()
-        found = self.assets.get((sys.platform, normalize_arch(machine)))
+        found = self.assets.get((sys.platform, _arch()))
         if found is None:
             raise ProgramError(f"{self.name} 没有适合这台机器的版本: {sys.platform} {machine}")
         return found
@@ -109,7 +116,7 @@ class GithubProgram:
         return tools_dir(data_dir) / self.name / version
 
     def path(self, data_dir: Path, version: str) -> Path:
-        asset = self.assets.get((sys.platform, normalize_arch(platform.machine())))
+        asset = self.assets.get((sys.platform, _arch()))
         inside = asset.executable if asset is not None else ""
         return self.folder(data_dir, version) / (inside or self.executable)
 

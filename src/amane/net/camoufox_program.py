@@ -110,4 +110,4 @@ def package_fix() -> str:
     # 函数内导入: ``net.backends`` 依赖面大, 顶层导入会成环
     from .backends import BROWSER_EXTRA_FIX
 
-    return f"{BROWSER_EXTRA_FIX}; 不带参数的 uv sync 会把 browser extra 删掉"
+    return BROWSER_EXTRA_FIX
