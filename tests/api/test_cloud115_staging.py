@@ -30,7 +30,7 @@ async def _setup(
     save_session(app.state.runtime.config.cold.data_dir, session)
     fake = FakeCloud115()
     monkeypatch.setattr(routes, "build_web_api", lambda *_, **__: fake)
-    root = (await client.get("config")).json()["hot"]["cloud115"]["archive_root"]
+    root = app.state.runtime.config.hot.cloud115.archive_root.strip("/")
     staging = f"/{root}/打包暂存"
 
     async def job(status: Cloud115JobStatus) -> int:
