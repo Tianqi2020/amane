@@ -161,7 +161,13 @@ async def _remember_old_names(repo: RepoDep, code: str, old_pair: tuple[str | No
 
 
 async def _rename(
-    repo: RepoDep, config: ConfigDep, code: str, zh_cn: str | None, zh_tw: str | None, actor: str
+    repo: RepoDep,
+    config: ConfigDep,
+    code: str,
+    zh_cn: str | None,
+    zh_tw: str | None,
+    actor: str,
+    expect: tuple[str | None, str | None] | None = None,  # (fork, Q432) 撤回: 现值仍是它才写
 ) -> GenreNameResponse:
     genre = await _genre(repo, code)
     if genre.kind is GenreKind.ATTR:
@@ -176,9 +182,11 @@ async def _rename(
         new_overrides[code] = (cn, tw)
     await _check_new_names(repo, code, old_overrides, new_overrides, target)
     old = await genre_display_name(repo, target, code)
-    await _remember_old_names(repo, code, old_overrides.get(code, (None, None)))
-    await repo.set_genre_name_override(code, cn, tw)
-    old_pair = old_overrides.get(code)
+    try:
+        old_pair = await repo.set_genre_name_override(code, cn, tw, expect=expect)  # (fork) 改前值与写同一事务
+    except UndoConflictError as exc:
+        raise _conflict(str(exc)) from exc
+    await _remember_old_names(repo, code, old_pair or (None, None))
     await repo.record_genre_change(  # (fork)
         LOG_NAME,
         actor,
@@ -439,10 +447,11 @@ async def revert_genre_change(change_id: int, repo: RepoDep, config: ConfigDep, 
     if item.log == LOG_NAME:
         now = (await repo.list_genre_name_overrides()).get(item.source_name)
         after = item.after or {}
-        if (now or (None, None)) != (after.get("zh_cn"), after.get("zh_tw")):
+        expect = (after.get("zh_cn"), after.get("zh_tw"))
+        if (now or (None, None)) != expect:
             raise _conflict("这个类别的显示名之后又被改过, 没有撤回")
         old = item.before or {}
-        await _rename(repo, config, item.source_name, old.get("zh_cn"), old.get("zh_tw"), actor)
+        await _rename(repo, config, item.source_name, old.get("zh_cn"), old.get("zh_tw"), actor, expect)
         return
     if item.log == LOG_TRANSLATION:
         if item.before is None or item.after is None:
