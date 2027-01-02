@@ -1988,6 +1988,23 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         image_kept -= keep_back.fields
         model_kept_links = model_kept_links and not keep_back.links
         await self._keep_unread_links(result, prior, incoming_raw, payload.number)  # (fork)
+        # (fork, Q516) 按部分重刮这次新抓到快照的站: 评分、链接、站内编号当场并进现值 (只补库里没有的站, 已有的不动)
+        scores = {s.site: s.score for s in result.metadata.scores}
+        external_ids, source_urls = result.metadata.external_ids, result.metadata.source_urls
+        kept_by_scope, keep_links = set(scope.keep_fields), scope.keep_links or model_kept_links
+        if scope.active and prior is not None:
+            fetched_now = set(incoming_raw) - set(prior.raw or {})
+            if MetadataField.SCORE in kept_by_scope and (
+                added := {k: v for k, v in scores.items() if k in fetched_now and k not in (prior.scores or {})}
+            ):
+                scores = {**(prior.scores or {}), **added}
+                kept_by_scope.discard(MetadataField.SCORE)
+            if scope.keep_links and not model_kept_links and fetched_now & {*external_ids, *source_urls}:
+                stored_ids = external_ids if keep_back.links else (prior.external_ids or {})  # 撤下过的不再带回来
+                stored_urls = source_urls if keep_back.links else (prior.source_urls or {})
+                external_ids = {**{k: v for k, v in external_ids.items() if k in fetched_now}, **stored_ids}
+                source_urls = {**{k: v for k, v in source_urls.items() if k in fetched_now}, **stored_urls}
+                keep_links = False
         cast_before = await self._cast_before(payload.number, variant)  # (fork, Q336)
         async with lineage_write("scrape", manual_record=True):
             meta = await self._repo.upsert_metadata(
@@ -2011,9 +2028,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 thumb_urls=thumb_out,
                 trailer_urls=trailer_out,
                 extrafanart_urls=result.metadata.extrafanart_urls,
-                scores={s.site: s.score for s in result.metadata.scores},
-                external_ids=result.metadata.external_ids,
-                source_urls=result.metadata.source_urls,
+                scores=scores,
+                external_ids=external_ids,
+                source_urls=source_urls,
                 field_sources=result.field_sources,
                 # 被身份核对排除的站不再删快照: 带 ``_identity`` 标记随 raw 一起保留 (``current_sources`` 跳过它, 缓存模式重新请求).
                 raw=incoming_raw,
@@ -2024,7 +2041,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 tag_glyph_target=translate_hot.tag_glyph_target() if translator is not None else None,
                 release_locks=released_locks,
                 keep_fields=[
-                    *(f for f in scope.keep_fields if f not in keep_back.fields),
+                    *(f for f in kept_by_scope if f not in keep_back.fields),
                     *adopt_kept,
                     *(
                         f
@@ -2034,7 +2051,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     *unsupplied_kept,
                     *image_kept,
                 ],  # (fork) 按部分重刮: 范围外的字段保持库里现值; 离线采用: 需要模型的字段与图片字段也保持; 取自旧 NFO 的字段、网上没给值的字段保持现值
-                keep_links=scope.keep_links or model_kept_links,
+                keep_links=keep_links,
             )
 
         assert meta.id is not None
