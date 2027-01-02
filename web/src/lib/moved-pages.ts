@@ -38,14 +38,14 @@ export const MOVED_PAGES: readonly MovedPage[] = [
   {
     from: "/settings",
     when: { section: "javlibrary_sync" },
-    to: "/forum-links",
-    search: { tab: "javlibrary" },
+    to: "/feeds/sources",
+    search: { panel: "javlibrary" },
   },
   {
-    from: "/feeds/sources",
-    when: { panel: "javlibrary" },
-    to: "/forum-links",
-    search: { tab: "javlibrary" },
+    from: "/forum-links",
+    when: { tab: "javlibrary" },
+    to: "/feeds/sources",
+    search: { panel: "javlibrary" },
   },
 ];
 

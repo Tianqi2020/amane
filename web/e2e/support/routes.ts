@@ -61,8 +61,8 @@ export const PAGE_URLS: Record<string, string[]> = {
     "/data?tab=history&view=cast", // (fork, Q336) 演员表改动视图
   ],
   "/feeds": ["/feeds"],
-  "/feeds/sources": ["/feeds/sources"],
-  "/forum-links": ["/forum-links", "/forum-links?tab=javlibrary"],
+  "/feeds/sources": ["/feeds/sources", "/feeds/sources?panel=javlibrary"],
+  "/forum-links": ["/forum-links"],
   "/libraries": ["/libraries"],
   "/libraries/$libraryId": ["/libraries/{library:媒体库 1}", "/libraries/{library:媒体库 2}"],
   // 只剩跳转的地址留空, 跳转由 uat-shell.spec.ts 按 src/lib/moved-pages.ts 逐条打开.

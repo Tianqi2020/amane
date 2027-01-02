@@ -161,6 +161,7 @@ export const REMEMBERED_PAGES: Readonly<Record<string, PageRule>> = {
       feed: "once",
       q: "once",
       page: "once",
+      panel: "once",
     },
   },
   "/libraries/$libraryId": {

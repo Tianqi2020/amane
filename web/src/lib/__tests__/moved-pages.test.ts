@@ -25,12 +25,12 @@ describe("movedTo: 旧地址一步到新位置", () => {
       { tab: "lineage", numbers: "ABC-001" },
     ],
     ["/settings", { section: "connections" }, "/settings", { section: "accounts" }],
-    ["/settings", { section: "javlibrary_sync" }, "/forum-links", { tab: "javlibrary" }],
+    ["/settings", { section: "javlibrary_sync" }, "/feeds/sources", { panel: "javlibrary" }],
     [
-      "/feeds/sources",
-      { panel: "javlibrary", q: "a" },
       "/forum-links",
       { tab: "javlibrary", q: "a" },
+      "/feeds/sources",
+      { panel: "javlibrary", q: "a" },
     ],
   ])("%s %o → %s", (path, search, to, expected) => {
     expect(movedTo(path, search)).toEqual({ to, search: expected });

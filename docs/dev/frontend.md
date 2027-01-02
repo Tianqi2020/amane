@@ -20,9 +20,9 @@
 | **Files** | `/libraries/$libraryId` | `routes/libraries.$libraryId.tsx` | `components/library/` (文件表与扫描 / 整理入口) |
 | **Files** | `/cloud115` | `routes/cloud115.tsx` | (fork) `components/cloud115/` (见 [cloud115.md](cloud115.md)) |
 | **Files** | `/transcode` | `routes/transcode.tsx` | (fork) `components/transcode/` (见 [transcode.md](transcode.md)) |
-| **Fetch** | `/feeds/sources` | `routes/feeds.sources.tsx` | `components/feeds/feed-sources-table.tsx`, `lib/feeds/opml.ts` |
+| **Fetch** | `/feeds/sources` | `routes/feeds.sources.tsx` | `components/feeds/feed-sources-table.tsx`, `lib/feeds/opml.ts`, JavLibrary 同步抽屉 `?panel=javlibrary` (`components/javlibrary-sync/`) |
 | **Fetch** | `/feeds` | `routes/feeds.tsx` (页头与「阅读 / 订阅源」切换) + `feeds.index.tsx` | `components/feeds/feed-reader.tsx` / `feed-sidebar.tsx`, `lib/feeds/` |
-| **Fetch** | `/forum-links` | `routes/forum-links.tsx` | 分页 (`?tab=`): 链接、追踪列表、下载列表 (`components/forum/`, 见 [forum-download.md](forum-download.md)), JavLibrary 同步 (`components/javlibrary-sync/`) |
+| **Fetch** | `/forum-links` | `routes/forum-links.tsx` | 分页 (`?tab=`): 链接、追踪列表、下载列表 (`components/forum/`, 见 [forum-download.md](forum-download.md)) |
 | **Progress** | `/tasks` | `routes/tasks.tsx` | `components/task/task-tree.tsx`, `lib/task/`; `?tab=schedules` 是定时任务分页 (`components/schedule/schedules-page.tsx`, `components/cron-picker/`, `lib/cron.ts`) |
 | **Browse** | `/series-gaps` | `routes/series-gaps.tsx` | 系列补全总览 / 订阅 (共用 `series-filter-bar.tsx` 与 `lib/series-list-filter.ts`: 搜索、种类多选、缺口 / 订阅 / 新片 / 出错筛选都存进地址, 查询、排序、分页在 `GET /series-catalogs` 接口层, 详情页靠 `from` 返回原状态); 系列详情页 (`/catalog/series/$facetId`) 的「全部作品」区在 `components/series/` |
 | **Progress** | `/nfo-reviews` | `routes/nfo-reviews.tsx` | 「待处理」: 分页 (`?tab=`) 按要定的是什么分组 (`TAB_GROUPS`; `components/reviews/`); 导入 / 还原入口在 `components/library/library-media-table.tsx` |

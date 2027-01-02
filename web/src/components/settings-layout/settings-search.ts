@@ -15,10 +15,10 @@ import { foldText } from "@/lib/fold-text";
 import type { ResolvedGroup, ResolvedPage } from "./resolve";
 import { SITE_CONFIG_PATH, siteCredentialKeys } from "./site-credential-keys";
 
-/** 点结果后去哪: 设置页的某处, 或 (JavLibrary 同步的设置在「下载」页里) 别的页面. */
+/** 点结果后去哪: 设置页的某处, 或 (JavLibrary 同步的设置在「订阅源」页里) 别的页面. */
 export type SettingsHitTarget =
   | { to: "/settings"; search: { section: string; block?: string; field?: string } }
-  | { to: "/forum-links"; search: { tab: "javlibrary" } };
+  | { to: "/feeds/sources"; search: { panel: "javlibrary" } };
 
 export interface SettingEntry {
   /** 索引内唯一. */
@@ -122,7 +122,7 @@ export function buildSettingsIndex(
   for (const page of pages) {
     const pageLabel = texts.page(page);
     const external: SettingsHitTarget | null = page.hidden
-      ? { to: "/forum-links", search: { tab: "javlibrary" } }
+      ? { to: "/feeds/sources", search: { panel: "javlibrary" } }
       : null;
     out.push(
       entry(

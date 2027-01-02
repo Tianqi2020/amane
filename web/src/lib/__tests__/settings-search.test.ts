@@ -104,9 +104,9 @@ describe("设置搜索", () => {
     expect(searchSettings(index, query).map((hit) => hit.pageId)).toContain(page);
   });
 
-  it("JavLibrary 同步的设置在「下载」页, 结果指到那里", () => {
+  it("JavLibrary 同步的设置在「订阅源」页, 结果指到那里", () => {
     const hit = searchSettings(index, "JavLibrary 同步")[0];
-    expect(hit?.target).toEqual({ to: "/forum-links", search: { tab: "javlibrary" } });
+    expect(hit?.target).toEqual({ to: "/feeds/sources", search: { panel: "javlibrary" } });
   });
 
   it("不带站点名时, 站点的同一项只列一次", () => {

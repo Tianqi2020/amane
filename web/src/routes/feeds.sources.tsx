@@ -1,6 +1,6 @@
-import { Badge, Button, Group, Text, TextInput } from "@mantine/core";
+import { Badge, Button, Drawer, Group, Text, TextInput } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { IconFilter, IconPlus, IconSearch, IconX } from "@tabler/icons-react";
+import { IconFilter, IconPlus, IconRefresh, IconSearch, IconX } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, stripSearchParams } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -29,6 +29,7 @@ import {
 import { FeedSourceFilterControls } from "@/components/feeds/feed-source-filters";
 import { FeedSourcesTable } from "@/components/feeds/feed-sources-table";
 import { OpmlImportButton } from "@/components/feeds/opml-import";
+import { JavlibrarySyncPanel } from "@/components/javlibrary-sync/javlibrary-sync-panel";
 import { useNarrowViewport } from "@/hooks/use-narrow-viewport";
 import { useResettingState } from "@/hooks/use-resetting-state";
 import { extractErrorMessage } from "@/lib/api-error";
@@ -55,6 +56,8 @@ const sourcesSearchSchema = z.object({
   sort_by: z.enum(FEED_SOURCE_SORT_FIELDS).catch("group").default("group"),
   order: z.enum(SORT_ORDERS).catch("asc").default("asc"),
   page: z.coerce.number().int().min(1).catch(1).default(1),
+  /** (fork, R-110) 打开右侧的 JavLibrary 同步. */
+  panel: z.enum(["javlibrary"]).optional().catch(undefined),
 });
 
 export const Route = createFileRoute("/feeds/sources")({
@@ -184,6 +187,7 @@ function FeedSourcesPage() {
       sort_by: FeedSourceSortField;
       order: "asc" | "desc";
       page: number;
+      panel: "javlibrary" | undefined;
     }>,
     options?: { replace: boolean },
   ) {
@@ -243,11 +247,21 @@ function FeedSourcesPage() {
           </Text>
         }
         actions={
-          <OpmlImportButton
-            existingUrls={new Set(feeds.map((feed) => feed.url))}
-            groupOptions={groupOptions}
-            onImported={invalidate}
-          />
+          <Group gap="sm">
+            <OpmlImportButton
+              existingUrls={new Set(feeds.map((feed) => feed.url))}
+              groupOptions={groupOptions}
+              onImported={invalidate}
+            />
+            {/* (fork, R-110) */}
+            <Button
+              variant="default"
+              leftSection={<IconRefresh size={16} />}
+              onClick={() => patchSearch({ panel: "javlibrary" })}
+            >
+              {t("javlibrarySync.title")}
+            </Button>
+          </Group>
         }
         primaryAction={
           <Button leftSection={<IconPlus size={16} />} onClick={() => openCreate()}>
@@ -342,6 +356,17 @@ function FeedSourcesPage() {
           />
         )}
       </BrowsePageShell>
+
+      {/* (fork, R-110) JavLibrary 同步放在订阅源里 */}
+      <Drawer
+        opened={search.panel === "javlibrary"}
+        onClose={() => patchSearch({ panel: undefined })}
+        position="right"
+        size="xl"
+        title={<Text fw={600}>{t("javlibrarySync.title")}</Text>}
+      >
+        {search.panel === "javlibrary" && <JavlibrarySyncPanel />}
+      </Drawer>
 
       <FormModal
         opened={createOpen}
