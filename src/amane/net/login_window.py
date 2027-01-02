@@ -66,6 +66,7 @@ BROWSER_PREFS: dict[str, bool] = {
 }
 
 
+# (fork) 下面两个是进程级登记 (所有实例共用, 关停时要找得到), 不是可改的配置
 _MANAGERS: weakref.WeakSet[LoginWindowManager] = weakref.WeakSet()
 _PROFILES_IN_USE: set[str] = set()
 

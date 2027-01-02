@@ -373,6 +373,32 @@ def _rejection(name: str, pages: Sequence[StoredPage], old: MediaMetadata) -> Ou
     return None
 
 
+def _changed_fields(old: MediaMetadata, result: MediaMetadata, stored: Mapping[str, Any]) -> tuple[str, ...]:
+    """(fork) 重新解析的结果和存着的快照差在哪些字段."""
+    before = comparable_payload(old.source_dump())
+    after = comparable_payload(result.source_dump())
+    assert isinstance(before, Mapping)
+    assert isinstance(after, Mapping)
+    # ``placeholder_values`` 只是「滤掉过什么」的记录, 单独变化不算; 旧快照里本身带占位值的 (落盘内容与读出来的不同) 要改写.
+    return tuple(
+        sorted(
+            key
+            for key in set(before) | set(after)
+            if key != "placeholder_values"
+            and (before.get(key) != after.get(key) or (key in stored and _empty(after.get(key)) != _empty(stored[key])))
+        )
+    )
+
+
+def _carry_over(old: MediaMetadata, result: MediaMetadata) -> None:
+    """(fork) 存档页里没有、要从旧快照带过来的字段."""
+    if old.series_works and not result.series_works:  # (fork) 系列页的作品清单不在存档页里, 丢了系列就过不了闸
+        result.series_works = old.series_works
+    for key in _ENGINE_FIELDS:
+        if key in old.model_fields_set and key not in result.model_fields_set:
+            setattr(result, key, getattr(old, key))
+
+
 async def reparse_payload(
     site: str, row: Mapping[str, Any], pages: Sequence[StoredPage], web: ReplayWebClient | None = None
 ) -> Outcome:
@@ -412,26 +438,10 @@ async def reparse_payload(
     before_url = old.source_url if name in _SAME_PAGE_SITES else None
     if before_url and result.source_url and url_key(normalize_detail_url(before_url)) != url_key(result.source_url):
         return Outcome("kept", "详情页变了: 读到的不是原来那一页")
-    if old.series_works and not result.series_works:  # (fork) 系列页的作品清单不在存档页里, 丢了系列就过不了闸
-        result.series_works = old.series_works
-    for key in _ENGINE_FIELDS:
-        if key in old.model_fields_set and key not in result.model_fields_set:
-            setattr(result, key, getattr(old, key))
+    _carry_over(old, result)
     if lost := [f for f in lost_fields(old, result) if f not in _INTENDED_REMOVALS.get(name, ())]:
         return Outcome("kept", "字段变空: " + "、".join(lost))
-    before = comparable_payload(old.source_dump())
-    after = comparable_payload(result.source_dump())
-    assert isinstance(before, Mapping)
-    assert isinstance(after, Mapping)
-    # ``placeholder_values`` 只是「滤掉过什么」的记录, 单独变化不算; 旧快照里本身带占位值的 (落盘内容与读出来的不同) 要改写.
-    changed = tuple(
-        sorted(
-            key
-            for key in set(before) | set(after)
-            if key != "placeholder_values"
-            and (before.get(key) != after.get(key) or (key in stored and _empty(after.get(key)) != _empty(stored[key])))
-        )
-    )
+    changed = _changed_fields(old, result, stored)
     if not changed:
         return Outcome("same")
     return Outcome("updated", changed=changed, payload=result.source_dump())

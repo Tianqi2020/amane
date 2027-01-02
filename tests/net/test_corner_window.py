@@ -961,7 +961,7 @@ async def test_confirm_defers_background_window_and_raises_banner_once() -> None
         html, failure = result
         assert html is None and failure is not None and failure.message == BROWSER_PAUSED_DETAIL  # 推迟: 没发请求
     assert launcher.calls == []  # 不问就不开窗
-    assert backend.pending_scopes() == ["javlibrary"]
+    assert sorted(backend._pending) == ["javlibrary"]
     assert events == [("javlibrary", True)]  # 横幅只登记一次
 
 
@@ -1026,7 +1026,7 @@ async def test_confirm_off_opens_window_without_asking() -> None:
         on_pending=lambda site, pending: events.append((site, pending)),
     )
     assert await _fetch(backend) == (OK_HTML, None)
-    assert len(launcher.calls) == 1 and backend.pending_scopes() == []
+    assert len(launcher.calls) == 1 and sorted(backend._pending) == []
     assert ("javlibrary", True) not in events
 
 
@@ -1050,11 +1050,11 @@ async def test_open_on_request_opens_the_waiting_url_and_clears_banner() -> None
     events: list[tuple[str, bool]] = []
     backend = _asking(launcher, events, clock=clock, blocker=lambda _idle: StopReason.USER_ACTIVE)
     await _fetch(backend)  # 后台要开窗 -> 等确认
-    assert backend.pending_scopes() == ["javlibrary"]
+    assert sorted(backend._pending) == ["javlibrary"]
     # 用户点按钮: 不看「在用电脑」, 开等确认时记下的网址
     assert await backend.open_on_request("javlibrary", "https://www.javlibrary.com/cn/") == (OK_HTML, None)
     assert launcher.page is not None and launcher.page.goto_calls == [URL]
-    assert backend.pending_scopes() == [] and events[-1] == ("javlibrary", False)
+    assert sorted(backend._pending) == [] and events[-1] == ("javlibrary", False)
     assert backend.has_clearance("javlibrary")
     # 凭证在手: 后台请求直连, 不再问
     assert await _fetch(backend) == (OK_HTML, None)
@@ -1083,7 +1083,7 @@ async def test_open_on_request_failure_keeps_banner() -> None:
     await _fetch(backend)
     result = await backend.open_on_request("javlibrary", URL)
     assert result is not None and corner_code_of(result[1]) is CornerCode.TIMEOUT
-    assert backend.pending_scopes() == ["javlibrary"]  # 没过: 横幅留着, 可以再点
+    assert sorted(backend._pending) == ["javlibrary"]  # 没过: 横幅留着, 可以再点
 
 
 @pytest.mark.asyncio
@@ -1094,11 +1094,11 @@ async def test_reachable_solver_clears_banner(later: tuple[str, None]) -> None:
     pool, solver = _pool(corner, solver=_ChainBackend(SOLVER_DOWN))
     html, failure = await pool.get_page(URL, scope="javlibrary")
     assert html is None and failure is not None and failure.message == BROWSER_PAUSED_DETAIL
-    assert corner.pending_scopes() == ["javlibrary"]
+    assert sorted(corner._pending) == ["javlibrary"]
     assert not pool.paused("javlibrary")  # 等确认不算失败
     solver.results = [later]
     assert await pool.get_page(URL, scope="javlibrary") == later
-    assert corner.pending_scopes() == [] and events[-1] == ("javlibrary", False)
+    assert sorted(corner._pending) == [] and events[-1] == ("javlibrary", False)
 
 
 @pytest.mark.asyncio

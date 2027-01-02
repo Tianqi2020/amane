@@ -63,11 +63,7 @@ RELEASE_TTL_S = 600.0
 """没查到官方版本时隔多久再查; 查到的另由 ``ReleaseChecker`` 缓存一小时."""
 FORUM_ID = TARGET_KEY
 
-_probe_cache: dict[str, tuple[float, object]] = {}
-
-
-def reset_probe_cache() -> None:
-    _probe_cache.clear()
+_probe_cache: dict[str, tuple[float, object]] = {}  # (fork) 进程级缓存: 连接页反复打开不重复探测
 
 
 def _checks(site: str) -> list[ConnectionCheck]:

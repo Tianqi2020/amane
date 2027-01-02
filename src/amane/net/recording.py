@@ -62,7 +62,7 @@ def skip_body_recording() -> Generator[None]:
 
 
 def bind_http_recorder_lookup(lookup: Callable[[], HttpExchangeRecorder | None]) -> None:
-    """通常为 observability.get_recorder."""
+    """通常为 observability.get_recorder. (fork) ``global``: 进程级的唯一查找函数, 启动时绑定一次."""
     global _recorder_lookup
     _recorder_lookup = lookup
 

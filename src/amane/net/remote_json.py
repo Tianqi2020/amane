@@ -13,6 +13,8 @@ import json
 import re
 from typing import Any, Protocol
 
+from curl_cffi.requests import Response
+
 
 class _Response(Protocol):
     @property
@@ -53,7 +55,7 @@ def loads(content: bytes | str) -> Any:
 
 def response_json(resp: _Response) -> Any:
     """curl_cffi ``Response`` (或同样带 ``content`` / ``text`` 的对象) 的 JSON."""
-    charset: str | None = getattr(resp, "charset_encoding", None)
+    charset = resp.charset_encoding if isinstance(resp, Response) else None
     if charset is not None and charset.lower().replace("_", "-") not in _NATIVE_ENCODINGS:
         return loads(resp.text)
     return loads(resp.content)

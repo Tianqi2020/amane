@@ -53,6 +53,8 @@ from .cookie_import import registered_domain
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterable, Mapping
 
+    from curl_cffi.requests import Response
+
     from ..config import SiteConfig
 
     type _Cookies = tuple[dict[str, str], dict[str, float]]
@@ -93,6 +95,9 @@ MAX_SUSPEND_SECONDS = 7 * 24 * 3600
 """页面写的恢复时间最多信到这么远 (解析错 / 页面里别处的日期不能把一个站停上几年)."""
 PAST_SUSPEND_SECONDS = 3600
 """页面写的恢复时间已经过去 (服务器时区解析偏差 / 时钟差): 1 小时后放一个探测去看看."""
+
+STATE_SAVE_INTERVAL_S = 5.0
+"""(fork, Q413) 请求计数最多这么久重写一次状态文件."""
 
 PROBE_TIMEOUT = 300.0
 """到期后放行的那个探测请求, 这么久还没结束就当它丢了, 允许下一个来探测."""
@@ -168,18 +173,12 @@ def parse_set_cookie(header: str, now: float) -> SetCookie | None:
     return SetCookie(name=name, value=value, expires=None if delete else expires, delete=delete, domain=domain)
 
 
-def response_set_cookies(resp: Any) -> list[tuple[str, str]]:
+def response_set_cookies(resp: Response) -> list[tuple[str, str]]:
     """应答 (含重定向途中各跳) 的 ``Set-Cookie`` 头原文, 每条带它所属那一跳的 URL (逐跳按各自的主机归属)."""
     out: list[tuple[str, str]] = []
-    history = list(getattr(resp, "history", None) or ())
-    for item in (*history, resp):
-        headers = getattr(item, "headers", None)
-        if headers is None:
-            continue
-        get_list = getattr(headers, "get_list", None)
-        values = get_list("set-cookie") if get_list is not None else [headers.get("set-cookie")]
-        hop = str(getattr(item, "url", "") or "")
-        out.extend((hop, v) for v in values if v)
+    for item in (*(resp.history or ()), resp):
+        hop = str(item.url or "")
+        out.extend((hop, v) for v in item.headers.get_list("set-cookie") if v)
     return out
 
 
@@ -507,6 +506,8 @@ class SessionStore:
         self._dirty: set[str] = set()
         self._last_flush: dict[str, float] = {}
         self._timer: asyncio.TimerHandle | None = None
+        self._state_timer: asyncio.TimerHandle | None = None  # (fork, Q413) 请求计数的延后写盘
+        self._state_saved_at = float("-inf")  # (fork, Q413)
         self._counter = itertools.count(1)
         self.last_seq = 0
 
@@ -767,7 +768,31 @@ class SessionStore:
                 session.backfill_hits.append(now)
                 hit = True
         if hit:
+            self._save_state_soon()
+
+    def _save_state_soon(self) -> None:
+        """(fork, Q413) 只多记了请求时间时不必每次重写整份状态文件: 间隔 ``STATE_SAVE_INTERVAL_S`` 内的并成一次 (停用等
+        其它变化照旧立即写); 退出前 ``flush`` 补写. 没有事件循环 (同步调用) 时立即写."""
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
             self._save_state()
+            return
+        wait = self._state_saved_at + STATE_SAVE_INTERVAL_S - self._clock()
+        if wait <= 0:
+            self._state_saved_at = self._clock()
+            self._save_state()
+        elif self._state_timer is None:
+            self._state_timer = loop.call_later(wait, self._save_pending_state)
+
+    def _save_pending_state(self) -> None:
+        """(fork, Q413) 把延后的请求计数写下去."""
+        if self._state_timer is None:
+            return
+        self._state_timer.cancel()
+        self._state_timer = None
+        self._state_saved_at = self._clock()
+        self._save_state()
 
     def budget_status(self, site: str) -> tuple[int, int] | None:
         session = self._sessions.get(site)
@@ -841,6 +866,9 @@ class SessionStore:
 
     def _save_state(self) -> None:
         """整份原子写 (临时文件 + 替换). 失败只记警告: 状态丢了最坏是重启后少记一段预算, 不能挡住刮削."""
+        if self._state_timer is not None:  # (fork, Q413) 这次整份写出, 延后的那次不必再写
+            self._state_timer.cancel()
+            self._state_timer = None
         if self._state_path is None:
             return
         now = self.wall_clock()
@@ -923,6 +951,7 @@ class SessionStore:
 
     def flush(self) -> None:
         """立即写出全部脏站点 (退出前调用), 不受间隔限制."""
+        self._save_pending_state()  # (fork, Q413)
         if self._timer is not None:
             self._timer.cancel()
             self._timer = None

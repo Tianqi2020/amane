@@ -36,7 +36,7 @@ from ..enums import CLEARANCE_SITES, SITES_WITHOUT_EXIT_SCOPE
 from ..live_setting import live
 from .errors import FailureKind, FailureReason, RequestFailure
 from .exit_errors import ExitsUnavailable
-from .http import _DOMAIN_KEY_PREFIX, HostPace
+from .http import DOMAIN_KEY_PREFIX, HostPace
 from .limiter_book import LIMITER_BOOK_KEY, LimiterBook
 from .original_route import note_exit_use
 from .site_session import bound_session
@@ -500,13 +500,12 @@ class HostLimits:
     (``surfshark_line.NO_NEW_S``); ``None`` = 不限."""
 
 
+_SEESAAWIKI_SITES = ("sougouwiki", "sougouwiki_film", "avwiki_perfect")  # (fork) 共用 seesaawiki.jp 的来源
 HOST_LIMITS: Mapping[str, HostLimits] = {
     "www.minnano-av.com": HostLimits(
         6.0, ("minnano", "minnano_film"), total_multiple=4.0, pause_all=True, max_new_blocked=6
     ),
-    "seesaawiki.jp": HostLimits(
-        5.0, ("sougouwiki", "sougouwiki_film", "avwiki_perfect"), single_flight=True, pause_all=True
-    ),
+    "seesaawiki.jp": HostLimits(5.0, _SEESAAWIKI_SITES, single_flight=True, pause_all=True),
 }
 """(fork) 主机 → 限速层次. 没有登记的主机只按站点设置限速."""
 SEVERAL_IPS = 2
@@ -551,9 +550,7 @@ def host_limits(host: str) -> HostLimits | None:
 
 EXIT_SINGLE_FLIGHT_HOSTS = frozenset(host for host, limits in HOST_LIMITS.items() if limits.single_flight)
 """(fork) 按出口各算时, 每个 IP 同时在途最多一个请求的主机."""
-DIRECT_AND_DEFAULT_SITES: Mapping[str, tuple[str, ...]] = {
-    "seesaawiki.jp": ("sougouwiki", "sougouwiki_film", "avwiki_perfect")
-}
+DIRECT_AND_DEFAULT_SITES: Mapping[str, tuple[str, ...]] = {"seesaawiki.jp": _SEESAAWIKI_SITES}
 """(fork) 主机 → 共用它的来源. 这些站没有账号, 按 IP 限速 (用户 12-17: 几个 IP 就能并行), 直连也能用; 可其中有的默认关着「使用代理」,
 按通常规则整个主机不加默认出口, 只剩直连一个 IP. 所以只要它们都没自己配出口 / 专用代理 / cookie, 这个主机就走直连加 ``network.default_exits``."""
 ACCOUNT_EXITS_KEY = "account_exits"
@@ -890,7 +887,7 @@ class ExitRouter:
             return found
         labels = host.lower().split(".")
         for i in range(len(labels) - 1):
-            plan = self._plans.get(_DOMAIN_KEY_PREFIX + ".".join(labels[i:]))
+            plan = self._plans.get(DOMAIN_KEY_PREFIX + ".".join(labels[i:]))
             if plan is not None:
                 return plan
         return None
@@ -1226,7 +1223,7 @@ class ExitRouter:
             if site in with_accounts:  # (fork) 多账号站: 每个账号一个出口, 各一份限速与并发名额
                 specs = _account_plan(site, cfg, network, named, direct, global_spec, account_exits)
                 reserved.update(keys)
-                pages = [key for key in keys if not key.startswith(_DOMAIN_KEY_PREFIX)]
+                pages = [key for key in keys if not key.startswith(DOMAIN_KEY_PREFIX)]
                 if pages:  # 填了 ``base_url`` 时请求发往它
                     own = httpx.URL(cfg.base_url).host if cfg.base_url else None
                     account_hosts[site] = own if own in pages else pages[0]
@@ -1304,13 +1301,13 @@ _ACCOUNT_SITES: frozenset[str] = frozenset(SITES_WITHOUT_EXIT_SCOPE)  # (fork) �
 def _site_keys(
     site: str, base_url: str | None, site_urls: Mapping[str, list[str]], asset_domains: Mapping[str, Iterable[str]]
 ) -> list[str]:
-    """站点的 host 键: 站点网址与 ``base_url`` 的 host, 加图床域 (``_DOMAIN_KEY_PREFIX`` + 域名, 含子域); 去重保序."""
+    """站点的 host 键: 站点网址与 ``base_url`` 的 host, 加图床域 (``DOMAIN_KEY_PREFIX`` + 域名, 含子域); 去重保序."""
     keys: list[str] = []
     for url in (*site_urls.get(site, []), base_url):
         host = httpx.URL(url).host if url else None
         if host:
             keys.append(host)
-    keys.extend(_DOMAIN_KEY_PREFIX + d.strip(".").lower() for d in asset_domains.get(site, ()))
+    keys.extend(DOMAIN_KEY_PREFIX + d.strip(".").lower() for d in asset_domains.get(site, ()))
     return list(dict.fromkeys(keys))
 
 

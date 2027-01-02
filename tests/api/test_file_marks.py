@@ -23,7 +23,7 @@ from amane.library.rules import UNDO_DIRNAME
 from amane.media import apply_cover_watermarks
 from amane.media.watermarks import user_watermark_dir
 from amane.parsing import ContentType, Mosaic, VideoSize, shows_uncensored
-from amane.sources.resource_context import current_context
+from amane.sources.resource_context import _ctx
 from tests.api.conftest import make_app
 from tests.helpers import tree_snapshot
 
@@ -284,7 +284,7 @@ async def test_source_images_are_fetched_inside_a_resource_context(
     real = file_marks.acquire_first_local
 
     async def spy(urls: list[str], *args: Any, **kwargs: Any) -> Any:
-        seen.append((urls, current_context()))
+        seen.append((urls, _ctx.get(None)))
         return await real(urls, *args, **kwargs)
 
     monkeypatch.setattr(file_marks, "acquire_first_local", spy)

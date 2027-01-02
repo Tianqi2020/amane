@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, cast
 import pytest
 
 from amane.connections.checks import ConnectionChecker
-from amane.connections.collector import reset_probe_cache
+from amane.connections.collector import _probe_cache
 from amane.connections.log import KEY_INVALID, TRIGGER_REQUEST, connection_log
 from amane.net.anon_wall import anon_walls
 from amane.release import ReleaseChecker, ReleaseSnapshot
@@ -48,11 +48,11 @@ def release(monkeypatch: pytest.MonkeyPatch) -> _Release:
 @pytest.fixture(autouse=True)
 def _clean() -> Any:
     connection_log().reset()
-    reset_probe_cache()
+    _probe_cache.clear()
     anon_walls().reset()
     yield
     connection_log().reset()
-    reset_probe_cache()
+    _probe_cache.clear()
     anon_walls().reset()
 
 

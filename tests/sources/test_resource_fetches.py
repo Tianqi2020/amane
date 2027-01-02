@@ -31,7 +31,7 @@ from amane.sources.resource_context import (
     HEAD_UNCHANGED,
     HEAD_UNVERIFIABLE,
     ResourceSites,
-    current_context,
+    _ctx,
     note_resource_fetch,
     resource_context,
 )
@@ -560,7 +560,7 @@ async def test_concurrent_scrapes_do_not_mix_resource_context_or_captured_pages(
                     rendered=False,
                 )
             await gate.wait()  # 两个任务都停在这里, 交错后才继续
-            ctx = current_context()
+            ctx = _ctx.get(None)
             return (ctx.subject_key if ctx else None), [page.url for page in collector.pages]
 
     first, second = asyncio.create_task(task("AAA-001")), asyncio.create_task(task("BBB-002"))

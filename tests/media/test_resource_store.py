@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 from unittest.mock import AsyncMock
 
 import pytest
+from curl_cffi.requests import Headers
 from PIL import Image
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -522,7 +523,8 @@ class TestResolveSource:
 
 
 class _StubResponse:
-    headers: ClassVar[dict[str, str]] = {}
+    headers: ClassVar[Headers] = Headers()
+    history: ClassVar[list[object]] = []
     http_version = 0
 
     def __init__(self, *, url: str, content: bytes = b"", status: int = 200) -> None:

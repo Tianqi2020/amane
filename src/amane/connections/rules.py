@@ -67,6 +67,17 @@ class LoginFacts:
     """(fork) 其他账号选的出口不在代理池里 (或已停用): 不会分到刮削."""
 
 
+def _judge_without_cookie(f: LoginFacts) -> Verdict:
+    """(fork) 设置里没有可用 cookie 时的结论."""
+    if f.cookie_all_expired:
+        return Verdict("error", "cookie_expired", paused=True)
+    if f.anon_paused_until is not None and f.anon_paused_until > f.now:
+        return Verdict("warn", "anon_wall_cooldown", until=f.anon_paused_until)
+    if f.had_cookie_before:
+        return Verdict("error", "cookie_missing", paused=True)
+    return Verdict("warn", "account_unused" if f.extra_account else "guest_mode")
+
+
 def judge_login_site(f: LoginFacts) -> Verdict:
     if not f.enabled or (not f.in_use and not f.has_cookie):
         return Verdict("off", "disabled")
@@ -78,13 +89,7 @@ def judge_login_site(f: LoginFacts) -> Verdict:
         code = "logged_out" if f.circuit_detail == "logged_out" else "login_required"
         return Verdict("error", code, paused=True)
     if not f.has_cookie:
-        if f.cookie_all_expired:
-            return Verdict("error", "cookie_expired", paused=True)
-        if f.anon_paused_until is not None and f.anon_paused_until > f.now:
-            return Verdict("warn", "anon_wall_cooldown", until=f.anon_paused_until)
-        if f.had_cookie_before:
-            return Verdict("error", "cookie_missing", paused=True)
-        return Verdict("warn", "account_unused" if f.extra_account else "guest_mode")
+        return _judge_without_cookie(f)
     if f.cookie_all_expired:
         return Verdict("error", "cookie_expired", paused=True)
     if f.last_state == "logged_out":

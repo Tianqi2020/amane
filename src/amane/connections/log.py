@@ -15,12 +15,15 @@ import time
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import structlog
 
 from .. import failures  # (fork)
 from ..utils.replace import write_via_unique_tmp  # (fork)
+
+if TYPE_CHECKING:
+    from ..net.errors import SourceError
 
 logger = structlog.get_logger()
 
@@ -204,9 +207,9 @@ _LOG = ConnectionLog()
 KEY_REJECTED_STATUSES = frozenset({401, 403})
 
 
-def note_key_failure(site: str, exc: object) -> None:
+def note_key_failure(site: str, exc: SourceError) -> None:
     """需要密钥的来源的请求失败: 站点用 401 / 403 拒绝才记「密钥无效」; 其余失败 (网络、限速、服务端错误) 不说明密钥有没有问题."""
-    status = getattr(exc, "http_status", None)
+    status = exc.http_status
     if status in KEY_REJECTED_STATUSES:
         _LOG.observe(site, TRIGGER_REQUEST, KEY_INVALID, f"http_{status}")
 

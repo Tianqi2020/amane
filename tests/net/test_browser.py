@@ -16,6 +16,7 @@ from structlog.testing import capture_logs
 
 from amane.crawlers.queue_clock import QueueClock, bind_queue_clock
 from amane.enums import BrowserBackendName
+from amane.net import browser as browser_module
 from amane.net.backends import fresh_session_scopes, solver_warmup_urls
 from amane.net.browser import (
     DEFAULT_BACKEND_ORDER,
@@ -28,9 +29,9 @@ from amane.net.browser import (
     _is_timeout,
     _LocalBackend,
     clearance_impersonate,
+    clearance_retry_after,
     filter_clearance_cookies,
     is_selector_timeout,
-    parse_retry_after,
     playwright_proxy,
     solver_proxy,
 )
@@ -1534,7 +1535,7 @@ async def test_solver_clearance_429_retry_only_once_then_falls_back():
     ],
 )
 def test_parse_retry_after_clamps(header: str | None, expected: float):
-    assert parse_retry_after(header) == expected
+    assert clearance_retry_after(header) == expected
 
 
 def test_parse_retry_after_http_date_in_future_is_capped():
@@ -1542,7 +1543,7 @@ def test_parse_retry_after_http_date_in_future_is_capped():
     from email.utils import format_datetime
 
     soon = format_datetime(datetime.now(UTC) + timedelta(seconds=3600), usegmt=True)
-    assert parse_retry_after(soon) == 30.0
+    assert clearance_retry_after(soon) == 30.0
 
 
 @pytest.mark.asyncio
@@ -1843,6 +1844,11 @@ async def test_solver_without_queue_clock_just_runs():
     assert await solver.get_page("https://a.example/1", scope="site-a") == ("<html>https://a.example/1</html>", None)
 
 
+def _pause_remaining(pool: BrowserPool, scope: str) -> float:
+    state = pool._pause_states.get(scope)
+    return max(0.0, state.until - browser_module.time.monotonic()) if state is not None else 0.0
+
+
 def _paused_pool(
     monkeypatch: pytest.MonkeyPatch,
     backend: _ScriptedBackend,
@@ -1881,7 +1887,7 @@ async def test_pool_pause_cap_is_a_setting(
     seen: list[float | None] = []
     for _ in expected:
         await pool.get_page("https://a.example/", scope="a")
-        seen.append(pool.pause_remaining("a"))
+        seen.append(_pause_remaining(pool, "a"))
         now[0] += 3601
     assert seen == expected
 
@@ -1899,7 +1905,7 @@ async def test_pool_pauses_scope_after_consecutive_failures_and_probes_after_exp
     for _ in range(3):
         assert await pool.get_page("https://a.example/", scope="a") == (None, _TIMEOUT)
     assert backend.calls == 3
-    assert pool.pause_remaining("a") == 60.0
+    assert _pause_remaining(pool, "a") == 60.0
 
     html, failure = await pool.get_page("https://a.example/", scope="a")  # 暂停中: 不调用后端
     assert html is None
@@ -1912,7 +1918,7 @@ async def test_pool_pauses_scope_after_consecutive_failures_and_probes_after_exp
     now[0] += 61
     backend._results = [("<html>ok</html>", None)]
     assert await pool.get_page("https://a.example/", scope="a") == ("<html>ok</html>", None)  # 试探通了
-    assert pool.pause_remaining("a") == 0.0
+    assert _pause_remaining(pool, "a") == 0.0
     assert await pool.get_page("https://a.example/", scope="a") == ("<html>ok</html>", None)
 
 
@@ -1929,11 +1935,11 @@ async def test_pool_pause_doubles_when_probe_fails_and_zero_disables(monkeypatch
     now[0] += 61
     await pool.get_page("https://a.example/", scope="a")  # 试探失败
     assert backend.calls == 3
-    assert pool.pause_remaining("a") == 120.0  # 翻倍
+    assert _pause_remaining(pool, "a") == 120.0  # 翻倍
     for _ in range(8):  # 按时长封顶 1 小时, 不按倍数
         now[0] += 3601
         await pool.get_page("https://a.example/", scope="a")
-    assert pool.pause_remaining("a") == 3600.0
+    assert _pause_remaining(pool, "a") == 3600.0
 
     off = _paused_pool(monkeypatch, backend, threshold=0)
     before = backend.calls
@@ -2043,13 +2049,13 @@ async def test_successful_user_check_clears_the_pause_but_a_failed_one_does_not_
     token = pause_bypass.set(True)
     try:
         await pool.get_page("https://a.example/", scope="a")  # 检测失败: 仍暂停
-        assert pool.pause_remaining("a") > 0
+        assert _pause_remaining(pool, "a") > 0
         backend._results = [("<html>ok</html>", None)]
         assert await pool.get_page("https://a.example/", scope="a") == ("<html>ok</html>", None)
     finally:
         pause_bypass.reset(token)
     assert not pool.paused("a")
-    assert pool.pause_remaining("a") == 0.0
+    assert _pause_remaining(pool, "a") == 0.0
 
 
 @pytest.mark.asyncio

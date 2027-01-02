@@ -63,7 +63,7 @@ from compression import zstd
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import IO, TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
 
 import structlog
@@ -1693,33 +1693,28 @@ def _stream_sha256_of_zst(handle: Any) -> str:
     return digest.hexdigest()
 
 
-def _scan_package(path: Path) -> _PackageSummary:
-    """逐个成员流式读一遍包并校验 (每份原文解压后的哈希等于文件名, manifest 里的计数等于实际读到的). 同步, 放进线程里调."""
-    out = _PackageSummary()
-    with tarfile.open(path, "r:zst") as tar:
-        for member in tar:
-            if not member.isfile():
-                continue
-            handle = tar.extractfile(member)
-            if handle is None:
-                continue
-            name = member.name
-            if name == "manifest.json":
-                out.manifest = json.loads(handle.read().decode("utf-8"))
-            elif name == "pages/index.jsonl":
-                for line in handle:
-                    if line.strip():
-                        meta = json.loads(line)
-                        out.page_index[meta["sha256"]] = meta
-            elif name.startswith("pages/") and name.endswith(".zst"):
-                sha = name[len("pages/") : -len(".zst")]
-                if _stream_sha256_of_zst(handle) != sha:
-                    raise ValueError(f"原文 {sha} 解压后哈希对不上")
-                out.page_shas.append(sha)
-            elif name.startswith("rows/") and name.endswith(".jsonl"):
-                table = _table_of(name)
-                if table in out.row_ids:
-                    out.row_ids[table].extend(int(json.loads(line)["id"]) for line in handle if line.strip())
+def _scan_member(out: _PackageSummary, name: str, handle: IO[bytes]) -> None:
+    """(fork) 读包里的一个成员, 结果记进 ``out``."""
+    if name == "manifest.json":
+        out.manifest = json.loads(handle.read().decode("utf-8"))
+    elif name == "pages/index.jsonl":
+        for line in handle:
+            if line.strip():
+                meta = json.loads(line)
+                out.page_index[meta["sha256"]] = meta
+    elif name.startswith("pages/") and name.endswith(".zst"):
+        sha = name[len("pages/") : -len(".zst")]
+        if _stream_sha256_of_zst(handle) != sha:
+            raise ValueError(f"原文 {sha} 解压后哈希对不上")
+        out.page_shas.append(sha)
+    elif name.startswith("rows/") and name.endswith(".jsonl"):
+        table = _table_of(name)
+        if table in out.row_ids:
+            out.row_ids[table].extend(int(json.loads(line)["id"]) for line in handle if line.strip())
+
+
+def _check_counts(out: _PackageSummary) -> None:
+    """(fork) manifest 里的计数与实际读到的一致."""
     if not out.manifest:
         raise ValueError("包里没有 manifest.json")
     counts = out.manifest.get("counts", {})
@@ -1730,6 +1725,20 @@ def _scan_package(path: Path) -> _PackageSummary:
         raise ValueError("原文条数与 manifest 不符")
     if set(out.page_shas) != set(out.page_index):
         raise ValueError("原文与 pages/index.jsonl 不符")
+
+
+def _scan_package(path: Path) -> _PackageSummary:
+    """逐个成员流式读一遍包并校验 (每份原文解压后的哈希等于文件名, manifest 里的计数等于实际读到的). 同步, 放进线程里调."""
+    out = _PackageSummary()
+    with tarfile.open(path, "r:zst") as tar:
+        for member in tar:
+            if not member.isfile():
+                continue
+            handle = tar.extractfile(member)
+            if handle is None:
+                continue
+            _scan_member(out, member.name, handle)
+    _check_counts(out)
     return out
 
 

@@ -27,7 +27,7 @@ from .safeopen import sqlite_uri
 from .store import FETCH_ATTEMPTS, PAGE_FETCHES, SNAPSHOT_SEEN, SNAPSHOTS
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
     from .store import SourcesStore
 
@@ -126,7 +126,7 @@ async def check_pages(
     return report
 
 
-_REPORT_CACHE_MAX = 2
+_REPORT_CACHE_MAX = 2  # (fork) ``_reports`` 是进程级缓存, 只留最近几份
 _reports: OrderedDict[int, PagesCheckReport] = OrderedDict()
 
 
@@ -161,18 +161,30 @@ async def _check_with(
         seen_so_far += 1
         return seen_so_far > offset and (limit is None or seen_so_far <= offset + limit)
 
-    # 页面行归属: 快照自己的页 / seen 行的页 (归到它看到的那份快照) / 失败尝试的页 (没有快照)
-    base = (
-        f"SELECT p.page_sha256, p.url, COALESCE(p.snapshot_id, e.snapshot_id), "
-        "COALESCE(s.site_key, a.site_key), COALESCE(s.subject_kind, a.subject_kind), "
-        "COALESCE(s.subject_key, a.subject_key), COALESCE(s.metadata_id, a.metadata_id) "
-        f"FROM {PAGE_FETCHES} p LEFT JOIN {SNAPSHOT_SEEN} e ON e.id = p.seen_id "
-        f"LEFT JOIN {SNAPSHOTS} s ON s.id = COALESCE(p.snapshot_id, e.snapshot_id) "
-        f"LEFT JOIN {FETCH_ATTEMPTS} a ON a.id = p.attempt_id WHERE p.page_sha256 IS NOT NULL AND "
-    )
+    await _check_hash_only(conn, store, report, keep)
+    await _check_lost(conn, store, report, keep)
+    await _check_no_page(conn, report, keep)
 
+
+# 页面行归属: 快照自己的页 / seen 行的页 (归到它看到的那份快照) / 失败尝试的页 (没有快照)
+_PAGE_OWNER_QUERY = (
+    f"SELECT p.page_sha256, p.url, COALESCE(p.snapshot_id, e.snapshot_id), "
+    "COALESCE(s.site_key, a.site_key), COALESCE(s.subject_kind, a.subject_kind), "
+    "COALESCE(s.subject_key, a.subject_key), COALESCE(s.metadata_id, a.metadata_id) "
+    f"FROM {PAGE_FETCHES} p LEFT JOIN {SNAPSHOT_SEEN} e ON e.id = p.seen_id "
+    f"LEFT JOIN {SNAPSHOTS} s ON s.id = COALESCE(p.snapshot_id, e.snapshot_id) "
+    f"LEFT JOIN {FETCH_ATTEMPTS} a ON a.id = p.attempt_id WHERE p.page_sha256 IS NOT NULL AND "
+)
+
+
+async def _check_hash_only(
+    conn: aiosqlite.Connection,
+    store: SourcesStore,
+    report: PagesCheckReport,
+    keep: Callable[[PageCheckItem], bool],
+) -> None:
     # 1. 只有哈希的页面 (没声称存了正文): 原文库里也没有这个哈希的才算「只有哈希」
-    async with conn.execute(base + "(p.body_stored IS NULL OR p.body_stored = 0)") as cur:
+    async with conn.execute(_PAGE_OWNER_QUERY + "(p.body_stored IS NULL OR p.body_stored = 0)") as cur:
         hash_only = [r for r in await cur.fetchall() if r[3] is not None]
     in_store = await _stored(store, [r[0] for r in hash_only])
     snapshot_ids = sorted({int(r[2]) for r in hash_only if r[0] not in in_store and r[2] is not None})
@@ -201,9 +213,16 @@ async def _check_with(
         )
         report.add(item, keep=keep(item))
 
+
+async def _check_lost(
+    conn: aiosqlite.Connection,
+    store: SourcesStore,
+    report: PagesCheckReport,
+    keep: Callable[[PageCheckItem], bool],
+) -> None:
     # 2. 声称存了正文却不在原文库里: 页面行 body_stored=1, 以及快照 / seen / 尝试的 page_shas
     claims: list[tuple[str, PageCheckItem]] = []
-    async with conn.execute(base + "p.body_stored = 1") as cur:
+    async with conn.execute(_PAGE_OWNER_QUERY + "p.body_stored = 1") as cur:
         for sha, url, snapshot_id, site_key, kind, subject, metadata_id in await cur.fetchall():
             if site_key is not None:
                 sid = None if snapshot_id is None else int(snapshot_id)
@@ -247,6 +266,10 @@ async def _check_with(
         reported.add(key)
         report.add(item, keep=keep(item))
 
+
+async def _check_no_page(
+    conn: aiosqlite.Connection, report: PagesCheckReport, keep: Callable[[PageCheckItem], bool]
+) -> None:
     # 3. 当前快照一个页面都没有 (r18dev 与旧 NFO 另有来源页, 不在此列)
     skipped = " AND ".join(f"s.site_key NOT LIKE '{name}%'" for name in NO_PAGE_SKIPPED_SITES)
     async with conn.execute(

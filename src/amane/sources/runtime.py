@@ -11,6 +11,7 @@ _store: SourcesStore | None = None
 
 
 def set_store(store: SourcesStore | None) -> None:
+    """(fork) ``global``: 进程级唯一入口, 启动时设置."""
     global _store
     _store = store
 

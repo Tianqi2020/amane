@@ -253,10 +253,6 @@ class CornerWindowBackend:
         except Exception:
             return False
 
-    def pending_scopes(self) -> list[str]:
-        """等用户确认开窗的来源."""
-        return sorted(self._pending)
-
     def resolved(self, scope: str) -> None:
         """该来源已经不用开窗了 (solver 过了): 清掉「等你确认」."""
         if self._pending.pop(scope, None) is not None:

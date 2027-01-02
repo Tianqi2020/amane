@@ -154,10 +154,6 @@ def resource_context(
         _ctx.reset(token)
 
 
-def current_context() -> ResourceContext | None:
-    return _ctx.get()
-
-
 async def note_resource_fetch(url: str, outcome: str, **fields: Any) -> None:
     """把一次下载 / 核对结果写进来源库 (``resource_fetches``). 任何失败只记 error, 不抛 (不能影响取图)."""
     store = runtime.get_store()

@@ -15,7 +15,6 @@ Linux 没有显示环境时, 有窗口的方式一律用 camoufox 的 ``headless
 from __future__ import annotations
 
 import json
-import os
 import sys
 from typing import TYPE_CHECKING, Any, cast
 
@@ -25,6 +24,7 @@ from camoufox.async_api import AsyncCamoufox
 from ..enums import ForumWindowMode
 from ..net.browser import playwright_proxy
 from ..net.login_window import BROWSER_PREFS
+from ..net.login_window import has_desktop_display as has_display  # (fork) 判法只写一份
 from .offscreen import DEFAULT_CORNER, CornerSpec, corner_position, guarded, primary_work_area
 
 if TYPE_CHECKING:
@@ -40,13 +40,6 @@ XULSTORE_FILE = "xulstore.json"
 _BROWSER_WINDOW = "chrome://browser/content/browser.xhtml"
 _MAIN_WINDOW = "main-window"
 _WINDOW_SIZE = {"width": "1280", "height": "800", "sizemode": "normal"}
-
-
-def has_display() -> bool:
-    """能不能开有界面的窗口: Linux 上要有 X11 / Wayland 显示, 其它系统视为有."""
-    if sys.platform.startswith("linux"):
-        return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
-    return True
 
 
 def headless_argument(mode: ForumWindowMode, *, display: bool) -> bool | str:

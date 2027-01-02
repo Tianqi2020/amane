@@ -605,12 +605,12 @@ def site_proxy_overrides(
                 # (fork)
                 overrides[host] = value
         for domain in domains.get(str(site), ()):
-            overrides[_DOMAIN_KEY_PREFIX + domain.strip(".").lower()] = value
+            overrides[DOMAIN_KEY_PREFIX + domain.strip(".").lower()] = value
     return overrides
 
 
 # (fork)
-_DOMAIN_KEY_PREFIX = "."
+DOMAIN_KEY_PREFIX = "."
 """``site_proxy_overrides`` 结果里以它开头的键是整域匹配 (含子域), 其余是精确 host."""
 
 
@@ -618,7 +618,7 @@ def _domain_override(overrides: Mapping[str, str | None], host: str) -> tuple[bo
     """按 ``.域名`` 键找 host 所属图床域的站点代理: 由近到远逐级去掉最左一段, 命中第一个即返回."""
     labels = host.lower().split(".")
     for i in range(len(labels) - 1):
-        key = _DOMAIN_KEY_PREFIX + ".".join(labels[i:])
+        key = DOMAIN_KEY_PREFIX + ".".join(labels[i:])
         if key in overrides:
             return True, overrides[key]
     return False, None
@@ -989,6 +989,7 @@ class WebClient:
                 data = None
                 json = None
 
+        # (fork)
         raise RequestError(
             url, RequestFailure(kind=FailureKind.CURL, message=f"重定向超过 {egress.max_redirects} 跳", permanent=True)
         )
@@ -1303,6 +1304,7 @@ class WebClient:
                     # (fork)
                     (logger.info if challenged else logger.warning)(
                         "impersonate rotated",
+                        # (fork)
                         url=redact_url(url),
                         status=resp.status_code,
                         rejected=impersonate,
@@ -1321,6 +1323,7 @@ class WebClient:
             logger.info(
                 "request retry",
                 method=method,
+                # (fork)
                 url=redact_url(url),
                 attempt=retries,
                 max_attempts=attempts,
@@ -1345,6 +1348,7 @@ class WebClient:
         log_failed(
             "request failed",
             method=method,
+            # (fork)
             url=redact_url(url),
             error=failure.message if failure else None,
             attempts=sent,
@@ -1362,6 +1366,7 @@ class WebClient:
             queue_s=queue_s,
             exit_name=exit_name,  # (fork)
         )
+        # (fork)
         raise RequestError(url, failure)
 
     # (fork)

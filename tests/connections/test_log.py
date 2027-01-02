@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import TYPE_CHECKING, cast
 
 import pytest
 
@@ -64,6 +65,10 @@ def test_bad_state_file_is_ignored(tmp_path: Path) -> None:
     assert log.latest("s") is None
 
 
+if TYPE_CHECKING:
+    from amane.net.errors import SourceError
+
+
 class _Exc:
     def __init__(self, status: int | None) -> None:
         self.http_status = status
@@ -75,10 +80,10 @@ def test_key_failure_only_counts_auth_rejections() -> None:
     log = connection_log()
     log.reset()
     try:
-        note_key_failure("stashdb", _Exc(500))
-        note_key_failure("stashdb", _Exc(None))
+        note_key_failure("stashdb", cast("SourceError", _Exc(500)))
+        note_key_failure("stashdb", cast("SourceError", _Exc(None)))
         assert log.latest("stashdb") is None
-        note_key_failure("stashdb", _Exc(401))
+        note_key_failure("stashdb", cast("SourceError", _Exc(401)))
         latest = log.latest("stashdb")
         assert latest is not None and (latest.state, latest.trigger) == (KEY_INVALID, TRIGGER_REQUEST)
     finally:

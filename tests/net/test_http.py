@@ -13,6 +13,7 @@ import pytest
 import structlog.testing
 from curl_cffi import CurlHttpVersion
 from curl_cffi.const import CurlECode
+from curl_cffi.requests import Headers
 from curl_cffi.requests.exceptions import IncompleteRead
 
 from amane.app.runtime import build_network_stack
@@ -104,7 +105,8 @@ class _StubResponse:
         self.url = url
         self.content = content
         self.status_code = status
-        self.headers = headers or {}
+        self.headers = Headers(headers or {})
+        self.history: list[Any] = []
         self._chunks = chunks if chunks is not None else [content]
         self._fail_at_end = fail_at_end
         # 真实 SDK 只在 stream 模式建这个事件; ``_close`` 据此中止传输, 非流式应答上该分支为空操作
