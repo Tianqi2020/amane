@@ -9,7 +9,7 @@ import asyncio
 import json
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING
 
 from parsel import Selector
@@ -139,9 +139,11 @@ from ..media.cover_orient import hd_cover_group, is_dmm_dvd, is_hd_host
 from ..media.duga_cover import DIFFERENT_PICTURE_NOTE, UNREADABLE_NOTE, USED_NOTE
 from ..media.pipeline import first_samples
 from ..media.placeholders import is_placeholder_url
+from ..parsing import ContentType, Mosaic
 from ..parsing.bio_template import figures_only  # (fork)
 from ..parsing.bio_text import corrected_birthday, not_intro_tagline
 from ..parsing.duration import MGS_RUNTIME_SITES
+from ..parsing.file_info import says_uncensored_leak
 from ..release_version.detect import usable_snapshots
 from ..release_version.service import load_file_facts
 from ..sources.reparse import films_reparse_would_change
@@ -150,6 +152,7 @@ from ..utils.dates import date_precision
 from ..utils.language import is_chinese_with_kana  # (fork)
 from ..utils.name_key import has_han_or_kana, match_key
 from ..utils.text import normalize_long_text, strip_promo_boilerplate
+from ..utils.timezones import as_utc
 from . import actor_work_index
 from .actor_alias_clean import stored_minnano_page
 from .actor_avatar import borrowed_image_owner
@@ -167,7 +170,6 @@ if TYPE_CHECKING:
     from ..db.models import Actor, Metadata
     from ..db.repository import Repository
     from ..lineage.store import LineageStore
-    from ..parsing import ContentType
     from ..sources.store import SourcesStore
 
 __all__ = [
@@ -2237,9 +2239,24 @@ async def _no_rescrape(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
 
 
 ACTOR_TARGETS["actor-orphan-restore"] = _no_rescrape
+ACTOR_TARGETS["b0102-plain-uncensored-mosaic"] = _no_rescrape
+
+#: (fork) 生效前记下的标记才改; 之后记的有码「无码」是无码流出.
+_PLAIN_UNCENSORED_CUTOFF = datetime(2027, 1, 2, 9, 30, tzinfo=UTC)
+
+
+async def _reclassify_plain_uncensored(repo: Repository) -> None:
+    """(fork, A-37) 旧规则给有码番号上单写「无码」记的是 uncensored (读时按破解), 改记 cracked. 路径写着无码流出的不动."""
+    files = await repo.list_media_files(limit=None, mosaic=Mosaic.UNCENSORED, content_type=ContentType.CENSORED)
+    for media in files:
+        if media.id is None or as_utc(media.created_at) >= _PLAIN_UNCENSORED_CUTOFF or says_uncensored_leak(media.path):
+            continue
+        await repo.update_media_file(media.id, mosaic=Mosaic.CRACKED)
+
 
 ACTOR_ACTIONS: dict[str, Callable[[Repository], Awaitable[object]]] = {
     "actor-orphan-restore": restore_complete_orphan_actors,
+    "b0102-plain-uncensored-mosaic": _reclassify_plain_uncensored,
 }
 """(fork) 演员登记里挑人重算之前先做的动作; 可以重复执行 (做过的自己跳过)."""
 

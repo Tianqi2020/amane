@@ -290,10 +290,10 @@ class TestMediaFileRepo:
         subs = await repo.list_media_files(has_subtitle=True, limit=None)
         assert {f.path for f in subs} == {"/v/MIDV-001.mp4"}
         uncensored = await repo.list_media_files(uncensored=True, limit=None)
-        assert {f.path for f in uncensored} == {"/v/MIDV-002-无码.mp4"}
+        assert uncensored == []  # (fork) 有码番号单写「无码」记下时就是破解
         cracked = await repo.list_media_files(mosaic=Mosaic.CRACKED, limit=None)
-        assert [f.path for f in cracked] == ["/v/MIDV-003-U.mp4"]
-        assert await repo.count_media_files(uncensored=True) == 1
+        assert {f.path for f in cracked} == {"/v/MIDV-002-无码.mp4", "/v/MIDV-003-U.mp4"}
+        assert await repo.count_media_files(uncensored=True) == 0
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_list_media_files_uncensored_joins_entry_type(self, repo: Repository):
@@ -572,7 +572,7 @@ class TestMediaFileRepo:
 
         # 新路径带别的标记时以路径为准.
         write = await repo.update_media_file_path(media.id, "/lib/AIAV-001/AIAV-001-uncensored.mp4")
-        assert write.updated is not None and write.updated.mosaic is Mosaic.UNCENSORED
+        assert write.updated is not None and write.updated.mosaic is Mosaic.CRACKED  # (fork) 有码番号
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_name_marker_never_sets_subtitle_flag(self, repo: Repository):

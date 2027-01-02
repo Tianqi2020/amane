@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from ..db.models import MediaFile, Metadata
-from ..parsing import effective_mosaic
 from ..plugins.api import PlaybackMediaFile, PlaybackQuery
 
 
@@ -28,7 +27,7 @@ def playback_query(
                 path=item.path,
                 size=item.size,
                 content_type=metadata.content_type,
-                mosaic=effective_mosaic(item.mosaic, metadata.content_type),
+                mosaic=item.mosaic,
                 has_subtitle=item.has_subtitle,
                 definition=item.definition,
                 library_id=item.library_id,

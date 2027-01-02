@@ -1,18 +1,23 @@
 """Q628: 版本判定照 A-37 (D1256、D1265、D1268、D1275、D1279), 整理查重与 115 归档用同一套规则."""
 
+from typing import cast
+
 import pytest
 
 from amane.cloud115.versions import Versions
 from amane.config.manager import Cloud115Config
 from amane.db.models import MediaFile
+from amane.db.repository import Repository
 from amane.handlers.file import record_nfo_version_as_mosaic
 from amane.organize.duplicates import DuplicateVersion as V
 from amane.organize.duplicates import FileVersion, are_duplicates, file_version
-from amane.parsing import ContentType, file_phase_from_path, version_folders
+from amane.parsing import ContentType, Mosaic, file_phase_from_path, version_folders
 
 
 def _version(path: str, *, mosaic: str | None = "parse") -> FileVersion:
-    stored = file_phase_from_path(path)["mosaic"] if mosaic == "parse" else mosaic
+    stored = file_phase_from_path(path)["mosaic"]
+    if mosaic != "parse":
+        stored = None if mosaic is None else Mosaic(mosaic)
     media = MediaFile(id=1, path=path, path_key=path, library_id=1, metadata_id=1, mosaic=stored)
     return file_version(media, ContentType.CENSORED, disk=False)
 
@@ -193,7 +198,7 @@ async def test_q628_recorded_mosaic_of_plain_uncensored_word(path, content_type,
     extra = {}
     if "content_type" in record_nfo_version_as_mosaic.__code__.co_varnames:
         extra["content_type"] = content_type
-    await record_nfo_version_as_mosaic(_Repo(), media, None, **extra)
+    await record_nfo_version_as_mosaic(cast("Repository", _Repo()), media, None, **extra)
     assert media.mosaic == stored
 
 

@@ -44,7 +44,6 @@ from .file_info import (
     definition_from_vr_size,
     detect_cd,
     effective_definition,  # (fork)
-    effective_mosaic,
     effective_stereo_format,
     extract_number,
     file_phase_from_path,
@@ -101,7 +100,6 @@ __all__ = [
     "detect_cd",
     "duration_judgeable",  # (fork)
     "effective_definition",
-    "effective_mosaic",
     "effective_stereo_format",
     "explain_duration_gap",
     "extract_number",

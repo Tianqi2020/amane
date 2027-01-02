@@ -6,7 +6,7 @@ from collections.abc import Collection, Iterable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from ..parsing import ContentType, SubtitleIndex, effective_mosaic
+from ..parsing import ContentType, SubtitleIndex
 
 if TYPE_CHECKING:
     from ..db.models import MediaFile
@@ -26,7 +26,7 @@ def version_label(
         parts.append(second.definition)
     if second.has_subtitle != first.has_subtitle:
         parts.append("字幕" if second.has_subtitle else "无字幕")
-    mine, theirs = effective_mosaic(second.mosaic, content_type), effective_mosaic(first.mosaic, content_type)
+    mine, theirs = second.mosaic, first.mosaic
     if mine != theirs:
         parts.append(_MOSAIC_LABELS.get(mine.value, mine.value) if mine else "有码")
     used = {t.casefold() for t in taken}
