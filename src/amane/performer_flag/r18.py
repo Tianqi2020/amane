@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections import defaultdict
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any  # (fork) Any
@@ -60,6 +61,10 @@ async def lookup_by_names(db: R18Database, names: Sequence[str]) -> dict[str, li
                 for _, aid, cid, flagged in (await session.execute(_ROWS_BY_ID, params)).all():
                     rows.extend((name, aid, cid, flagged) for name in owners[int(aid)])
         # (fork) ↑
+    return await asyncio.to_thread(_grouped, rows)  # (fork, Q248) 逐行换番号键不占事件循环
+
+
+def _grouped(rows: Sequence[Any]) -> dict[str, list[R18Works]]:
     keys: dict[tuple[str, int], set[str]] = defaultdict(set)
     flagged_films: dict[tuple[str, int], set[str]] = defaultdict(set)
     categories: dict[tuple[str, int], dict[str, None]] = defaultdict(dict)

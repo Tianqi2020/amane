@@ -1,5 +1,6 @@
 """变性/伪娘类演员标记 (fork): 读取判定输入、整批替换判定结果、按对象取标记. 判定算法在 ``amane.performer_flag.judge``."""
 
+import asyncio
 from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -55,6 +56,13 @@ def _stored(row: MoviePerformerFlag | ActorPerformerFlag, subject_id: int) -> St
     )
 
 
+def _library_actors(actors: Sequence[tuple[int | None, str]], names: Sequence[tuple[int, str]]) -> list[LibraryActor]:
+    aliases: dict[int, list[str]] = {}
+    for actor_id, name in names:
+        aliases.setdefault(actor_id, []).append(name)
+    return [LibraryActor(i, n, tuple(aliases.get(i, ()))) for i, n in actors if i is not None]
+
+
 class PerformerFlagsRepoMixin(RepositoryMixinBase):
     async def performer_flag_film_pages(self, page_size: int = _PAGE) -> AsyncIterator[list[FilmRow]]:
         """判定输入里的全部影片, 一页一页给 (每页自己一个短会话), 调用方转成判定输入后丢掉 ``raw``, 内存不随片库线性涨.
@@ -79,10 +87,8 @@ class PerformerFlagsRepoMixin(RepositoryMixinBase):
     async def performer_flag_actors(self) -> list[LibraryActor]:
         async with self._session() as session:
             actors = (await session.exec(select(col(Actor.id), col(Actor.name)))).all()
-            aliases: dict[int, list[str]] = {}
-            for actor_id, name in (await session.exec(select(col(ActorAlias.actor_id), col(ActorAlias.name)))).all():
-                aliases.setdefault(actor_id, []).append(name)
-        return [LibraryActor(i, n, tuple(aliases.get(i, ()))) for i, n in actors if i is not None]
+            names = (await session.exec(select(col(ActorAlias.actor_id), col(ActorAlias.name)))).all()
+        return await asyncio.to_thread(_library_actors, actors, names)  # (fork, Q248) 整库归组不占事件循环
 
     async def replace_performer_flags(
         self, *, films: Mapping[int, Flag], actors: Mapping[int, Flag]

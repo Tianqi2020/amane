@@ -6,6 +6,7 @@ av-somurie 的分类表没拿全时那一个来源整个不做 (记失败); 全�
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -55,7 +56,8 @@ def _report_av_somurie_problem(report: SyncReport, reason: str, url: str) -> Non
 
 
 async def _fetch_categories(fetcher: Fetcher, store: ListStore, min_kept_ratio: float) -> av_somurie.SomCategories:
-    cats = av_somurie.parse_categories(await av_somurie.fetch_all_categories(fetcher))
+    rows = await av_somurie.fetch_all_categories(fetcher)
+    cats = await asyncio.to_thread(av_somurie.parse_categories, rows)  # (fork, Q248)
     known, _ = await store.counts(ListSource.AV_SOMURIE)
     if not cats.actors or len(cats.actors) < known * min_kept_ratio:
         reason = f"分类接口只给出 {len(cats.actors)} 个演员 (库里已有 {known} 个)"

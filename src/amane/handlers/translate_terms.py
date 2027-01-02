@@ -213,6 +213,50 @@ def split_parenthetical(name: str) -> tuple[str, str | None]:
     return match["base"].strip(), match["inner"].strip()
 
 
+# (fork, Q139) 简介里靠这类写法引出的名字 (爱称、旧名、粉丝名、艺名), 多半不在演员库里, 模型会改写成汉字
+_NAME_WORDS = "愛称|あだ名|ニックネーム|呼び名|呼称|ファンネーム|ファンの(?:名称|総称)|旧芸名|旧名"
+_QUOTE_OPEN, _QUOTE_CLOSE = '「『“"', '」』”"'
+_KANA_WORD = "[ぁ-ゖァ-ヺー]{3,12}"
+_MARKED_NAMES = (
+    # 「愛称は「X」」
+    re.compile(
+        rf"(?:{_NAME_WORDS})\s*(?:は|[:：])?\s*[{_QUOTE_OPEN}]([^{_QUOTE_OPEN}{_QUOTE_CLOSE}。、\n]{{2,12}})[{_QUOTE_CLOSE}]"
+    ),
+    # 「愛称はX。」: 不带引号的只认整段假名
+    re.compile(rf"(?:{_NAME_WORDS})\s*(?:は|[:：])\s*({_KANA_WORD})(?=です|だ。|[。、，,！!）)\n]|$)"),
+    # 「「X」の愛称」「「X」名義」
+    re.compile(
+        rf"[{_QUOTE_OPEN}]([^{_QUOTE_OPEN}{_QUOTE_CLOSE}。、\n]{{2,12}})[{_QUOTE_CLOSE}]\s*(?:の(?:{_NAME_WORDS})|の?名義)"
+    ),
+    # 「Xの愛称で」: X 前面是句读或主语助词
+    re.compile(rf"(?:^|(?<=[。、，,「『（(\n 　は]))({_KANA_WORD})の(?:愛称|ニックネーム)"),
+)
+_HAS_KANA_CHAR = re.compile("[ぁ-ゖァ-ヺ]")
+
+
+def _marked_names(text: str) -> list[str]:
+    # 「X(本名)」只认 X; 「ノア/Noa」两种写法分开看
+    found = (
+        part.strip()
+        for pattern in _MARKED_NAMES
+        for m in pattern.finditer(text)
+        for part in re.split("[/／]", _PARENTHESES.sub("", m[1]))
+    )
+    return [
+        n
+        for n in dict.fromkeys(found)
+        if _HAS_KANA_CHAR.search(n)
+        and n not in _ORDINARY_ALIASES
+        and not is_genre_word(n)
+        and not is_common_katakana(n)
+        and not _PARTICLE_INSIDE.search(n)
+    ]
+
+
+_PARTICLE_INSIDE = re.compile("[一-鿿ァ-ヺ][のなをに][一-鿿]|です|ません|ない")
+"""引号里是一句话或短语 (「素敵な毎日」) 的不当名字."""
+
+
 def actor_terms(
     name: str,
     own_aliases: Iterable[str],
@@ -239,6 +283,9 @@ def actor_terms(
     required += kanji_given_names(own_names, outside, [name])
     # (fork) 引号或行首写着「名字（读音）」的另一个名字 (旧艺名、别人): 名字要原样保留, 读音可省、保留就要原样
     optional: list[str] = []
+    for other in _marked_names(text):  # (fork, Q139)
+        if squash(other) not in {squash(n) for n in required}:
+            required.append(other)
     for other, reading in named_readings(text):
         if usable_term(other, own=True) and squash(other) not in {squash(n) for n in required}:
             required.append(other)

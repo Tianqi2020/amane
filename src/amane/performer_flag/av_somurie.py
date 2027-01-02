@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import html
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -147,6 +148,10 @@ def parse_post(row: Mapping[str, Any], actor_ids: set[int], top: Mapping[int, Pe
     ]
 
 
+def _parse_posts(batch: Sequence[Mapping[str, Any]], cats: SomCategories) -> list[SourceWork]:
+    return [work for row in batch for work in parse_post(row, cats.actor_ids, cats.top)]
+
+
 @dataclass
 class SomSyncResult:
     actors: list[SourceActor] = field(default_factory=list)
@@ -211,13 +216,12 @@ async def sync_posts(
             break
         if not isinstance(batch, list) or not batch:
             break
-        page_works: list[SourceWork] = []
         for row in batch:
             result.posts += 1
             modified = str(row.get("modified") or "")
             if modified and (result.newest_modified is None or modified > result.newest_modified):
                 result.newest_modified = modified
-            page_works.extend(parse_post(row, cats.actor_ids, cats.top))
+        page_works = await asyncio.to_thread(_parse_posts, batch, cats)  # (fork, Q248) 一页正文的正则放线程
         result.works.extend(page_works)
         if on_page is not None:
             await on_page(page, page_works)

@@ -84,6 +84,39 @@ class RunRecord:
     detail: dict[str, Any]
 
 
+def _actors_of(rows: Iterable[Any]) -> list[SourceActor]:
+    return [
+        SourceActor(
+            source=ListSource(row["source"]),
+            key=row["key"],
+            name=row["name"],
+            names=tuple(json.loads(row["names"])),
+            url=row["url"],
+            categories=tuple(PerformerCategory(c) for c in json.loads(row["categories"])),
+            bases=tuple(CategoryBasis(s, t, PerformerCategory(c)) for s, t, c in json.loads(row["bases"])),
+            profile=json.loads(row["profile"]),
+        )
+        for row in rows
+    ]
+
+
+def _works_of(rows: Iterable[Any]) -> list[SourceWork]:
+    return [
+        SourceWork(
+            source=ListSource(row["source"]),
+            actor_key=row["actor_key"],
+            ref=row["ref"],
+            number_key=row["number_key"],
+            label=row["label"],
+            url=row["url"],
+            cats=tuple(PerformerCategory(c) for c in json.loads(row["cats"])),
+            words=tuple(PerformerCategory(c) for c in json.loads(row["words"])),
+            cast_size=row["cast_size"],
+        )
+        for row in rows
+    ]
+
+
 class ListStore:
     """会话级单连接, 惰性建连; 方法互不嵌套."""
 
@@ -294,37 +327,12 @@ class ListStore:
         rows = await (
             await db.execute("SELECT * FROM list_actors WHERE removed_at IS NULL ORDER BY source, key")
         ).fetchall()
-        return [
-            SourceActor(
-                source=ListSource(row["source"]),
-                key=row["key"],
-                name=row["name"],
-                names=tuple(json.loads(row["names"])),
-                url=row["url"],
-                categories=tuple(PerformerCategory(c) for c in json.loads(row["categories"])),
-                bases=tuple(CategoryBasis(s, t, PerformerCategory(c)) for s, t, c in json.loads(row["bases"])),
-                profile=json.loads(row["profile"]),
-            )
-            for row in rows
-        ]
+        return await asyncio.to_thread(_actors_of, rows)  # (fork, Q248) 逐行解析不占事件循环
 
     async def load_works(self) -> list[SourceWork]:
         db = await self._db()
         rows = await (await db.execute("SELECT * FROM list_works WHERE removed_at IS NULL")).fetchall()
-        return [
-            SourceWork(
-                source=ListSource(row["source"]),
-                actor_key=row["actor_key"],
-                ref=row["ref"],
-                number_key=row["number_key"],
-                label=row["label"],
-                url=row["url"],
-                cats=tuple(PerformerCategory(c) for c in json.loads(row["cats"])),
-                words=tuple(PerformerCategory(c) for c in json.loads(row["words"])),
-                cast_size=row["cast_size"],
-            )
-            for row in rows
-        ]
+        return await asyncio.to_thread(_works_of, rows)  # (fork, Q248)
 
     # --- NHpedia 演员页队列 ---
 

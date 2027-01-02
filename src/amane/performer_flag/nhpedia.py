@@ -6,6 +6,7 @@ robots 禁 ``/l/`` (页面一览) 等路径, 允许 ``/d/<EUC-JP 编码名>``: �
 
 from __future__ import annotations
 
+import asyncio
 import html
 import re
 from dataclasses import dataclass, field
@@ -175,17 +176,20 @@ def _works(body: str, page_name: str, url: str) -> list[SourceWork]:
 
 
 async def fetch_index(fetcher: Fetcher) -> list[IndexEntry]:
-    return parse_index(await fetcher.text(INDEX_URL, encoding=ENCODING))
+    text = await fetcher.text(INDEX_URL, encoding=ENCODING)
+    return await asyncio.to_thread(parse_index, text)  # (fork, Q248) 整页解析放线程
 
 
 async def fetch_actor(fetcher: Fetcher, page_name: str) -> NhPage:
     """取一个演员页; 跳转页只跟一次."""
     url = page_url(page_name)
-    page = parse_actor_page(await fetcher.text(url, encoding=ENCODING), page_name, url)
+    text = await fetcher.text(url, encoding=ENCODING)
+    page = await asyncio.to_thread(parse_actor_page, text, page_name, url)  # (fork, Q248)
     if page.redirect and page.redirect != page_name:
         target = page.redirect
         url = page_url(target)
-        page = parse_actor_page(await fetcher.text(url, encoding=ENCODING), target, url)
+        text = await fetcher.text(url, encoding=ENCODING)
+        page = await asyncio.to_thread(parse_actor_page, text, target, url)
     return page
 
 
