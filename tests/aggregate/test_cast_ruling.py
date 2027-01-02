@@ -854,3 +854,15 @@ def test_a_javbus_only_name_still_waits_when_the_seat_says_nothing(
     name = next(n for n in sources["javbus"] if n not in listed)
     result = _rule(listed, sources, **kwargs)
     assert _by_name(result)[name] == ("pending", "mirror_unchecked")
+
+
+def test_q270_page_entry_dated_elsewhere_does_not_back_a_name() -> None:
+    """资料页条目日期认不出是本片的 (只有番号相同), 不能当这份名单的旁证把官方署名换掉."""
+    facts = PageFilmFacts(release="2022-03-01", studio="甲社", dates=(("dmm", "2022-03-01"),))
+
+    def run(day: str):
+        pages = [_page(n, ("sougouwiki",), dates=(day,), works_from="", works_to="") for n in ("青空一花", "海野二葉")]
+        return _rule(["はな"], {"dmm": ["はな"], "avbase": ["青空一花", "海野二葉"]}, pages=pages, facts=facts)
+
+    assert [a.name for a, _ in run("2022-03-01").added if a.name in ("青空一花", "海野二葉")]
+    assert "はな" not in run("2015-05-01").removed

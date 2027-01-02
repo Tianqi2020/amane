@@ -411,3 +411,19 @@ async def test_noted_page_costars_are_read_as_single_people(repo: Repository) ->
     await repo.replace_costar_records(meta.id, [{**entry, "name": "山川三奈　出演順"}])
     await repo.replace_costar_records(other.id, [{**entry, "name": "森野四葉"}])
     assert await repo.films_with_noted_page_costars() == {meta.id}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("site", ["sougouwiki", "avwiki_perfect", "javdb", "avbase"])
+async def test_q270_page_entry_of_another_film_under_the_same_number_is_not_evidence(
+    repo: Repository, site: str
+) -> None:
+    """只有番号相同、日期和片名都对不上的那一条, 不算她演过本片; 各资料站一样."""
+    await repo.upsert_metadata(number="XQ-087", release="2022-03-01", title="新しい制服と放課後の約束の話")
+    other = await _actor(
+        repo, "山川三奈", {site: ["XQ-087"]}, film_entries={"XQ-087": "2015-05-01 雨の日の温泉旅行で出会った二人"}
+    )
+    same = await _actor(
+        repo, "海野二葉", {site: ["XQ-087"]}, film_entries={"XQ-087": "2022-03-01 新しい制服と放課後の約束の話"}
+    )
+    assert set(await repo.get_actor_page_film_sites([other, same], "XQ-087")) == {same}

@@ -148,7 +148,9 @@ class _Film:
         identity: Mapping[str, ActorEntity],
         approved: Collection[str],
         pages: Sequence[PagePerson],
+        facts: PageFilmFacts | None = None,
     ) -> None:
+        self.facts = facts  # (fork, Q270)
         self.identity = identity
         self.pages = pages
         self.approved = approved
@@ -213,12 +215,31 @@ class _Film:
         """她自己的哪些资料页作品表有本片; 本片早于她最早的作品时一个都不算."""
         entity = self.entity(name)
         found = set(entity.film_pages if entity else ())
+        other: set[str] = set()  # (fork, Q270) 那一条写的日期认不出是本片的站
         for person in self.pages:
-            if any(self.same(name, other) for other in (person.name, *person.names)):
+            if any(self.same(name, known) for known in (person.name, *person.names)):
                 if person.early:
                     return set()
-                found |= set(person.sites)
-        return found
+                if self._dated_elsewhere(person):
+                    other |= set(person.sites)
+                else:
+                    found |= set(person.sites)
+        return found - other
+
+    def _dated_elsewhere(self, person: PagePerson) -> bool:
+        """(fork, Q270) 她页面上本片那一条写了日期, 按 ``judge_page_film`` 认不出是本片: 只有番号相同不算她演过."""
+        if self.facts is None or not person.dates:
+            return False
+        matched, _ = judge_page_film(
+            self.facts,
+            page_dates=person.dates,
+            same_work=person.same_work,
+            works_from=person.works_from,
+            works_to=person.works_to,
+            works_studios=person.studios,
+            renamed=(),
+        )
+        return not matched
 
     def page_groups(self, name: str) -> set[str]:
         return {site_group(s) for s in self.page_sites(name)}
@@ -794,7 +815,7 @@ def rule_cast(
     被排除来源的名单): 资料页来的候选在其中、她页面没有同日同名的本片、本片影片来源也没人列她时结案, 不进待审.
     ``facts`` 是本片的发售日与片商 (``aggregate/page_film.py``); 不给时不核对页面条目是不是本片.
     ``excluded_lists`` 是被排除来源的名单 (一个来源一项), 与现名单有共同的人的那一份不算另一部片."""
-    film = _Film(actors, sources, entries, identity, approved, pages)
+    film = _Film(actors, sources, entries, identity, approved, pages, facts)
     result = CastRuling(entries=[dict(e) for e in entries])
     if not film.sources or not actors:
         return result
