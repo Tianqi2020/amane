@@ -242,6 +242,14 @@ class StageNameUpdater:
                         own_evidence < MIN_MERGE_FILMS
                         and await self._link_weakness(holder, meta, own_evidence, actor.name) is not None
                     ) or (unbacked and is_generic_name(actor.name) and not check.second.strong)  # (fork)
+                    # (fork, Q273) 规则定出的现名就是另一位的展示名 (全名): 不能因为没有 sougouwiki 页可作连接就什么都不记, 提待审交人
+                    held_by_rule = (
+                        skip
+                        and basis != SOUGOUWIKI_BASIS
+                        and match_key(holder.name) == match_key(current)
+                        and not is_generic_name(current)
+                        and not is_short_kana(current)
+                    )
                     if skip:
                         reason = ""
                     elif conflict:
@@ -255,7 +263,7 @@ class StageNameUpdater:
                             reason = f"{reason}; {single}"
                     elif single := self.single_source_note(own_evidence, profile=backed):
                         reason = f"{reason}; {single}"
-                    if skip:
+                    if skip and not held_by_rule:
                         outcome.shared_alias_skipped += 1
                     elif reason:
                         merged = await self._repo.merge_facet_group(
@@ -278,7 +286,9 @@ class StageNameUpdater:
                                 page_ids.add(survivor.id)
                             await self._follow_nfo(merged.change, sync_nfo)
                     else:
-                        await self._add_pending(outcome, [actor.name, holder.name], conflict)
+                        await self._add_pending(
+                            outcome, [actor.name, holder.name], check.hard if held_by_rule else conflict
+                        )
 
         for name in dict.fromkeys([meta.name or "", *meta.aliases]):
             if not name:

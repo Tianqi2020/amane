@@ -2216,6 +2216,18 @@ async def _q319_conflicts(repo: Repository, actor_ids: Sequence[int]) -> set[int
 ACTOR_TARGETS["actor-q319-conflicts"] = _q319_conflicts
 
 
+async def _q319_released(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork, Q319) 有官方名单冲突、却靠作品号重合放回的资料页记录的演员 (放不放得住按现行规则重判)."""
+    return set(actor_ids) & {
+        row.actor_id
+        for row in await repo.list_actor_identity_records()
+        if row.detail.get("official_conflict_count") and row.detail.get("cross_site_with")
+    }
+
+
+ACTOR_TARGETS["actor-q319-conflict-release"] = _q319_released
+
+
 async def _hmv_cast_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
     """(fork) 库里 HMV 快照带出演者的片 (清单 A-39): 只有这些片的名单可能靠 HMV 一家进人."""
     return {
@@ -2404,6 +2416,7 @@ async def _q595_unchecked(repo: Repository, actor_ids: Sequence[int]) -> set[int
 
 
 ACTOR_TARGETS["actor-q595-gender-settled"] = _q595_unchecked
+ACTOR_TARGETS["actor-q273-held-name"] = _name_usage_changed
 
 
 async def _q567_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:

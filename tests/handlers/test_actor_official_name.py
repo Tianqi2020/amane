@@ -12,7 +12,7 @@ import pytest
 from amane.aggregate.film_name_credits import NameCredit
 from amane.aggregate.official_cast import OfficialName
 from amane.config import HotSettings
-from amane.db.models import FacetKind
+from amane.db.models import Actor, FacetKind
 from amane.enums import ActorField
 from amane.handlers import actor_official_name
 from amane.handlers.actor_official_name import unify_official_name
@@ -29,7 +29,7 @@ class _Repo:
         self.credits: list[NameCredit] = []
 
     async def get_actor(self, actor_id: int) -> Any:
-        return SimpleNamespace(id=actor_id, name="旧名字", locked_fields=[], raw={})
+        return Actor(id=actor_id, name="旧名字", raw={})
 
     async def get_actor_official_views(self, actor_id: int) -> tuple[str, list[str], list[Any]]:
         return "旧名字", [], []
@@ -103,6 +103,26 @@ async def test_official_name_older_than_a_later_credit_is_not_used() -> None:
     """官方署名只在它就是最近一部的署名时才生效 (清单 B-07): 2013 年的官方署名改不回更早的名字."""
     repo = _Repo([])
     repo.credits = [NameCredit("BBB-001", date(2022, 4, 1), "旧名字", solo=True)]
+    assert await unify_official_name(cast("Any", repo), 1) is None
+    assert repo.renamed == []
+
+
+async def test_q289_official_name_the_stage_name_rule_would_revert_is_not_used(monkeypatch: pytest.MonkeyPatch) -> None:
+    """(fork, Q289) 改成官方署名后定现名规则马上改回的, 一开始就不改: 同一次刮削里不能先改名又改回."""
+    pages = {
+        "avbase": {"name": "旧名字", "current_name": "旧名字", "current_name_basis": "原创单体最新一部 ZZA-001"},
+        "minnano": {"name": "旧名字", "aliases": ["新名字"]},
+    }
+    repo = _Repo([])
+
+    async def get_actor(actor_id: int) -> Actor:
+        return Actor(id=actor_id, name="旧名字", raw=pages)
+
+    async def records(actor_id: int) -> list[Any]:
+        return [SimpleNamespace(site=site, status="accepted", detail={}) for site in pages]
+
+    monkeypatch.setattr(repo, "get_actor", get_actor)
+    monkeypatch.setattr(repo, "list_actor_identity_records", records)
     assert await unify_official_name(cast("Any", repo), 1) is None
     assert repo.renamed == []
 

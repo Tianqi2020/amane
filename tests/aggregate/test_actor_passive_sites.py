@@ -136,3 +136,14 @@ def test_q538_the_shift_never_turns_a_placeholder_into_an_exact_date(
     merged = merge_actor_checked(results, resolution, profile_sites=order, image_sites=[])
     assert merged.birthday == expected
     assert merged.raw["xslist"]["birthday"] == xslist  # 快照照存原值
+
+
+def test_q538_xslist_birthday_decides_between_two_other_pages() -> None:
+    """(fork, Q538) 两家各执一词时 xslist (挪一天后) 的一票算数."""
+    results = {
+        "javdb": _page(birthday="1990-05-05", height=160),
+        "minnano": _page(birthday="1992-07-08", height=160),
+        "xslist": _page(birthday="1992-07-07"),
+    }
+    merged = merge_actor_checked(results, _resolve(results), profile_sites=_ORDER, image_sites=[])
+    assert merged.birthday == "1992-07-08"

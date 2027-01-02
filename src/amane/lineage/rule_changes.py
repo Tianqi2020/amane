@@ -927,6 +927,24 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         rerun_task=TaskType.ACTOR_SCRAPE,
         affected_only=True,
     ),
+    RuleChange(
+        id="actor-q319-conflict-release",
+        title="按官方名单冲突判的不是同一人, 不因一两个作品号重合放回",
+        effective_at=datetime(2027, 1, 2, 2, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
+    RuleChange(
+        id="actor-q273-held-name",
+        title="现名规则定出的名字已属于另一位演员时进待审, 不再什么都不记",
+        effective_at=datetime(2027, 1, 2, 2, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
 )
 
 
