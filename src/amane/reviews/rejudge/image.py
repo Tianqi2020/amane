@@ -31,6 +31,7 @@ from ...db.models import (
     ImageReviewStatus,
     Metadata,
 )
+from ...db.repo_types import _utcnow
 from ...enums import MetadataField
 from ...handlers.cover_review import NOT_COMPARABLE_NOTE, POSTER_LOW_KEY, SELF_IDENTIFIED_NOTE, UNVERIFIED_KEY
 from ...lineage import runtime as lineage_runtime
@@ -503,7 +504,6 @@ class ImageRejudger(RowRejudger):
         return out
 
     def mutate_for(self, verdict: RejudgeVerdict) -> Callable[[ImageReview], None]:
-        from ...db.repo_types import _utcnow
 
         prefix = AUTO_PREFIX if verdict.outcome is RejudgeOutcome.AUTO else WITHDRAW_PREFIX
 
@@ -528,7 +528,6 @@ class ImageRejudger(RowRejudger):
         lift_url, lift_front = str(lift["url"]), str(lift["front"])
 
         async def write(session: AsyncSession) -> Sequence[dict[str, Any]]:
-            from ...db.repo_types import _utcnow
 
             meta = await session.get(Metadata, metadata_id)
             if meta is None or not meta.thumb_urls or meta.thumb_urls[0] != lift_front:

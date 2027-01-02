@@ -161,12 +161,12 @@ class ActorCrawler(ABC):
         return await self._guarded(lambda: self._scrape(url))
 
     async def _guarded(self, call: Callable[[], Awaitable[ActorMetadata | None]]) -> ActorMetadata | None:
-        from ..base import with_account
+        from ..base import with_account  # noqa: PLC0415  # 成环: crawlers.base 依赖回本模块
 
         return await with_account(self, lambda: self._guarded_call(call))  # (fork) 多账号
 
     async def _guarded_call(self, call: Callable[[], Awaitable[ActorMetadata | None]]) -> ActorMetadata | None:
-        from ..base import guard_site_access, login_seq, note_login_failure
+        from ..base import guard_site_access, login_seq, note_login_failure  # noqa: PLC0415  # 成环: crawlers.base 依赖回本模块
 
         client = getattr(self, "client", None)
         probe = guard_site_access(client, getattr(self, "base_url", ""))

@@ -79,7 +79,7 @@ def _install_dirs(environ: Mapping[str, str]) -> list[Path]:
 def _read_user_env_windows(name: str) -> str | None:
     if sys.platform != "win32":
         return None
-    import winreg
+    import winreg  # noqa: PLC0415  # 延后加载: 重依赖或平台专用
 
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as key:

@@ -26,7 +26,7 @@ __all__ = [
 
 def __getattr__(name: str) -> Any:
     if name in _LAZY:
-        from . import store
+        from . import store  # noqa: PLC0415  # 延后加载: 包入口不连带载入存储层
 
         return getattr(store, name)
     raise AttributeError(name)

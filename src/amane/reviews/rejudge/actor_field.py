@@ -56,6 +56,7 @@ from ...crawlers.actor import ActorMetadata
 from ...db.actor_person import locked_fields_of
 from ...db.alias_films import ALIAS_REVIEW_PREFIX
 from ...db.models import ActorFieldReview, ActorFieldReviewKind, ActorFieldReviewStatus
+from ...db.repo_types import _utcnow
 from ...db.repos.actor_field_reviews import (
     AUTO_MAJORITY,
     AUTO_PRIORITY,
@@ -495,7 +496,6 @@ class ActorFieldRejudger(RowRejudger):
         return RejudgeOutcome.AUTO, reason, {"resolution": resolution, "fingerprint": fingerprint}
 
     def mutate_for(self, verdict: RejudgeVerdict) -> Callable[[ActorFieldReview], None]:
-        from ...db.repo_types import _utcnow
 
         resolution = str(verdict.detail.get("resolution") or ACTOR_FIELD_WITHDRAWN)
 

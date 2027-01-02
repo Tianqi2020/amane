@@ -232,7 +232,7 @@ def release_identity_marks(
             items.append((key, MediaMetadata.model_validate(raw[key])))
         except ValueError:
             continue
-    from .identity import site_dims  # 延后导入: identity 顶层引用本模块的 NARROWED_REASON, 这里顶层导入会循环
+    from .identity import site_dims  # noqa: PLC0415  # 成环: aggregate.identity 依赖回本模块
 
     prints = site_dims(items)
     out: dict[str, Any] = {}

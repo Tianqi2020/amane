@@ -325,7 +325,7 @@ class R18Repository:
         self, number: str, *, anchor: dict | None = None, anchor_cid: str | None = None
     ) -> list[dict]:
         """同一部片的全部商品行 (见 ``EditionLookup.find_rows``)."""
-        from .edition_lookup import EditionLookup  # 延迟导入: edition_lookup 要用本模块的行辅助函数
+        from .edition_lookup import EditionLookup  # noqa: PLC0415  # 成环: crawlers.r18dev.edition_lookup 依赖回本模块
 
         return await EditionLookup(self.session).find_rows(number, anchor=anchor, anchor_cid=anchor_cid)
 
@@ -556,7 +556,7 @@ class R18Repository:
         candidates: list[EditionRef] = []
         runtime = row.get("runtime_mins")
         if file_duration is not None and runtime and runtime > 0 and not tight_runtime(runtime, file_duration):
-            from .edition_lookup import EditionLookup  # 延迟导入: edition_lookup 要用本模块的行辅助函数
+            from .edition_lookup import EditionLookup  # noqa: PLC0415  # 成环: crawlers.r18dev.edition_lookup 依赖回本模块
 
             try:
                 # 重选的查询失败 (语句超时、连接断开) 不能连累主流程: savepoint 回滚后会话仍可用, 保持原来的主行.

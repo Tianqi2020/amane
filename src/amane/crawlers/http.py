@@ -622,7 +622,7 @@ class HttpClient:
         if config is None:
             if not solver_only:
                 return self
-            from ..config import SiteConfig
+            from ..config import SiteConfig  # noqa: PLC0415  # 成环: config 依赖回本模块
 
             config = SiteConfig()
         return HttpClient(

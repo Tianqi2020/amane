@@ -264,8 +264,8 @@ def minnano_work_title_aliases(html_text: str) -> frozenset[str]:
 def _alias_scope_groups(raw: str) -> tuple[str, list[str]]:
     """(fork) ``別名`` 行 -> ``(名字, 适用范围)``: 读音之外的圆括号组. 有两组以上时最右边那组是读音, 其余是范围; 只有一组时,
     纯假名或纯拉丁字母的是读音 (「シロウトTV」两种字混着, 照范围收). 年龄、「仮名」之类的注记不算."""
-    from amane.aggregate.actor_merge import is_note_word  # 延迟导入: aggregate 依赖爬虫模型
-    from amane.aggregate.alias_scope import is_scope_label
+    from amane.aggregate.actor_merge import is_note_word  # noqa: PLC0415  # 成环: aggregate 依赖回本模块
+    from amane.aggregate.alias_scope import is_scope_label  # noqa: PLC0415  # 成环: aggregate 依赖回本模块
 
     text = normalize_name(raw)
     groups: list[str] = []

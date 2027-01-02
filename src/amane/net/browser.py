@@ -47,6 +47,7 @@ from .errors import (
     SourceError,
     classify_block,
 )
+from .http import WebClient, current_render_exit, render_exit
 from .recording import skip_body_recording
 from .remote_json import response_json  # (fork) 远程 JSON 不经 orjson
 from .site_session import SKIP_DETAILS
@@ -57,27 +58,24 @@ if TYPE_CHECKING:
 
     from .clearance_store import ClearanceStore  # (fork)
     from .corner_window import CornerWindowBackend
-    from .http import WebClient
 
 logger = structlog.get_logger()
 
 
 def _render_exit(proxy: str | None) -> AbstractContextManager[None]:
     """(fork, Q485) ``http.render_exit``; 函数内导入, 理由同 ``_queue_wait``."""
-    from .http import render_exit
 
     return render_exit(proxy)
 
 
 def _current_render_exit() -> tuple[str | None] | None:
-    from .http import current_render_exit
 
     return current_render_exit()
 
 
 def _queue_wait() -> AbstractContextManager[None]:
     """(fork) 等锁记入排队时间; 延迟导入避免 net 与 crawlers 的包级循环 (同 ``http._queue_clock``)."""
-    from ..crawlers.queue_clock import queue_wait
+    from ..crawlers.queue_clock import queue_wait  # noqa: PLC0415  # 成环: crawlers 依赖回本模块
 
     return queue_wait()
 
@@ -94,7 +92,7 @@ def _solver_blocked(block: FailureReason | None, failure: RequestFailure | None)
 
 def _queued(semaphore: asyncio.Semaphore) -> AbstractAsyncContextManager[None]:
     """(fork) ``async with semaphore`` 的替身, 取得之前的等待记入排队时间."""
-    from ..crawlers.queue_clock import queued_semaphore
+    from ..crawlers.queue_clock import queued_semaphore  # noqa: PLC0415  # 成环: crawlers 依赖回本模块
 
     return queued_semaphore(semaphore)
 
@@ -864,7 +862,6 @@ class BrowserPool:
 
     def _use_paid_permit(self) -> bool:
         """(fork) 当前 ``WebClient`` 上调用方取过的许可还能不能顶这一次请求 (测试替身没有这个方法时能)."""
-        from .http import WebClient  # 函数内导入: ``http`` 经代理池回到本模块所在的导入链, 顶层导入会成环
 
         web = self._web
         return web.use_paid_permit() if isinstance(web, WebClient) else True
@@ -1302,7 +1299,7 @@ class PatchrightBackend(_LocalBackend):
     """patchright 驱动的系统 Chrome; ``AMANE_SHOW_BROWSER`` 置位时强制有头."""
 
     async def _launch(self, stack: AsyncExitStack) -> _BrowserLike:
-        from patchright.async_api import async_playwright
+        from patchright.async_api import async_playwright  # noqa: PLC0415  # 延后加载: 重依赖或平台专用
 
         playwright = await stack.enter_async_context(async_playwright())
         browser = await playwright.chromium.launch(
@@ -1330,8 +1327,8 @@ class CamoufoxBackend(_LocalBackend):
     """stealth Firefox; 浏览器二进制在首次启动时下载."""
 
     async def _launch(self, stack: AsyncExitStack) -> _BrowserLike:
-        from camoufox.async_api import AsyncCamoufox
-        from playwright.async_api import Browser
+        from camoufox.async_api import AsyncCamoufox  # noqa: PLC0415  # 延后加载: 重依赖或平台专用
+        from playwright.async_api import Browser  # noqa: PLC0415  # 延后加载: 重依赖或平台专用
 
         options: _CamoufoxOptions = {
             "headless": os.getenv("AMANE_SHOW_BROWSER") is None,
