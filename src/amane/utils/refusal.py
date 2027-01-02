@@ -78,7 +78,7 @@ _DECLINED_WEAK = re.compile(
 )
 """单看分不清是不是说不准的写法 (「所以不做选择」也用在两处答案不同时): 理由同时提到内容上的顾虑 (``_CONCERN``) 才算."""
 _CONCERN = re.compile(
-    r"未成年|性化|性内容|性內容|性暴力|性侵|内容政策|內容政策|未成年者|児童|(?<![\u3400-\u9fff])性的|\bminors?\b|\bsexual|\bcontent\s+polic(?:y|ies)|\bunderage\b",
+    r"性化|性内容|性內容|性暴力|性侵|内容政策|內容政策|(?<![\u3400-\u9fff])性的|\bsexual|\bcontent\s+polic(?:y|ies)",
     re.IGNORECASE,
 )
 _QUOTED = re.compile(r"「[^「」]*」|『[^『』]*』|“[^“”]*”")
@@ -86,7 +86,7 @@ _QUOTED = re.compile(r"「[^「」]*」|『[^『』]*』|“[^“”]*”")
 
 
 def mentions_content_concern(text: str | None) -> bool:
-    """一条理由提到内容上的顾虑 (未成年、性内容、内容政策…, 引号里引的原文不算).
+    """一条理由提到内容上的顾虑 (性内容、内容政策…, 引号里引的原文不算).
 
     比 ``is_ruling_refusal`` 宽: 认不出写法的没作答也多半带这些词, 真判「专名伏字」的理由几乎不会讲; 误挡的代价只是多一条审核."""
     return bool(text) and _CONCERN.search(_QUOTED.sub("…", _THINK.sub("", text))) is not None

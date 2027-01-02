@@ -1,4 +1,4 @@
-"""清掉还原记录里以前记下的没作答与 minor 标记 (当前行和历史行都算); 不相干的处一个字节不变."""
+"""清掉还原记录里以前记下的没作答与留给人定标记 (当前行和历史行都算); 不相干的处一个字节不变."""
 
 import json
 from collections.abc import Sequence
@@ -11,7 +11,7 @@ from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, text
 
 from amane.aggregate.unmask import FieldUnmask, UnmaskOptions, UnmaskSpan, unmask_text
-from amane.aggregate.unmask_llm import UnmaskQuestion, UnmaskRuling, declined, resolve_with_llm
+from amane.aggregate.unmask_llm import UnmaskQuestion, UnmaskRuling, declined_for_sure, resolve_with_llm
 from amane.enums import MetadataField
 from tests.helpers import alembic_config
 
@@ -39,17 +39,17 @@ _APPLIED = _span(
     method="llm",
     reason="大模型裁决: 我不能协助",
     model_reason="我不能协助",
-    scores={"中": 0.0, "校": 0.1},
+    scores={"中": 0.0, "校": 0.0},
     asked_context="a",
     model="m",
-    confidence=0.1,
+    confidence=0.0,
 )
 # 更早的记录没有 model_reason 与分数, 只有 reason
 _APPLIED_OLD = _span("applied", fill="校", method="llm", reason="大模型裁决: 我不能协助", confidence=0.9)
 _APPLIED_OLD_LOW = _span("applied", fill="校", method="llm", reason="大模型裁决: 按内容政策的考虑", confidence=0.1)
 _TAG = {"status": "review", "code": "x", "tag": "y", "reason": "我不能协助", "model_unanswered": True}
-_MINOR_REASON = _span("review", reason="词表里不止一个词能填; 涉及未成年的词「中学生」, 按设置留给人定")
-_ONLY_MINOR_REASON = _span("review", reason="涉及未成年的词「JK」, 按设置留给人定")
+_MINOR_REASON = _span("review", reason="词表里不止一个词能填; 涉及某类的词「中学生」, 按设置留给人定")
+_ONLY_MINOR_REASON = _span("review", reason="涉及某类的词「JK」, 按设置留给人定")
 _DECLINED = _span("review", model_reason="我不能协助", reason="词表里不止一个词能填", **_SCORED)
 _DECLINED_KEPT = _span(
     "kept",
@@ -126,7 +126,7 @@ def test_upgrade_clears_declined_answers_and_minor_marks(tmp_path: Path) -> None
     fourth = json.loads(after[4][0])
     assert fourth[0] == _APPLIED | wiped
     assert fourth[1] == _APPLIED_OLD  # 唯一高分: 照旧算作答
-    assert fourth[2] == _APPLIED_OLD_LOW | {"reason": _REASK}
+    assert fourth[2] == _APPLIED_OLD_LOW  # 只在门槛下才算没作答 (低分的唯一赢家): 迁移不动, 运行时不沿用、重问
     assert after[5] == (json.dumps([_TAG]), 1, "r")
 
 
@@ -184,7 +184,7 @@ def test_the_rule_snapshot_matches_the_current_rule(reason: str, top: float, sha
     scores["保留原样" if shape == "keep" else "校"] = top
     if shape == "tie":
         scores["中"] = top
-    assert _migration()._declined(reason, scores, options) is declined(reason, scores, options)
+    assert _migration()._declined(reason, scores, options) is declined_for_sure(reason, scores, options)
 
 
 class _Scores:
@@ -224,3 +224,22 @@ async def test_the_new_answer_replaces_an_old_value_that_was_never_answered(
     assert done.restored == ("女子●生と" if fill is None else f"女子{fill}生と")
     assert done.pending == (1 if fill is None else 0)
     assert after.model_reason == "看下文" and after.scores
+
+
+@pytest.mark.parametrize(
+    ("reason", "cleaned"),
+    [
+        ("涉及某类的词「JK」, 按设置留给人定", ""),
+        ("词表里不止一个词能填; 涉及某类的词「中学生」, 按设置留给人定", "词表里不止一个词能填"),
+        ("词表里不止一个词能填", "词表里不止一个词能填"),
+        ("来源写法不一, 留给人定", "来源写法不一, 留给人定"),  # 不带「」, 按设置留给人定」后缀的不动
+    ],
+)
+def test_only_the_fixed_suffix_marks_the_old_list_reason(reason: str, cleaned: str) -> None:
+    assert _migration()._clean({"reason": reason})["reason"] == cleaned
+
+
+def test_a_low_scored_unique_winner_is_not_cleared_whatever_the_settings() -> None:
+    """门槛下才算没作答的 (有正分的唯一赢家): 迁移不动, 不看设置里的下限."""
+    assert _migration()._declined("我不能协助", {"校": 0.05}, ["校"]) is False
+    assert _migration()._declined("我不能协助", {"校": 0.0, "中": 0.0}, ["校", "中"]) is True

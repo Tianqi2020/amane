@@ -214,7 +214,7 @@ async def test_model_filled_span_without_candidates_now_stays_filled() -> None:
     assert out.restored == "菅野美穂似の" and out.spans[0].status is UnmaskStatus.APPLIED and asker.calls == []
 
 
-_DECLINED = "我不还原这一处: 打码的字是突出其年幼特征的, 所以两个候选都不评分 (0 分不代表判断为错)"
+_DECLINED = "我不还原这一处, 所以两个候选都不评分 (0 分不代表判断为错)"
 
 
 class _Refuser(_Asker):

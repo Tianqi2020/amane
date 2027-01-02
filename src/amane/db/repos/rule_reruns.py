@@ -181,6 +181,21 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
             for meta in rows:
                 yield meta
 
+    async def list_raws_with_sources(self, metadata_ids: Sequence[int]) -> dict[int, tuple[dict, dict]]:
+        """条目 id -> (来源快照 ``raw``, 字段来源 ``field_sources``), 按批一次读; 不存在的不出现."""
+        out: dict[int, tuple[dict, dict]] = {}
+        async with self._session() as session:
+            for chunk in chunks(list(metadata_ids)):
+                rows = await session.exec(
+                    select(col(Metadata.id), col(Metadata.raw), col(Metadata.field_sources)).where(
+                        col(Metadata.id).in_(chunk)
+                    )
+                )
+                for metadata_id, raw, sources in rows.all():
+                    if metadata_id is not None:
+                        out[metadata_id] = (raw or {}, sources or {})
+        return out
+
     async def iter_live_raws(self) -> AsyncIterator[tuple[int, list[str], dict]]:
         """没弃置的影片 (id, 标签, raw), 按 id 分批读."""
         last = 0

@@ -35,7 +35,7 @@ import aiosqlite
 import structlog
 
 from .. import failures  # (fork)
-from ..aggregate.unmask_llm import DEFAULT_MIN_FILL, declined
+from ..aggregate.unmask_llm import declined_for_sure
 from ..observability import get_task_id
 from ..store_backup import backup_if_columns_missing, backup_if_outdated
 from ..utils.claude_models import model_line
@@ -89,6 +89,9 @@ CREATE TABLE IF NOT EXISTS llm_calls (
 )
 """
 
+_BATCH = 500
+"""首次清理按 id 分批读."""
+
 _PURGED_VERSION = 1
 """``PRAGMA user_version``: 达到它表示以前记下的拒答答复已清过."""
 
@@ -130,29 +133,38 @@ class CallSignature:
         return _sha256(f"{self.model}\x00{self.params_json()}\x00{extra}\x00{system}\x00{user}")
 
 
-def declined_answer(kind: str, response: str, min_fill: float = DEFAULT_MIN_FILL) -> bool:
-    """整条答复是拒答, 或里面有一题没作答. 打码还原按 ``unmask_llm.declined`` 判 (候选取那一题打分的键; 旧格式一题只回
-    ``choice`` / ``confidence``), 别的类别看各题理由开头. 直接读 JSON, 不按现行格式校验 (旧格式也要认得出)."""
-    if is_ruling_refusal(response):
-        return True
+def declined_answer(kind: str, response: str) -> bool:
+    """整条答复是拒答, 或里面有一题没作答 (删留存只按这个, 不扩大到运行时认可的答复):
+
+    - 整条答复开头像拒答: 只在解析不出 JSON 时才算;
+    - 打码还原: ``unmask_llm.declined_for_sure`` (不看门槛; 候选取那一题打分的键, 旧格式一题只回 ``choice`` / ``confidence``);
+    - 字段裁决: 只认 ``choice`` 缺或为 ``undecided`` 的题 (与运行时 ``adjudicator._refused`` 一致: 选了 nfo / online 等的理由里
+      出现类似措辞不算);
+    - 共演 / 演员来源建议: 只认 ``choice`` 为空的题.
+
+    直接读 JSON, 不按现行格式校验 (旧格式也要认得出)."""
     body = re.search(r"\{.*\}", re.sub(r"<think>.*?</think>", "", response, flags=re.DOTALL), re.DOTALL)
-    if body is None:
-        return False
-    try:
-        data = json.loads(body.group())
-    except ValueError:
-        return False
-    items = data.get("rulings") if isinstance(data, dict) else None
+    data: object = None
+    if body is not None:
+        try:
+            data = json.loads(body.group())
+        except ValueError:
+            data = None
+    if not isinstance(data, dict):
+        return is_ruling_refusal(response)
+    items = data.get("rulings")
     for item in items if isinstance(items, list) else []:
         reason = item.get("reason") if isinstance(item, dict) else None
         if not isinstance(reason, str):
             continue
-        if kind != "unmask":
-            if is_ruling_refusal(reason):
+        if kind == "unmask":
+            scores = _item_scores(item)
+            if declined_for_sure(reason, scores, list(scores)):
                 return True
-            continue
-        scores = _item_scores(item)
-        if declined(reason, scores, list(scores), min_fill):
+        elif kind == "fields":
+            if item.get("choice") in (None, "", "undecided") and is_ruling_refusal(reason):
+                return True
+        elif kind == "review_suggest" and not item.get("choice") and is_ruling_refusal(reason):
             return True
     return False
 
@@ -428,8 +440,14 @@ def _purge_declined(db_path: str) -> None:
             conn.execute("BEGIN IMMEDIATE")
             try:
                 if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='rulings'").fetchone():
-                    rows = conn.execute("SELECT id, kind, response FROM rulings").fetchall()
-                    found.extend((int(i), str(kind)) for i, kind, text in rows if declined_answer(str(kind), str(text)))
+                    last = 0
+                    while batch := conn.execute(
+                        "SELECT id, kind, response FROM rulings WHERE id > ? ORDER BY id LIMIT ?", (last, _BATCH)
+                    ).fetchall():
+                        last = int(batch[-1][0])
+                        found.extend(
+                            (int(i), str(kind)) for i, kind, text in batch if declined_answer(str(kind), str(text))
+                        )
                 for ruling_id, _ in found:
                     for statement in _DELETE:
                         conn.execute(statement, (ruling_id,))
