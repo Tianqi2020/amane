@@ -51,13 +51,13 @@ NO_CAP = RetentionPolicy(max_total_gb=0, min_good=0)
 
 
 class _SummerTime(tzinfo):
-    """3 月 8 日到 11 月 1 日 UTC-4, 其余 UTC-5: 只为覆盖夏令时切换, 不依赖系统时区库."""
+    """虚构的时区: 3 月 7 日到 10 月 20 日 UTC+11, 其余 UTC+10. 只为覆盖夏令时切换, 不依赖系统时区库."""
 
     def utcoffset(self, dt: datetime | None) -> timedelta:
-        return timedelta(hours=-5) + self.dst(dt)
+        return timedelta(hours=10) + self.dst(dt)
 
     def dst(self, dt: datetime | None) -> timedelta:
-        if dt is not None and dt.year == 2026 and (3, 8) <= (dt.month, dt.day) < (11, 1):
+        if dt is not None and dt.year == 2026 and (3, 7) <= (dt.month, dt.day) < (10, 20):
             return timedelta(hours=1)
         return timedelta(0)
 
@@ -65,7 +65,7 @@ class _SummerTime(tzinfo):
         return "test"
 
     def fromutc(self, dt: datetime) -> datetime:
-        standard = dt + timedelta(hours=-5)
+        standard = dt + timedelta(hours=10)
         return standard + self.dst(standard)
 
 
@@ -141,15 +141,15 @@ def test_reasons_overlap_and_dbs_are_independent() -> None:
 
 
 def test_days_follow_local_time_across_dst() -> None:
-    # 夏令时开始前 UTC-5, 之后 UTC-4: 04:30Z 在前一段还是前一天, 在后一段已是当天
+    # 切换日前 UTC+10, 之后 UTC+11: 13:30Z 在前一段还是当天, 在后一段已是第二天
     tz = _SummerTime()
     policy = RetentionPolicy(keep_last=1, keep_days=10, keep_weeks=0, max_total_gb=0, min_good=0)
-    before = _items("2026-03-05T12:00", "2026-03-06T04:30")
-    after = _items("2026-03-09T12:00", "2026-03-10T04:30")
+    before = _items("2026-03-04T14:30", "2026-03-05T02:00")
+    after = _items("2026-03-09T02:00", "2026-03-09T13:30")
     selection = select_keep(before + after, policy, tz)
-    # 03-06T04:30Z = 本地 03-05 23:30 (与 03-05 中午同一天); 03-10T04:30Z = 本地 03-10 00:30 (另一天)
-    assert Path("amane.db.2026-03-05T12:00.bak") in selection.drop
-    assert Path("amane.db.2026-03-09T12:00.bak") in selection.keep
+    # 03-04T14:30Z = 本地 03-05 00:30 (与 03-05 中午同一天); 03-09T13:30Z = 本地 03-10 00:30 (另一天)
+    assert Path("amane.db.2026-03-04T14:30.bak") in selection.drop
+    assert Path("amane.db.2026-03-09T02:00.bak") in selection.keep
 
 
 def test_size_cap_drops_oldest_but_never_keep_last() -> None:
@@ -1874,9 +1874,9 @@ def test_need_counts_the_copies_that_are_not_tiered() -> None:
 
 def test_over_the_cap_daily_copies_are_counted_in_local_time_and_capped_by_keep_days() -> None:
     """(Q618) 每日按本地日期分; 超上限时留的每日份数不超过按天保留的份数."""
-    tz = timezone(timedelta(hours=-4))
-    # UTC 周一 02:00 是本地周日 22:00: 与周日白天那份算同一天
-    times = ["2026-01-03T15:00", "2026-01-04T15:00", "2026-01-05T02:00", "2026-01-05T15:00"]
+    tz = timezone(timedelta(hours=10))
+    # UTC 周日 15:00 是本地周一 01:00: 不能和 UTC 周日那两份算同一天
+    times = ["2026-01-03T02:00", "2026-01-04T02:00", "2026-01-04T13:00", "2026-01-04T15:00"]
     items = [BackupItem("amane.db", Path(f"m{i}"), _at(text), 10) for i, text in enumerate(times)]
     policy = RetentionPolicy(
         keep_last=1, keep_days=1, keep_weeks=0, min_good=1, max_total_gb=1 / 1024**3, over_keep_days=2
