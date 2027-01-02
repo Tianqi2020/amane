@@ -115,7 +115,7 @@ from ..aggregate.unmask import (
     new_rules_touch,
     unmask_value,
 )
-from ..aggregate.unmask_llm import askable, keeps_open
+from ..aggregate.unmask_llm import UNMASK_REASK_REASON, askable, keeps_open
 from ..config import HotSettings
 from ..crawlers.actor import ActorMetadata
 from ..crawlers.actor.avbase_credits import label_alias
@@ -651,6 +651,26 @@ async def _unmask_pending_films(repo: Repository, lineage: LineageStore, sources
     """(Q406 追加) 现行打码还原记录里停着「判不出」待审处的片: 没有候选、没有来源写法、模型从没打过分 (清单 A-32, 装后交大模型重算)."""
     rows = await repo.list_unmask_originals()
     return await asyncio.to_thread(_never_asked_films, rows)
+
+
+def _same_rules_films(rows: Sequence[tuple[int, str, Sequence[Mapping[str, object]]]]) -> set[int]:
+    return {
+        metadata_id
+        for metadata_id, _original, spans in rows
+        if any(
+            (span.get("status") == UnmaskStatus.REVIEW.value and not span.get("scores"))
+            or span.get("reason") == UNMASK_REASK_REASON
+            for span in spans
+        )
+    } | _reference_filled(rows)
+
+
+async def _unmask_same_rules_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(清单 A-33) 现行打码还原记录里可能受「撤掉按词表留给人定」影响的片. 不按词表挑 (词表已删, 旧标记也由迁移清掉了), 挑记录上
+    看得出的: 停在待审又没有分数的处 (以前留给人定的、没作答的), 清掉没作答记录后等重问的处, 规则直接填的处 (含以前不过
+    「只露一个假名」那一道的)."""
+    rows = await repo.list_unmask_originals()
+    return await asyncio.to_thread(_same_rules_films, rows)
 
 
 _NO_WORD_REASONS = frozenset(
@@ -2009,6 +2029,7 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "unmask-unequal-source": _unmask_unequal_films,
     "unmask-official-series": _unmask_official_series_films,
     "unmask-pending-reask": _unmask_pending_films,
+    "unmask-same-rules": _unmask_same_rules_films,
 }
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
     "actor-films-cap-rest": _truncated_sougouwiki,

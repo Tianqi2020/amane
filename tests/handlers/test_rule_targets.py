@@ -6,7 +6,7 @@ import hashlib
 import json
 from collections.abc import Sequence
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import AsyncMock
 
 import pytest
@@ -24,6 +24,7 @@ from amane.aggregate.unmask import (
     UnmaskStatus,
     unmask_text,
 )
+from amane.aggregate.unmask_llm import UNMASK_REASK_REASON
 from amane.config import HotSettings
 from amane.db.models import (
     Actor,
@@ -46,6 +47,7 @@ from amane.lineage import append_only as ao
 from amane.lineage import recompute as store_api
 from amane.lineage.rows import value_row
 from amane.lineage.rule_changes import RULE_CHANGES, RuleChange, processed_before_latest_rule, rule_change_statuses
+from amane.lineage.rule_changes_movie import MOVIE_RULES_AFFECTED_ONLY
 from amane.lineage.rule_reruns import mark_rerun, rerun_rule_ids
 from amane.lineage.store import TRANSLATIONS, VALUES
 from amane.media.duga_cover import DIFFERENT_PICTURE_NOTE, USED_NOTE
@@ -1158,3 +1160,23 @@ async def test_echoed_translations_are_the_ones_redone(
     # (fork) 简介不翻译 (翻译关着或不在翻译字段里) 时不按简介挑; 有原样标题记录的照挑
     hot.llm.enabled = False
     assert await movie_targets(["translate-echo"], repo, lineage, sources) == {recorded.id}
+
+
+@pytest.mark.asyncio
+async def test_films_to_rerun_after_the_held_words_rule_was_dropped() -> None:
+    """留给人定的做法撤掉后要重算的片: 没拿到分数的待审处、清掉没作答记录后等重问的处、规则直接填的处."""
+
+    class Repo:
+        async def list_unmask_originals(self) -> list[tuple[int, str, list[dict[str, object]]]]:
+            return [
+                (1, "a", [{"status": "review", "reason": ""}]),
+                (2, "b", [{"status": "applied", "method": "llm", "reason": UNMASK_REASK_REASON}]),
+                (3, "c", [{"status": "applied", "method": "lexicon"}]),
+                (4, "d", [{"status": "review", "reason": "", "scores": {"中": 0.5}}]),
+                (5, "e", [{"status": "applied", "method": "llm", "reason": "大模型裁决: x"}]),
+                (6, "f", [{"status": "kept", "reason": ""}]),
+            ]
+
+    assert "unmask-same-rules" in MOVIE_RULES_AFFECTED_ONLY
+    select = rule_targets.MOVIE_TARGETS["unmask-same-rules"]
+    assert await select(cast("Any", Repo()), cast("Any", None), None) == {1, 2, 3}
