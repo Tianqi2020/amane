@@ -75,6 +75,7 @@ PARTIAL: dict[str, str] = {
 
 OTHER = [
     "actor_aliases",
+    "actor_merge_films",
     "actor_identity_records",
     "actor_overview_translations",
     "actor_performer_flags",

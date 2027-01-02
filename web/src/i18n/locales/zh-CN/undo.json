@@ -109,7 +109,8 @@
     "unmask_decisions": "打码还原决定",
     "unmask_records": "打码还原记录",
     "files": "文件",
-    "facet_locked_skips": "锁住挡下的改动"
+    "facet_locked_skips": "锁住挡下的改动",
+    "actor_merge_films": "演员合并影响的影片"
   },
   "fieldChanges": {
     "title": "字段改动",
@@ -515,7 +516,8 @@
     "write_nfo": "写 NFO",
     "written": "已写入",
     "added": "换成的名字",
-    "nfo_renames": "要同步进 NFO 的改动"
+    "nfo_renames": "要同步进 NFO 的改动",
+    "review_id": "合并记录"
   },
   "values": {
     "SCRAPE": "刮削",
