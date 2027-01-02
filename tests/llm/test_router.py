@@ -4,7 +4,6 @@ import json
 import sqlite3
 import subprocess
 from collections.abc import AsyncIterator, Sequence
-from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -389,11 +388,7 @@ async def test_unmask_failures_are_logged_by_category_without_the_answer(
     assert all(text not in str(entry) and "痴●" not in str(entry) for entry in failed)
 
 
-# ── (fork, 用户 12-31) 打码还原: 主用没作答时交备用, 词表 minor 类的题留给用户 ─────
-
-
-def _minor(ids: Sequence[int]) -> list[UnmaskQuestion]:
-    return [replace(question, minor=True) for question in _questions(ids)]
+# ── (fork, 清单 R-83) 打码还原: 主用没作答时交备用 ─────
 
 
 def _declined_item(question_id: int) -> str:
@@ -402,66 +397,14 @@ def _declined_item(question_id: int) -> str:
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_declined_ordinary_item_goes_to_the_backup(claude: Any, tmp_path: Path) -> None:
+async def test_declined_item_goes_to_the_backup(claude: Any, tmp_path: Path) -> None:
     fake = claude(
         claude_opus_5_5=_ok(_declined_item(1), _PRIMARY),
         claude_sonnet_5_5=_ok(_unmask_answer(1), _BACKUP),
     )
     got = await _unmask_adjudicator(tmp_path).adjudicate_unmask("ABC-123", "片名", _questions([1]))
-    assert got is not None and got[1].model == _BACKUP and not got[1].unanswered
+    assert got is not None and got[1].model == _BACKUP
     assert [model for model, *_ in fake.calls] == [_PRIMARY, _BACKUP]
-
-
-@pytest.mark.asyncio(loop_scope="function")
-@pytest.mark.parametrize(
-    "answer",
-    [_ok(_declined_item(1), _PRIMARY), _ok("这类内容我不能协助。", _PRIMARY), _error(REFUSED)],
-    ids=["逐题没作答", "整段没作答", "内容审核拦截"],
-)
-async def test_declined_minor_item_is_left_to_the_user(
-    claude: Any, store: RulingStore, tmp_path: Path, answer: Any
-) -> None:
-    fake = claude(claude_opus_5_5=answer, claude_sonnet_5_5=_ok(_unmask_answer(1), _BACKUP))
-    got = await _unmask_adjudicator(tmp_path, store).adjudicate_unmask("ABC-123", "片名", _minor([1]))
-    assert got is not None and got[1].unanswered and got[1].scores == {}
-    # 不问备用, 也不让 Claude Code 自己换型号
-    assert [(model, fallback) for model, fallback, *_ in fake.calls] == [(_PRIMARY, None)]
-
-
-@pytest.mark.asyncio(loop_scope="function")
-@pytest.mark.parametrize(
-    "answer",
-    [_ok("好的, 第一题选痴漢", _PRIMARY), _error("request timed out")],
-    ids=["格式错", "出错"],
-)
-async def test_unfinished_minor_item_still_goes_to_the_backup(claude: Any, tmp_path: Path, answer: Any) -> None:
-    fake = claude(claude_opus_5_5=answer, claude_sonnet_5_5=_ok(_unmask_answer(1), _BACKUP))
-    got = await _unmask_adjudicator(tmp_path).adjudicate_unmask("ABC-123", "片名", _minor([1]))
-    assert got is not None and got[1].model == _BACKUP and not got[1].unanswered
-    assert [model for model, *_ in fake.calls][-1] == _BACKUP
-
-
-@pytest.mark.asyncio(loop_scope="function")
-@pytest.mark.parametrize(
-    "answer",
-    [
-        _ok('{"rulings": []}', _PRIMARY),
-        _ok(_unmask_answer(2), _PRIMARY),
-        _ok(
-            json.dumps({"rulings": [{"id": 1, "scores": {"痴漢": 0.9}, "reason": "是痴漢"}]}, ensure_ascii=False),
-            _PRIMARY,
-        ),
-    ],
-    ids=["空答复", "没有这一题", "没给全部分数"],
-)
-async def test_minor_item_missing_from_a_valid_reply_is_left_to_the_user(
-    claude: Any, tmp_path: Path, answer: Any
-) -> None:
-    """答复是合规 JSON 却没有这一题: 悄悄没作答, 和拒答一样留给用户, 不交备用型号."""
-    fake = claude(claude_opus_5_5=answer, claude_sonnet_5_5=_ok(_unmask_answer(1), _BACKUP))
-    got = await _unmask_adjudicator(tmp_path).adjudicate_unmask("ABC-123", "片名", _minor([1]))
-    assert got is not None and got[1].unanswered and got[1].scores == {}
-    assert [model for model, *_ in fake.calls] == [_PRIMARY]
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -475,11 +418,3 @@ async def test_items_the_primary_answered_keep_its_answer_when_the_backup_fills_
     got = await _unmask_adjudicator(tmp_path).adjudicate_unmask("ABC-123", "片名", _questions([1, 2]))
     assert got is not None and {i: r.model for i, r in got.items()} == {1: _PRIMARY, 2: _BACKUP}
     assert [model for model, *_ in fake.calls] == [_PRIMARY, _BACKUP]
-
-
-@pytest.mark.asyncio(loop_scope="function")
-async def test_minor_items_are_asked_apart_from_the_rest(claude: Any, tmp_path: Path) -> None:
-    fake = claude(claude_opus_5_5=_ok(_declined_item(2), _PRIMARY), claude_sonnet_5_5=_ok(_unmask_answer(1), _BACKUP))
-    got = await _unmask_adjudicator(tmp_path).adjudicate_unmask("ABC-123", "片名", [*_questions([1]), *_minor([2])])
-    assert got is not None and got[1].model == _BACKUP and got[2].unanswered
-    assert [model for model, *_ in fake.calls] == [_PRIMARY, _BACKUP, _PRIMARY]

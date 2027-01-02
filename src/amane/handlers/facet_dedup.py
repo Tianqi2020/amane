@@ -1254,7 +1254,7 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             verdict = None
             if masked_dmm:
                 if len(fulls) == 1:
-                    block = self._restore_block(fulls[0].name, [e.name for e in members if e.name != fulls[0].name])
+                    block = self._restore_block()
                     verdict = decide_name(
                         [e.name for e in members if e.name != fulls[0].name],
                         fulls[0].name,
@@ -1284,17 +1284,12 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             )
             await self._auto_merge(run, draft, canonical)
 
-    def _restore_block(self, full: str, masked: Sequence[str]) -> str:
+    def _restore_block(self) -> str:
         """(fork) 还原成完整写法前的开关检查 (与打码查重同一套): 返回挡住的原因, 空串是可以.
 
-        - 「还原打码」总开关 (``unmask.enabled``) 关着不还原;
-        - 打码处还原出涉及未成年的词 (``Lexicon.minor``, 全名里有而打码写法里没有) 且 ``unmask.minor_words`` 关着不还原."""
+        「还原打码」总开关 (``unmask.enabled``) 关着不还原."""
         if not self._hot.unmask.enabled:
             return "还原打码的开关关着"
-        if not self._hot.unmask.minor_words:
-            minor = [w for w in load_lexicon().minor if w in full and not all(w in m for m in masked)]
-            if minor:
-                return f"还原出涉及未成年的词「{minor[0]}」, 设置里关了这类词的自动还原"
         return ""
 
     async def _merge_series_id(
@@ -1324,7 +1319,6 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
                 options = UnmaskOptions(
                     lexicon_auto=self._hot.unmask.lexicon_auto,
                     maker_masks=self._hot.unmask.maker_masks,
-                    minor_words=self._hot.unmask.minor_words,
                 )
                 names_here = {e.name for e in members}
                 matches = [m for m in mask_candidates(list(members), options) if (m.masked | m.full) >= names_here]
@@ -1343,7 +1337,7 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
                     fulls[0].name,
                     dmm_masked,
                     run.film_titles,
-                    restore_block=self._restore_block(fulls[0].name, masked_names),
+                    restore_block=self._restore_block(),
                 )
                 keep = naming.canonical
                 await self._record_group(
@@ -1863,7 +1857,6 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         options = UnmaskOptions(
             lexicon_auto=self._hot.unmask.lexicon_auto,
             maker_masks=self._hot.unmask.maker_masks,
-            minor_words=self._hot.unmask.minor_words,
         )
         by_name = {entity.name: entity for entity in entities}
         for match in mask_candidates(entities, options):

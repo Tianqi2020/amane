@@ -458,7 +458,6 @@ def _unmask_options(hot: HotSettings) -> UnmaskOptions:
     return UnmaskOptions(
         lexicon_auto=hot.unmask.lexicon_auto,
         maker_masks=hot.unmask.maker_masks,
-        minor_words=hot.unmask.minor_words,
     )
 
 

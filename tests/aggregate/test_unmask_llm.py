@@ -318,16 +318,10 @@ def test_cached_rulings_reuse_only_same_original_and_candidate() -> None:
     assert cached_rulings([record], [narrowed], [prior]) == {}
 
 
-def test_prompt_tells_model_minor_words_are_marketing() -> None:
+def test_prompt_tells_model_school_words_are_marketing() -> None:
     from amane.aggregate.unmask_llm import SYSTEM_PROMPT
 
     assert "营销话术" in SYSTEM_PROMPT and "不要因此拒答" in SYSTEM_PROMPT
-
-
-def test_config_minor_words_is_always_on() -> None:
-    from amane.config.manager import UnmaskConfig
-
-    assert UnmaskConfig(minor_words=False).minor_words is True
 
 
 @pytest.mark.parametrize(

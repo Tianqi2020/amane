@@ -4,13 +4,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import exists
 from sqlalchemy import select as sa_select
 from sqlalchemy.sql.elements import ColumnElement
 from sqlmodel import col, func, select
 from sqlmodel.sql.expression import SelectOfScalar
 
-from ...aggregate.unmask import Decisions, FieldUnmask, SpanDecision, UnmaskStatus
+from ...aggregate.unmask import Decisions, FieldUnmask, SpanDecision
 from ...aggregate.unmask_tags import TagRestore
 from ...aggregate.unmask_word import WordDecision
 from ...build_info import code_version
@@ -271,22 +270,11 @@ class UnmaskRepoMixin(RepositoryMixinBase):
         limit: int = 50,
         sort: UnmaskSortField | None = None,
         order: SortOrder | None = None,
-        unanswered: bool = False,
     ) -> tuple[list[UnmaskRecordRow], int]:
         """当前有效的还原记录 (带番号与库里标题), 默认按条目、字段排序, ``sort`` 给定时按所选字段; 返回本页与总数."""
         conditions: list[ColumnElement[bool]] = [col(UnmaskRecord.superseded_at).is_(None)]
         if pending_only:
             conditions.append(col(UnmaskRecord.pending) > 0)
-        if unanswered:  # (fork) 只看「主模型没作答 (minor 类)」待用户定的处所在的记录
-            spans = func.json_each(col(UnmaskRecord.spans)).table_valued("value")
-            conditions.append(
-                exists(
-                    sa_select(spans.c.value).where(
-                        func.json_extract(spans.c.value, "$.model_unanswered") == 1,
-                        func.json_extract(spans.c.value, "$.status") == UnmaskStatus.REVIEW.value,
-                    )
-                )
-            )
         if field is not None:
             conditions.append(col(UnmaskRecord.field) == field)
         if metadata_id is not None:

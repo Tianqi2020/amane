@@ -5,7 +5,7 @@ from amane.db.repo_types import FacetDedupEntity
 from amane.handlers.facet_dedup import SeriesEvidence, mask_auto_verdict, mask_candidates
 from amane.utils.name_key import match_key
 
-OPTIONS = UnmaskOptions(lexicon_auto=True, maker_masks=True, minor_words=True)
+OPTIONS = UnmaskOptions(lexicon_auto=True, maker_masks=True)
 
 
 def _entities(*pairs: tuple[str, int]) -> list[FacetDedupEntity]:

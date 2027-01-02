@@ -10,7 +10,6 @@
 """
 
 from collections.abc import Awaitable, Callable
-from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -179,10 +178,6 @@ class HttpSide:
         return Reply(attempt)
 
 
-_no_cli_fallback: ContextVar[bool] = ContextVar("llm_no_cli_fallback", default=False)
-"""(fork) 这次请求不给 Claude Code ``--fallback-model`` (拒答时不能让它自己换型号)."""
-
-
 class CliSide:
     def __init__(
         self,
@@ -208,8 +203,6 @@ class CliSide:
         model, fallback_model = self._model_arg, None
         if self._args is not None:
             model, fallback_model = await self._args()
-        if _no_cli_fallback.get():
-            fallback_model = None
         kwargs: dict[str, str] = {}
         if model is not None:
             kwargs["model"] = model
@@ -350,10 +343,8 @@ class TaskRoute:
         check: AnswerCheck | None = None,
         *,
         switch: Callable[[FailureCause], bool] | None = None,
-        cli_fallback: bool = True,
     ) -> Routed:
-        """问主用; 该换时把同一份 ``system`` / ``user`` 交给备用. ``switch`` 进一步限定哪些原因才换.
-        ``cli_fallback=False`` (fork): 主用不带 ``--fallback-model``."""
+        """问主用; 该换时把同一份 ``system`` / ``user`` 交给备用. ``switch`` 进一步限定哪些原因才换."""
         backup = await self._backup()
         side = await backup.side() if backup is not None else None
         first = Reply(Attempt())
@@ -361,11 +352,7 @@ class TaskRoute:
 
         async def ask_primary(s: str, u: str) -> Attempt:
             nonlocal first
-            token = _no_cli_fallback.set(not cli_fallback)
-            try:
-                first = await self.primary.ask(label, s, u, check)
-            finally:
-                _no_cli_fallback.reset(token)
+            first = await self.primary.ask(label, s, u, check)
             failure = first.attempt.failure
             if failure is not None:
                 self._unavailable.mark(self._key(), failure, self._skip_minutes)

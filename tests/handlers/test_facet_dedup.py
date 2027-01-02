@@ -1689,17 +1689,7 @@ async def test_dmm_series_restore_respects_the_unmask_switch(repo: Repository) -
 
 
 @pytest.mark.asyncio
-async def test_dmm_series_restore_respects_the_minor_words_switch(repo: Repository) -> None:
-    await _wildcard_pair(repo, "official", "インターンシップ女子校生", "インターンシップ女子○生")
-    hot = _unmask_hot()
-    hot.unmask = hot.unmask.model_copy(update={"minor_words": False})
-    await _assert_unmask_goes_pending(
-        repo, hot, "インターンシップ女子校生", "インターンシップ女子○生", "涉及未成年的词"
-    )
-
-
-@pytest.mark.asyncio
-async def test_dmm_series_restore_of_a_minor_word_goes_ahead_when_the_switch_is_on(repo: Repository) -> None:
+async def test_dmm_series_restore_of_a_school_age_word_goes_ahead(repo: Repository) -> None:
     await _wildcard_pair(repo, "official", "インターンシップ女子校生", "インターンシップ女子○生")
     await FacetDedupHandler(repo, _unmask_hot()).handle(FacetDedupPayload(kind=FacetKind.SERIES))
     assert await _entity_names(repo, FacetKind.SERIES) == ["インターンシップ女子校生"]

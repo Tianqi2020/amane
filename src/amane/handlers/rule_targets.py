@@ -94,6 +94,7 @@ from ..aggregate.stale import IDENTITY_MARK, REASON_NOT_FETCHED, STALE_MARK, ret
 from ..aggregate.title_completion import is_truncated
 from ..aggregate.tunables import actor_settings, llm_settings, scraping_settings, unmask_settings  # (fork)
 from ..aggregate.unmask import (
+    REFERENCE_METHODS,
     SERIES_NAME_REASONS,
     UNEQUAL_SOURCE_REASON,
     UNRECOGNIZED_COUNT,
@@ -106,6 +107,7 @@ from ..aggregate.unmask import (
     UNRECOGNIZED_SCHOOL,
     UNRECOGNIZED_UNKNOWN,
     UNSEEN_REASON,
+    FieldUnmask,
     Lexicon,
     UnmaskOptions,
     UnmaskSpan,
@@ -115,7 +117,7 @@ from ..aggregate.unmask import (
     new_rules_touch,
     unmask_value,
 )
-from ..aggregate.unmask_llm import askable, keeps_open
+from ..aggregate.unmask_llm import UNMASK_REASK_REASON, askable, keeps_open
 from ..config import HotSettings
 from ..crawlers.actor import ActorMetadata
 from ..crawlers.actor.avbase_credits import label_alias
@@ -651,6 +653,72 @@ async def _unmask_pending_films(repo: Repository, lineage: LineageStore, sources
     """(Q406 追加) 现行打码还原记录里停着「判不出」待审处的片: 没有候选、没有来源写法、模型从没打过分 (清单 A-32, 装后交大模型重算)."""
     rows = await repo.list_unmask_originals()
     return await asyncio.to_thread(_never_asked_films, rows)
+
+
+def _same_rules_pending(rows: Sequence[tuple[int, str, Sequence[Mapping[str, object]]]]) -> set[int]:
+    return {
+        metadata_id
+        for metadata_id, _original, spans in rows
+        if any(
+            (span.get("status") == UnmaskStatus.REVIEW.value and not span.get("scores"))
+            or span.get("reason") == UNMASK_REASK_REASON
+            for span in spans
+        )
+    }
+
+
+def _no_longer_filled(
+    films: Sequence[tuple[int, Mapping[str, Mapping[str, object]], str | None, FieldUnmask]], options: UnmaskOptions
+) -> set[int]:
+    """``films`` = (条目 id, 来源快照, 本字段来源, 现行记录): 规则填着字的处里, 按现行规则在同一处重判已经不给字的片."""
+    lexicon = load_lexicon()
+    found: set[int] = set()
+    for metadata_id, raw, own, record in films:
+        if metadata_id in found:
+            continue
+        _, spans = unmask_value(record.original, raw, record.field, own, options, lexicon=lexicon)
+        now = {(span.start, span.masked): span.method for span in spans}
+        if any(
+            span.method in REFERENCE_METHODS and (key := (span.start, span.masked)) in now and now[key] is None
+            for span in record.spans
+        ):
+            found.add(metadata_id)
+    return found
+
+
+async def _unmask_same_rules_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(清单 A-33) 现行打码还原记录里受「撤掉按词表留给人定」影响的片. 不按词表挑 (词表已删, 旧标记也由迁移清掉了), 挑记录上
+    看得出的: 停在待审又没有分数的处 (以前留给人定的、没作答的), 清掉没作答记录后等重问的处, 以及规则填着字、现行规则在那处
+    已经不给字的 (以前不过「只露一个假名」那一道的)."""
+    rows = await repo.list_unmask_originals()
+    found = await asyncio.to_thread(_same_rules_pending, rows)
+    methods = {method.value for method in REFERENCE_METHODS}
+    candidates = sorted(
+        {
+            metadata_id
+            for metadata_id, _original, spans in rows
+            if metadata_id not in found and any(span.get("method") in methods for span in spans)
+        }
+    )
+    records = await repo.list_unmask_records_map(candidates)
+    films: list[tuple[int, Mapping[str, Mapping[str, object]], str | None, FieldUnmask]] = []
+    for metadata_id in candidates:
+        meta = await repo.get_metadata(metadata_id)
+        if meta is None:
+            continue
+        for row in records.get(metadata_id, []):
+            if row.field is MetadataField.TAGS:
+                continue
+            record = FieldUnmask(
+                field=row.field,
+                original=row.original,
+                restored=row.restored,
+                spans=[UnmaskSpan.model_validate(span) for span in row.spans],
+            )
+            films.append((metadata_id, meta.raw or {}, (meta.field_sources or {}).get(str(row.field)), record))
+    hot = unmask_settings()
+    options = UnmaskOptions(lexicon_auto=hot.lexicon_auto, maker_masks=hot.maker_masks)
+    return found | await asyncio.to_thread(_no_longer_filled, films, options)
 
 
 _NO_WORD_REASONS = frozenset(
@@ -2009,6 +2077,7 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "unmask-unequal-source": _unmask_unequal_films,
     "unmask-official-series": _unmask_official_series_films,
     "unmask-pending-reask": _unmask_pending_films,
+    "unmask-same-rules": _unmask_same_rules_films,
 }
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
     "actor-films-cap-rest": _truncated_sougouwiki,

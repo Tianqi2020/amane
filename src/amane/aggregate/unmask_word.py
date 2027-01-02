@@ -138,7 +138,7 @@ def _keep_scores(records: Sequence[FieldUnmask], prior: Sequence[FieldUnmask]) -
         (record.field, record.original, span.start, span.masked, tuple(span.options)): span
         for record in prior
         for span in record.spans
-        if span.scores or span.model_unanswered  # 主模型没作答的处可能没有分数, 标记也要带
+        if span.scores
     }
     out: list[FieldUnmask] = []
     for record in records:
@@ -148,18 +148,12 @@ def _keep_scores(records: Sequence[FieldUnmask], prior: Sequence[FieldUnmask]) -
             if (
                 old is not None
                 and not span.scores
-                and not span.model_unanswered
                 and span.status is UnmaskStatus.REVIEW
                 and not _outdated_keep(old, span)
             ):
-                update: dict[str, object] = {
-                    "scores": dict(old.scores),
-                    "model_reason": old.model_reason,
-                    "model": old.model,
-                }
-                if old.model_unanswered:
-                    update["model_unanswered"] = True
-                choose[i] = span.model_copy(update=update)
+                choose[i] = span.model_copy(
+                    update={"scores": dict(old.scores), "model_reason": old.model_reason, "model": old.model}
+                )
         out.append(_decide(record, choose))
     return out
 
