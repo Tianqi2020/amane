@@ -727,10 +727,14 @@ def test_settings_reach_the_line(rig: Rig) -> None:
 @pytest.mark.parametrize(
     ("network", "site", "interval", "jitter"),
     [
-        pytest.param({}, {}, 10 / 3, 20 / 3, id="单个IP的三倍"),
+        pytest.param({}, {}, 1, 2, id="默认单个IP的十倍"),
+        pytest.param({"surfshark": {"total_multiple": 3}}, {}, 10 / 3, 20 / 3, id="单个IP的三倍"),
         pytest.param({"surfshark": {"total_multiple": 1}}, {}, 10, 20, id="一倍等于不加快"),
         pytest.param(
-            {"proxy_exits": {f"e{i}": {"url": f"http://e{i}.test:1"} for i in range(5)}},
+            {
+                "proxy_exits": {f"e{i}": {"url": f"http://e{i}.test:1"} for i in range(5)},
+                "surfshark": {"total_multiple": 3},
+            },
             {"proxy_exits": ["@pool"], "sticky_exit": False, "rate_limit_scope": "exit"},
             2,
             4,

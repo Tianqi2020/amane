@@ -43,8 +43,8 @@ class GetchuCrawler(Crawler):
             return urls[matched[0]]
         # (fork) 列表只给标题, 多半不写品番: 不盲取首条 (Q390). 只有一条时由 ``_fetch`` 按详情页核对; 多条时逐页核对, 都对不上当没找到.
         candidates = list(dict.fromkeys(urls))
-        if len(candidates) <= 1:
-            return candidates[0] if candidates else None
+        if len(candidates) == 1:
+            return candidates[0]
         for url in candidates[: self.SAME_NUMBER_PROBE_LIMIT]:
             with capture_detail():
                 page = await self._scrape(url, options)

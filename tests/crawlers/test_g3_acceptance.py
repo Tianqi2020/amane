@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from amane.aggregate.models import AggregatedMetadata
 from amane.config import ScrapingConfig
 from amane.crawlers.http import HttpClient
 from amane.crawlers.models import SearchQuery, SeriesWork
@@ -97,7 +98,12 @@ async def test_q532_surugaya_borrows_cast_from_a_later_product(monkeypatch: pyte
     monkeypatch.setattr(surugaya, "parse_search", lambda _text: items)
     monkeypatch.setattr(surugaya, "search_order", lambda found: [[found[0]], [found[0]]])
     monkeypatch.setattr(crawler, "_product", AsyncMock(side_effect=[first, later]))
-    result = await crawler.fetch(SearchQuery("SOE-001", content_type=ContentType.CENSORED))
+    query = SearchQuery(
+        "SOE-001",
+        content_type=ContentType.CENSORED,
+        partial_result=AggregatedMetadata(number="SOE-001", release="2008-06-19"),
+    )
+    result = await crawler.fetch(query)
     assert result is not None
     assert [a.name for a in result.actors] == ["架空花子"]
     assert result.release == first.release

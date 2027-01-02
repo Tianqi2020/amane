@@ -38,7 +38,8 @@ def test_site_default_rate() -> None:
 async def test_challenged_search_is_retryable_not_a_miss() -> None:
     """(fork) Q291: 检索被质询时按暂时失败, 不记成「没有」."""
     web = AsyncMock()
-    web.post_content.return_value = b"<html><head><title>Just a moment...</title></head><body></body></html>"
-    web.post_text.return_value = "<html><head><title>Just a moment...</title></head><body></body></html>"
+    web.post_text.return_value = (
+        "<html><head><title>Just a moment...</title></head><body>window._cf_chl_opt={};</body></html>"
+    )
     with pytest.raises(SourceError):
         await Jav321Crawler(client=HttpClient(web=web)).fetch(SearchQuery("ABC-001"))
