@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from curl_cffi.requests.errors import RequestsError
 
 from amane.app.runtime import build_network_stack
 from amane.config import HotSettings
@@ -17,6 +18,7 @@ from amane.crawlers.solver_gate import SolverClearanceGate
 from amane.enums import BrowserBackendName
 from amane.net.browser import SolverBackend
 from amane.net.clearance_gate import DirectAccess
+from amane.net.corner_window import CornerWindowBackend
 from amane.net.errors import (
     BROWSER_PAUSED_DETAIL,
     FailureKind,
@@ -35,6 +37,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from amane.app.runtime import NetworkStack
+    from amane.media.resource_store import ResourceStore
 
 pytestmark = pytest.mark.asyncio(loop_scope="function")
 
@@ -81,7 +84,9 @@ class _Upstream:
         return _StubResponse(status=status, headers={"cf-mitigated": "challenge"}, stream=True)
 
 
-def _stack(monkeypatch: pytest.MonkeyPatch, upstream: _Upstream, *, reuse: bool = True) -> NetworkStack:
+def _stack(
+    monkeypatch: pytest.MonkeyPatch, upstream: _Upstream, *, reuse: bool = True, data_dir: Path | None = None
+) -> NetworkStack:
     hot = HotSettings.model_validate(
         {
             "network": {
@@ -94,7 +99,7 @@ def _stack(monkeypatch: pytest.MonkeyPatch, upstream: _Upstream, *, reuse: bool 
             "scraping": {"site_config": {"xslist": {"proxy_exits": ["@pool"], "rate_limit": 100}}},
         }
     )
-    stack = build_network_stack(hot)
+    stack = build_network_stack(hot, data_dir=data_dir)
     stub_web_session(monkeypatch, stack.web_client, upstream)
 
     async def no_sleep(_seconds: float, *_a: Any) -> None:
@@ -304,3 +309,58 @@ async def test_proxied_clearance_clears_the_previous_exit_name(monkeypatch: pyte
 
     assert upstream.images[0]["proxy"] == "http://jp1.exit.test:1"
     assert last_exit() is None
+
+
+class _SolverDown(_Upstream):
+    """过盾服务连不上: 发给它的请求在连接阶段就失败."""
+
+    async def request(self, method: str, url: str, **kwargs: Any) -> _StubResponse:
+        if url.startswith(SOLVER):
+            raise RequestsError("Failed to connect to solver: Connection refused")
+        return await super().request(method, url, **kwargs)
+
+
+def _corner_calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, bool]]:
+    """记下每次走到角落小窗的 (来源, 允许开窗); 假装开得了窗且小窗拿得到页, 不开任何真窗口."""
+    calls: list[tuple[str, bool]] = []
+
+    async def fetch(
+        _self: CornerWindowBackend, url: str, *, scope: str, allow_window: bool = True, **_: Any
+    ) -> tuple[str | None, RequestFailure | None] | None:
+        calls.append((scope, allow_window))
+        return ("<html><body>from corner</body></html>", None) if allow_window else None
+
+    monkeypatch.setattr(CornerWindowBackend, "fetch", fetch)
+    monkeypatch.setattr(CornerWindowBackend, "can_open_window", lambda _self: True)
+    return calls
+
+
+async def test_xslist_pages_may_go_to_the_corner_window_but_the_avatar_only_uses_the_solver(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    calls = _corner_calls(monkeypatch)
+    upstream = _SolverDown()
+    stack = _stack(monkeypatch, upstream, data_dir=tmp_path / "data")
+
+    html, failure = await stack.browser.get_page("https://xslist.org/zh/model/1.html", scope="xslist")
+    assert failure is None and html is not None and "from corner" in html
+    assert ("xslist", True) in calls
+
+    calls.clear()
+    assert not await stack.web_client.download(IMAGE, tmp_path / "a.jpg")
+    assert calls == []  # 头像那一路不碰小窗: 过盾记录只有过盾服务给得出
+    assert upstream.images == []
+
+
+async def test_avatar_is_retried_later_when_the_solver_is_unreachable(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, resource_store: ResourceStore
+) -> None:
+    upstream = _SolverDown()
+    stack = _stack(monkeypatch, upstream)
+
+    assert await resource_store.acquire(IMAGE, stack.web_client, kind="actor") is None
+
+    problem = resource_store.problem(IMAGE)
+    assert problem is not None and problem.transient, problem
+    assert not resource_store.not_adopted(IMAGE)  # 不记成「没有这张图」
+    assert not await resource_store.is_placeholder_address(IMAGE)

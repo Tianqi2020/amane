@@ -85,7 +85,7 @@ async def run_uncancellable[T](awaitable: Awaitable[T]) -> T:
                 continue  # 再次被取消: 仍等操作结束
             if not task.done() and not warned and loop.time() - t0 >= CANCEL_GRACE_S:
                 warned = True
-                logger.error("database operation still running after cancellation, waiting", waited_s=CANCEL_GRACE_S)
+                logger.warning("database operation still running after cancellation, waiting", waited_s=CANCEL_GRACE_S)
         if task.done() and not task.cancelled():
             task.exception()  # 取走结果, 免得 "never retrieved" 警告; 取消优先送达
         raise

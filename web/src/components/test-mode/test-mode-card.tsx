@@ -121,7 +121,7 @@ export function TestModeCard() {
           </Badge>
           {data.undo_running ? (
             <Badge color={toneColor("progress")} variant="light" leftSection={<Loader size={10} />}>
-              {t("testMode.undoRunning")}
+              {t(data.undo_held ? "testMode.undoHeld" : "testMode.undoRunning")}
             </Badge>
           ) : null}
         </Group>

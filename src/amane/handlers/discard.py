@@ -793,6 +793,7 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
                 rows = [await self._repo.get_media_file_by_path(a.video.path) for a in record.archives]
                 if any(row is not None and row.metadata_id not in (None, metadata_id) for row in rows):
                     task_issues.warn("撤回后取消弃置状态", label, "原位置的文件记录已归别的影片, 没有接管")
+                    logger.warning("discard state not cleared: row owned by another movie", metadata_id=metadata_id)
                     continue
                 try:
                     prepared, _, pending = await self._prepare_internal(metadata_id, record)

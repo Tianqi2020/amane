@@ -314,3 +314,67 @@ async def test_cancel_while_moving_the_video_back_still_restores_db_path(
     else:
         partial_result = handler.failure_result(payload)
         assert partial_result is not None and partial_result.undone == 2
+
+
+class _RestoredSpy:
+    def __init__(self) -> None:
+        self.paths: set[str] = set()
+
+    async def after_test_undo(self, paths: set[str]) -> None:
+        self.paths |= paths
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_resumed_undo_finishes_entries_left_unfinished(
+    repo: Repository, test_mode_journal: ChangeJournal, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(Q610) 上次撤回在收尾前中断: 续撤时已撤过的条目照样交给弃置片收尾."""
+    root = tmp_path / "lib"
+    root.mkdir()
+    file = root / "a.jpg"
+    fsops.create(file, partial(file.write_bytes, b"new"), library_root=root)
+    with monkeypatch.context() as patch:
+        _kill_before_retain(patch)
+        with pytest.raises(OSError, match="killed"):
+            await _undo_handler(repo).handle(TestModeUndoPayload())
+    assert [e.undone for e in test_mode_journal.effective_entries()] == [True]
+
+    spy = _RestoredSpy()
+    handler = TestModeUndoHandler(repo, library_locks=LibraryTaskLocks(), discard_restore=cast("Any", spy))
+    await handler.handle(TestModeUndoPayload())
+
+    assert spy.paths == {path_key(file)}
+    assert test_mode_journal.entries() == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_undo_error_midway_only_finishes_what_was_undone(
+    repo: Repository, test_mode_journal: ChangeJournal, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(Q610) 记账出错: 撤过的做完收尾, 没动手的留在账本, 失败结果有已撤几项."""
+    root = tmp_path / "lib"
+    root.mkdir()
+    files = [root / "a.jpg", root / "b.jpg", root / "c.jpg"]
+    for file in files:
+        fsops.create(file, partial(file.write_bytes, b"new"), library_root=root)
+    real = ChangeJournal.mark_undone
+    calls = 0
+
+    def broken(self: ChangeJournal, seq: int) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise OSError("disk full")
+        real(self, seq)
+
+    monkeypatch.setattr(ChangeJournal, "mark_undone", broken)
+    spy = _RestoredSpy()
+    handler = TestModeUndoHandler(repo, library_locks=LibraryTaskLocks(), discard_restore=cast("Any", spy))
+    payload = TestModeUndoPayload()
+    with pytest.raises(OSError, match="disk full"):
+        await handler.handle(payload)
+
+    assert spy.paths == {path_key(files[2]), path_key(files[1])}
+    assert [e.path for e in test_mode_journal.entries()] == [str(files[0])]
+    report = handler.failure_result(payload)
+    assert report is not None and report.undone == 2

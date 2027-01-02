@@ -222,13 +222,22 @@ def _purge(
         else:
             _remove_file(target, files, on_file)
 
+    def check_removable(target: Path) -> None:  # (fork, Q553)
+        if is_reparse(target):
+            fsops.refuse_mounts(target)
+        elif target.is_dir():
+            target_stat = target.lstat()
+            if _crosses_boundary(target_stat, dev=target.parent.lstat().st_dev):
+                raise _BoundaryRefusal(f"target is a mount point: {target}")
+            _check_contents(target, dev=target_stat.st_dev, links_ok=True)
+
     def remover(target: Path) -> None:
         # 链接只删链接本身 (顺着它进去删的是别处的内容).
         if is_reparse(target):
             fsops.rmtree_nofollow(target)
         # 回收目录根下带清单的批次: 与自动清理同一套 (改名、先删内容、最后删清单), 中途失败仍能看到并重试.
         elif target.parent == library_root / TRASH_DIRNAME and read_manifest(target) is not None:
-            remove_batch(target, remove_any)
+            remove_batch(target, remove_any, check_child=check_removable)
         else:
             remove_any(target)
 
@@ -308,6 +317,8 @@ def _remove_tree(target: Path, files: list[DeletedFile], on_file: Callable[[], N
         raise _BoundaryRefusal(f"target is a link: {target}")
     if _crosses_boundary(target_stat, dev=parent_stat.st_dev):
         raise _BoundaryRefusal(f"target is a mount point: {target}")
+    # (fork, Q553) 先整棵过一遍: 里面有挂载点时一个也不删, 不会删到一半停下
+    _check_contents(target, dev=target_stat.st_dev, links_ok=True)
     _remove_contents(target, dev=target_stat.st_dev, files=files, on_file=on_file)
     target.rmdir()
 
@@ -324,18 +335,22 @@ def _check_tree(target: Path) -> None:
     _check_contents(target, dev=target_stat.st_dev)
 
 
-def _check_contents(directory: Path, *, dev: int) -> None:
+def _check_contents(directory: Path, *, dev: int, links_ok: bool = False) -> None:
     with os.scandir(directory) as entries:
         for entry in entries:
             path = Path(entry.path)
             entry_stat = path.lstat()
             if not stat.S_ISDIR(entry_stat.st_mode):
                 continue
+            # (fork, Q553) ``links_ok``: 与删除同一口径, 目录链接只删链接本身 (卷挂载点除外)
+            if links_ok and is_name_surrogate(entry_stat):
+                fsops.refuse_volume_mount(path)
+                continue
             if entry.name in RESERVED_DIRNAMES:
                 raise _BoundaryRefusal(f"refuse to delete reserved subtree: {path}")
             if _crosses_boundary(entry_stat, dev=dev):
                 raise _BoundaryRefusal(f"mount boundary crossed: {path}")
-            _check_contents(path, dev=dev)
+            _check_contents(path, dev=dev, links_ok=links_ok)
 
 
 def _remove_contents(

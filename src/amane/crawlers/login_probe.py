@@ -111,7 +111,9 @@ def _without_user_content(html: str, selectors: tuple[str, ...]) -> str:
         root: Any = page.root
         found = [item.root for selector in selectors for item in page.css(selector)]
     except Exception:  # 选择器写错 / 解析器对坏页面的各种异常: 原样用整页文字 (宁可多判, 不漏判停用页)
-        logger.warning("user content selectors failed, scanning the whole page", selectors=list(selectors))
+        logger.warning(
+            "user content selectors failed, scanning the whole page", selectors=list(selectors), exc_info=True
+        )
         return html
     for element in found:
         parent = element.getparent()

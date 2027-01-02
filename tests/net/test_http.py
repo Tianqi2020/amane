@@ -843,18 +843,16 @@ class TestStreamingDownload:
         assert list(tmp_path.iterdir()) == []
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(("status", "level"), [(404, "warning"), (410, "warning"), (429, "error")])
-    async def test_download_http_error_log_level(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, status: int, level: str
-    ):
-        """Q220: 404 / 410 (下架、没有该画质) 是预期结果, 记 WARNING; 429 等真失败仍记 ERROR."""
+    @pytest.mark.parametrize("status", [404, 410, 429, 403])
+    async def test_download_http_error_log_level(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, status: int):
+        """Q220 / Q492: 下载失败只影响这一个资源, 下架、限速、拒绝都记 WARNING."""
         client = _blocked_client(
             monkeypatch, _StubSession(_StubResponse(url="https://pics.example/a.mp4", status=status))
         )
         with structlog.testing.capture_logs() as logs:
             assert await client.download("https://pics.example/a.mp4", tmp_path / "a.mp4") is False
         failed = [e for e in logs if e["event"] == "download failed"]
-        assert [e["log_level"] for e in failed] == [level]
+        assert [e["log_level"] for e in failed] == ["warning"]
         assert failed[0]["status"] == status
 
     @pytest.mark.asyncio

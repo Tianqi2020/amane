@@ -1,10 +1,10 @@
-import asyncio
+import asyncio  # (fork)
 from collections.abc import Iterator, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime  # (fork)
 from typing import Annotated
 
 import structlog
-from fastapi import APIRouter, Body, HTTPException, Query, Request
+from fastapi import APIRouter, Body, HTTPException, Query, Request  # (fork)
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, TypeAdapter
 
@@ -46,7 +46,7 @@ from ..human_only import (  # (fork)
 )
 from ..models import (
     ActorScrapeSubmission,
-    LegacyCleanupSubmission,
+    LegacyCleanupSubmission,  # (fork)
     RetranslateRequest,
     RetranslateResponse,
     ScrapeSubmission,
@@ -88,11 +88,11 @@ logger = structlog.get_logger()
 
 router = APIRouter(prefix="/tasks", tags=["tasks"])
 
-# 标题取番号的任务类型: payload 带 `metadata_id` 的弃置任务.
+# (fork) 标题取番号的任务类型: payload 带 `metadata_id` 的弃置任务.
 _METADATA_TASK_TYPES = (TaskType.DISCARD, TaskType.DISCARD_RESTORE)
 
 # 标题取库名的任务类型: payload 带 `library_id` 的库内任务.
-_LIBRARY_TASK_TYPES = (
+_LIBRARY_TASK_TYPES = (  # (fork)
     TaskType.REFRESH,
     TaskType.ORGANIZE,
     TaskType.SCAN_INVALID,
@@ -108,7 +108,7 @@ async def _task_titles(repo: RepoDep, tasks: Sequence[Task]) -> dict[int, str | 
         for t in tasks
         if t.type == TaskType.ACTOR_SCRAPE and isinstance((p := t.payload or {}).get("actor_id"), int)
     }
-    # 演员简介翻译: 只指定了一个演员时标题是演员名, 多个 / 全部演员不设标题.
+    # (fork) 演员简介翻译: 只指定了一个演员时标题是演员名, 多个 / 全部演员不设标题.
     translate_actor_ids = {
         ids[0]
         for t in tasks
@@ -122,7 +122,7 @@ async def _task_titles(repo: RepoDep, tasks: Sequence[Task]) -> dict[int, str | 
         for t in tasks
         if t.type in _LIBRARY_TASK_TYPES and isinstance((p := t.payload or {}).get("library_id"), int)
     }
-    metadata_ids = {
+    metadata_ids = {  # (fork)
         int(p["metadata_id"])
         for t in tasks
         if t.type in _METADATA_TASK_TYPES and isinstance((p := t.payload or {}).get("metadata_id"), int)
@@ -142,7 +142,7 @@ async def _task_titles(repo: RepoDep, tasks: Sequence[Task]) -> dict[int, str | 
         elif t.type == TaskType.ACTOR_SCRAPE:
             actor_id = payload.get("actor_id")
             title = actor_names.get(int(actor_id)) if isinstance(actor_id, int) else None
-        elif t.type == TaskType.ACTOR_OVERVIEW_TRANSLATE:
+        elif t.type == TaskType.ACTOR_OVERVIEW_TRANSLATE:  # (fork)
             ids = payload.get("actor_ids")
             if isinstance(ids, list) and len(ids) == 1 and isinstance(ids[0], int):
                 title = actor_names.get(ids[0])
@@ -156,7 +156,7 @@ async def _task_titles(repo: RepoDep, tasks: Sequence[Task]) -> dict[int, str | 
     return out
 
 
-def _child_status(counts: dict[TaskStatus, int] | None, cancelled: int = 0) -> TaskChildStatusCounts:
+def _child_status(counts: dict[TaskStatus, int] | None, cancelled: int = 0) -> TaskChildStatusCounts:  # (fork)
     counts = counts or {}
     return TaskChildStatusCounts(
         queued=counts.get(TaskStatus.QUEUED, 0),
@@ -567,7 +567,7 @@ async def batch_task_scope(
 
 @router.post("/batch")
 async def batch_tasks(
-    request: Request,
+    request: Request,  # (fork)
     req: Annotated[TaskBatchRequest, Body(...)],
     repo: RepoDep,
     runtime: RuntimeDep,
@@ -638,16 +638,16 @@ async def _resolve_batch_submission(
     repo: Repository,
     files_by_id: dict[int, MediaFile],
     known_actors: set[int],
-    known_numbers: dict[str, bool],
+    known_numbers: dict[str, bool],  # (fork)
     partial_skipped: list[str],
 ) -> tuple[TaskType, BaseModel] | None:
     """解析单条提交; 目标实体不存在返回 None (计入 missing), 参数级错误照常抛出."""
-    if isinstance(submission, LegacyCleanupSubmission):
+    if isinstance(submission, LegacyCleanupSubmission):  # (fork)
         raise HTTPException(status_code=422, detail="清除旧文件需要先预览再确认, 不支持批量提交")
     if isinstance(submission, ScrapeSubmission):
         media = files_by_id.get(submission.media_id) if submission.media_id is not None else None
         payload = submission.build_payload(media)
-        if payload is None:
+        if payload is None:  # (fork)
             return None
         if not await _partial_scrape_has_entry(repo, payload, known_numbers):
             partial_skipped.append(payload.number)
@@ -680,7 +680,7 @@ def _batch_dedupe_key(entry: tuple[TaskType, BaseModel]) -> tuple[TaskType, str,
 
 
 @router.post("/batch/submit", status_code=202)
-async def batch_submit_tasks(
+async def batch_submit_tasks(  # (fork)
     request: Request, req: TaskBatchSubmitRequest, repo: RepoDep, config: ConfigDep
 ) -> TaskBatchSubmitResponse:
     """批量提交任务. 逐项解析同单条提交, 同类型合并为一次入队事务.
@@ -706,11 +706,11 @@ async def batch_submit_tasks(
     seen: set[tuple[TaskType, str, int | None]] = set()
     missing = 0
     skipped = 0
-    known_numbers: dict[str, bool] = {}
+    known_numbers: dict[str, bool] = {}  # (fork)
     partial_skipped: list[str] = []
     for submission in submissions:
         try:
-            entry = await _resolve_batch_submission(
+            entry = await _resolve_batch_submission(  # (fork)
                 submission, repo, files_by_id, known_actors, known_numbers, partial_skipped
             )
         except HTTPException as exc:
@@ -780,16 +780,16 @@ async def batch_submit_tasks(
                 )
             )
     task_ids: list[int] = []
-    overwritten = 0
+    overwritten = 0  # (fork)
     for entry in entries:
         if entry is None:
             continue
-        task, was_overwritten = next(created[entry[0]])
+        task, was_overwritten = next(created[entry[0]])  # (fork)
         overwritten += was_overwritten
         if task.id is not None:
             task_ids.append(task.id)
 
-    logger.info(
+    logger.info(  # (fork)
         "tasks batch submitted", submitted=len(task_ids), overwritten=overwritten, missing=missing, skipped=skipped
     )
     return TaskBatchSubmitResponse(
@@ -798,7 +798,7 @@ async def batch_submit_tasks(
 
 
 @router.get("/{task_id}")
-async def get_task(task_id: int, repo: RepoDep, config: ConfigDep) -> TaskResponse:
+async def get_task(task_id: int, repo: RepoDep, config: ConfigDep) -> TaskResponse:  # (fork)
     task = await repo.get_task(task_id)
     if task is None:
         raise HTTPException(status_code=404, detail="任务不存在")
@@ -844,7 +844,7 @@ async def get_task_record(
     repo: RepoDep,
     config: ConfigDep,
 ):
-    """导出任务记录 (zip). 永远是脱敏记录: 任务目录不保存密钥原值 (Q116), 没有带密钥导出."""
+    """导出任务记录 (zip). 永远是脱敏记录: 任务目录不保存密钥原值 (Q116), 没有带密钥导出."""  # (fork)
     task = await repo.get_task(task_id)
     if task is None:
         raise HTTPException(status_code=404, detail="任务不存在")

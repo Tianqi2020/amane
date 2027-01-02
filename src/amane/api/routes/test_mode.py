@@ -25,6 +25,7 @@ from ..models import (
     TestModeStatusResponse,
     TestModeUndoResponse,
 )
+from ..support.queued_held import queued_held  # (fork)
 from ..support.seen import STALE
 
 logger = structlog.get_logger()
@@ -57,7 +58,7 @@ _BLOCKS_UNDO = (
 
 
 @router.get("")
-async def get_test_mode(repo: RepoDep, config: ConfigDep) -> TestModeStatusResponse:
+async def get_test_mode(repo: RepoDep, config: ConfigDep, runtime: RuntimeDep) -> TestModeStatusResponse:  # (fork)
     journal = get_journal()
     entries = await asyncio.to_thread(journal.effective_entries)
     libraries = await repo.list_libraries()
@@ -81,6 +82,7 @@ async def get_test_mode(repo: RepoDep, config: ConfigDep) -> TestModeStatusRespo
         ],
         storage_bytes=storage,
         undo_running=bool(running),
+        undo_held=queued_held(running, runtime, config),  # (fork)
         residues=[TestModeResidue(path=str(r.path), bytes=r.bytes) for r in residues],
     )
 

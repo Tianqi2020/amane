@@ -246,6 +246,7 @@
       "title": "Turn on the forum schedule?",
       "body": "The forum schedule is off. Once on, Start now searches immediately and the schedule searches once a day at the time below (misses are retried weekly).",
       "cronLabel": "Search time (cron, UTC)",
+      "localCronHint": "5-field cron in this computer's time",
       "cronHint": "5-field cron, in UTC",
       "confirm": "Turn on and continue",
       "timeLabel": "Scheduled search time (local time)"

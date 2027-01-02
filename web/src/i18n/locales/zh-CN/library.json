@@ -419,6 +419,7 @@
     "deleteWorkDir": "删除所在目录",
     "scanning": "正在扫描…",
     "scanningHint": "可以关掉面板, 扫描在后台继续",
+    "scanHeld": "扫描任务排队中, 被挡住了: 到任务页恢复队列或放行这个类型后才会执行",
     "scanFailed": "上次扫描失败",
     "symlink": "链接",
     "symlinkHint": "删除的是库内链接本身, 不影响它指向的源文件",

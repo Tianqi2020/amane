@@ -123,7 +123,7 @@ class SeriesCoverRescue:
             try:
                 snapshot = await find_snapshot_200(http, original)
             except SourceError as exc:
-                logger.info("series cover archive lookup failed", number=work.number, error=str(exc))
+                logger.warning("series cover archive lookup failed", number=work.number, error=str(exc))
                 yield ExtraCovers(transient=True)
                 return
             if snapshot is None:

@@ -57,7 +57,7 @@ from ..crawlers.queue_clock import (
     current_queue_clock,  # (fork, Q229)
 )
 from ..crawlers.same_number import node_undecided_scope
-from ..crawlers.series_kinds import mentions_compilation  # (fork)
+from ..crawlers.series_kinds import LONG_RUNTIME_MINS, mentions_compilation  # (fork)
 from ..crawlers.site_roles import (
     MULTI_LANGUAGE_SOURCE_IDS,
     OFFICIAL_ARCHIVE_SITES,
@@ -689,6 +689,7 @@ async def aggregate(
     from .stills_rescue import capture_stills_context  # (fork) 下架片剧照兜底 (引擎在它之前加载, 不能放模块顶部)
 
     drop_unusable_media(state.result, state.usable, query.number)  # (fork) 空地址图片与挂错的预告片
+    _drop_remaster_refs(state)  # (fork, Q325)
 
     return AggregateResult(
         stills_context=capture_stills_context(graph, state),  # (fork) 下架片剧照兜底
@@ -740,6 +741,7 @@ async def aggregate(
         costars=_all_costars(state),
         cast_evidence=build_cast_evidence(state),  # (fork, Q336)
         agreed_cast=[list(names) for names in state.agreed_cast],  # (fork)
+        remaster_dropped=sorted(_foreign_remaster_keys(state) | state.remaster_unlisted),  # (fork, Q559)
     )
 
 
@@ -1126,6 +1128,8 @@ class ExecutionState:
     """按需站 (``SiteConfig.on_demand``): 在第三段按触发条件请求, 没触发时快照冻结原样保留."""
     on_demand_late_sites: frozenset[str] = frozenset()
     """(fork) 放到第三段第二轮的按需站 (``SiteConfig.on_demand_late``, 是 ``on_demand_sites`` 的子集), 见 ``on_demand_gate``."""
+    remaster_unlisted: set[str] = _f(default_factory=set)
+    """(fork, Q559) 版次在兜底站取数之后才认出是另一版重制、链接和编号没照记的快照键."""
     frozen_sites: set[str] = _f(default_factory=set)
     """这次没发请求的站名 (只补抓别的站 / 登录熔断跳过): 库里这些站的快照与 ``_stale`` 标记原样保留, 不打任何标记."""
     rejudged_keys: set[str] = _f(default_factory=set)
@@ -2913,6 +2917,8 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
                 if f"edition_label:{cache_key}" not in notes:
                     notes.append(f"edition_label:{cache_key}")
                 continue
+            if field == MetadataField.TAGS:
+                data = _without_lone_compilation(data, cache_key, fetched)  # (fork, Q603)
             if field == MetadataField.TAGS and only_attribute_tags(data.tags, state.number):
                 # (fork) 标签全是属性类 / 生成型 (単体作品、サンプル動画...): 收敛后为空, 不算命中, 取下一个站.
                 state.field_notes.setdefault(str(field), []).append(f"attribute_only:{cache_key}")
@@ -3740,6 +3746,25 @@ def _fill_resolved(
     result.field_sources[field] = source_key
 
 
+def _without_lone_compilation(
+    data: MediaMetadata, cache_key: SourceKey, fetched: Mapping[SourceKey, MediaMetadata | None]
+) -> MediaMetadata:
+    """(fork, Q603) 只有片商官网标了「総集編」, DMM 一系同一部片的分类里没有, 标题没有合集字样且不到 4 小时: 这个分类不认."""
+    if cache_key.split(":", 1)[0] not in STUDIO_OFFICIAL_SITES or not any("総集編" in tag for tag in data.tags):
+        return data
+    dmm = [
+        tag
+        for key, other in fetched.items()
+        if other is not None and key.split(":", 1)[0] in PRIMARY_NAME_SITES
+        for tag in other.tags
+    ]
+    if not dmm or any("総集" in tag or "ベスト" in tag for tag in dmm):
+        return data
+    if not data.runtime or data.runtime >= LONG_RUNTIME_MINS or mentions_compilation(data.title or ""):
+        return data
+    return data.model_copy(update={"tags": [tag for tag in data.tags if "総集編" not in tag]})
+
+
 def _assemble_url_fields(
     graph: FetchGraph,
     fetched: Mapping[SourceKey, MediaMetadata | None],
@@ -4078,6 +4103,16 @@ def _foreign_remaster_keys(state: ExecutionState) -> set[SourceKey]:
     return {key for key, kind in edition.kinds.items() if kind is EditionKind.REMASTER}
 
 
+def _drop_remaster_refs(state: ExecutionState) -> None:
+    """(fork, Q325) 兜底站在装配之前就记下了链接和编号 (``_record_source_ref``): 文件不是重制版时收尾再按同一口径去掉重制版的,
+    否则联网刮削写回、离线重算又去掉, 来回翻. 去掉后一个不剩时保留."""
+    remaster = _foreign_remaster_keys(state)
+    for refs in (state.result.external_ids, state.result.source_urls):
+        if refs.keys() - remaster:
+            for key in remaster & refs.keys():
+                del refs[key]
+
+
 def _disputed_site_names(state: ExecutionState) -> set[str]:
     """来源链接 / 外部编号 / 评分里要让位的存疑站 (名): 锚被质疑 (撤销了排除 / 推迟了扎堆站的排除) 或第一段没定下主群 (平票 / 权威站
     之间分不出对错, ``identity_frozen`` 且主群为空) 时存疑是双向的, 谁对谁错不知道, 不让位 (存疑标记只落在排列靠后的站, 让位会让结果随站点
@@ -4227,6 +4262,7 @@ def _keep_stored_refs(state: ExecutionState, snapshots: Mapping[SourceKey, dict]
         if originals and state.edition is not None and key not in state.edition.kinds:
             product = data if data is not None else MediaMetadata(**stored)
             if snapshot_kinds({key: product})[key] is EditionKind.REMASTER:
+                state.remaster_unlisted.add(key)  # (fork, Q559)
                 continue
         # 这次取到了的按取到的记 (写进库的就是它)
         if url := data.source_url if data is not None else stored.get("source_url"):
@@ -4757,7 +4793,7 @@ async def _fetch_one(
         try:
             meta = MediaMetadata(**cached or {})
         except TypeError:
-            current().warning("reuse snapshot failed, refetch", site=site, lang=lang)
+            current().warning("reuse snapshot failed, refetch", site=site, lang=lang, exc_info=True)
             return None
         # 线索判定先于缓存命中记账: 对不上的快照不算命中 (库里按线索对不上标旧, 不是原样保留).
         if _contradicts_hint(site, meta, query):

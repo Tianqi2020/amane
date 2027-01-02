@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -82,7 +83,7 @@ def _model(
 def test_profile_is_browser_rendered_actor_profile_source() -> None:
     profile = XsListActorCrawler.profile()
     assert profile.needs_browser is True
-    assert profile.solver_only is True
+    assert profile.solver_only is False  # 连接方式同 javlibrary (R-57)
     assert profile.capabilities == {SourceCapability.ACTOR_PROFILE}
     assert profile.genders == {ActorGender.FEMALE}
     assert XsListActorCrawler.accepts_known_url is True
@@ -246,7 +247,7 @@ class TestScrape:
             await crawler._scrape(MODEL_URL)
 
 
-# --- solver_only: 没配 solver、导入了 clearance、来源暂停、连通性检查、直接请求方法 ---
+# --- solver_only 机制 (xslist 已不声明它, 这里改声明来测): 没配 solver、导入了 clearance、来源暂停、连通性检查、直接请求方法 ---
 
 
 class _RecordingWeb:
@@ -308,7 +309,10 @@ async def _pooled_crawler(
     config: SiteConfig | None = None,
     **pool_options: Any,
 ) -> tuple[ActorCrawler, _RecordingWeb, _SolverStub, AsyncMock]:
-    """真实的工厂与 ``BrowserPool``; 返回 (爬虫, 通道替身, solver 后端替身, 普通直连 ``_direct_html`` 的替身)."""
+    """真实的工厂与 ``BrowserPool``; 返回 (爬虫, 通道替身, solver 后端替身, 普通直连 ``_direct_html`` 的替身).
+    爬虫改成声明 ``solver_only`` (xslist 现在不声明, 拿它测这套机制)."""
+    gated = dataclasses.replace(XsListActorCrawler.profile(), solver_only=True)
+    monkeypatch.setattr(XsListActorCrawler, "profile", classmethod(lambda cls: gated))
     web = _RecordingWeb()
     pool = BrowserPool(
         default_backends=[],

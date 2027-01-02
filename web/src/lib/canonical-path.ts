@@ -39,5 +39,7 @@ export function splitCanonicalPath(path: string): CanonicalPathParts {
 /** 第 index 级 (0 = 根) 的完整路径. */
 export function canonicalAncestor(parts: CanonicalPathParts, index: number): string {
   if (index <= 0) return parts.root;
-  return parts.root + parts.segments.slice(0, index).join("/");
+  // (fork) UNC 根 `//server/share` 末尾没有 `/`, 拼接时补上
+  const separator = parts.root && !parts.root.endsWith("/") ? "/" : "";
+  return parts.root + separator + parts.segments.slice(0, index).join("/");
 }

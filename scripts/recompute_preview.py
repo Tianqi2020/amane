@@ -101,7 +101,7 @@ def image_kind(candidate: Any, *, bare: bool, recompare: bool, listed: bool = Fa
     if recompare and candidate is not None:
         return "重比 DUGA / 版次官网封面"
     if listed:
-        return "现值仍在候选里, 高清图 / DVD 封套还没和它取舍过"
+        return "现值仍在候选里, 高清图 / DVD 封套还没和它取舍过 (剧照: 现用那组仍在候选里, 只是不排第一)"
     return "现值不在新候选里, 换首张"
 
 
@@ -585,6 +585,8 @@ async def _movies(job: Mapping[str, Any], runtime: Any, lineage: Any) -> dict[st
                 thumbs = name == "thumb_urls"
                 recompare = thumbs and covers_uncompared(image_drift, current, candidate, kwargs.get("materialized"))
                 listed = thumbs and current in [*(candidate.thumb_urls or []), *extra_covers]
+                if name == "extrafanart_urls":  # (fork, Q326) 现用那组还在任何一个候选组里就不算「现值不在新候选里」
+                    listed = any(current in group for group in (candidate.extrafanart_urls or {}).values())
                 images[name] = image_kind(diff.get("candidate"), bare=bare, recompare=recompare, listed=listed)
         later: dict[str, Any] = {}
         if result.status == "needs_model":
