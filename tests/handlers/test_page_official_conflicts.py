@@ -110,3 +110,27 @@ async def test_any_pending_group_holding_both_is_no_conflict(repo: Repository) -
     )
     assert row is not None
     assert await repo.page_official_conflicts(me, films) == (2, ())
+
+
+async def test_q319_page_numbers_written_with_the_series_digits_still_match(repo: Repository) -> None:
+    """(fork, Q319, 清单 B-12) 页面把番号写成带系列数字的 ``071EEE-001`` (2044 結衣): 库里那部 ``EEE-001`` 照样拿来核官方名单;
+    两侧都写了数字段却不同的不是同一部."""
+    for number in ("EEE-001", "EEE-002"):
+        await _film(repo, number, ["乙野桃子"], _official("乙野桃子", title="単体", tags=("単体作品",)))
+    await _film(repo, "200EEE-003", ["乙野桃子"], _official("乙野桃子", title="単体", tags=("単体作品",)))
+    await _film(repo, "EEE-009", ["甲野花子"], _official("甲野花子", title="x"))
+    [me] = await repo.get_actors_by_names(["甲野花子"])
+    assert me.id is not None
+    found = await repo.page_official_conflicts(me.id, ["071EEE-001", "263EEE-002", "300EEE-003"], ["甲野花子"])
+    assert found == (2, ("EEE-001", "EEE-002"))
+
+
+async def test_q319_library_numbers_written_with_the_series_digits_still_match(repo: Repository) -> None:
+    """(fork, Q319) 反方向: 库里番号带系列数字段 (``390FFF-001``)、页面写 ``FFF-001``, 照样认; 两侧数字段不同的不是同一部."""
+    for number in ("390FFF-001", "390FFF-002", "200FFF-003"):
+        await _film(repo, number, ["乙野桃子"], _official("乙野桃子", title="単体", tags=("単体作品",)))
+    await _film(repo, "FFF-009", ["甲野花子"], _official("甲野花子", title="x"))
+    [me] = await repo.get_actors_by_names(["甲野花子"])
+    assert me.id is not None
+    found = await repo.page_official_conflicts(me.id, ["FFF-001", "FFF-002", "300FFF-003"], ["甲野花子"])
+    assert found == (2, ("390FFF-001", "390FFF-002"))

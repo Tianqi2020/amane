@@ -19,7 +19,7 @@ from ...aggregate.name_strength import is_generic_name, is_weak_name
 from ...aggregate.official_cast import FilmOfficialView
 from ...aggregate.official_conflict import credit_parts, judge_film
 from ...aggregate.stale import current_sources
-from ...crawlers.parsing import fold_number
+from ...crawlers.parsing import NumberMatch, fold_number, number_match, without_leading_digits
 from ...enums import ActorGender
 from ...utils.film_page_date import FILM_ENTRY_SITES
 from ...utils.name_key import match_key
@@ -104,6 +104,31 @@ def female_cast_site(raw: Mapping[str, Any] | None, names: set[str], rules: Iden
         if names & _listed_keys({"actors": kept}):
             return base
     return None
+
+
+def _library_spellings(numbers: Collection[str], by_fold: Mapping[str, list[str]]) -> list[str]:
+    """(fork, Q319) 页面抄来的番号在库里的写法. 折叠后对不上的, 再按系列数字段写不写认: 页面写着 (``071MXGS-1303``) 库里没写,
+    或库里写着 (``390JAC-079``) 页面没写; 两侧都写了数字段却不同的不是同一部 (判法见 ``number_match``)."""
+    found: set[str] = set()
+    unmatched: dict[str, list[str]] = {}  # 去掉数字段的折叠串 -> 页面写法
+    for number in numbers:
+        if not number:
+            continue
+        if same := by_fold.get(fold_number(number)):
+            found.update(same)
+        else:
+            unmatched.setdefault(without_leading_digits(number), []).append(number)
+    if not unmatched:
+        return sorted(found)
+    candidates = {tail: list(by_fold.get(tail, ())) for tail in unmatched}
+    for key, spellings in by_fold.items():  # 库里写着数字段的: 只看数字开头的键, 一次扫完
+        if key[:1].isdigit() and (tail := without_leading_digits(key)) in unmatched:
+            candidates[tail].extend(spellings)
+    for tail, written in unmatched.items():
+        found.update(
+            n for n in candidates[tail] if any(number_match(n, number) is not NumberMatch.NONE for number in written)
+        )
+    return sorted(found)
 
 
 class ActorIdentityEvidenceRepoMixin(FacetDedupReviewsRepoMixin):
@@ -401,7 +426,7 @@ class ActorIdentityEvidenceRepoMixin(FacetDedupReviewsRepoMixin):
             own_names = [actor.name, *stored_aliases, *page_names]
             own = {key for n in own_names if n and (key := identity_key(str(n)))}
             by_fold = await library_numbers(session)
-            wanted = sorted({n for key in folded for n in by_fold.get(key, ())})
+            wanted = _library_spellings(numbers, by_fold)
             found: dict[int | None, tuple[str, Any, Any]] = {}  # 按影片 id: 只差大小写的写法可能分在两批里
             for part in chunks(wanted):
                 rows = await session.exec(

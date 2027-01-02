@@ -302,14 +302,17 @@ def _latest_in_use(
     credits: Sequence[NameCredit],
     works_index: WorkIndex | None,
 ) -> CurrentName | None:
-    """第 0 条的结论 (``periods`` 已知互不重叠): 最新的名字; 没有单人作品, 或展示名一部都没有 (比不出先后) 时 ``None``."""
+    """第 0 条的结论 (``periods`` 已知互不重叠): 最新的名字; 没有单人作品时 ``None``. 展示名没有单人作品不挡改名 (清单 B-07, D1248
+    的「只算单人作品」只管时间重叠), 但要新名最近的单人作品比展示名最近的非再版原创或库里署名作品晚; 展示名一部这样的作品都查不到时,
+    能找到的最近一部作品就是新名那部."""
     if not periods:
         return None
     newest = max(periods, key=lambda p: p.last)
     shown, key = _usage_key(display), _usage_key(newest.name)
     if shown and key != shown and (kept := _one_off_name(periods, newest, display, snapshots, works_index)):
         return kept
-    if shown and key != shown and not any(_usage_key(p.name) == shown for p in periods):
+    unsolo = shown and key != shown and not any(_usage_key(p.name) == shown for p in periods)
+    if unsolo and newest.last <= _last_dated(snapshots, display, credits, works_index):
         return None
     if (
         shown
@@ -317,11 +320,13 @@ def _latest_in_use(
         and (held := _held_back(newest, display, snapshots, sougouwiki, credits, works_index)) is not None
     ):
         logger.info("actor stage name held back", display=display, newest=newest.name, reason=held)
-        mine = max((p for p in periods if _usage_key(p.name) == shown), key=lambda p: p.last)
-        doubt = (
-            f"{held}. 「{newest.name}」最近的单人作品 {newest.last} ({newest.last_number}), "
+        mine = max((p for p in periods if _usage_key(p.name) == shown), key=lambda p: p.last, default=None)
+        shown_last = (
             f"现名「{display}」最近的单人作品 {mine.last} ({mine.last_number})"
+            if mine is not None
+            else f"现名「{display}」没有单人作品, 最近的作品 {_last_dated(snapshots, display, credits, works_index) or '查不到'}"
         )
+        doubt = f"{held}. 「{newest.name}」最近的单人作品 {newest.last} ({newest.last_number}), {shown_last}"
         return CurrentName(display, held, doubt, newest.name)
     if shown and key != shown and (kept := _later_original(newest, display, snapshots, works_index)) is not None:
         return kept
@@ -454,6 +459,22 @@ def _last_original(
 ) -> tuple[str, str] | None:
     """avbase 作品表里署着 ``display`` 的最近一部已发行原创 ``(日期, 番号)``; 没有时 ``None``."""
     return max(_originals(snapshots, display, works_index), default=None)
+
+
+def _last_dated(
+    snapshots: Mapping[str, ActorMetadata], name: str, credits: Sequence[NameCredit], works_index: WorkIndex | None
+) -> str:
+    """署着 ``name`` 的最近一部非再版作品 (avbase 原创作品表与库里影片署名, 多人也算) 的日期; 查不到时空串."""
+    key, today = _usage_key(name), datetime.now(tz=UTC).date().isoformat()
+    days = [day for day, _ in _originals(snapshots, name, works_index)]
+    days.extend(
+        film.release.isoformat()
+        for film in credits
+        if film.name
+        and _usage_key(film.name) == key
+        and (works_index is None or works_index.reissue(film.number) is None)
+    )
+    return max((day for day in days if day <= today), default="")
 
 
 def _originals(

@@ -929,7 +929,7 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
     ),
     RuleChange(
         id="actor-q319-conflict-release",
-        title="按官方名单冲突判的不是同一人, 不因一两个作品号重合放回",
+        title="按官方名单冲突判的不是同一人, 不因一两个作品号重合放回; 页面番号带系列数字段的片也拿来核官方名单",
         effective_at=datetime(2027, 1, 2, 2, 0, tzinfo=UTC),
         commit="",
         subject="actor",
@@ -938,7 +938,7 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
     ),
     RuleChange(
         id="actor-q273-held-name",
-        title="现名规则定出的名字已属于另一位演员时进待审, 不再什么都不记",
+        title="现名规则定出的名字已属于另一位演员时进待审, 不再什么都不记; 现名没有单人作品时按另一名字较新的单人作品改名",
         effective_at=datetime(2027, 1, 2, 2, 0, tzinfo=UTC),
         commit="",
         subject="actor",
