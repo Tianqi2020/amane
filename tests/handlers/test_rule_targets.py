@@ -6,7 +6,7 @@ import hashlib
 import json
 from collections.abc import Sequence
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -19,6 +19,7 @@ from amane.aggregate.unmask import (
     UNRECOGNIZED_UNKNOWN,
     UNSEEN_REASON,
     FieldUnmask,
+    UnmaskMethod,
     UnmaskOptions,
     UnmaskSpan,
     UnmaskStatus,
@@ -1163,20 +1164,34 @@ async def test_echoed_translations_are_the_ones_redone(
 
 
 @pytest.mark.asyncio
-async def test_films_to_rerun_after_the_held_words_rule_was_dropped() -> None:
-    """留给人定的做法撤掉后要重算的片: 没拿到分数的待审处、清掉没作答记录后等重问的处、规则直接填的处."""
-
-    class Repo:
-        async def list_unmask_originals(self) -> list[tuple[int, str, list[dict[str, object]]]]:
-            return [
-                (1, "a", [{"status": "review", "reason": ""}]),
-                (2, "b", [{"status": "applied", "method": "llm", "reason": UNMASK_REASK_REASON}]),
-                (3, "c", [{"status": "applied", "method": "lexicon"}]),
-                (4, "d", [{"status": "review", "reason": "", "scores": {"中": 0.5}}]),
-                (5, "e", [{"status": "applied", "method": "llm", "reason": "大模型裁决: x"}]),
-                (6, "f", [{"status": "kept", "reason": ""}]),
-            ]
+async def test_films_to_rerun_after_the_held_words_rule_was_dropped(
+    repo: Repository, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """留给人定的做法撤掉后要重算的片: 没拿到分数的待审处、清掉没作答记录后等重问的处, 以及规则填着字、现行规则在那处
+    已经不给字的处 (改走「只露出一个假名」); 现行规则仍给字的不挑."""
+    lineage, sources = layers
+    weak, named = "お●な", "盗●映像"
+    [now_weak] = unmask_text(weak, {}, UnmaskOptions())[1]
+    [still] = unmask_text(named, {}, UnmaskOptions())[1]
+    assert now_weak.method is None and still.method is not None
+    filled = {"status": UnmaskStatus.APPLIED, "method": UnmaskMethod.LEXICON, "fill": "x", "reason": ""}
+    cases = [
+        (named, still, {"status": UnmaskStatus.REVIEW, "reason": ""}),
+        (named, still, {"status": UnmaskStatus.APPLIED, "method": UnmaskMethod.LLM, "reason": UNMASK_REASK_REASON}),
+        (weak, now_weak, filled),
+        (named, still, filled),
+        (named, still, {"status": UnmaskStatus.REVIEW, "reason": "", "scores": {"中": 0.5}}),
+        (named, still, {"status": UnmaskStatus.APPLIED, "method": UnmaskMethod.LLM, "reason": "大模型裁决: x"}),
+        (named, still, {"status": UnmaskStatus.KEPT, "reason": ""}),
+    ]
+    ids: list[int] = []
+    for i, (value, span, update) in enumerate(cases):
+        meta = await repo.upsert_metadata(number=f"ZZK-50{i}", title=value)
+        assert meta.id is not None
+        stored = span.model_copy(update={"scores": {}, **update})
+        record = FieldUnmask(field=MetadataField.TITLE, original=value, restored=value, spans=[stored])
+        await repo.record_unmask(meta.id, [record])
+        ids.append(meta.id)
 
     assert "unmask-same-rules" in MOVIE_RULES_AFFECTED_ONLY
-    select = rule_targets.MOVIE_TARGETS["unmask-same-rules"]
-    assert await select(cast("Any", Repo()), cast("Any", None), None) == {1, 2, 3}
+    assert await movie_targets(["unmask-same-rules"], repo, lineage, sources) == set(ids[:3])
