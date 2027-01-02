@@ -97,7 +97,9 @@ def test_stale_snapshot_stays_behind_fresh_sites_in_the_mgstage_version_chain() 
     nodes = [FetchNode(SiteName.DMM, None), FetchNode(SiteName.MGSTAGE, None), FetchNode(SiteName.PRESTIGE, None)]
     state = cast(
         "ExecutionState",
-        SimpleNamespace(demoted_keys=set(), stale_fallback={nodes[1].cache_key, nodes[2].cache_key}),
+        SimpleNamespace(
+            demoted_keys=set(), stale_fallback={nodes[1].cache_key, nodes[2].cache_key}, fallback_in_place=set()
+        ),
     )
     assert [n.site for n in _mgs_version_chain(nodes, state)] == [SiteName.DMM, SiteName.MGSTAGE, SiteName.PRESTIGE]
 

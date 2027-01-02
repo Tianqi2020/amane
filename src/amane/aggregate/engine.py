@@ -1119,6 +1119,8 @@ class ExecutionState:
     """(fork) 跨站一致性核对对各站做的处置 (``stale.CONSENSUS_MARK`` 的内容), 写进快照的 ``_consensus`` 标记."""
     stale_fallback: set[SourceKey] = _f(default_factory=set)
     """本次重新请求失败、退回使用库里旧快照 (带 ``_stale`` 的失败类快照) 的节点; 库里保留旧快照并更新标记."""
+    fallback_in_place: set[SourceKey] = _f(default_factory=set)
+    """(fork, Q594) ``stale_fallback`` 里强制刷新时请求失败退回的: 仍按原来的取值顺序, 不排到链尾 (字段不因这次没取到改取别站)."""
     circuit_skipped: set[SourceKey] = _f(default_factory=set)
     """被登录熔断跳过的节点键: 没发请求, 不算失败, 但任务摘要里仍列出 (outcome ``login_required`` / ``circuit_open``)."""
     skip_reasons: dict[str, str] = _f(default_factory=dict)
@@ -2399,6 +2401,7 @@ async def _fetch_phase(
                 clue_mismatch=state.clue_mismatch,
                 undecided=state.undecided,
                 stale_fallback=state.stale_fallback,
+                fallback_in_place=state.fallback_in_place,
                 frozen=state.frozen_sites,
                 rejudged=state.rejudged_keys,  # (fork)
                 circuit=state.circuit_skipped,
@@ -2585,8 +2588,9 @@ def _actors_from_stale(state: ExecutionState) -> bool:
 
 
 def _stale_last(nodes: Sequence[FetchNode], state: ExecutionState) -> list[FetchNode]:
-    """刷新失败后退回的旧快照 (``stale_fallback``) 排到链尾: 同字段这次新取到的站有值就不取它, 都没有值时才用它 (保持相对顺序)."""
-    stale = state.stale_fallback
+    """刷新失败后退回的旧快照 (``stale_fallback``) 排到链尾: 同字段这次新取到的站有值就不取它, 都没有值时才用它 (保持相对顺序).
+    强制刷新时退回的 (``fallback_in_place``, Q594) 不挪, 仍按原顺序取值."""
+    stale = state.stale_fallback - state.fallback_in_place
     if not stale:
         return list(nodes)
     return [n for n in nodes if n.cache_key not in stale] + [n for n in nodes if n.cache_key in stale]
@@ -2658,7 +2662,7 @@ def _mgs_version_chain(nodes: Sequence[FetchNode], state: ExecutionState) -> lis
     官网页写的常是普通版商品 (版次上降级), 仍然提前: 导演是作品的资料, 片名里别的版次标记照常去掉 (``_strip_foreign_edition``).
     被判为别的商品的 MGSTAGE 页不提前. 刷新失败退回的旧快照 (``stale_fallback``) 仍排在这次新取到的站后面."""
     demoted = state.demoted_keys
-    stale = state.stale_fallback
+    stale = state.stale_fallback - state.fallback_in_place
 
     def rank(node: FetchNode) -> int:
         if node.site in MGS_RUNTIME_SITES:
@@ -4674,6 +4678,7 @@ async def _fetch_one(
     clue_mismatch: set[SourceKey] | None = None,
     undecided: set[SourceKey] | None = None,
     stale_fallback: set[SourceKey] | None = None,
+    fallback_in_place: set[SourceKey] | None = None,
     frozen: set[str] | None = None,
     rejudged: set[str] | None = None,  # (fork) 离线重判去掉了旧身份标记的快照键 (``ExecutionState.rejudged_keys``)
     circuit: set[SourceKey] | None = None,
@@ -4995,6 +5000,8 @@ async def _fetch_one(
             if old and retry_decision(old) not in ("skip", "refetch"):
                 cached = dict(old)
                 if (reused := _use_cached(hit=False)) is not None:
+                    if fallback_in_place is not None:
+                        fallback_in_place.add(node.cache_key)
                     return reused
         return node, None
     normalized = _normalize_source_text(fetched, site)
@@ -5409,6 +5416,7 @@ async def _collect_rescue(
                             clue_mismatch=state.clue_mismatch,
                             undecided=state.undecided,
                             stale_fallback=state.stale_fallback,
+                            fallback_in_place=state.fallback_in_place,
                             frozen=state.frozen_sites,
                             rejudged=state.rejudged_keys,  # (fork)
                             circuit=state.circuit_skipped,
