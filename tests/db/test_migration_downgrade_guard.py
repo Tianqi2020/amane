@@ -57,7 +57,7 @@ def test_empty_downgrades_say_how_to_go_back() -> None:
 
 
 def test_upstream_list_is_current_and_documented() -> None:
-    assert UPSTREAM_IRREVERSIBLE <= set(_empty_downgrades())
+    assert set(_empty_downgrades()) >= UPSTREAM_IRREVERSIBLE
     text = (ROOT / "docs/dev/database.md").read_text(encoding="utf-8")
     section = text.split("### alembic 降级", 1)[1].split("\n## ", 1)[0]
     assert "升级前备份" in section and "pre-migrate" in section

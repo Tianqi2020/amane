@@ -40,7 +40,12 @@ def test_scanner_recognizes_each_form() -> None:
 
 def test_tracked_files_use_neutral_zones() -> None:
     listed = subprocess.run(
-        ["git", "ls-files", "-z", "--", *SCANNED], cwd=ROOT, check=True, capture_output=True, text=True, encoding="utf-8"
+        ["git", "ls-files", "-z", "--", *SCANNED],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
     ).stdout
     found = [
         f"{name}:{number}"
