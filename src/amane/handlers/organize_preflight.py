@@ -19,6 +19,7 @@ from ..organize.duplicates import file_version
 from ..organize.misfit import is_misfit, is_series_entry
 from ..organize.path_templates import (
     empty_placeholders,
+    library_templates,  # (fork)
     missing_template_fields,
     missing_template_fields_error,
     single_library_series_template_error,
@@ -104,20 +105,7 @@ def _uses_actors(library: Library) -> bool:
 
 def _placeholders(library: Library) -> frozenset[str]:
     """这个库的各路径模板里用到的元数据占位符."""
-    templates = (
-        library.video_template,
-        library.link_template,
-        library.strm_content_template,
-        library.thumb_template,
-        library.poster_template,
-        library.fanart_template,
-        library.extrafanart_template,
-        library.extrafanart_name_template,
-        library.nfo_template,
-        library.trailer_template,
-        library.subtitle_template,
-    )
-    engines = [PathEngine(t) for t in templates if t]
+    engines = [PathEngine(t) for t in library_templates(library) if t]
     return frozenset(name for name in METADATA_FALLBACK_KEYS if any(e.uses(name) for e in engines))
 
 

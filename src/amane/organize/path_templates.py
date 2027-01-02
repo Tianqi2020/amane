@@ -110,11 +110,9 @@ SINGLE_LIBRARY_SERIES_TEMPLATE_ERROR = (
 )
 
 
-def single_library_series_template_error(library: Library) -> str | None:
-    """单集库的任一模板引用 `{series}` 时返回说明, 否则 None. 按模板解析结果判断, 带映射或在可选组里的写法也算."""
-    if library.series_kind is not LibrarySeriesKind.SINGLE:
-        return None
-    templates = (
+def library_templates(library: Library) -> tuple[str | None, ...]:
+    """(fork) 一个库的全部路径 / 内容模板."""
+    return (
         library.video_template,
         library.link_template,
         library.strm_content_template,
@@ -127,7 +125,13 @@ def single_library_series_template_error(library: Library) -> str | None:
         library.trailer_template,
         library.subtitle_template,
     )
-    for template in templates:
+
+
+def single_library_series_template_error(library: Library) -> str | None:
+    """单集库的任一模板引用 `{series}` 时返回说明, 否则 None. 按模板解析结果判断, 带映射或在可选组里的写法也算."""
+    if library.series_kind is not LibrarySeriesKind.SINGLE:
+        return None
+    for template in library_templates(library):
         if template and PathEngine(template).uses("series"):
             return SINGLE_LIBRARY_SERIES_TEMPLATE_ERROR
     return None

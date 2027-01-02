@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -21,7 +21,7 @@ from .. import task_issues  # (fork)
 from ..enums import ActorGender
 from ..media.file_type import detect_media_type, is_image_mime
 from ..utils.path import path_key
-from .path_templates import resolve_companion_paths
+from .path_templates import ResolvedPaths, resolve_companion_paths
 
 if TYPE_CHECKING:
     from ..db.models import Library, Metadata
@@ -286,6 +286,42 @@ def _images_in(directory: Path, exclude_dir: Path | None) -> list[Path]:
     return sorted(files, key=_natural_key)
 
 
+def _templated_paths(
+    video: Path,
+    metadata: Metadata,
+    source_library: Library | None,
+    actor_genders: Mapping[str, ActorGender] | None,
+) -> ResolvedPaths | None:
+    """(fork) 按源库模板算旧文件应在的位置; 没有源库或模板用不了时为 None (只按常见文件名找)."""
+    if source_library is None:
+        return None
+    try:
+        return resolve_companion_paths(source_library, metadata, video, safe_dirs=None, actor_genders=actor_genders)
+    except Exception as exc:  # 模板渲染失败只丢掉模板这一路, 常见命名照常找
+        logger.warning("source library templates unusable for legacy assets", number=metadata.number, error=str(exc))
+        task_issues.warn("找旧图 (源库模板用不了, 只按常见文件名找)", metadata.number or video.name, exc)  # (fork)
+        return None
+
+
+def _first_extrafanart(
+    dirs: Sequence[Path], target_dir: Path | None, claimable: Callable[[Path], bool], skipped: list[str]
+) -> list[Path]:
+    """(fork) 依次看各剧照目录, 返回第一个认得下的目录里的图; 认不下的记进 ``skipped``."""
+    seen: set[str] = set()
+    for directory in dirs:
+        key = path_key(directory)
+        if key in seen:
+            continue
+        seen.add(key)
+        images = _images_in(directory, target_dir)
+        if not images:
+            continue
+        if claimable(directory):
+            return images
+        skipped.append(directory.name + "/")
+    return []
+
+
 def find_legacy_assets(
     video: Path,
     metadata: Metadata,
@@ -307,17 +343,7 @@ def find_legacy_assets(
     会被每部片认领, 所以只有该目录里按番号归并后只剩这一部片时才接受; 否则跳过并记一行日志.
     """
     directory = video.parent
-    templated = None
-    if source_library is not None:
-        try:
-            templated = resolve_companion_paths(
-                source_library, metadata, video, safe_dirs=None, actor_genders=actor_genders
-            )
-        except Exception as exc:  # 模板渲染失败只丢掉模板这一路, 常见命名照常找
-            logger.warning(
-                "source library templates unusable for legacy assets", number=metadata.number, error=str(exc)
-            )
-            task_issues.warn("找旧图 (源库模板用不了, 只按常见文件名找)", metadata.number or video.name, exc)  # (fork)
+    templated = _templated_paths(video, metadata, source_library, actor_genders)
 
     # 字幕扩展名: 调用方给的 (整理任务取库设置) 或源库的设置, 再并上内置清单.
     if subtitle_extensions is None:
@@ -371,19 +397,15 @@ def find_legacy_assets(
         ),
     )
     dirs = ([templated.extrafanart_dir] if templated is not None else []) + [directory / EXTRAFANART_DIRNAME]
-    seen: set[str] = set()
-    for candidate_dir in dirs:
-        key = path_key(candidate_dir)
-        if key in seen:
-            continue
-        seen.add(key)
-        images = _images_in(candidate_dir, target_extrafanart_dir)
-        if not images:
-            continue
-        if _names_title(candidate_dir, video, metadata) or shared_ok(candidate_dir):
-            assets.extrafanart = images
-            break
-        skipped_shared.append(candidate_dir.name + "/")
+    assets.extrafanart = (
+        _first_extrafanart(
+            dirs,
+            target_extrafanart_dir,
+            lambda d: _names_title(d, video, metadata) or shared_ok(d),
+            skipped_shared,
+        )
+        or assets.extrafanart
+    )
     if skipped_shared:
         logger.info(
             "legacy assets skipped: source directory holds several titles",

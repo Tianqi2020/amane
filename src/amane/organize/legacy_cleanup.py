@@ -366,122 +366,150 @@ def other_version_present(inputs: FilmInputs) -> Path | None:
     return None
 
 
-def plan_film(inputs: FilmInputs) -> FilmPlan:
-    """只读: 源目录里这部片的旧文件. 影片级的前提 (成品核对等) 由调用方先判, 这里只看磁盘."""
-    plan = FilmPlan(inputs)
+def _film_skip(plan: FilmPlan) -> tuple[LegacySkipReason, str] | None:
+    """整部片不清除的原因与说明; 能清时为 None."""
+    inputs = plan.inputs
     directory = plan.source_dir
     root = inputs.library_root
     if not path_is_under(directory, root):
-        plan.film_skip = LegacySkipReason.OUTSIDE_LIBRARY
-        return plan
+        return LegacySkipReason.OUTSIDE_LIBRARY, ""
     if (problem := _source_dir_problem(directory, root)) is not None:
-        plan.film_skip = LegacySkipReason.SOURCE_DIR_MISSING
-        plan.film_skip_detail = problem
-        return plan
+        return LegacySkipReason.SOURCE_DIR_MISSING, problem
     errors: list[str] = []
     chain = _chain_problem(directory, root, errors)
     if chain is not None:
-        plan.film_skip = chain
-        plan.film_skip_detail = f"{directory}: {errors[0]}" if errors else str(directory)
-        return plan
+        return chain, f"{directory}: {errors[0]}" if errors else str(directory)
     try:
         other = other_version_present(inputs)
     except OSError as exc:
-        plan.film_skip = LegacySkipReason.OTHER_VERSION_UNKNOWN
-        plan.film_skip_detail = str(exc)
-        return plan
+        return LegacySkipReason.OTHER_VERSION_UNKNOWN, str(exc)
     if other is not None:
-        plan.film_skip = LegacySkipReason.OTHER_VERSION_PRESENT
-        plan.film_skip_detail = other.name
-        return plan
+        return LegacySkipReason.OTHER_VERSION_PRESENT, other.name
+    return None
 
+
+@dataclass(slots=True)
+class _DirFacts:
+    """判定源目录里每一项时要用的事实."""
+
+    plan: FilmPlan
+    prefixes: set[str]
+    own_keys: set[str]
+    sub_exts: set[str]
+    mtime_limit: float
+    at_root: bool
+    in_dest_dir: bool
+    dest_stem: str
+    sole: bool = False
+    not_sole: LegacySkipReason = LegacySkipReason.SHARED_DIR
+
+
+def _dir_facts(plan: FilmPlan) -> _DirFacts:
+    inputs = plan.inputs
     stem = inputs.source_video.stem
     prefixes = {stem.lower()}
-    if inputs.number:
-        prefixes.add(inputs.number.lower())
     own_keys = {title_key(stem)}
     if inputs.number:
+        prefixes.add(inputs.number.lower())
         own_keys.add(title_key(inputs.number))
-    sub_exts = {ext.lower() for ext in (*SUBTITLE_EXTENSIONS, *inputs.subtitle_extensions)}
-    mtime_limit = inputs.organized_at.timestamp() + MTIME_SLACK_SECONDS
-    at_root = path_key(directory) == path_key(root)
-    in_dest_dir = path_key(inputs.dest_video.parent) == path_key(directory)
-    dest_stem = inputs.dest_video.stem.lower()
+    directory = plan.source_dir
+    return _DirFacts(
+        plan=plan,
+        prefixes=prefixes,
+        own_keys=own_keys,
+        sub_exts={ext.lower() for ext in (*SUBTITLE_EXTENSIONS, *inputs.subtitle_extensions)},
+        mtime_limit=inputs.organized_at.timestamp() + MTIME_SLACK_SECONDS,
+        at_root=path_key(directory) == path_key(inputs.library_root),
+        in_dest_dir=path_key(inputs.dest_video.parent) == path_key(directory),
+        dest_stem=inputs.dest_video.stem.lower(),
+    )
 
+
+def _plan_dir(facts: _DirFacts, path: Path) -> None:
+    """源目录下的子目录: 只认剧照与演员头像目录."""
+    name = path.name.lower()
+    kind = {EXTRAFANART_DIRNAME: LegacyKind.EXTRAFANART, ACTORS_DIRNAME: LegacyKind.ACTORS}.get(name)
+    plan = facts.plan
+    if kind is None or path_key(path) in plan.inputs.protected_dirs:
+        return
+    if facts.at_root:
+        plan.skips.append(SkippedItem(LegacySkipReason.LIBRARY_ROOT, path))
+    elif not facts.sole:
+        plan.skips.append(SkippedItem(facts.not_sole, path))
+    else:
+        _walk_files(path, kind, facts.mtime_limit, plan.files, plan.skips)
+
+
+def _plan_file(facts: _DirFacts, path: Path, st: os.stat_result) -> None:
+    """源目录下的一个文件 (链接与目录之外的项)."""
+    plan = facts.plan
+    suffix = path.suffix.lower()
+    if suffix in facts.sub_exts and facts.in_dest_dir and path.name.lower().startswith(f"{facts.dest_stem}."):
+        return  # 原地整理: 去向视频的字幕是新放的成品, 不是残留
+    if suffix in facts.sub_exts and subtitle_title_key(path.stem) in facts.own_keys:
+        plan.skips.append(SkippedItem(LegacySkipReason.SUBTITLE_LEFT, path))
+        return
+    classified = classify_name(path.name, facts.prefixes)
+    if classified is None:
+        return
+    kind, prefixed = classified
+    if path_key(path) in plan.inputs.protected_files or not stat.S_ISREG(st.st_mode):
+        return
+    if not prefixed and facts.at_root:
+        plan.skips.append(SkippedItem(LegacySkipReason.LIBRARY_ROOT, path))
+    elif not prefixed and not facts.sole:
+        plan.skips.append(SkippedItem(facts.not_sole, path))
+    elif st.st_mtime > facts.mtime_limit:
+        plan.skips.append(SkippedItem(LegacySkipReason.NEWER, path))
+    else:
+        plan.files.append(LegacyFile(path, kind, st.st_size, st.st_mtime_ns))
+
+
+def _plan_entry(facts: _DirFacts, entry: os.DirEntry[str]) -> None:
+    path = Path(entry.path)
+    name = entry.name
+    if name in RESERVED_DIRNAMES or name == TRASH_DIRNAME or is_work_file(path) or name.endswith(PART_SUFFIX):
+        return
     try:
-        entries = _scan(directory)
+        st = path.lstat()
+    except OSError:
+        return
+    if _is_link(path, st):
+        # 先判链接再判目录: Linux 上指向目录的符号链接 lstat 得到的是链接类型, 不是目录.
+        if name.lower() in (EXTRAFANART_DIRNAME, ACTORS_DIRNAME) or classify_name(name, facts.prefixes) is not None:
+            facts.plan.skips.append(SkippedItem(LegacySkipReason.LINK, path))
+    elif stat.S_ISDIR(st.st_mode):
+        _plan_dir(facts, path)
+    else:
+        _plan_file(facts, path, st)
+
+
+def plan_film(inputs: FilmInputs) -> FilmPlan:
+    """只读: 源目录里这部片的旧文件. 影片级的前提 (成品核对等) 由调用方先判, 这里只看磁盘."""
+    plan = FilmPlan(inputs)
+    if (skip := _film_skip(plan)) is not None:
+        plan.film_skip, plan.film_skip_detail = skip
+        return plan
+    facts = _dir_facts(plan)
+    try:
+        entries = _scan(plan.source_dir)
     except OSError as exc:
         plan.film_skip = LegacySkipReason.SOURCE_DIR_MISSING
         plan.film_skip_detail = str(exc)
         return plan
     # (fork) 「只有本片」用同一次读出的目录项算: 再读一次读不出会变成空目录.
     try:
-        keys = title_keys_of(entries, inputs.video_extensions, tuple(sub_exts))
+        keys = title_keys_of(entries, inputs.video_extensions, tuple(facts.sub_exts))
     except OSError as exc:
         plan.film_skip = LegacySkipReason.OTHER_VERSION_UNKNOWN
         plan.film_skip_detail = str(exc)
         return plan
-    sole = is_sole(keys, inputs.source_video, inputs.known_titles)
+    facts.sole = is_sole(keys, inputs.source_video, inputs.known_titles)
     # (fork) 整理开始时没读出目录: 记成没查成, 不记成「目录里还有别的片」.
-    not_sole = (
-        LegacySkipReason.OTHER_VERSION_UNKNOWN if UNREAD_TITLES in inputs.known_titles else LegacySkipReason.SHARED_DIR
-    )
+    if UNREAD_TITLES in inputs.known_titles:
+        facts.not_sole = LegacySkipReason.OTHER_VERSION_UNKNOWN
     for entry in entries:
-        path = Path(entry.path)
-        name = entry.name
-        if name in RESERVED_DIRNAMES or name == TRASH_DIRNAME or is_work_file(path) or name.endswith(PART_SUFFIX):
-            continue
-        try:
-            st = path.lstat()
-        except OSError:
-            continue
-        if _is_link(path, st):
-            # 先判链接再判目录: Linux 上指向目录的符号链接 lstat 得到的是链接类型, 不是目录.
-            if name.lower() in (EXTRAFANART_DIRNAME, ACTORS_DIRNAME) or classify_name(name, prefixes) is not None:
-                plan.skips.append(SkippedItem(LegacySkipReason.LINK, path))
-            continue
-        is_dir = stat.S_ISDIR(st.st_mode)
-        if is_dir:
-            dir_kind = (
-                LegacyKind.EXTRAFANART
-                if name.lower() == EXTRAFANART_DIRNAME
-                else LegacyKind.ACTORS
-                if name.lower() == ACTORS_DIRNAME
-                else None
-            )
-            if dir_kind is None:
-                continue
-            if path_key(path) in inputs.protected_dirs:
-                continue
-            if at_root:
-                plan.skips.append(SkippedItem(LegacySkipReason.LIBRARY_ROOT, path))
-            elif not sole:
-                plan.skips.append(SkippedItem(not_sole, path))
-            else:
-                _walk_files(path, dir_kind, mtime_limit, plan.files, plan.skips)
-            continue
-        suffix = path.suffix.lower()
-        if suffix in sub_exts and in_dest_dir and path.name.lower().startswith(f"{dest_stem}."):
-            continue  # 原地整理: 去向视频的字幕是新放的成品, 不是残留
-        if suffix in sub_exts and subtitle_title_key(path.stem) in own_keys:
-            plan.skips.append(SkippedItem(LegacySkipReason.SUBTITLE_LEFT, path))
-            continue
-        classified = classify_name(name, prefixes)
-        if classified is None:
-            continue
-        kind, prefixed = classified
-        if path_key(path) in inputs.protected_files:
-            continue
-        if not stat.S_ISREG(st.st_mode):
-            continue
-        if not prefixed and at_root:
-            plan.skips.append(SkippedItem(LegacySkipReason.LIBRARY_ROOT, path))
-        elif not prefixed and not sole:
-            plan.skips.append(SkippedItem(not_sole, path))
-        elif st.st_mtime > mtime_limit:
-            plan.skips.append(SkippedItem(LegacySkipReason.NEWER, path))
-        else:
-            plan.files.append(LegacyFile(path, kind, st.st_size, st.st_mtime_ns))
+        _plan_entry(facts, entry)
     return plan
 
 
@@ -610,6 +638,65 @@ def _prune_dir(directory: Path, batch: TrashBatch, library_root: Path) -> bool:
     return True
 
 
+def _blocked_now(inputs: FilmInputs) -> tuple[LegacySkipReason, str] | None:
+    """执行前复验影片级前提: 不成立时整部片都不动."""
+    if os.path.lexists(inputs.source_video):
+        return LegacySkipReason.SOURCE_VIDEO_PRESENT, ""
+    try:
+        other = other_version_present(inputs)
+    except OSError as exc:
+        return LegacySkipReason.OTHER_VERSION_UNKNOWN, str(exc)
+    if other is not None:
+        return LegacySkipReason.OTHER_VERSION_PRESENT, other.name
+    if not inputs.dest_video.is_file():
+        return LegacySkipReason.VIDEO_MISSING, ""
+    return None
+
+
+def _move_one(
+    item: LegacyFile, inputs: FilmInputs, batch: TrashBatch, retain_dir: Path | None, outcome: FilmOutcome
+) -> None:
+    """复验一个旧文件后挪进回收目录, 结果记进 ``outcome``; NFO 先留底."""
+    root = inputs.library_root
+    trash_dir = root / TRASH_DIRNAME
+    problem = _unchanged(item, root)
+    if problem is not None:
+        outcome.skipped.append(SkippedItem(LegacySkipReason.CHANGED, item.path, problem))
+        return
+    try:
+        if item.kind is LegacyKind.NFO:
+            try:
+                if retain_dir is None:
+                    raise OSError("没有可用的留底目录")
+                retain_nfo(
+                    item.path,
+                    retain_dir,
+                    library_id=inputs.library_id,
+                    metadata_id=inputs.metadata_id,
+                    number=inputs.number,
+                    batch=batch.directory(trash_dir).name,
+                )
+            except OSError as exc:
+                outcome.skipped.append(SkippedItem(LegacySkipReason.NFO_RETAIN_FAILED, item.path, str(exc)))
+                return
+        dest = move_to_trash(item.path, batch, root)
+    except OSError as exc:
+        outcome.failed.append(SkippedItem(LegacySkipReason.MOVE_FAILED, item.path, str(exc)))
+        return
+    outcome.moved.append(item)
+    outcome.batch = dest.relative_to(trash_dir).parts[0]
+
+
+def _prune_emptied(moved: Iterable[LegacyFile], batch: TrashBatch, root: Path) -> int:
+    """挪走文件后空下来的目录由深到浅删掉, 返回删了几个."""
+    candidates: dict[str, Path] = {}
+    for item in moved:
+        for directory in ancestor_dirs(item.path, library_root=root):
+            candidates[path_key(directory)] = directory
+    ordered = sorted(candidates.values(), key=lambda d: len(d.parts), reverse=True)
+    return sum(1 for directory in ordered if _prune_dir(directory, batch, root))
+
+
 def execute_film(
     plan: FilmPlan,
     files: Iterable[LegacyFile],
@@ -624,59 +711,14 @@ def execute_film(
     """
     outcome = FilmOutcome()
     inputs = plan.inputs
-    root = inputs.library_root
     allowed = {path_key(item.path): item for item in plan.files}
     chosen = [allowed[key] for item in files if (key := path_key(item.path)) in allowed]
-    if os.path.lexists(inputs.source_video):
-        outcome.skipped = [SkippedItem(LegacySkipReason.SOURCE_VIDEO_PRESENT, item.path) for item in chosen]
+    if (blocked := _blocked_now(inputs)) is not None:
+        reason, detail = blocked
+        outcome.skipped = [SkippedItem(reason, item.path, detail) for item in chosen]
         return outcome
-    try:
-        other = other_version_present(inputs)
-    except OSError as exc:
-        outcome.skipped = [SkippedItem(LegacySkipReason.OTHER_VERSION_UNKNOWN, item.path, str(exc)) for item in chosen]
-        return outcome
-    if other is not None:
-        outcome.skipped = [
-            SkippedItem(LegacySkipReason.OTHER_VERSION_PRESENT, item.path, other.name) for item in chosen
-        ]
-        return outcome
-    if not inputs.dest_video.is_file():
-        outcome.skipped = [SkippedItem(LegacySkipReason.VIDEO_MISSING, item.path) for item in chosen]
-        return outcome
-    trash_dir = root / TRASH_DIRNAME
     for item in chosen:
-        problem = _unchanged(item, root)
-        if problem is not None:
-            outcome.skipped.append(SkippedItem(LegacySkipReason.CHANGED, item.path, problem))
-            continue
-        try:
-            if item.kind is LegacyKind.NFO:
-                try:
-                    if retain_dir is None:
-                        raise OSError("没有可用的留底目录")
-                    retain_nfo(
-                        item.path,
-                        retain_dir,
-                        library_id=inputs.library_id,
-                        metadata_id=inputs.metadata_id,
-                        number=inputs.number,
-                        batch=batch.directory(trash_dir).name,
-                    )
-                except OSError as exc:
-                    outcome.skipped.append(SkippedItem(LegacySkipReason.NFO_RETAIN_FAILED, item.path, str(exc)))
-                    continue
-            dest = move_to_trash(item.path, batch, root)
-        except OSError as exc:
-            outcome.failed.append(SkippedItem(LegacySkipReason.MOVE_FAILED, item.path, str(exc)))
-            continue
-        outcome.moved.append(item)
-        outcome.batch = dest.relative_to(trash_dir).parts[0]
+        _move_one(item, inputs, batch, retain_dir, outcome)
     if remove_empty_dirs and outcome.moved:
-        candidates: dict[str, Path] = {}
-        for item in outcome.moved:
-            for directory in ancestor_dirs(item.path, library_root=root):
-                candidates[path_key(directory)] = directory
-        for directory in sorted(candidates.values(), key=lambda d: len(d.parts), reverse=True):
-            if _prune_dir(directory, batch, root):
-                outcome.dirs_removed += 1
+        outcome.dirs_removed += _prune_emptied(outcome.moved, batch, inputs.library_root)
     return outcome
