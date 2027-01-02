@@ -309,9 +309,15 @@ class _Restorer:
                 {"table": table, "id": _ident(table, original), "column": column, "reason": "旧值不保留, 恢复不了"}
             )
         if has_rowid_id(table):
-            use_old = root if keep_id is None else keep_id
+            # (fork, Q626) 文件行尽量用回原编号: 留下的整理意图按编号找它
+            use_old = (root or table == "media_files") if keep_id is None else keep_id
             if not use_old or row["id"] < 0 or await find_row(self.session, table, {"id": row["id"]}) is not None:
                 del row["id"]
+                if table == "media_files":
+                    from ..db.repos.organize_intents import reserved_media_id  # 顶层导入会和仓库层成环
+
+                    if reserved := await reserved_media_id(self.session):
+                        row["id"] = reserved
         rowid = await insert_row(self.session, table, row)
         if rowid is None:
             if table in _LINK_FK:  # 关联已经在 (重刮又挂上了)

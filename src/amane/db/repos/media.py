@@ -35,7 +35,6 @@ from ..models import (
     MediaFileStatus,
     MediaSortField,
     Metadata,
-    OrganizeIntent,
     SortOrder,
 )
 from ..removal_log import record_media
@@ -50,6 +49,7 @@ from ..repo_types import (
 )
 from ..search_pattern import LIKE_ESCAPE, contains_pattern  # (fork)
 from .base import SQL_IN_CHUNK_SIZE, RepositoryMixinBase, acquire_write_lock, chunks
+from .organize_intents import reserved_media_id
 
 
 def _in_ids(column: Any, ids: Sequence[int]) -> Any:
@@ -146,7 +146,9 @@ class MediaRepoMixin(RepositoryMixinBase):
         if path is not None:
             updates["path"] = nfc_path(path)
         async with self._write_session() as session:
+            await acquire_write_lock(session)
             media = MediaFile(library_id=library_id, path_key=path_key(path) if path is not None else "", **updates)
+            media.id = await reserved_media_id(session)  # (fork, Q626)
             _apply_path_phase(media)
             await sync_definition(session, media)
             session.add(media)
@@ -469,7 +471,7 @@ class MediaRepoMixin(RepositoryMixinBase):
     ) -> RemovedMediaFiles:
         """删一行; 不存在时返回空结果 (假值). 删后须交给 ``recheck_after_removal`` (见 ``RemovedMediaFiles``).
 
-        这一行的整理意图记录同事务删掉: 意图表没有外键, 留着的记录在 id 复用后会被对账套到别的片上.
+        (fork, Q626) 整理意图记录不删: 对账与撤销还要用; 它占着的编号新行不会取 (``reserved_media_id``).
         ``record=False``: 整理 / 对账时程序自己换行或清失效行, 不记进修改记录.
         ``moved`` (fork): 删行之前挪进回收目录的 ``(原路径, 现路径)``, 恢复这条记录时先搬回来.
         ``duplicate`` (fork): 这次删除是一条重复审核的处理: 审核项同事务记为已处理, 进同一条修改记录, 恢复时一起退回待处理."""
@@ -492,7 +494,6 @@ class MediaRepoMixin(RepositoryMixinBase):
                     entry.payload["moved"] = [[str(a), str(b)] for a, b in moved]
             record_media(media.id, media.created_at)  # (fork)
             await session.delete(media)
-            await session.exec(sqla_delete(OrganizeIntent).where(col(OrganizeIntent.media_file_id) == media_id))
             if duplicate is not None:  # (fork) 删行时外键置空已进了前像, 状态和路径跟着记
                 await session.flush()
                 if review := await session.get(DuplicateReview, duplicate.review_id, populate_existing=True):
@@ -509,7 +510,7 @@ class MediaRepoMixin(RepositoryMixinBase):
             return RemovedMediaFiles(1, frozenset({metadata_id}) if metadata_id is not None else frozenset())
 
     async def batch_delete_media_files(self, media_ids: Sequence[int]) -> tuple[RemovedMediaFiles, int]:
-        """按 id 批量删除记录, 返回 ``(删掉的行, 不存在的 id 数)``; 整个批次只提交一次. 整理意图记录同事务删 (同 ``delete_media_file``)."""
+        """按 id 批量删除记录, 返回 ``(删掉的行, 不存在的 id 数)``; 整个批次只提交一次."""
         ids = unique_ids(media_ids)
         if not ids:
             return RemovedMediaFiles(), 0
@@ -545,7 +546,6 @@ class MediaRepoMixin(RepositoryMixinBase):
                 rows = result.all()
                 deleted += len(rows)
                 metadata_ids.update(row[0] for row in rows if row[0] is not None)
-                await session.exec(sqla_delete(OrganizeIntent).where(col(OrganizeIntent.media_file_id).in_(chunk)))
                 await entry.stage()
             await records.commit()
         return RemovedMediaFiles(deleted, frozenset(metadata_ids)), len(ids) - deleted
