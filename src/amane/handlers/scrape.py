@@ -2109,7 +2109,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 [item for item in unmasked if item.field not in locked],
                 tags=None if str(MetadataField.TAGS) in locked else restored_tags,
                 # (fork) 要调模型而保持现值的字段: 值没动, 它的还原记录与待审原样留着. 从被排除站撤下来的 (不在 ``adopt_kept`` 里) 不算.
-                untouched={f for f in model_kept & adopt_kept if str(f) not in locked},
+                # 网上没供值 / 系列统计读不到而保持现值的字段 (``unsupplied_kept``, 含系列) 同样没动.
+                untouched={f for f in {*(model_kept & adopt_kept), *unsupplied_kept} if str(f) not in locked},
             )
         # 身份待审: 只看站级身份核对「存疑」的结论 (旧 NFO 不参与), 有就搁置, 没有就清掉 (见 ``update_identity``).
         site_finding = source_identity_finding(
