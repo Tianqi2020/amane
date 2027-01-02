@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import hashlib
+from pathlib import Path
 
 import pytest
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
@@ -163,7 +162,7 @@ async def test_record_hits_after_a_name_is_added(tmp_path: Path) -> None:
 async def test_old_row_with_a_name_no_longer_listed_is_migrated(tmp_path: Path, repo: Repository) -> None:
     """写那行时术语表里有、后来从影片上去掉的名字 (合并、改名): 各站快照里还记着, 补键认得出."""
     cache = TranslationCache(tmp_path / "t.db")
-    snapshot = {"plot": SOURCE, "actors": ["架空りん", "涼子"]}
+    snapshot: dict[str, object] = {"plot": SOURCE, "actors": ["架空りん", "涼子"]}
     await repo.upsert_metadata(number="RK-3", plot="x", actors=["架空りん"], raw={"somesite": snapshot})
     sent = protect(SOURCE, ["架空りん", "涼子"])
     await cache.put(str(sent.text), T, F, "p", "⟦T1⟧和老师⟦T2⟧相遇了。两个人就这样出门旅行了。", "m1")

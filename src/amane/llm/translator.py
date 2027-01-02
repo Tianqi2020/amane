@@ -7,7 +7,7 @@ import asyncio
 import hashlib
 import re
 import time
-from collections.abc import Awaitable, Callable, Generator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Generator, Iterator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -82,6 +82,7 @@ from .term_guard import (
     PLACEHOLDER_NOTE,
     GuardedText,
     SentText,
+    fewer_term_guards,
     glossary_note,
     has_placeholders,
 )
@@ -570,6 +571,37 @@ def _as_sent(plain: str, guard: GuardedText) -> str:
     return form if guard.restore(form) == plain else plain
 
 
+def _older_writings(text: str) -> Iterator[GuardedText]:
+    """(fork, Q570) 这份原文以前可能的送翻译写法: 术语表后来才加了名字时, 旧缓存行与第二层记录按少换几个名字的写法记着."""
+    if not isinstance(text, SentText):
+        return
+    terms, optional = text.guard.terms, text.guard.optional
+    required = [t for i, t in enumerate(terms) if i not in optional]
+    aliases = [t for i, t in enumerate(terms) if i in optional]
+    for guard in fewer_term_guards(text.original, required, aliases):
+        if str(guard.text).strip() != text:
+            yield guard
+
+
+def _rewritten_as(translation: str, older: GuardedText, guard: GuardedText) -> str | None:
+    """(fork, Q570) 旧写法下的译文换成现在的占位符写法; 旧占位符还原不了的为 ``None``."""
+    plain = older.restore_whole(translation)
+    return None if plain is None else _as_sent(plain, guard)
+
+
+def _prior_for(text: str, field: MetadataField) -> PriorTranslation | None:
+    """(fork) 第二层里同一份原文的译文记录; 按现在的写法查不到时认旧写法 (Q570)."""
+    prior = _PRIOR.get() or {}
+    if (found := prior.get((str(field), _sha256(text)))) is not None or not prior or not isinstance(text, SentText):
+        return found
+    for older in _older_writings(text):
+        if (found := prior.get((str(field), _sha256(str(older.text).strip())))) is not None:
+            output = _rewritten_as(found.output, older, text.guard)
+            if output is not None:
+                return replace(found, output=output)
+    return None
+
+
 class LLMTranslator:
     def __init__(
         self,
@@ -755,7 +787,7 @@ class LLMTranslator:
                     and rejection_reason(cached.translation, text, system, target, field) is None
                 ):
                     return True
-        prior = (_PRIOR.get() or {}).get((str(field), _sha256(text)))
+        prior = _prior_for(text, field)
         return (
             prior is not None
             and not is_garbled(prior.output)
@@ -779,7 +811,7 @@ class LLMTranslator:
                     and rejection_reason(cached.translation, text, system, target, field) is None
                 ):
                     return KnownTranslation(basis_rank(cached.model_basis), False, cached.translated_at)
-        prior = (_PRIOR.get() or {}).get((str(field), _sha256(text)))
+        prior = _prior_for(text, field)
         if (
             prior is not None
             and not is_garbled(prior.output)
@@ -946,10 +978,26 @@ class LLMTranslator:
             return legacy
         keyed = await self._cache.candidates(text.original, target, field)
         found = [*(replace(c, translation=_as_sent(c.translation, text.guard)) for c in keyed), *legacy]
+        if not found:
+            found = await self._older_rows(text, target, field)
         if _FIRST_METHOD.get() == 0:
             return found
         # 排队重译: 有名字被改写的缓存译文不再沿用 (按原文做键后它总能命中, 会永远换不掉)
         return [c for c in found if not _names_wrong(c.translation, text.guard)]
+
+    async def _older_rows(self, text: SentText, target: Language, field: MetadataField) -> list[CachedTranslation]:
+        """(fork, Q570, A-04) 没补到原文键的旧行: 术语表加名字前按另一种占位符写法存的."""
+        assert self._cache is not None
+        for older in _older_writings(text):
+            rows = await self._cache.candidates(str(older.text).strip(), target, field)
+            usable = [
+                replace(c, translation=rewritten)
+                for c in rows
+                if (rewritten := _rewritten_as(c.translation, older, text.guard)) is not None
+            ]
+            if usable:
+                return usable
+        return []
 
     async def _store(
         self,
@@ -1015,7 +1063,7 @@ class LLMTranslator:
                         model=cached.model,  # (fork)
                         fallback_from=cached.fallback_from,
                     )
-        prior = (_PRIOR.get() or {}).get((str(field), _sha256(text))) if use_cache else None
+        prior = _prior_for(text, field) if use_cache else None
         # 缓存里没有, 但第二层记着这部片这个字段用同一份原文译过: 原文没变, 沿用 (译文要过同样的质量检查).
         if (
             prior is not None
