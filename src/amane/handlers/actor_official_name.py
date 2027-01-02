@@ -18,14 +18,17 @@ import structlog
 from ..aggregate.actor_second_evidence import trusted_snapshots
 from ..aggregate.latest_stage_name import name_usage
 from ..aggregate.official_cast import FilmOfficialView, OfficialName, decide_official_name
+from ..config.manager import HotSettings
+from ..crawlers.actor import ActorMetadata
 from ..crawlers.parsing import fold_number
 from ..db.actor_person import locked_fields_of
-from ..db.models import FacetDedupSource, FacetKind
+from ..db.models import Actor, FacetDedupSource, FacetKind
 from ..db.repo_types import FacetGroupDraft
 from ..db.repository import Repository
 from ..enums import ActorField, SiteName
 from ..parsing.actor_name import split_actor_aliases, year_marked_base
 from ..utils.name_key import match_key
+from .actor_stage_name import StageNameUpdater
 from .actor_work_index import names_unjudgeable, work_index
 from .nfo_follow import follow_nfo
 
@@ -89,6 +92,18 @@ async def _used_later(repo: Repository, actor_id: int, decision: OfficialName) -
     return latest > ours
 
 
+async def _reverted_by_stage_name(repo: Repository, actor: Actor, new: str) -> bool:
+    """(fork, Q289) 改成 ``new`` 之后, 定现名规则 (``StageNameUpdater.latest_name``, 同一次刮削里接着跑) 会不会又改成别的名字."""
+    stored = (actor.raw or {}).get(str(SiteName.SOUGOUWIKI))
+    try:
+        sougouwiki = ActorMetadata.model_validate(stored) if isinstance(stored, dict) else None
+    except ValueError:
+        sougouwiki = None
+    renamed = actor.model_copy(update={"name": new})
+    decided = await StageNameUpdater(repo, HotSettings()).latest_name(renamed, sougouwiki)
+    return decided is not None and match_key(decided.name) != match_key(new) and year_marked_base(decided.name) != new
+
+
 async def unify_official_name(
     repo: Repository, actor_id: int, *, min_films: int = 2, sync_nfo: bool = False, enabled: bool = False
 ) -> OfficialName | None:
@@ -109,6 +124,9 @@ async def unify_official_name(
     wanted = frozenset({name, decision.name})
     if any(wanted <= known for known in await repo.list_facet_dedup_declined(FacetKind.ACTOR)):
         logger.info("official name skipped: declined by user", actor_id=actor_id, old=name, new=decision.name)
+        return None
+    if match_key(decision.name) != match_key(name) and await _reverted_by_stage_name(repo, actor, decision.name):
+        logger.info("official name skipped: stage name rule reverts it", actor_id=actor_id, old=name, new=decision.name)
         return None
     reason = f"官方出演者栏署名为「{decision.name}」({decision.basis}; 影片 {', '.join(decision.films[:5])})"
     draft = FacetGroupDraft(
