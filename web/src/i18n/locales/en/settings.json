@@ -2157,14 +2157,14 @@
         },
         "corner_window": {
           "label": "Corner Window Clearance",
-          "description": "When a site's Cloudflare check cannot be passed in the background (headless browsers and the solver are detected), open a small browser window in a screen corner (no focus steal, not activated) so the check passes by itself, then close it and fetch with the obtained credentials. When a solver is configured it is tried first and the window opens only if the solver fails (when the solver cannot pass, it is not tried first again for 30 minutes; by default a banner at the top of the page asks before the window opens). Windows only; uses the same browser profile as the site's login window and is postponed while the login window is open",
+          "description": "When a site's Cloudflare check cannot be passed in the background (headless browsers and the solver are detected), open a small browser window in a screen corner (no focus steal, not activated) so the check passes by itself, then close it and fetch with the obtained credentials. When a solver is configured it is tried first and the window opens only if the solver cannot be reached (connection failure or timeout). If the solver is reachable but does not pass, no window opens and the request stays queued (by default a banner at the top of the page asks before the window opens). Windows only; uses the same browser profile as the site's login window and is postponed while the login window is open",
           "enabled": {
             "label": "Enable Corner Window",
             "description": "When off, the listed sites use the solver / local browser engines as before"
           },
           "sites": {
             "label": "Sites",
-            "description": "Sites that use the corner window (site ids such as javlibrary); JavLibrary and JAVten by default. Sources that only use the solver (such as xslist) never use it, even when listed"
+            "description": "Sites that use the corner window (site ids such as javlibrary); JavLibrary, JAVten and xslist by default"
           },
           "sites_seen": {
             "label": "Seen default sites (internal)",
@@ -5297,6 +5297,7 @@
     "residuesConfirmTitle": "Clear leftovers?",
     "residuesConfirmBody": "This permanently deletes {{value}} leftover store folders ({{size}}). It cannot be undone."
   },
+  "cornerXslistHint": "xslist can now use the corner window too; add it here if you want that",
   "apply": {
     "restart": "Takes effect after restarting Amane",
     "next_import": "Takes effect at the next check that reaches the remote, or the next import",

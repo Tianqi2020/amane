@@ -2157,14 +2157,14 @@
         },
         "corner_window": {
           "label": "角落小窗过盾",
-          "description": "站点的 Cloudflare 验证后台过不去时 (无头浏览器和 Solver 都被识破), 程序在屏幕角落临时开一个小浏览器窗口 (不抢焦点、不激活) 让验证自己通过, 拿到凭证后关窗, 之后同一站点用凭证直连取页. 配了 Solver 时先让 Solver 过盾, Solver 过不了才开窗 (过不了盾的站点 30 分钟内不再先试 Solver; 默认开窗前先在页面顶部横幅里问你). 只在 Windows 上生效; 窗口用该站「登录窗口」的同一份浏览器资料, 登录窗口开着时推迟",
+          "description": "站点的 Cloudflare 验证后台过不去时 (无头浏览器和 Solver 都被识破), 程序在屏幕角落临时开一个小浏览器窗口 (不抢焦点、不激活) 让验证自己通过, 拿到凭证后关窗, 之后同一站点用凭证直连取页. 配了 Solver 时先让 Solver 过盾, 只有连不上 Solver (连接失败或超时) 才开窗; 连得上但没过盾不开窗, 留着排队 (默认开窗前先在页面顶部横幅里问你). 只在 Windows 上生效; 窗口用该站「登录窗口」的同一份浏览器资料, 登录窗口开着时推迟",
           "enabled": {
             "label": "启用角落小窗",
             "description": "关闭后下面列出的站点照旧走 Solver / 本地浏览器引擎"
           },
           "sites": {
             "label": "使用的站点",
-            "description": "哪些站点用角落小窗过验证 (站点标识, 如 javlibrary); 默认 JavLibrary 与 JAVten. 只走 Solver 的来源 (如 xslist) 不用角落小窗, 列了也不开窗"
+            "description": "哪些站点用角落小窗过验证 (站点标识, 如 javlibrary); 默认 JavLibrary、JAVten 与 xslist"
           },
           "sites_seen": {
             "label": "已见过的默认站点（内部记录）",
@@ -5289,6 +5289,7 @@
     "residuesConfirmTitle": "清除残留?",
     "residuesConfirmBody": "会永久删除 {{value}} 个残留存放目录 (共 {{size}}), 之后无法恢复."
   },
+  "cornerXslistHint": "xslist 现在也可以用角落小窗, 要用请自己加上",
   "apply": {
     "restart": "修改后须重启 Amane 才生效",
     "next_import": "下一次拿到远端信息的检查或导入时生效",

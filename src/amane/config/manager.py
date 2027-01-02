@@ -1124,7 +1124,8 @@ class SiteConfig(SettingsModel):
 _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
     # seesaawiki.jp 对抓取很敏感. (fork) 实际发出间隔由主机门定: 每个 IP 5 秒.
     SiteName.SOUGOUWIKI: {"rate_limit": 0.33},
-    # (fork) xslist 只经过盾服务 (solver) 取页, 不退回本机浏览器 (与 javlibrary 一样连同一个服务): 同时一个请求、约每 3 秒一次 (用户 12-27 定).
+    # (fork) xslist 默认后端只有过盾服务 (solver, 与 javlibrary 连同一个服务), 连不上服务时同 javlibrary 走角落小窗.
+    # 同时一个请求、约每 3 秒一次 (用户 12-27 定).
     # (fork, Q391) waap 现行值 (与类默认相同); 没有站点、账号或 IP 限速的依据要降 (未核实), 用户 12-31 定保持.
     SiteName.WAAP: {"rate_limit": 2.0},
     SiteName.XSLIST: {"rate_limit": 0.34, "max_concurrency": 1, "browser_backend": [BrowserBackendName.SOLVER]},
@@ -1916,20 +1917,23 @@ def _require_browser_engine(
     return backend
 
 
-_DEFAULT_CORNER_SITES: tuple[str, ...] = ("javlibrary", "javten")
-"""(fork) 默认归角落小窗管的来源; javten 连接方式同 javlibrary (用户 12-27)."""
+_DEFAULT_CORNER_SITES: tuple[str, ...] = ("javlibrary", "javten", "xslist")
+"""(fork) 默认归角落小窗管的来源; javten、xslist 连接方式同 javlibrary (用户 12-27、12-25)."""
+
+_OLD_CORNER_SITES: tuple[str, ...] = ("javlibrary", "javten")
+"""(fork) 加 xslist 之前的默认名单: 已保存的名单与它一字不差才补上 xslist."""
 
 
 class CornerWindowConfig(SettingsModel):
     """(fork) 「角落小窗」: 站点的 Cloudflare 验证后台过不去 (无头浏览器、solver 都被识破) 时, 程序在屏幕角落临时开一个小浏览器窗口 (不抢焦点、不激活),
-    让验证自己通过, 拿到过盾凭证后关窗, 之后同一来源用凭证直连取页. 配了 solver 时先让 solver 过盾, solver 过不了才开窗 (过不了的来源 30 分钟内直接开窗).
-    只在 Windows 上生效, 窗口用该站「登录窗口」的同一份浏览器资料.
-    声明了 ``solver_only`` 的来源 (如 xslist) 只在远端过盾服务过验证, 不用角落小窗, 列进 ``sites`` 也不开窗."""
+    让验证自己通过, 拿到过盾凭证后关窗, 之后同一来源用凭证直连取页. 配了 solver 时先让 solver 过盾, 只有连不上 solver (连接失败 / 超时) 才开窗;
+    连得上但没过盾不开窗. 只在 Windows 上生效, 窗口用该站「登录窗口」的同一份浏览器资料.
+    声明了 ``solver_only`` 的来源只在远端过盾服务过验证, 不用角落小窗, 列进 ``sites`` 也不开窗."""
 
     enabled: bool = True
     """总开关; 关闭后 ``sites`` 里的来源照旧走 solver / 本地引擎."""
     sites: list[str] = Field(default_factory=lambda: list(_DEFAULT_CORNER_SITES))
-    """哪些来源用角落小窗过盾 (来源名, 如 javlibrary); 只走过盾服务的来源 (如 xslist) 列了也不用."""
+    """哪些来源用角落小窗过盾 (来源名, 如 javlibrary); 只走过盾服务的来源列了也不用."""
     anchor: CornerAnchor = CornerAnchor.BOTTOM_RIGHT
     """窗口贴主屏工作区的哪个角."""
     width: int = Field(default=680, ge=360, le=1600)
@@ -5861,6 +5865,7 @@ def _merge_javten_like_javlibrary(data: dict[str, Any]) -> None:
     - ``browser_backend`` 与旧默认完全一样 (只有 solver) 的去掉, 回到默认后端链; 别的取值是用户改的, 不动.
       之后用户自己再选「只用 solver」时, 保存会记下 ``scraping.javten_solver_only_kept``, 不再去掉.
     - 角落小窗名单里有 javlibrary、而用户没见过 javten 这个默认项时并入 javten.
+    - 名单与旧默认 ``[javlibrary, javten]`` 一字不差、而用户没见过 xslist 时并入 xslist; 改过的名单不动 (设置页提示可自己加).
     """
     scraping = data.get("scraping")
     if isinstance(scraping, dict) and not scraping.get("javten_solver_only_kept"):
@@ -5878,6 +5883,9 @@ def _merge_javten_like_javlibrary(data: dict[str, Any]) -> None:
     javten = str(SiteName.JAVTEN)
     if javten not in seen and "javlibrary" in corner["sites"] and javten not in corner["sites"]:
         corner["sites"] = [*corner["sites"], javten]
+    xslist = str(SiteName.XSLIST)
+    if xslist not in seen and corner["sites"] == list(_OLD_CORNER_SITES):
+        corner["sites"] = [*corner["sites"], xslist]
     corner["sites_seen"] = list(dict.fromkeys([*seen, *_DEFAULT_CORNER_SITES]))
 
 

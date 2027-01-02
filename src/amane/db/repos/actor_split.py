@@ -54,6 +54,7 @@ from .actor_field_reviews import (
     SPLIT_REVIEW_FIELD,
     ActorCorrectionDraft,
     ActorFieldReviewsRepoMixin,
+    reopen_review,
 )
 from .actor_unmerge import UNMERGE_KIND
 from .base import acquire_write_lock
@@ -825,4 +826,18 @@ async def revert_split_in_session(
     record_entity(new)  # (fork)
     await session.delete(new)
     await session.flush()
+    # (fork) 不是程序按规则拆的 (用户在「可能混了两个人」上点「拆开」; 这一列记的是操作者名): 撤销后那条待审回到待审
+    if row.applied_by not in ("actor_split", "actor_scrape.shared_id"):
+        split_review = (
+            await session.exec(
+                select(ActorFieldReview).where(
+                    col(ActorFieldReview.actor_id) == actor.id,
+                    col(ActorFieldReview.field) == SPLIT_REVIEW_FIELD,
+                    col(ActorFieldReview.status) == ActorFieldReviewStatus.RESOLVED,
+                    col(ActorFieldReview.resolution) == "split",
+                )
+            )
+        ).first()
+        if split_review is not None:
+            reopen_review(session, split_review)
     return None, kept
