@@ -180,6 +180,7 @@ EXPECTED_NOT_RENDER = {
     "backup_existing",
     "duplicate_check",
     "gate_disabled_kinds",
+    "outputs_busy_timeout_seconds",  # (fork, Q576) 写出时等文件锁多久, 不改写出内容
     "series_folder_check",
     "version_folders",
 }
