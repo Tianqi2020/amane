@@ -26,7 +26,6 @@ from amane.forum.offscreen import (
     WindowInfo,
     corner_position,
 )
-from amane.net import backends
 from amane.net import corner_window as cw
 from amane.net.browser import BrowserPool
 from amane.net.challenge import pause_bypass
@@ -528,7 +527,7 @@ async def test_pool_solver_only_never_enters_corner_window() -> None:
 @pytest.mark.asyncio
 async def test_listed_solver_only_source_never_opens_a_window(monkeypatch: pytest.MonkeyPatch) -> None:
     """保存过的设置里仍列着只走过盾服务的来源: 不归小窗管, 后台取页与「打开验证窗口」都不开窗."""
-    monkeypatch.setattr(backends, "solver_only_sources", lambda: frozenset({"gated"}))
+    monkeypatch.setattr(cw, "solver_only_sources", lambda: frozenset({"gated"}))  # 模块顶部按名导入, 要换这边的
     settings = CornerWindowSettings.from_config(CornerWindowConfig(sites=["gated"], confirm=False))
     launcher = _Launcher()
     corner = _backend(launcher, settings=settings)
@@ -538,6 +537,12 @@ async def test_listed_solver_only_source_never_opens_a_window(monkeypatch: pytes
     assert await pool.open_corner_window("gated", URL) is None
     await pool.get_page(URL, scope="gated")
     assert launcher.calls == []
+
+
+def test_real_solver_only_source_listed_in_sites_is_dropped() -> None:
+    """不打桩: avwikidb 的爬虫声明了 ``solver_only``, 列进 ``sites`` 也不归小窗管."""
+    config = CornerWindowConfig(sites=["avwikidb", "javlibrary"])
+    assert CornerWindowSettings.from_config(config).sites == {"javlibrary"}
 
 
 @pytest.mark.asyncio
