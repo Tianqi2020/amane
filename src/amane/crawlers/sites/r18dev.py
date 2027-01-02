@@ -74,6 +74,7 @@ class R18DevCrawler(Crawler):
         try:
             async with self._db.session() as session:
                 repository = R18Repository(session)
+                repository.borrow_edition_cast = True  # (fork, Q338) 刮削要带上别的版次的出演者
                 exact = (query.known_ids or {}).get(SiteName.R18DEV.value)
                 if exact:
                     # 已知库里那一版: 只按 content_id 精确查 (不再过年份 / 片长的选行), 查不到返回空由调用方决定怎么退回

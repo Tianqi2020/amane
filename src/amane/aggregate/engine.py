@@ -139,6 +139,7 @@ from .actor_merge import (
     gender_key,
     has_official_list,
     is_capped_javlibrary,
+    is_role_name,
     is_trans_film,
     library_linked,
     lists_overlap,
@@ -161,7 +162,7 @@ from .cast_count import (  # (fork) 片名人数核对
     stated_cast_size,
 )
 from .cast_evidence import build_cast_evidence  # (fork, Q336)
-from .cast_ruling import PagePerson, rule_cast  # (fork) 出演名单收尾裁定
+from .cast_ruling import PagePerson, is_stand_in, rule_cast  # (fork) 出演名单收尾裁定
 from .costar_gate import (  # (fork) 共演缺口触发的第三段少走一次
     COMPLETE_CAST_SITES,
     COSTAR_AGREED,
@@ -186,6 +187,7 @@ from .edition_decision import (
     snapshot_kinds,
 )
 from .edition_decision import decide as decide_edition
+from .given_name import is_given_name  # (fork)
 from .identity import (
     AUTHORITATIVE_SITES,
     FALLBACK_DIMENSION,
@@ -335,6 +337,8 @@ type CheckCostarIdentity = Callable[
 ]
 type LoadActorIdentity = Callable[[Collection[str]], Coroutine[Any, Any, Mapping[str, ActorEntity]]]
 type LoadCastPages = Callable[[], Coroutine[Any, Any, Sequence[FilmPageRow]]]  # (fork)
+type LoadSourceCast = Callable[[], Coroutine[Any, Any, Sequence[tuple[str, Sequence[str]]]]]
+"""(fork, Q340) 本片 (总集编) 收录的原片番号与它们的出演者."""
 
 SCALAR_FIELDS: list[MetadataField] = [
     MetadataField.TITLE,
@@ -525,6 +529,7 @@ async def aggregate(
     maker_lexicon: MakerLexicon | None = None,  # (fork) 片商 / 发行商复合写法拆分的库内佐证 (``maker_composite``)
     series_census: SeriesCensus | None = None,  # (fork) 系列闸的库内佐证 (``series_gate``)
     load_cast_pages: LoadCastPages | None = None,  # (fork) 资料页列了本片的演员 (``cast_ruling``)
+    load_source_cast: LoadSourceCast | None = None,  # (fork, Q340)
     mixed_credits: Mapping[str, frozenset[str]] | None = None,  # (fork) ``_without_mixed_credits``
     split_pairs: Sequence[SplitPair] = (),  # (fork) ``_holds_split_seat`` / ``_restore_split_seats``
     edition_tolerance: EditionTolerance = DEFAULT_TOLERANCE,  # (fork) 设置 ``video_info.edition_tolerance_*``
@@ -567,6 +572,7 @@ async def aggregate(
         split_pairs=split_pairs,  # (fork)
         edition_tolerance=edition_tolerance,  # (fork)
         load_cast_pages=load_cast_pages,  # (fork)
+        load_source_cast=load_source_cast,  # (fork, Q340)
     )
 
     if not state.fetched:
@@ -886,6 +892,92 @@ async def _rule_cast(
             removed=ruling.removed,
             added=[item.name for item, _ in ruling.added],
             males=len(males),
+        )
+
+
+async def _borrow_cast(graph: FetchGraph, state: ExecutionState, load_source_cast: LoadSourceCast | None) -> None:
+    """(fork, Q338 / Q340) 本体各站 (旧 NFO 不算) 都没有女演员时, 借同一作品别的版次的 (``MediaMetadata.edition_cast``),
+    没有再借总集编收录原片的. 出处写进字段来源与逐人来源. 只写名 / 角色名 / 占位的不借, 超过片名写明人数时分不出谁是, 一位都不借;
+    撤回过的不借回来. 借不到就空着. 每次聚合重新算, 本体来源给了名单后借来的自然退出."""
+    if MetadataField.ACTORS not in graph.field_chains:
+        return
+    web = {k: d for k, d in state.usable.items() if d is not None and k.split(":", 1)[0] not in NON_INDEPENDENT_SITES}
+    if any(a.gender is not ActorGender.MALE for data in web.values() for a in data.actors):
+        return
+    lists: list[tuple[str, list[FilmActor]]] = [
+        (f"{key.split(':', 1)[0]}:edition={data.edition_cast_from}", list(data.edition_cast))
+        for key, data in web.items()
+        if data.edition_cast
+    ]
+    if not lists and load_source_cast is not None:
+        try:
+            lists = [
+                (f"compilation:{number}", [FilmActor(name=n, gender=ActorGender.FEMALE) for n in names])
+                for number, names in await load_source_cast()
+            ]
+        except Exception as error:
+            current().warning("compilation source cast unavailable", error=str(error))
+            return
+    matcher = _Matcher(state.actor_identity)
+    borrowed: list[tuple[str, list[FilmActor]]] = []
+    people: list[tuple[FilmActor, str]] = []
+    several: list[tuple[str, FilmActor]] = []  # (fork, Q340) 多人原片的: 只记待审, 用户采纳过的才补
+    for origin, actors in lists:
+        taken = [
+            a
+            for a in actors
+            if a.gender is not ActorGender.MALE
+            and not is_given_name(a.name)
+            and not is_stand_in(a.name)
+            and not is_role_name(a.name)
+            and not any(matcher.same(a.name, gone) for gone in state.suppressed_costars)
+        ]
+        if origin.startswith("compilation:") and len(actors) > 1:
+            several.extend((origin, a) for a in taken)
+            taken = [a for a in taken if any(matcher.same(a.name, ok) for ok in state.approved_costars)]
+        if not taken:
+            continue
+        borrowed.append((origin, taken))
+        for actor in taken:
+            if not any(matcher.same(actor.name, other.name) for other, _ in people):
+                people.append((actor, origin))
+    _hold_source_cast(state, matcher, several, [actor.name for actor, _ in people])
+    stated = _stated_headcount(state)
+    if not people or (stated is not None and len(people) > stated):
+        if people:
+            current().info("borrowed cast exceeds the stated headcount", number=state.number, stated=stated)
+        return
+    state.borrowed_cast = borrowed
+    state.result.actors = [*state.result.actors, *(actor for actor, _ in people)]
+    state.result.field_sources[MetadataField.ACTORS] = people[0][1]
+    state.result.item_sources.setdefault("actors", {}).update({actor.name: key for actor, key in people})
+    state.primary_actors = [actor.name for actor, _ in people]
+    state.actor_sources.update({actor.name: [key] for actor, key in people})
+    notes = state.field_notes.setdefault(str(MetadataField.ACTORS), [])
+    notes.extend(f"borrowed_cast:{key}" for key, _ in borrowed if f"borrowed_cast:{key}" not in notes)
+    current().info("cast borrowed", number=state.number, sources=[key for key, _ in borrowed])
+
+
+def _hold_source_cast(
+    state: ExecutionState, matcher: _Matcher, several: Sequence[tuple[str, FilmActor]], taken: Sequence[str]
+) -> None:
+    """(fork, Q340) 多人原片的女演员记待审 (出处写原片番号), 由用户定是否真参演; 采纳过的记已补入."""
+    found: dict[str, dict[str, str]] = {}
+    for origin, actor in several:
+        name = next((known for known in found if matcher.same(known, actor.name)), actor.name)
+        found.setdefault(name, {})[origin] = actor.name
+    for name, written in found.items():
+        approved = any(matcher.same(name, known) for known in state.approved_costars)
+        if not approved and any(matcher.same(name, known) for known in taken):
+            continue  # 单人原片已经证明她参演
+        extra = ExtraCostar(actor=FilmActor(name=name), written=written, groups=("compilation",))
+        state.costars = [e for e in state.costars if not matcher.same(e["name"], name)]
+        state.costars.append(
+            costar_entry(
+                extra,
+                CostarStatus.ADOPTED if approved else CostarStatus.PENDING,
+                CostarReason.APPROVED if approved else CostarReason.SINGLE_SOURCE,
+            )
         )
 
 
@@ -1214,6 +1306,8 @@ class ExecutionState:
     """(fork) 主合并后按片名人数与完整官方名单转待审的名字 (``_hold_merged_by_official_count``): 待审行在 ``held_costars``;
     找共演缺口与补入候选时不再列他们 (结果不会变, 不为他们请求第三段). ``_resolve_actors`` 每次重算."""
     cast_pages: list[PagePerson] = _f(default_factory=list)
+    borrowed_cast: list[tuple[str, list[FilmActor]]] = _f(default_factory=list)
+    """(fork, Q338 / Q340) 本体各站都没有演员时借来的名单与出处 (``_borrow_cast``)."""
     """(fork, Q336) 收尾裁定读到的资料页列了本片的人 (没裁定就没读, 为空)."""
     ruled_costars: list[dict[str, Any]] | None = None
     """(fork) 收尾裁定 (``_rule_cast``) 之后的共演记录; 没裁定过为 ``None``."""
@@ -1372,6 +1466,7 @@ async def execute_graph(
     maker_lexicon: MakerLexicon | None = None,  # (fork)
     series_census: SeriesCensus | None = None,  # (fork)
     load_cast_pages: LoadCastPages | None = None,  # (fork)
+    load_source_cast: LoadSourceCast | None = None,  # (fork, Q340)
     mixed_credits: Mapping[str, frozenset[str]] | None = None,  # (fork)
     split_pairs: Sequence[SplitPair] = (),  # (fork)
     edition_tolerance: EditionTolerance = DEFAULT_TOLERANCE,  # (fork)
@@ -1501,6 +1596,7 @@ async def execute_graph(
             snapshots = await _rejudge_legacy_marks(graph, state, query, snapshots, load_actor_identity)
         except Exception:
             current().exception("legacy identity mark rejudge failed", number=query.number)
+    await _borrow_cast(graph, state, load_source_cast)  # (fork, Q338 / Q340) 放在收尾裁定之前
     other_film = _other_film_sites(graph, state, snapshots)  # (fork)
     await _rule_cast(  # (fork) 出演名单与共演待审的收尾裁定
         state, load_actor_identity, load_cast_pages, other_film, _excluded_cast(state, snapshots, other_film)
@@ -5918,11 +6014,13 @@ def _front_sources(graph: FetchGraph, state: ExecutionState) -> list[tuple[Sourc
     """前两段里给了演员名单的来源, 按路由顺序: 只用演员字段链上的节点 (``field_blacklist[actors]`` 排除的站不在链上, 不投票); 兜底来源不在内."""
     rescue = _rescue_keys(state)
     usable = state.usable
-    return [
+    found = [
         (node.cache_key, list(data.actors))
         for node in graph.field_chains[MetadataField.ACTORS]
         if node.cache_key not in rescue and (data := usable.get(node.cache_key)) is not None and data.actors
     ]
+    # (fork, Q364) 网上有名单时旧 NFO 的不算共演佐证或缺口
+    return [(k, a) for k, a in found if k.split(":", 1)[0] not in NON_INDEPENDENT_SITES] or found
 
 
 def _costar_gap(graph: FetchGraph, state: ExecutionState, *, cached_full_cast: bool = False) -> bool:

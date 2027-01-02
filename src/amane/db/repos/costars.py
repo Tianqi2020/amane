@@ -200,6 +200,13 @@ def _all_listed_later(site: str, snapshot: object, release: str | None, margin_d
         return False
 
 
+def _other_entry(snapshot: object, written: str, release: str | None, title: str | None) -> bool:
+    """(fork, Q270) 资料页快照里这个番号那一条其实是另一部片 (``film_page_date.other_film``); 没存条目的不判."""
+    entries = snapshot.get("film_entries") if isinstance(snapshot, Mapping) else None
+    entry = entries.get(written) if isinstance(entries, Mapping) else None
+    return other_film(entry, (release or "")[:10], title)
+
+
 def _listed(snapshot: object) -> list[str]:
     """(fork) 演员快照作品表的番号, 「错号（正号）」拆成两个 (与 ``ActorMetadata.film_numbers`` 校验同一口径); 没有快照时为空."""
     numbers = snapshot.get("film_numbers") if isinstance(snapshot, Mapping) else None
@@ -1011,10 +1018,17 @@ class CostarsRepoMixin(RepositoryMixinBase):
                 for actor in (await session.exec(select(Actor).where(col(Actor.id).in_(batch)))).all():
                     if actor.id is not None:
                         raws[actor.id] = actor.raw or {}
+            stmt = select(col(Metadata.release), col(Metadata.title)).where(metadata_number_predicate(number))
+            release, title = (await session.exec(stmt)).first() or (None, None)
         out: dict[int, frozenset[str]] = {}
         for actor_id, sites in accepted.items():
             listed = frozenset(
-                site for site in sites if folded in {fold_number(n) for n in _listed(raws.get(actor_id, {}).get(site))}
+                site
+                for site in sites
+                if any(  # (fork, Q270) 条目日期和片名都对不上的是番号相同的另一部片
+                    fold_number(n) == folded and not _other_entry(raws[actor_id].get(site), n, release, title)
+                    for n in _listed(raws.get(actor_id, {}).get(site))
+                )
             )
             if listed:
                 out[actor_id] = listed

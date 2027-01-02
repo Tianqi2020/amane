@@ -9,16 +9,16 @@ from typing import Any, cast
 
 from sqlalchemy import ColumnElement, Text, delete, func, null, type_coerce, update
 from sqlalchemy.orm import QueryableAttribute, defer, load_only
-from sqlmodel import col, select
+from sqlmodel import col, or_, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ...aggregate.special_edition import COMPILATION_TAG, is_compilation
 from ...compilation.kinds import TAG_LEVELS, CompilationKind, LinkBasis, LinkLevel
 from ...compilation.models import USER_ONLY, CompilationFilm, Judgment, Link, UserEdit, summarize
 from ...compilation.numbers import number_key
-from ...enums import MetadataField, SiteName
+from ...enums import ActorGender, MetadataField, SiteName
 from ..compilation_models import CompilationEdit, CompilationLink, MovieCompilation
-from ..models import Metadata, MetadataTag, Resource, Tag
+from ..models import Actor, Metadata, MetadataActor, MetadataTag, Resource, Tag
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 
 _PAGE = 300
@@ -164,6 +164,42 @@ class CompilationsRepoMixin(RepositoryMixinBase):
                 for film, resource in rows
                 if film.id is not None and MetadataField.THUMB_URLS.value not in film.user_locked_fields
             ]
+
+    async def get_compilation_source_cast(self, number: str) -> list[tuple[str, list[str]]]:
+        """(fork, Q340) 这部总集编收录的原片番号与出演者 (非男), 给本体没有演员时借用.
+
+        只认写标签那两档可靠程度 (声纹 / 用户确认 / 网站写明), 推断与「可能的」不算; 原片的演员取自旧 NFO 的不算.
+        原片的女演员全给出来; 单人的才自动借, 多人的由调用方记待审 (分不出合集收的是谁的片段)."""
+        async with self._session() as session:
+            links = await session.exec(
+                select(col(CompilationLink.source_number), col(CompilationLink.source_id))
+                .where(
+                    col(CompilationLink.compilation_key) == number_key(number),
+                    col(CompilationLink.level).in_([level.value for level in TAG_LEVELS]),
+                    col(CompilationLink.candidate).is_(False),
+                    col(CompilationLink.removed).is_(False),
+                    col(CompilationLink.source_id).is_not(None),
+                )
+                .order_by(col(CompilationLink.position), col(CompilationLink.source_number))
+            )
+            out: list[tuple[str, list[str]]] = []
+            for source_number, source_id in links.all():
+                film = await session.get(Metadata, source_id)
+                if film is None or (film.field_sources or {}).get(str(MetadataField.ACTORS)) == str(SiteName.LOCAL_NFO):
+                    continue
+                stmt = (
+                    select(col(Actor.name))
+                    .join(MetadataActor, col(MetadataActor.actor_id) == col(Actor.id))
+                    .where(
+                        col(MetadataActor.metadata_id) == source_id,
+                        or_(col(Actor.gender).is_(None), col(Actor.gender) != ActorGender.MALE),
+                    )
+                    .order_by(col(Actor.id))
+                )
+                names = list((await session.exec(stmt)).all())
+                if names:
+                    out.append((source_number, names))
+            return out
 
     async def compilation_signature(self) -> str:
         """片库影片的增减标识; 变了才值得重算."""

@@ -411,3 +411,14 @@ def test_actor_page_recognises_its_owner_behind_a_group_prefix() -> None:
     assert film_costars_of(parsed.works, parsed.names) == {"TST-760": ["宇佐美なな", "篠宮ゆり", "阿部乃みく"]}
     stored = ["1組目宇佐美なな", "篠宮ゆり", "阿部乃みく", "2組目かなでゆき", "ほか計2組8名"]
     assert stored_cast_names(stored) == ["宇佐美なな", "篠宮ゆり", "阿部乃みく", "かなでゆき"]
+
+
+@pytest.mark.parametrize(
+    "raw", ["甲野花子　出演順不同", "甲野花子「出演順」", "甲野花子（出演順）", "「出演順」甲野花子"]
+)
+def test_q310_order_notes_with_quotes_or_suffix_are_not_names(raw: str) -> None:
+    assert clean_cast_names(raw) == ["甲野花子"]
+
+
+def test_q323_group_prefix_and_headcount_note_make_no_pending_name() -> None:
+    assert stored_cast_names(["1組目宇佐美なな", "2組目かなでゆき", "ほか計2組8名"]) == ["宇佐美なな", "かなでゆき"]

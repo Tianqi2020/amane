@@ -1154,6 +1154,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         self._load_actor_identity, exclude_metadata_id=costar_meta_id, number=payload.number
                     ),
                     load_cast_pages=partial(self._repo.get_film_page_people, payload.number),  # (fork)
+                    load_source_cast=partial(self._repo.get_compilation_source_cast, payload.number),  # (fork, Q340)
                     costar_supplement=costar_on and costar_request,
                     costar_narrow=start_hot.scraping.costar_gap_narrow,  # (fork) 共演缺口触发的第三段少走一次
                     costar_record=costar_on,

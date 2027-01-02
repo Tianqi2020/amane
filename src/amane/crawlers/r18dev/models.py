@@ -113,3 +113,6 @@ class R18VideoDetail(BaseModel):
     edition: EditionRef | None = None
     # 片长对不上而查过同号商品时, 其中内容不同的商品 (特典版 / 分割版) 的记录.
     edition_candidates: list[EditionRef] = []
+    # (fork, Q338) 主行没有女优时, 同一作品别的版次登记的女优与那一版的 content_id (``edition_cast``).
+    edition_cast: list[R18Person] = []
+    edition_cast_cid: str | None = None
