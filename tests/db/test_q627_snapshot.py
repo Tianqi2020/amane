@@ -75,3 +75,28 @@ async def test_deleted_rows_come_back_in_every_table(repo: Repository, tmp_path:
     assert await repo.restore_undo(records[0].id or 0) is not None
 
     assert_restored(before, await snapshot(repo))
+
+
+@pytest.mark.parametrize("at", ["source", "dest"])
+async def test_restored_file_takes_over_an_intent_by_either_path(repo: Repository, tmp_path: Path, at: str) -> None:
+    """(Q627) 放回的文件行一定是新号: 中断在「已挪、未提交」时库行还在 source_path, 两头哪一头对上都要改指新行."""
+    library = await repo.create_library(name="lib", path=str(tmp_path))
+    assert library.id is not None
+    here, other = tmp_path / "ABC-123.mp4", tmp_path / "dst" / "ABC-123.mp4"
+    old = await repo.create_media_file(library.id, path=str(here))
+    assert old.id is not None
+    await repo.begin_organize_intent(
+        old.id,
+        source_path=str(here if at == "source" else other),
+        dest_path=str(other if at == "source" else here),
+        library_root=str(tmp_path),
+        dest_library_id=library.id,
+    )
+    await repo.delete_media_file(old.id)
+    new = await repo.create_media_file(library.id, path=str(here))
+    assert new.id is not None and new.id != old.id
+
+    await repo.adopt_organize_history(new.id, str(here))
+
+    intent = await repo.get_organize_intent(new.id)
+    assert intent is not None

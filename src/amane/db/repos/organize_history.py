@@ -1,7 +1,7 @@
 from collections.abc import Sequence
 from datetime import UTC, datetime
 
-from sqlmodel import col, select, update
+from sqlmodel import col, or_, select, update
 
 from ..models import MediaFile, OrganizeHistory, OrganizeIntent
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
@@ -56,10 +56,11 @@ class OrganizeHistoryRepoMixin(RepositoryMixinBase):
             )
             await session.exec(stmt)
             # 没做完的整理意图同样按路径改指新行, 否则对账按旧行号找不到文件, 撤销没放回这张表.
+            # 中断在「已挪、未提交」时库行还在 source_path: 两头哪一头是放回的路径都接管.
             await session.exec(
                 update(OrganizeIntent)
                 .where(
-                    col(OrganizeIntent.dest_path) == dest_path,
+                    or_(col(OrganizeIntent.dest_path) == dest_path, col(OrganizeIntent.source_path) == dest_path),
                     col(OrganizeIntent.media_file_id).not_in(select(col(MediaFile.id))),
                 )
                 .values(media_file_id=media_file_id)
