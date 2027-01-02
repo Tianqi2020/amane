@@ -1123,6 +1123,7 @@ class _Progress:
         self,
         restorer: _Restorer,
         record: UndoRecord,
+        record_id: int,
         entries: list[dict[str, Any]],
         *,
         chunked: bool,
@@ -1137,7 +1138,7 @@ class _Progress:
         self.chunked = chunked
         self.keep_marked = keep_marked
         self.finished = 0
-        self.trail = CastTrail(restorer.session, entries, record_id=record.id, title=record.title)
+        self.trail = CastTrail(restorer.session, entries, record_id=record_id, title=record.title)
         self.held = time.monotonic()
 
     async def note(self) -> str:
@@ -1283,7 +1284,7 @@ async def restore(
         restorer.stale_aliases = set(earlier.get("stale", []))
         # 上次放回到一半时别名已经改过一些: 和那时留下的样子比, 不和记录写完时比
         await restorer.find_stale_aliases(entries, earlier.get("aliases", payload.get("aliases_after")))
-        progress = _Progress(restorer, record, entries, chunked=chunked, keep_marked=keep_marked)
+        progress = _Progress(restorer, record, record_id, entries, chunked=chunked, keep_marked=keep_marked)
         if payload.get("moved") or payload.get("retrash"):  # 文件由 ``return_files`` 先搬, 搬成了才动库行
             _take_files(restorer, files, earlier)
         await progress.trail.open_part(restorer.ids, result.inserted)
