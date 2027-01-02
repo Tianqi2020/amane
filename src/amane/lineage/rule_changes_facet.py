@@ -70,5 +70,6 @@ FACET_RULES: tuple[tuple[str, str, str, str, tuple[str, ...]], ...] = (
     ("part7a-series", "2026-12-31T12:00:00Z", "", "系列名里的制表横线不算区别; 版本条目的片长不取原片、按本编号的 DMM 页改; DMM 页的片商盖过 r18dev 牌子编号", ("dedup", "names_sync", "series_reclassify")),
     ("b0102-series-kind-v6", "2027-01-01T12:00:00Z", "", "系列作品种类规则版本升到 6: 按旧版本问过大模型的作品下次分类时重问", ("series_reclassify",)),
     ("Q604-series-part-marks", "2027-01-02T01:30:00Z", "", "系列清单: 标题里【前編】【後編】这类分部标记保留, 上下篇不再判成同名重发", ("series_reclassify",)),
+    ("b0102-names-sync", "2027-01-02T03:00:00Z", "", "片商名同步: DMM 页的片商盖过 r18dev 牌子编号, 存量重跑一次 (Q533)", ("names_sync",)),
 )
 # fmt: on
