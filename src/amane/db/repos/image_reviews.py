@@ -8,6 +8,7 @@ from typing import Any
 from sqlmodel import col, func, select
 
 from ...enum_text import enum_text  # (fork)
+from ...undo.capture import staged
 from ..models import (
     ImageReview,
     ImageReviewKind,
@@ -17,6 +18,7 @@ from ..models import (
 )
 from ..repo_types import _utcnow
 from .base import RepositoryMixinBase, acquire_write_lock
+from .review_record import keep_conclusion
 
 
 class ImageAlreadyResolved(Exception):
@@ -75,8 +77,9 @@ class ImageReviewsRepoMixin(RepositoryMixinBase):
         ``notes`` 给某类别自动结案时写的原因 (没给用通用文字).
         用户已处理且候选集合没变的行保持结案 (不重复打扰); 候选变了就重开.
         """
-        async with self._write_session() as session:
+        async with self._write_session() as session, staged(session) as records:
             await acquire_write_lock(session)
+            reopened = []  # (fork, Q627) 处理过的结论改回待审前的记录
             rows = (await session.exec(select(ImageReview).where(col(ImageReview.metadata_id) == metadata_id))).all()
             by_kind = {row.kind: row for row in rows}
             found = {f.kind: f for f in findings}
@@ -103,6 +106,13 @@ class ImageReviewsRepoMixin(RepositoryMixinBase):
                     and (row.resolution is not ImageReviewResolution.CLEARED and row.fingerprint == fingerprint)
                 ):
                     continue
+                if (
+                    row is not None
+                    and row.status is ImageReviewStatus.RESOLVED
+                    and row.resolution is not ImageReviewResolution.CLEARED
+                ):
+                    assert row.id is not None
+                    reopened.append(await keep_conclusion(records, "image_reviews", row.id, finding.reason))
                 if row is None:
                     row = ImageReview(metadata_id=metadata_id, kind=finding.kind, status=ImageReviewStatus.PENDING)
                 row.status = ImageReviewStatus.PENDING
@@ -117,7 +127,9 @@ class ImageReviewsRepoMixin(RepositoryMixinBase):
                 row.updated_at = now
                 session.add(row)
                 pending += 1
-            await session.commit()
+            for entry in reopened:
+                await entry.stage()
+            await records.commit()
             return pending
 
     async def get_image_review(self, review_id: int) -> ImageReview | None:

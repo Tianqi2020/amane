@@ -10,6 +10,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from ...enum_text import enum_text  # (fork)
 from ...enums import BLOCKED_FAILURE_REASON, FAILURE_REASON_PREFIX, QUOTA_FAILURE_REASONS, MetadataField
 from ...parsing import ContentType
+from ...undo.capture import staged
 from ..models import (
     LOCKED_FIELD_NOTE,
     RULE_REASON_PREFIX,
@@ -33,6 +34,7 @@ from ..models import (
 )
 from ..review_sort import NfoReviewSortField, order_clauses
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
+from .review_record import keep_conclusion
 
 
 @dataclass(frozen=True)
@@ -322,8 +324,9 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
         fields = set(managed) - set(skip)
         if not fields:
             return
-        async with self._write_session() as session:
+        async with self._write_session() as session, staged(session) as records:
             await acquire_write_lock(session)
+            reopened = []  # (fork, Q627) 判过的行并回待审前的记录
             rows = (
                 await session.exec(
                     select(NfoFieldReview).where(
@@ -356,6 +359,11 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
                 if review.field is MetadataField.ACTORS and other.status is not NfoReviewStatus.MANUAL:
                     # 男演员 / 变性题材的说明不能因为演员字段已有别的判定行就丢掉 (用户要能在界面上看到): 并进那一行的理由与证据并转待审.
                     # 选值照原行 (名单取值已定); 人工处理过的行不动.
+                    if other.status is not NfoReviewStatus.PENDING or other.choice is not None:  # (fork, Q627)
+                        assert other.id is not None
+                        reopened.append(
+                            await keep_conclusion(records, "nfo_field_reviews", other.id, str(review.field))
+                        )
                     other.status = NfoReviewStatus.PENDING
                     other.choice = None
                     other.confidence = None
@@ -363,7 +371,9 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
                         other.reason = f"{other.reason} [{review.reason}]" if other.reason else review.reason
                     other.evidence = {**other.evidence, **{f"_male: {k}": v for k, v in review.evidence.items()}}
                     session.add(other)
-            await session.commit()
+            for entry in reopened:
+                await entry.stage()
+            await records.commit()
 
     async def drop_pending_edition_reviews(self, metadata_id: int) -> None:
         """(fork) 用户已经回答了版次 (手动选了版本): 删掉还在待审的「版次待定」规则行."""

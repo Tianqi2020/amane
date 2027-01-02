@@ -16,6 +16,7 @@ from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ... import failures
+from ...observability.recorder import task_dir_for
 from ...undo import (
     FILES_KIND,
     RestoreBlocked,
@@ -116,6 +117,52 @@ def _damaged(directory: Path, row: UndoRecord, decode: bool) -> bool:
     except OSError:
         return False
     return False
+
+
+_TASK_LOGS = "task-logs"
+"""(fork, Q627) 删掉的任务的日志目录先放在撤销目录里的这里, 任务行放回时搬回原处."""
+
+
+def _hold_dirs(undo_root: Path, log_dir: Path, task_ids: Iterable[int]) -> None:
+    for task_id in task_ids:
+        source = task_dir_for(log_dir, task_id)
+        if not source.is_dir():
+            continue
+        held = undo_root / _TASK_LOGS / source.name
+        try:
+            shutil.rmtree(held, ignore_errors=True)  # 任务号被新任务复用过: 留最后删的
+            held.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(source, held)
+            held.with_name(f"{held.name}.from").write_text(str(source), encoding="utf-8")
+        except OSError:
+            logger.warning("task logs not held", path=str(source), exc_info=True)  # 留在原处, 不删
+
+
+def _return_dirs(undo_root: Path, task_ids: Iterable[int]) -> list[str]:
+    notes: list[str] = []
+    for task_id in task_ids:
+        held = undo_root / _TASK_LOGS / f"task-{task_id}"
+        origin = held.with_name(f"{held.name}.from")
+        if not held.is_dir() or not origin.is_file():
+            continue
+        try:
+            target = Path(origin.read_text(encoding="utf-8"))
+            if target.exists():
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(held, target)
+            origin.unlink()
+        except OSError as exc:
+            notes.append(f"任务 #{task_id} 的日志目录没能搬回: {exc}")
+    return notes
+
+
+def _drop_held_logs(undo_root: Path, before: float | None) -> None:
+    """放进来早于 ``before`` 的 (``None`` = 全部) 删掉: 能放回它们的记录已经没了."""
+    for origin in (undo_root / _TASK_LOGS).glob("*.from"):
+        if before is None or origin.stat().st_mtime < before:
+            shutil.rmtree(origin.with_suffix(""), ignore_errors=True)
+            origin.unlink(missing_ok=True)
 
 
 ACTOR_SCRAPING = "这位演员的资料正在刮削, 等它跑完再放回 (跑到一半放回, 它会按放回前的判定把这个站重新采用)"
@@ -225,7 +272,22 @@ class UndoRepoMixin(RepositoryMixinBase):
                 result = await restore(session, record_id, chunked=True, keep_marked=keep_marked, files=files)
         if result is not None:
             await self._notify_inserted(result)
+            await self._return_task_logs(result)
         return result
+
+    async def hold_task_logs(self, log_dir: Path, task_ids: Iterable[int]) -> None:
+        """(fork, Q627) 任务行删掉之后调: 日志目录挪进撤销目录, 不直接删."""
+        async with self._session() as session:
+            directory = undo_dir(session)
+        await asyncio.to_thread(_hold_dirs, directory, log_dir, list(task_ids))
+
+    async def _return_task_logs(self, result: RestoreResult) -> None:
+        ids = [row["id"] for table, row, _ in result.inserted if table == "tasks"]
+        if not ids:
+            return
+        async with self._session() as session:
+            directory = undo_dir(session)
+        result.notes.extend(await asyncio.to_thread(_return_dirs, directory, ids))
 
     async def _notify_inserted(self, result: RestoreResult) -> None:
         for table, row, _ in result.inserted:
@@ -310,11 +372,12 @@ class UndoRepoMixin(RepositoryMixinBase):
         return total
 
     @asynccontextmanager
-    async def cover_review_record(self, review_id: int, metadata_id: int) -> AsyncGenerator[None]:
+    async def cover_review_record(self, review_id: int, metadata_id: int, *others: int) -> AsyncGenerator[None]:
         """封面待审的处理分几个事务: 前后各取一次像, 处理成功才记."""
         async with self._session() as session, reviewing(session, "review_cover") as keep:
             await keep.watch("metadata", metadata_id)
-            await keep.watch("image_reviews", review_id)
+            for one in (review_id, *others):  # (fork, Q592) 按组处理的几行一起记
+                await keep.watch("image_reviews", one)
             await session.commit()  # 结束读事务: 中间的处理在别的事务里写
             yield
             async with self._write_session() as after:
@@ -373,7 +436,19 @@ class UndoRepoMixin(RepositoryMixinBase):
                 await session.delete(row)
             await session.commit()
         _unlink(directory, rows)
+        await self._prune_task_logs()
         return UndoCleanup(len(rows), sum(row.bytes for row in rows))
+
+    async def _prune_task_logs(self) -> None:
+        """(fork, Q627) 比现存最早的「删除任务」记录还早放进来的任务日志, 已经放不回去了."""
+        async with self._session() as session:
+            directory = undo_dir(session)
+            stmt = select(func.min(col(UndoRecord.created_at))).where(
+                col(UndoRecord.kind) == "task_delete", col(UndoRecord.restored_at).is_(None)
+            )
+            oldest = (await session.exec(stmt)).one()
+        before = None if oldest is None else (oldest if oldest.tzinfo else oldest.replace(tzinfo=UTC)).timestamp()
+        await asyncio.to_thread(_drop_held_logs, directory, before)
 
     async def record_translation_clear(self, translations_db: Path) -> None:
         """清空译文缓存之前: 整库备一份并记一条. 备不成抛 ``UndoWriteError``, 调用方不清."""
@@ -569,4 +644,5 @@ class UndoRepoMixin(RepositoryMixinBase):
                 await session.delete(row)
             await session.commit()
         _unlink(directory, doomed.values())  # 提交之后删文件: 反过来会留下没有留档的记录
+        await self._prune_task_logs()
         return UndoCleanup(len(doomed), sum(row.bytes for row in doomed.values()))

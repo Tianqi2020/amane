@@ -19,7 +19,6 @@ from ...db.repos.tasks import scrape_retained
 from ...db.repository import Repository
 from ...handlers.cloud115_stale import STALE_APPLY_MESSAGE, is_unreviewed_apply
 from ...handlers.models import CacheKind
-from ...observability import remove_task_dir
 from ...scheduler.worker import CANCEL_ERROR
 from ...sources import runtime as sources_runtime
 from ...utils.collections import unique_ids
@@ -79,12 +78,6 @@ def _intersect_statuses(requested: Sequence[TaskStatus] | None, allowed: frozens
     if requested is None:
         return list(allowed)
     return [status for status in requested if status in allowed]
-
-
-def cleanup_task_artifacts(task: Task, log_dir: Path) -> None:
-    """任务产物全部位于 ``task_dir_for``, 按 id 整体删除."""
-    if task.id is not None:
-        remove_task_dir(log_dir, task.id)
 
 
 async def _cancel_running(
@@ -251,9 +244,9 @@ async def _apply_found(
         if deleted and deleted < len(ids):
             leftover_ids = {task.id for task in await repo.find_tasks(task_ids=ids) if task.id is not None}
         if deleted:
-            for task in eligible:
-                if task.id is not None and task.id not in leftover_ids:
-                    cleanup_task_artifacts(task, log_dir)
+            # (fork, Q627) 日志目录不直接删: 挪进撤销目录, 任务从修改记录放回时搬回.
+            gone = [task.id for task in eligible if task.id is not None and task.id not in leftover_ids]
+            await repo.hold_task_logs(log_dir, gone)
         # 有集合外后裔的行被跳过, 计入 skipped (与 status 不合格的 skipped 相加).
         blocked = len(eligible) - deleted
         blocked_pending = blocked_failed = 0

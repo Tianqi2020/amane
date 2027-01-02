@@ -876,6 +876,7 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
                 media = await register_media_file(self._repo, archive.library_id, video, library=library)
             assert media.id is not None
             await finalize_media_file(self._repo, media.id, metadata_id)
+            await self._repo.adopt_organize_history(media.id, str(video))  # (fork, Q627)
         except Exception as exc:
             task_issues.warn("视频已放回但没能重新登记 (刷新该库会补上)", video.name, exc)  # (fork)
             logger.exception("discard restore register failed", video=str(video))

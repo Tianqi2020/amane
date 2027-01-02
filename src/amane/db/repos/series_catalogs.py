@@ -856,9 +856,18 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
             catalog = await session.get(SeriesCatalog, catalog_id)
             if catalog is None:
                 return False
-            catalog.shown_sources = [str(f) for f in dict.fromkeys(sources)] if sources else None
-            session.add(catalog)
-            await session.commit()
+            async with recording(  # (fork, Q627) 用户的选择被覆盖后能改回来
+                session,
+                kind="series_choice",
+                title=f"系列清单来源网站: {catalog.name}",
+                action="update",
+                entity="series_catalogs",
+                entity_id=catalog_id,
+            ) as rec:
+                await rec.capture_rows("series_catalogs", "id", [catalog_id], full=True)
+                catalog.shown_sources = [str(f) for f in dict.fromkeys(sources)] if sources else None
+                session.add(catalog)
+                await rec.commit()
             return True
 
     async def set_series_catalog_formats(self, catalog_id: int, formats: Sequence[WorkFormat] | None) -> bool:
@@ -868,9 +877,18 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
             catalog = await session.get(SeriesCatalog, catalog_id)
             if catalog is None:
                 return False
-            catalog.shown_formats = [str(f) for f in dict.fromkeys(formats)] if formats else None
-            session.add(catalog)
-            await session.commit()
+            async with recording(  # (fork, Q627) 用户的选择被覆盖后能改回来
+                session,
+                kind="series_choice",
+                title=f"系列清单画面形态: {catalog.name}",
+                action="update",
+                entity="series_catalogs",
+                entity_id=catalog_id,
+            ) as rec:
+                await rec.capture_rows("series_catalogs", "id", [catalog_id], full=True)
+                catalog.shown_formats = [str(f) for f in dict.fromkeys(formats)] if formats else None
+                session.add(catalog)
+                await rec.commit()
             return True
 
     async def mark_series_works_seen(
@@ -879,13 +897,18 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
         """清除「新」标记; 按清单或按作品 id 清, 都不给表示全部清单. 返回清除的作品数."""
         async with self._write_session() as session:
             await acquire_write_lock(session)
-            stmt = update(SeriesCatalogWork).where(col(SeriesCatalogWork.is_new))
+            wanted = [col(SeriesCatalogWork.is_new)]
             if catalog_ids is not None:
-                stmt = stmt.where(col(SeriesCatalogWork.catalog_id).in_(list(catalog_ids)))
+                wanted.append(col(SeriesCatalogWork.catalog_id).in_(list(catalog_ids)))
             if work_ids is not None:
-                stmt = stmt.where(col(SeriesCatalogWork.id).in_(list(work_ids)))
-            result = await session.exec(stmt.values(is_new=False))
-            await session.commit()
+                wanted.append(col(SeriesCatalogWork.id).in_(list(work_ids)))
+            ids = list((await session.exec(select(col(SeriesCatalogWork.id)).where(*wanted))).all())
+            async with recording(
+                session, kind="series_seen", title=f"清除「新」标记 {len(ids)} 部", action="update"
+            ) as rec:
+                await rec.capture_rows("series_catalog_works", "id", ids, full=True)  # (fork, Q627)
+                result = await session.exec(update(SeriesCatalogWork).where(*wanted).values(is_new=False))
+                await rec.commit()
             return result.rowcount or 0
 
     # --- 读取 ---
@@ -1379,26 +1402,40 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
             row = await session.get(SeriesCatalogWork, work_id)
             if row is None:
                 return None
-            if kind is None:
-                row.kind, row.kind_source, row.kind_reason, row.kind_of, row.kind_version = (
-                    SeriesWorkKind.ORIGINAL,
-                    None,
-                    None,
-                    None,
-                    0,
-                )
-            else:
-                row.kind = kind
-                row.kind_source = SeriesKindSource.MANUAL
-                row.kind_reason = "人工指定"
-                row.kind_of = (
-                    original if kind is not SeriesWorkKind.ORIGINAL and kind is not SeriesWorkKind.COMPILATION else None
-                )
-                row.kind_version = 0
-            session.add(row)
-            await session.commit()
+            # (fork, Q627) 人工定的种类被撤掉 / 换掉后能改回来
+            async with recording(
+                session,
+                kind="series_work_kind",
+                title=f"系列作品种类: {row.number}",
+                action="update",
+                entity="series_catalog_works",
+                entity_id=work_id,
+            ) as rec:
+                await rec.capture_rows("series_catalog_works", "id", [work_id], full=True)
+                self._apply_work_kind(row, kind, original)
+                session.add(row)
+                await rec.commit()
             await session.refresh(row)
             return row
+
+    @staticmethod
+    def _apply_work_kind(row: SeriesCatalogWork, kind: SeriesWorkKind | None, original: str | None) -> None:
+        if kind is None:
+            row.kind, row.kind_source, row.kind_reason, row.kind_of, row.kind_version = (
+                SeriesWorkKind.ORIGINAL,
+                None,
+                None,
+                None,
+                0,
+            )
+        else:
+            row.kind = kind
+            row.kind_source = SeriesKindSource.MANUAL
+            row.kind_reason = "人工指定"
+            row.kind_of = (
+                original if kind is not SeriesWorkKind.ORIGINAL and kind is not SeriesWorkKind.COMPILATION else None
+            )
+            row.kind_version = 0
 
     async def library_covers_by_number(self, numbers: Sequence[str]) -> dict[str, LibraryCover]:
         """片库里已有这些番号 (大小写不敏感) 的影片及其封面; 键为大写番号. 同号有多个条目时取第一个有封面的, 都没有就取第一个."""
