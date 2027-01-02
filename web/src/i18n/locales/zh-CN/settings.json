@@ -1875,6 +1875,10 @@
         "label": "整理时带走缩略图轨",
         "description": "整理时把 Emby 生成的进度条缩略图 (视频名-320-10.bif 一类) 随视频带走, 按视频的新名改名. 关闭时它留在源目录, Emby 会对新位置重新读视频生成"
       },
+      "refresh_after_nfo": {
+        "label": "改写 NFO 后让 Emby 刷新",
+        "description": "改写 NFO 后让 Emby 刷新对应的条目 (按「文件夹名/文件名」认, 找不到就刷新同名文件夹). 导入 Emby 之后再打开, 同时在 Emby 库里关掉 NFO 元数据保存器"
+      },
       "playback_page_size": {
         "label": "读播放记录每页条数",
         "description": "读 Emby 播放记录时一次请求多少个影片条目; 服务器吃力或超时时调小"

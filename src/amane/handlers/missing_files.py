@@ -86,8 +86,12 @@ async def judge_missing(
             reason = HoldReason.UNREACHABLE if report.root is RootState.UNREACHABLE else HoldReason.UNREADABLE
             held_by.setdefault(reason, []).extend(candidates[index] for index in report.unknown)
         gone = [candidates[index] for index in report.absent]
-        # 库根变空与挂载掉了无法区分: 只凭看不到时一行不删, 有报告或用户点名时少量照删.
-        if gone and report.root is RootState.EMPTY and (basis is RemovalBasis.SIGHT or len(gone) > SMALL_REMOVAL):
+        # 库根变空与挂载掉了无法区分: 一行不删; 只有用户点名移除的少量照删 (fork, Q370: 有报告也不删).
+        if (
+            gone
+            and report.root is RootState.EMPTY
+            and (basis is not RemovalBasis.REQUESTED or len(gone) > SMALL_REMOVAL)
+        ):
             held_by.setdefault(HoldReason.EMPTY_ROOT, []).extend(gone)
         else:
             absent.extend(gone)

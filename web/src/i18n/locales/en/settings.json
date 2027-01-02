@@ -1875,6 +1875,10 @@
         "label": "Carry thumbnail tracks",
         "description": "When organizing, move the progress-bar thumbnails Emby generated (such as video-320-10.bif) along with the video and rename them after it. When off they stay in the source folder and Emby regenerates them by reading the video again"
       },
+      "refresh_after_nfo": {
+        "label": "Refresh Emby after NFO changes",
+        "description": "Ask Emby to refresh the matching item after an NFO is rewritten (matched by folder and file name, falling back to the folder). Turn it on after importing into Emby, and turn off the library's NFO metadata saver"
+      },
       "playback_page_size": {
         "label": "Items per playback-history request",
         "description": "Items requested at a time when reading Emby playback history; lower it if the server struggles or times out"

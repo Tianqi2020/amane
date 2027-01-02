@@ -184,13 +184,13 @@ async def test_judge_missing_across_chunks(repo, root, monkeypatch, basis, drop_
     [
         (RemovalBasis.REQUESTED, 5, 0),
         (RemovalBasis.REQUESTED, 6, 6),
-        (RemovalBasis.REPORTED, 5, 0),
+        (RemovalBasis.REPORTED, 5, 5),
         (RemovalBasis.REPORTED, 6, 6),
         (RemovalBasis.SIGHT, 1, 1),
     ],
 )
 async def test_empty_root_is_not_trusted(repo, root, basis: RemovalBasis, count: int, held: int):
-    """库根变空与挂载掉了无法区分: 用户点名移除也保留 (少量除外); 只凭看不到的一行不删."""
+    """库根变空与挂载掉了无法区分: 用户点名移除也保留 (少量除外); 有报告或只凭看不到的一行不删."""
     lib, paths = await _library(repo, root, count)
     for path in paths:
         shutil.rmtree(path.parent)
@@ -502,3 +502,16 @@ async def test_delete_target_reports_failure_when_unreadable(root, monkeypatch, 
     share.reconnect()
     target.unlink()
     assert (await delete_target(target, library_root=root)).status == "changed"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_empty_root_keeps_even_a_few_reported_rows(repo, root):
+    """(fork, Q370) 库根为空时, 监控报告过的少量行也一行不删; 只有用户点名移除的照删."""
+    lib, paths = await _library(repo, root, 2)
+    for path in paths:
+        shutil.rmtree(path.parent)
+    rows = await repo.list_media_files(limit=None)
+    verdict = await judge_missing(lib, rows, total=len(rows), basis=RemovalBasis.REPORTED)
+    assert verdict.removable == [] and len(verdict.held_by[HoldReason.EMPTY_ROOT]) == 2
+    verdict = await judge_missing(lib, rows, total=len(rows), basis=RemovalBasis.REQUESTED)
+    assert len(verdict.removable) == 2

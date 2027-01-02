@@ -1,7 +1,5 @@
 """任务页的请求分组: 列表 / 总览 / 组内任务 / 按组清除."""
 
-import asyncio
-from pathlib import Path
 from typing import Annotated, Literal
 
 import structlog
@@ -9,7 +7,6 @@ from fastapi import APIRouter, Body, HTTPException, Query
 
 from ...db.models import RETAINED_TASK_NOTE, TaskGroup, TaskGroupKind, TaskGroupStatus, TaskStatus, TaskType
 from ...db.repos.task_groups import StatusCounts, TaskGroupStats, TaskPhase
-from ...observability import remove_task_dir
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models.task_groups import (
     TaskGroupClearGroup,
@@ -31,11 +28,6 @@ from .tasks import _decorate_tasks
 logger = structlog.get_logger()
 
 router = APIRouter(prefix="/task-groups", tags=["task-groups"])
-
-
-def _remove_task_dirs(log_dir: Path, task_ids: list[int]) -> None:
-    for task_id in task_ids:
-        remove_task_dir(log_dir, task_id)
 
 
 def _counts(c: StatusCounts) -> TaskGroupCounts:
@@ -150,8 +142,8 @@ async def _clear_groups(
     live_since = await sources_live_since()  # (fork) 来源库启用前的刮削记录才留给回填
     for group_id in await repo.groups_with_tasks(group_ids):
         outcome = await repo.clear_group_tasks(group_id, include_failed=include_failed, live_since=live_since)
-        # 记录目录按任务号清: 批量放到线程里做, 不阻塞事件循环.
-        await asyncio.to_thread(_remove_task_dirs, config.cold.log_dir, outcome.deleted_ids)
+        # (fork, Q627) 日志目录挪进撤销目录 (线程里做), 任务从修改记录放回时搬回.
+        await repo.hold_task_logs(config.cold.log_dir, outcome.deleted_ids)
         # 被后裔保护留下的行: 有排队 / 运行中后裔的算「后续未完成」, 有失败后裔的算「后续有失败」, 其余
         # (后裔都已完成但在组外, 如被别的组共享的任务) 单列「后续在其他组」, 绝不算进失败.
         counts = await repo.descendant_counts(outcome.protected_ids)

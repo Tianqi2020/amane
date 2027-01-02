@@ -1989,7 +1989,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
             ) as rec:
                 before = await rename_snapshot(session, scope)
                 change = await self._rename_entity(session, kind, facet_id, new_name)
-                add_changes(rec, before, await rename_snapshot(session, scope))
+                add_changes(rec, before, await rename_snapshot(session, scope, also=before))
                 if kind == FacetKind.TAG:
                     await add_translation_follow(session, rec, scope)
                 rec.payload["stamp"] = _utcnow().isoformat()  # 这一步写完的时刻, 之后定的规则算新变化
