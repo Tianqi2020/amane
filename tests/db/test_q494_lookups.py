@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from sqlalchemy import event, text
 
+from amane.db.models import Actor
 from amane.db.repos import costars
 from amane.db.repos.actor_merge_memory import merged_actor_names
 
@@ -77,7 +78,13 @@ async def test_q494_merge_memory_follows_review_updates_and_deletes(repo: Reposi
 async def test_q494_same_site_id_lookup_does_not_scan_actors(repo: Repository) -> None:
     for name, number in (("甲", "11"), ("乙", "11"), ("丙", "12")):
         await repo.upsert_metadata(f"KIN-{name}", actors=[name])
-        await _execute(repo, f"""UPDATE actors SET provider_ids = '{{"fanza": "{number}"}}' WHERE name = '{name}'""")
+        [actor] = await repo.get_actors_by_names([name])
+        async with repo._write_session() as session:
+            row = await session.get(Actor, actor.id)
+            assert row is not None
+            row.provider_ids = {"fanza": number}
+            session.add(row)
+            await session.commit()
     actors = {a.name: a for a in await repo.get_actors_by_names(["甲", "乙", "丙"])}
     async with repo._session() as session:
         found = await costars._provider_kin(session, [actors["甲"]])
@@ -88,3 +95,24 @@ async def test_q494_same_site_id_lookup_does_not_scan_actors(repo: Repository) -
 
         plans = await _plans(session, run)
     assert not [p for p in plans if "SCAN actors" in p], plans
+
+
+async def test_q494_same_site_id_lookup_sees_the_current_transaction(repo: Repository) -> None:
+    for name in ("甲", "乙"):
+        await repo.upsert_metadata(f"TX-{name}", actors=[name])
+    actors = {a.name: a for a in await repo.get_actors_by_names(["甲", "乙"])}
+    async with repo._write_session() as session:
+        first = await session.get(Actor, actors["甲"].id)
+        assert first is not None
+        first.provider_ids = {"fanza": "21"}
+        session.add(first)
+        await session.commit()
+    async with repo._write_session() as session:
+        assert await costars._provider_kin(session, [actors["甲"]]) == {}
+        second = await session.get(Actor, actors["乙"].id)
+        assert second is not None
+        second.provider_ids = {"fanza": "21"}
+        session.add(second)
+        actors["甲"].provider_ids = {"fanza": "21"}
+        found = await costars._provider_kin(session, [actors["甲"]])
+    assert found == {("fanza", "21"): {actors["甲"].id, actors["乙"].id}}

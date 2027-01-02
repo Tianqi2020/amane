@@ -44,7 +44,7 @@ from ...utils.film_page_date import FILM_ENTRY_SITES, OTHER_FILM_SITES, other_fi
 from ...utils.name_key import match_key
 from ...version import get_version
 from ..actor_film_index import actor_film_index
-from ..actor_page_index import MERGED, actor_page_index  # (fork, Q494)
+from ..actor_page_index import MERGED, actor_page_index, uncommitted_actor_rows  # (fork, Q494)
 from ..models import (
     Actor,
     ActorAlias,
@@ -407,7 +407,8 @@ async def _provider_kin(session: AsyncSession, actors: Iterable[Actor]) -> dict[
     if not wanted:
         return {}
     index = actor_page_index(session)
-    candidates: set[int] = set()
+    await session.flush()
+    candidates = uncommitted_actor_rows(session)  # 索引只认提交过的写入: 本事务里改过的行一并读
     unindexed: list[ColumnElement[bool]] = []  # 归一后为空的编号索引里没有, 照旧按值查
     for site, persons in wanted.items():
         for person in persons:
