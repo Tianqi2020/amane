@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from sqlmodel import select
@@ -19,6 +19,7 @@ from amane.db.models import (
     FacetRuleAction,
 )
 from amane.handlers.conflict_rules import load_actor_identity
+from amane.handlers.rule_targets import MOVIE_TARGETS
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -411,3 +412,21 @@ async def test_noted_page_costars_are_read_as_single_people(repo: Repository) ->
     await repo.replace_costar_records(meta.id, [{**entry, "name": "山川三奈　出演順"}])
     await repo.replace_costar_records(other.id, [{**entry, "name": "森野四葉"}])
     assert await repo.films_with_noted_page_costars() == {meta.id}
+
+
+@pytest.mark.asyncio
+async def test_page_seat_rule_picks_only_films_a_page_would_add_someone_to(repo: Repository) -> None:
+    """``cast-page-same-seat`` 的挑片 (NCYF-001 这类): 名单上的人资料页列了本片, 另有名单外的人只有一个站的页面列了."""
+    picked = await repo.upsert_metadata(number="XQ-400", actors=["青空一花"])
+    await repo.upsert_metadata(number="XQ-401", actors=["青空一花"])
+    await repo.upsert_metadata(number="XQ-402", actors=["青空一花", "山川三奈"])
+    async with repo._write_session() as session:
+        for name, site, numbers in (
+            ("青空一花", "sougouwiki", ["XQ-400", "XQ-401", "XQ-402"]),
+            ("山川三奈", "javdb", ["XQ-400", "XQ-402"]),
+        ):
+            actor = (await session.exec(select(Actor).where(Actor.name == name))).one()
+            actor.raw = {site: {"name": name, "film_numbers": numbers}}
+            session.add(actor)
+        await session.commit()
+    assert await MOVIE_TARGETS["cast-page-same-seat"](repo, cast("Any", None), None) == {picked.id}

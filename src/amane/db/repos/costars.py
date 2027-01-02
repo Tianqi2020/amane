@@ -12,7 +12,7 @@ from sqlmodel import col, func, or_, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ... import failures, operator_context  # (fork, Q336)
-from ...aggregate.actor_identity import FILL_ONLY
+from ...aggregate.actor_identity import FILL_ONLY, source_group
 from ...aggregate.actor_merge import costar_pieces
 from ...aggregate.rescue import ESTABLISHED_MIN_FILMS, CostarReason
 from ...crawlers.actor.film_numbers import expand_listed_numbers  # (fork)
@@ -1094,6 +1094,27 @@ class CostarsRepoMixin(RepositoryMixinBase):
                 ),
             )
             return [row.name for row in (await session.exec(stmt)).all() if len(set(row.groups or [])) == 1]
+
+    async def films_with_page_only_outsiders(self) -> set[int]:
+        """(fork) 没弃置的影片里: 挂着的某位演员资料页列了本片, 又有没挂上的演员只有一个来源组的页面列了本片. 挑重算范围用, 宁可多."""
+        async with self._session() as session:
+            index = actor_film_index(session)
+            linked: dict[int, set[int]] = {}
+            for metadata_id, actor_id in (
+                await session.exec(select(col(MetadataActor.metadata_id), col(MetadataActor.actor_id)))
+            ).all():
+                linked.setdefault(metadata_id, set()).add(actor_id)
+            films = select(col(Metadata.id), col(Metadata.number)).where(col(Metadata.discarded_at).is_(None))
+            found: set[int] = set()
+            for metadata_id, number in (await session.exec(films)).all():
+                if metadata_id is None or not (cast := linked.get(metadata_id)):
+                    continue
+                groups: dict[int, set[str]] = {}
+                for actor_id, site, _written in await index.listings(session, number):
+                    groups.setdefault(actor_id, set()).add(source_group(site))
+                if cast & groups.keys() and any(len(g) == 1 for a, g in groups.items() if a not in cast):
+                    found.add(metadata_id)
+            return found
 
     async def get_film_page_people(
         self, number: str, official_has: Callable[[str], Awaitable[bool]] | None = None

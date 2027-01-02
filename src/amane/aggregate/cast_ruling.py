@@ -16,7 +16,8 @@ DMM / MGS 只列一部分而素人百科更全时取百科). **不收或去掉�
 用户采纳过的、带变性者标记的不动; 只有 JavLibrary 列的维持 ``reference_only`` 待审. 结案是把共演记录记成 ``withdrawn``, 不删行, 可在待审里
 采纳翻案; 来源没变重刮不再挂待审. 影片来源都没列、演员页作品表有本片的人, 没有反证就补进名单 (``actor_pages``, 一个页面也算; 只写名的先待审; 补完超过片名人数的
 全部记 ``count_mismatch`` 待审). 页面上这条认不认得是本片看日期、时期和片商 (``aggregate/page_film.py``); 认不得的不自动补 (``page_unmatched``),
-认不出页面那条是本片的、有反证或发行早于出道的, 库里名单上有她也撤下记待审 (``page_unmatched_listed``, Q517、Q567). 自动补还要: 那一页的身份记录核对过 (``accepted`` 且 ``confirmed``, 否则 ``page_unverified``), 且没有反证
+片名没写人数而只有一个来源的页面要抢名单上
+(非官方署名、本人资料页另有来源列了本片的) 人的座位的记 ``same_seat`` 待审 (``_seat_held``); 认不出页面那条是本片的、有反证或发行早于出道的, 库里名单上有她也撤下记待审 (``page_unmatched_listed``, Q517、Q567). 自动补还要: 那一页的身份记录核对过 (``accepted`` 且 ``confirmed``, 否则 ``page_unverified``), 且没有反证
 (``aggregate/cast_counter.py``, 否则 ``page_counter``). 条目点到了名单上的人、却漏了名单上多源一致的人又另列了影片来源和本人资料页都没有本片的人,
 也算反证 (``_entry_mismatch``, Q324; 条目写了「ほか」也一样), 以前这样补进的拿下待审. 官方只写名换成全名时, 全名只有 javbus 写着、资料页也没有的不结案.
 """
@@ -282,6 +283,33 @@ def _seats_taken(
     if not others or len(others) != len(film.people(agreed)) - 1 or not all(film.has(n, agreed) for n in others):
         return ()
     return agreed
+
+
+def _seat_held(
+    film: _Film,
+    person: PagePerson,
+    listed: Sequence[str],
+    joining: int,
+    lists: Mapping[str, list[str]],
+) -> tuple[str, ...]:
+    """(fork) 只凭资料页要补进的人抢的是名单上已有的座位时 (清单 B-23, 两站给同一个座位写了不同的人) 返回占座的人, 否则空.
+    片名没写人数时才用 (写了的按人数核对). 同时成立: 列她的只有一个独立来源的页面; 补完超过人数最多那一份影片名单; 她页面上本片那一条
+    没写与名单上的人共演, 别人的页面也没写她共演; 名单上每一位都不是官方署名 (官方只列主演时配角照样有), 且各有另一个来源的本人资料页列了本片."""
+    groups = set(map(source_group, person.sites))
+    if person.listed or len(groups) != 1:
+        return ()
+    holders = film.people(listed)
+    seats = max((len(film.people(names)) for names in lists.values()), default=0)
+    if not seats or len(holders) + joining <= seats:
+        return ()
+    own = (person.name, *person.names)
+    if any(film.has(c, listed) for c in person.costars if not film.has(c, own)):
+        return ()
+    if any(other.mentioned_by and film.has(other.name, own) for other in film.pages):
+        return ()
+    if any(film.official(n) or not set(map(source_group, film.page_sites(n))) - groups for n in holders):
+        return ()
+    return tuple(holders)
 
 
 def _mirror_seat(
@@ -1119,6 +1147,10 @@ def rule_cast(
     # 补完超过片名写明的人数: 分不出哪一位是多的, 全部转人工, 一位都不直接写进名单
     total = len(film.people(listed)) + len(joining)
     for person in joining:
+        if stated is None and (holders := _seat_held(film, person, listed, len(joining), lists)):
+            why = f"列她的只有一个来源的本人资料页, 影片名单装不下: 这个位置是 {'、'.join(holders)} (影片来源与本人资料页都列了)"
+            pend(person, "same_seat", why)
+            continue
         if stated is None or total <= stated or person.listed:
             add(person.name, person.sites, "actor_pages")
             continue

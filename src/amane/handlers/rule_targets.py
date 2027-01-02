@@ -2417,6 +2417,14 @@ async def _q567_films(repo: Repository, lineage: LineageStore, sources: SourcesS
 MOVIE_TARGETS["cast-q567-counter"] = _q567_films
 
 
+async def _page_seat_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork) 名单上有人的资料页列了本片, 另有名单外的人只有一个来源的页面列了 (``cast_ruling._seat_held`` 可能拦下的补入)."""
+    return await repo.films_with_page_only_outsiders()
+
+
+MOVIE_TARGETS["cast-page-same-seat"] = _page_seat_films
+
+
 _ANGLE_WORD = re.compile(r"<[A-Za-z][^<>]{0,30}>")
 
 

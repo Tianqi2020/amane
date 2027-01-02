@@ -208,6 +208,35 @@ def test_actor_pages_never_push_the_list_past_the_title_count():
     assert {reason for _, reason in _by_name(crowded).values()} == {"count_mismatch"}
 
 
+def test_page_only_newcomer_for_a_taken_seat_waits_as_same_seat():
+    """单人片: 名单上那位影片来源与她本人资料页都列了, 另一位只有一个站的资料页列了本片, 人数装不下: 同一座位, 不补 (清单 B-23)."""
+    pages = [_page("青空一花", ("sougouwiki",)), _page("山川三奈", ("javdb",))]
+    result = _rule(["青空一花"], {"avbase": ["青空一花"]}, pages=pages)
+    assert not result.added and not result.removed
+    assert _by_name(result)["山川三奈"] == ("pending", "same_seat")
+
+
+def test_page_newcomer_beside_an_official_credit_is_still_added():
+    """官方只列主演: 配角照样会有, 资料页补进的不算抢座位."""
+    pages = [_page("青空一花", ("sougouwiki",)), _page("山川三奈", ("javdb",))]
+    result = _rule(["青空一花"], {"dmm": ["青空一花"]}, pages=pages)
+    assert [a.name for a, _ in result.added] == ["山川三奈"]
+
+
+@pytest.mark.parametrize(
+    ("newcomer", "stated"),
+    [
+        pytest.param(_page("山川三奈", ("javdb",)), 2, id="片名人数装得下"),
+        pytest.param(_page("山川三奈", ("javdb",), costars=("青空一花",)), None, id="她的条目写着与名单上那位共演"),
+        pytest.param(_page("山川三奈", ("javdb", "avwiki_perfect")), None, id="两个独立来源的页面"),
+    ],
+)
+def test_page_newcomer_with_room_or_support_is_still_added(newcomer: PagePerson, stated: int | None):
+    pages = [_page("青空一花", ("sougouwiki",)), newcomer]
+    result = _rule(["青空一花"], {"avbase": ["青空一花"]}, pages=pages, stated=stated)
+    assert [a.name for a, _ in result.added] == ["山川三奈"]
+
+
 def test_one_person_written_twice_counts_once_in_an_official_list():
     """官方名单把同一人的新旧艺名各写了一遍: 不能凑满片名人数去掉另一位."""
     same = ActorEntity(ids=frozenset({1}), known_names=("青空一花", "白雲一花"))
