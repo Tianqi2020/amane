@@ -201,3 +201,18 @@ async def test_clearable_watched_leaves_out_the_ones_from_emby(client: AsyncClie
     body = (await client.get("javlibrary-sync/diffs")).json()
     assert body["actionable"]["watched_local_only"] == 3
     assert body["clearable_watched"] == 1
+
+
+async def test_csv_marks_the_ignored_rows_and_follows_the_category(client: AsyncClient, repo: Repository) -> None:
+    """(Q301) 导出按所选类别; 忽略过的只在勾了时带出并写明."""
+    await _account(repo)
+    item = {"number": "CLD-001", "category": "owned_cloud_only"}
+    await client.post("javlibrary-sync/decisions", json={"action": "ignore", "items": [item]})
+
+    plain = (await client.get("javlibrary-sync/diffs.csv")).text
+    assert "CLD-001" not in plain and "CLD-002" in plain
+    params = {"include_skipped": True, "category": "owned_cloud_only"}
+    shown = (await client.get("javlibrary-sync/diffs.csv", params=params)).text
+    assert "CLD-002" not in shown
+    [row] = [line for line in shown.splitlines() if line.startswith("CLD-001")]
+    assert row.endswith(",忽略")
