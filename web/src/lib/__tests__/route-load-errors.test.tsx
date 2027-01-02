@@ -13,6 +13,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { client as apiClient } from "@/client/client.gen";
 import i18n from "@/i18n";
+import { Route as ActorRoute } from "@/routes/actors.$actorId";
 import { Route as ActorsRoute } from "@/routes/actors.index";
 import { Route as CatalogRoute } from "@/routes/catalog.$kind";
 import { Route as LibraryRoute } from "@/routes/libraries.$libraryId";
@@ -96,6 +97,14 @@ describe("页面读取失败: 给错误和重试, 不显示成空", () => {
       id: "/actors/",
       url: "/actors",
       empty: "metadata:actors.empty",
+    },
+    {
+      // (fork, Q451) 演员详情页: 资料与作品读不到都要说出来
+      name: "演员详情 (Q451)",
+      route: ActorRoute,
+      id: "/actors/$actorId",
+      url: "/actors/1",
+      empty: "metadata:empty",
     },
     {
       name: "分类",

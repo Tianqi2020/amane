@@ -627,11 +627,11 @@ class AppRuntime:
     playback_state: PlaybackState = field(default_factory=PlaybackState)
     library_locks: LibraryTaskLocks = field(default_factory=LibraryTaskLocks)
     replace_board: ReplaceBoard = field(default_factory=ReplaceBoard)
+    """(fork) 视频转码: 换文件时还没停下的读写, 处理器重建也不丢."""
     ui_sessions: UiSessionService = field(kw_only=True)
     """(fork, Q501) 界面专属凭据; 会话级."""
     unattended: UnattendedService = field(kw_only=True)
     """(fork, Q505) 无人模式; 会话级."""
-    """(fork) 视频转码: 换文件时还没停下的读写, 处理器重建也不丢."""
     inventory_store: InventoryStore = field(default_factory=InventoryStore)
     data_usage_scans: dict[tuple[bool, DataUsagePart | None], SharedScan] = field(default_factory=dict, repr=False)
     """(fork) 数据管理页进行中的扫描, 键是 ``(include_libraries, part)`` (``app/data_usage/scan.py::shared_data_usage``)."""

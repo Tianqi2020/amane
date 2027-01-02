@@ -196,6 +196,11 @@ def note_actor_rows(session: AsyncSession, actor_ids: Iterable[int]) -> None:
     session.info.setdefault(_TOUCHED_KEY, set()).update(actor_ids)
 
 
+def uncommitted_actor_rows(session: AsyncSession) -> set[int]:
+    """(fork, Q494) 本事务里写过、还没提交 (索引里还是旧值) 的演员行."""
+    return set(session.info.get(_TOUCHED_KEY, ()))
+
+
 _COMMIT_HOOKS: list[Callable[[Engine, Iterable[int]], None]] = []
 
 

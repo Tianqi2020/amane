@@ -104,7 +104,6 @@ __all__ = [
     "MIN_ALIAS_KEY_LEN",
     "MIN_COMMON_FILMS",
     "MIN_COUNTER_FILMS",
-    "MIN_FOREIGN_FILMS",
     "NUMERIC_TOLERANCE",
     "OFFICIAL_RANK_MAX",
     "PAGE_MIXED",
@@ -145,9 +144,6 @@ __all__ = [
     "vote_fields",
     "witness_group",
 ]
-
-MIN_FOREIGN_FILMS = 3
-"""(旧口径, 已停用) 判 ``FOREIGN`` 至少要有几部库里的影片落在页面窗口内且全部零重合; 现在按官方名单冲突比例判 (见模块说明)."""
 
 MIN_ALIAS_KEY_LEN = 3
 """页面别名拿来找「页面那位」时, 比对键至少几个字符; 更短的别名 (单字、两字) 与别的演员撞名的概率太高, 除非至少两个站都提到."""

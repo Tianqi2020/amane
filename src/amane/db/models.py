@@ -1935,6 +1935,15 @@ class FacetDedupSource(StrEnum):
     不是用户的驳回: 不算进 ``list_facet_dedup_declined`` (不改变用户驳回的语义), 每轮查重重新核对依据, 依据没了就撤回 (``withdrawn``) 再重新判."""
 
 
+class ActorMergeFilm(SQLModel, table=True):
+    """(fork, Q494) 哪条审核记录的 ``affected.changes`` 改写过哪部片: ``facet_dedup_reviews`` 的派生反查表, 由数据库触发器维护, 程序只读."""
+
+    __tablename__ = "actor_merge_films"  # type: ignore[assignment]
+
+    metadata_id: int = Field(primary_key=True)
+    review_id: int = Field(primary_key=True, index=True)
+
+
 class FacetDedupReview(SQLModel, table=True):
     """分类重名查重发现的一组「写法不同的同一个实体」; 自动合并与待人工确认的都在这里留一行."""
 

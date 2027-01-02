@@ -17,8 +17,7 @@ if TYPE_CHECKING:
 
 
 # 先到先得 (空才填). source_urls 为多源字典, 不在此列.
-_SCALAR_FIELDS: tuple[str, ...] = (
-    "gender",
+PROFILE_FIELDS: tuple[str, ...] = (
     "birthday",
     "birthplace",
     "height",
@@ -29,6 +28,8 @@ _SCALAR_FIELDS: tuple[str, ...] = (
     "overview",
     "tagline",
 )
+"""(fork) 演员的资料标量字段 (性别以外); 撤回合并与拆分撤下 / 放回的就是这几项."""
+_SCALAR_FIELDS: tuple[str, ...] = ("gender", *PROFILE_FIELDS)
 
 
 class AggregatedActor(BaseModel):

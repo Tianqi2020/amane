@@ -20,6 +20,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Protocol
 
@@ -227,17 +228,22 @@ async def queue_avbase_credit_backfill(repo: Repository, hot: HotSettings, *, gr
     done = {site for site in await repo.list_backfilled_sites() if site.startswith(f"{AVBASE_CREDIT_MARK}:")}
     ids = [i for i in await repo.list_actor_ids_avbase_without_credit_basis() if avbase_credit_mark(i) not in done]
     if ids:
-        await repo.create_tasks(
-            TaskType.ACTOR_SCRAPE,
-            [
-                ActorScrapePayload(actor_id=i, only_sites=["avbase"], refresh_sites=["avbase"], no_organize=True)
-                for i in ids
-            ],
-            priority=BACKFILL_PRIORITY,
-            group_id=group_id,
-        )
+        await _queue_avbase(repo, ids, group_id)
     logger.info("avbase credit basis backfill queued", actors=len(ids))
     return len(ids)
+
+
+async def _queue_avbase(repo: Repository, ids: Sequence[int], group_id: int | None) -> None:
+    """(fork) 这几位各排一条只刮 avbase 的任务."""
+    await repo.create_tasks(
+        TaskType.ACTOR_SCRAPE,
+        [
+            ActorScrapePayload(actor_id=i, only_sites=["avbase"], refresh_sites=["avbase"], no_organize=True)
+            for i in ids
+        ],
+        priority=BACKFILL_PRIORITY,
+        group_id=group_id,
+    )
 
 
 def avbase_renamed_mark(actor_id: int, name: str) -> str:
@@ -259,15 +265,7 @@ async def queue_avbase_renamed_backfill(repo: Repository, hot: HotSettings, *, g
         and avbase_renamed_mark(actor_id, name) not in done
     ]
     if ids:
-        await repo.create_tasks(
-            TaskType.ACTOR_SCRAPE,
-            [
-                ActorScrapePayload(actor_id=i, only_sites=["avbase"], refresh_sites=["avbase"], no_organize=True)
-                for i in ids
-            ],
-            priority=BACKFILL_PRIORITY,
-            group_id=group_id,
-        )
+        await _queue_avbase(repo, ids, group_id)
     logger.info("avbase renamed backfill queued", actors=len(ids))
     return len(ids)
 
