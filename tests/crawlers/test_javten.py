@@ -112,7 +112,7 @@ def test_registration_and_defaults() -> None:
     assert profile.traits == {SourceTrait.RESCUE}
     assert profile.rescue_fields == {MetadataField.ACTORS}
     scraping = ScrapingConfig()
-    assert scraping.rescue_routes[ContentType.CENSORED][-1] == SiteName.JAVTEN
+    assert SiteName.JAVTEN in scraping.rescue_routes[ContentType.CENSORED]
     config = scraping.site_config[SiteName.JAVTEN]
     assert config.proxy is None
     assert (config.rate_limit, config.jitter_seconds, config.max_concurrency) == (0.2, 2, 1)  # (fork) 节奏同 javlibrary

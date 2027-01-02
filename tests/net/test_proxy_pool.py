@@ -1335,7 +1335,7 @@ def _clock_limiters(monkeypatch: pytest.MonkeyPatch) -> FakeClock:
 _JP = {name: _THREE[name] for name in ("jp1", "jp2")}
 
 
-@pytest.mark.parametrize("site", ["javlibrary", "javten", "surugaya", "xslist"])
+@pytest.mark.parametrize("site", ["avwikidb", "javlibrary", "javten", "surugaya", "xslist"])
 def test_clearance_sites_are_paced_as_one_whole_site(site: str) -> None:
     """(fork) 要过盾的站: 不走默认出口; 自己配了多个出口、写了 exit 也整站一份."""
     urls = {site: [f"https://{site}.test"], "dmm": ["https://dmm.test"]}  # dmm 是走默认出口的对照
