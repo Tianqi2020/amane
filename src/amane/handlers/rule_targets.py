@@ -21,6 +21,7 @@ from ..aggregate.actor_identity import (
     FILL_ONLY,
     PAGE_MIXED,
     PASSIVE_SITES,
+    RIVAL_PAGE,
     VOTE_FIELDS,
     ZERO_OVERLAP,
     Evidence,
@@ -123,7 +124,7 @@ from ..crawlers.parsing import fold_number
 from ..crawlers.same_number import norm_text
 from ..crawlers.site_roles import STUDIO_OFFICIAL_SITES
 from ..db.actor_person import locked_fields_of
-from ..db.models import ActorFieldReviewStatus, CostarStatus
+from ..db.models import ActorFieldReviewStatus, CostarStatus, FacetKind
 from ..db.repos.actor_field_reviews import NAME_OVERLAP_FIELD
 from ..enums import ActorField, ActorGender, Language, MetadataField, SiteName
 from ..lineage.first_layer import held_in_current
@@ -2404,6 +2405,29 @@ async def _q595_unchecked(repo: Repository, actor_ids: Sequence[int]) -> set[int
 
 
 ACTOR_TARGETS["actor-q595-gender-settled"] = _q595_unchecked
+
+
+async def _q328_stranded(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork, Q328) 共有页因合并审核未结而挂起、这一对却已没有待审的演员 (待审被旧规则撤掉了): 重刮后重新提待审."""
+    held = [
+        r
+        for r in await repo.list_actor_identity_records()
+        if r.status == SiteStatus.HELD and r.detail.get(RIVAL_PAGE) and r.actor_id in set(actor_ids)
+    ]
+    if not held:
+        return set()
+    wanted = {r.actor_id for r in held} | {i for r in held for i in r.detail.get("page_claims", ())}
+    names = {a.id: a.name for a in await repo.get_actors(sorted(wanted))}
+    found: set[int] = set()
+    for record in held:
+        mine = names.get(record.actor_id)
+        rivals = [names[i] for i in record.detail.get("page_claims", ()) if i in names]
+        if mine and not any([await repo.find_pending_facet_dedup(FacetKind.ACTOR, [mine, other]) for other in rivals]):
+            found.add(record.actor_id)
+    return found
+
+
+ACTOR_TARGETS["actor-q328-stranded-page"] = _q328_stranded
 
 
 async def _q567_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:

@@ -539,6 +539,8 @@ class FacetDedupRejudger(RowRejudger):
             # (fork) 站点把两人列在同一页 (``ActorScrapeHandler._propose_same_person`` 提的): 与生成时同一口径
             return RejudgeOutcome.KEEP, f"{'、'.join(same)} 的同一页仍列着两人的展示名, 仍交人工", {}
         if group is None:
+            if link := await self._shared_id_link(row, index.updater):  # (fork, Q328) 挂起的页不计票, 分不成组
+                return RejudgeOutcome.KEEP, link, {}
             return (
                 RejudgeOutcome.WITHDRAW,
                 "现行规则下这两个演员已不是疑似重复 (站点 id 不再一致 / 别名关联已不成立)",

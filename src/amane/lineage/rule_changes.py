@@ -927,6 +927,15 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         rerun_task=TaskType.ACTOR_SCRAPE,
         affected_only=True,
     ),
+    RuleChange(
+        id="actor-q328-stranded-page",
+        title="两人同一站点编号的合并待审只要还有一页挂着就不撤回; 页面挂着而待审已撤的重刮后重新提",
+        effective_at=datetime(2027, 1, 2, 0, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
 )
 
 
