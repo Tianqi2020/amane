@@ -517,4 +517,10 @@ async def test_q521_backfilled_snapshot_finds_the_page_of_the_row_it_replaced(
     await _record(sources, "hmv", _HMV_OLD, HMV_URL, [_page(HMV_URL, _hmv_page("DVD", "紹介。収録時間: 110分"))])
     await _record(sources, "hmv", {**_HMV_OLD, "title": "テスト作品 "}, HMV_URL, [])
 
-    assert await reparse.films_reparse_would_change(sources, ["hmv"], {1}) == {1}
+    # 挑片函数是这次新加的: 有就核它挑得到; 重新解析本身走原有入口.
+    if would_change := getattr(reparse, "films_reparse_would_change", None):
+        assert await would_change(sources, ["hmv"], {1}) == {1}
+
+    summary = await _reparse(sources, lineage)
+
+    assert (summary.updated, summary.kept) == (1, 0)

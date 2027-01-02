@@ -2931,6 +2931,14 @@
         "label": "Subscription model",
         "description": "Model used when the provider is the subscription, e.g. claude-sonnet-latest. Program path and timeout come from the Claude Code settings of the ruling section"
       },
+      "provider": {
+        "label": "Translation provider",
+        "description": "API (the local model, default) or your Claude subscription through Claude Code; switching does not retranslate. The API key must still be non-empty (a placeholder for a local service is fine)"
+      },
+      "cli_model": {
+        "label": "Subscription model",
+        "description": "Model used when the provider is the subscription, e.g. claude-sonnet-latest. Program path and timeout come from the Claude Code settings of the ruling section"
+      },
       "refusal_english_max_chars": {
         "label": "Longest English refusal (characters)",
         "description": "An English reply that opens like a refusal counts as one only when it is at most this long and at most 4 sentences; a real refusal longer than this is saved as if it were a translation; raising it also treats longer normal English as a refusal. A change immediately affects how already saved translations are judged"
