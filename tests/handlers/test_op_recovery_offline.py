@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from amane.handlers import DiscardRestorePayload
+from amane.handlers import DiscardRestorePayload, op_recovery
 from amane.handlers.op_recovery import recover_interrupted_ops
 from amane.library import fsops, op_intents
 from amane.library.op_intents import dismiss_kept
@@ -134,3 +134,36 @@ async def test_empty_mount_point_keeps_the_record(
     (tmp_path / "gone").rename(case.library_root)
     await recover_interrupted_ops(repo)
     assert op_intents.pending() == []
+
+
+@pytest.mark.parametrize("state", ["empty", "unreachable"])
+async def test_interrupted_delete_drops_no_rows_when_root_unreadable(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    """(fork, Q370 G06a-09) 删除被打断后库根读不到或是空的 (盘没挂上): 一行不删, 记录留着."""
+    root = tmp_path / "lib"
+    root.mkdir()
+    video = root / "AAA-001.mp4"
+    video.write_bytes(b"video")
+    library = await repo.create_library(name="库", path=str(root))
+    assert library.id is not None
+    media = await repo.create_media_file(library.id, path=str(video))
+    op_intents.begin("delete", library_id=library.id, root=str(root), targets=[str(video)])
+
+    def unmount() -> None:
+        root.rename(tmp_path / "gone")
+        if state == "empty":
+            root.mkdir()
+
+    real = op_recovery.confirm_missing
+
+    async def checked_then_unmounted(paths: Any, where: str) -> Any:
+        unmount()  # 开头看库根时还在, 核对文件时盘已经掉了
+        return await real(paths, where)
+
+    monkeypatch.setattr(op_recovery, "confirm_missing", checked_then_unmounted)
+
+    report = await recover_interrupted_ops(repo)
+
+    assert await repo.get_media_file(media.id or 0) is not None
+    assert report.kept and op_intents.pending()
