@@ -108,6 +108,6 @@ def package_fix() -> str:
     if packaged():
         return "重新安装本程序 (安装包应当自带)"
     # 函数内导入: ``net.backends`` 依赖面大, 顶层导入会成环
-    from .backends import BROWSER_EXTRA_FIX
+    from .backends import BROWSER_EXTRA_FIX  # noqa: PLC0415  # 成环: net.backends 依赖面大
 
     return BROWSER_EXTRA_FIX
