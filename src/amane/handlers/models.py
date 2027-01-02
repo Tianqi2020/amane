@@ -2134,6 +2134,9 @@ class NfoFieldSyncPayload(BaseModel):
 
     renames: list[FacetRename] = Field(description="名字变化; 按顺序逐条应用, 旧名按比对键命中")
     metadata_ids: list[int] = Field(description="受影响的影片 ID")
+    media_file_ids: list[int] | None = Field(
+        default=None, description="只处理这些文件 (重做失败项用); 不给时处理这些影片的全部文件"
+    )
     reorganize: bool = Field(
         default=False, description="补丁后对受影响的文件提交整理 (只对视频模板用到相关占位符的库); 会挪动文件夹"
     )
