@@ -5,9 +5,11 @@ from __future__ import annotations
 import pytest
 
 from amane.handlers.rule_targets import MOVIE_TARGETS
+from amane.lineage.rule_changes import RULE_CHANGES
 from amane.lineage.rule_changes_movie import MOVIE_RULES, MOVIE_RULES_AFFECTED_ONLY
 
-_NAMES = {entry[0] for entry in MOVIE_RULES}
+# 影片规则登记在两处: 影片规则表, 或通用规则表里 subject 为 movie 的条目.
+_NAMES = {entry[0] for entry in MOVIE_RULES} | {change.id for change in RULE_CHANGES if change.subject == "movie"}
 
 
 @pytest.mark.parametrize("name", ["cover-hd-first", "cover-hd-first-download", "duga-cover-fill"])
