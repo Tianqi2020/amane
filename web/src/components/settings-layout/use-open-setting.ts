@@ -6,6 +6,6 @@ export function useOpenSetting(): (target: SettingsHitTarget) => void {
   const navigate = useNavigate();
   return (target) => {
     if (target.to === "/settings") void navigate({ to: "/settings", search: target.search });
-    else void navigate({ to: "/forum-links", search: target.search });
+    else void navigate({ to: "/feeds/sources", search: target.search });
   };
 }

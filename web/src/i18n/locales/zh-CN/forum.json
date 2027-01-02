@@ -57,8 +57,12 @@
     }
   },
   "links": {
+    "moved": {
+      "prefix": "JavLibrary 同步已移到",
+      "sources": "「RSS 订阅 › 订阅源」"
+    },
     "title": "下载",
-    "description": "论坛搜到的下载链接、下载列表、追踪中的片, 以及和 JavLibrary 的同步",
+    "description": "论坛搜到的下载链接、下载列表和追踪中的片",
     "quality": {
       "8k_60fps": "8K 60FPS",
       "8k": "8K",
@@ -77,8 +81,7 @@
     "tabs": {
       "links": "链接",
       "tracking": "追踪列表",
-      "downloads": "下载列表",
-      "javlibrary": "JavLibrary 同步"
+      "downloads": "下载列表"
     },
     "filter": {
       "number": "按番号筛选",

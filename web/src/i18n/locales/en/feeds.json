@@ -1,4 +1,7 @@
 {
+  "javlibrarySync": {
+    "title": "JavLibrary sync"
+  },
   "empty": "No feeds yet",
   "goToManage": "Manage feed sources",
   "searchSources": "Filter by name, address, or group",

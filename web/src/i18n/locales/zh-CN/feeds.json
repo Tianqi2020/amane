@@ -1,4 +1,7 @@
 {
+  "javlibrarySync": {
+    "title": "JavLibrary 同步"
+  },
   "empty": "暂无订阅源",
   "goToManage": "管理订阅源",
   "searchSources": "筛选名称、地址或分组",

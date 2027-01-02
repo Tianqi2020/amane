@@ -24,7 +24,7 @@ const ALERT_STOPS = new Set([
   "write_unverified",
 ]);
 
-/** 「下载」页「JavLibrary 同步」分页顶部 (由 javlibrary-sync-panel.tsx 放置): 总开关、立即同步、读 Emby 与当前状态. */
+/** 「订阅源」页「JavLibrary 同步」抽屉顶部 (由 javlibrary-sync-panel.tsx 放置): 总开关、立即同步、读 Emby 与当前状态. */
 export function JavlibrarySyncCard() {
   const { t } = useTranslation(["settings", "common", "tasks"]);
   const queryClient = useQueryClient();

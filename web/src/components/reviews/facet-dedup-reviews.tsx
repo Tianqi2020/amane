@@ -118,11 +118,19 @@ export function useFacetDedupPendingCount(): number {
 
 const SORT_FIELDS = ["kind", "names", "verdict"] as const satisfies readonly FacetDedupSortField[];
 
+/** 合并 / 撤销这一类会不会改写 NFO: 关了「同步 NFO」后不改; 导演等分类不在同步范围内 (后端 NFO_SYNC_KINDS). */
+function useSyncsNfo(): (kind: FacetKind) => boolean {
+  const { data: config } = useQuery(getConfigOptions());
+  const enabled = config?.facet_dedup?.sync_nfo !== false;
+  return (kind) => enabled && kind !== "director" && kind !== "user_tag";
+}
+
 /** 建议批量确认: 大模型给过建议名、把握度达到门槛的待审组, 一键按建议名合并整批 (每组仍可单独撤销). */
 export function BatchConfirmButton() {
   const { t } = useTranslation(["nfoReviews", "common"]);
   const queryClient = useQueryClient();
   const showUndo = useUndoToast();
+  const syncsNfo = useSyncsNfo();
   const { data } = useQuery(getBatchSuggestionsOptions());
   const run = useMutation({
     mutationFn: (options: Parameters<typeof batchConfirm>[0]) =>
@@ -161,6 +169,9 @@ export function BatchConfirmButton() {
         : [{ id: item.id, names: item.names, suggested_canonical: item.suggested_canonical }],
     );
     const rest = total - listed.length;
+    const syncs = (data?.items ?? []).some(
+      (item) => item.suggested_canonical != null && syncsNfo(item.kind),
+    );
     const ok = await confirm({
       title: t("facetDedup.batch.confirmTitle"),
       message: [
@@ -168,6 +179,7 @@ export function BatchConfirmButton() {
           total: listed.length,
           threshold: Math.round((data?.threshold ?? 0.9) * 100),
         }),
+        syncs ? t("facetDedup.syncNote") : null,
         rest > 0 ? t("facetDedup.batch.confirmRest", { rest }) : null,
       ]
         .filter(Boolean)
@@ -188,12 +200,7 @@ export function BatchConfirmButton() {
 export function FacetDedupReviews() {
   const { t } = useTranslation(["nfoReviews", "common"]);
   const queryClient = useQueryClient();
-  const { data: config } = useQuery(getConfigOptions());
-  // 关了「同步 NFO」后合并与撤销都不会改 NFO, 确认框里不再写.
-  const syncNfoSetting = config?.facet_dedup?.sync_nfo !== false;
-  // 导演等分类的名字不在 NFO 同步范围内 (后端 NFO_SYNC_KINDS), 合并 / 撤销不涉及 NFO.
-  const syncsNfo = (kind: FacetKind) =>
-    syncNfoSetting && kind !== "director" && kind !== "user_tag";
+  const syncsNfo = useSyncsNfo();
   const [view, setView] = useUrlEnum("view", VIEWS, "pending");
   const [page, setPage] = useUrlPage();
   const { sortBy, order, onSort } = useUrlSort(SORT_FIELDS);

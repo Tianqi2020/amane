@@ -631,6 +631,9 @@
     "transcodeOff": "Choose where results go on the Transcode page first"
   },
   "fetchFolder": {
+    "moveTitle": "Move fetched films",
+    "moveConfirm_one": "Move {{count}} fetched film ({{size}}) from {{places}} to {{folder}}. Films already in a library are not moved",
+    "moveConfirm_other": "Move {{count}} fetched films ({{size}}) from {{places}} to {{folder}}. Films already in a library are not moved",
     "title": "Where fetched movies go",
     "label": "Local folder",
     "hint": "One folder per number. Inside a watched library they are imported automatically",
@@ -643,7 +646,9 @@
     "from": "Now in {{places}}. Imported ones stay",
     "staying_one": "{{count}} fetched movie ({{size}}) is still in {{places}}",
     "staying_other": "{{count}} fetched movies ({{size}}) are still in {{places}}",
-    "move": "Move"
+    "move": "Move",
+    "moveConfirm_one": "fetchFolder.moveConfirm",
+    "moveConfirm_other": "fetchFolder.moveConfirm"
   },
   "cloudFolder": {
     "title": "Where cloud downloads go on 115",
@@ -660,6 +665,8 @@
     "moveConfirm_other": "Move {{count}} cloud-downloaded films to {{folder}} on 115. Nothing passes through this computer"
   },
   "cloudDownload": {
+    "acceptConfirm": "Keep what was downloaded for {{name}} although the number does not match? The cloud download on 115 is then processed further into its number folder",
+    "anotherPostConfirm": "Hand the link from another forum post for {{name}} to 115 cloud download. It uses cloud download quota again. What is already on 115 stays",
     "action": "Send to 115",
     "confirm_one": "Send the magnet or ed2k links found on the forum for {{count}} film to 115 cloud download. The best quality post goes first, the next one is used if it fails. This uses cloud download quota",
     "confirm_other": "Send the magnet or ed2k links found on the forum for {{count}} films to 115 cloud download. The best quality post goes first, the next one is used if it fails. This uses cloud download quota",

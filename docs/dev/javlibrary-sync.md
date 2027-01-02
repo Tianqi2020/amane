@@ -63,7 +63,7 @@
 
 ## 接口与界面
 
-`/api/javlibrary-sync/`: `GET status`、`POST run` (关闭或已有任务返回 409)、`POST emby-watched`、`GET diffs`、`GET diffs.csv`、`POST decisions` (`items` / `category` / `all` 三选一)、`GET`/`DELETE decisions/history`、`GET wanted`. 决定与清历史归人工接口 (`api/human_only.py`). 「JavLibrary 同步」界面是「下载」页 (`routes/forum-links.tsx`) 的一个分页, 切过去才挂载: 内容是 `web/src/components/javlibrary-sync/javlibrary-sync-panel.tsx`, 顶部放 `javlibrary-sync-card.tsx` (总开关在卡片里, 对应字段在通用表单中隐藏), 接着是差异列表 `diff-section.tsx` 与决定历史弹窗 `history-modal.tsx`, 下面用同一个 `SchemaForm` 渲染设置页登记表 (`settings-layout/layout.ts` 的 `javlibrary_sync` 页) 解析出的字段块, 保存走同一个 `PATCH /api/config`. 登记表里的 `javlibrary_sync` 页仍登记这些字段 (编译期覆盖检查不受影响) 但标 `hidden`: 设置侧栏与分页不显示.
+`/api/javlibrary-sync/`: `GET status`、`POST run` (关闭或已有任务返回 409)、`POST emby-watched`、`GET diffs`、`GET diffs.csv`、`POST decisions` (`items` / `category` / `all` 三选一)、`GET`/`DELETE decisions/history`、`GET wanted`. 决定与清历史归人工接口 (`api/human_only.py`). 「JavLibrary 同步」界面在「订阅源」页 (`routes/feeds.sources.tsx`) 的右侧抽屉 (`?panel=javlibrary`), 打开才挂载: 内容是 `web/src/components/javlibrary-sync/javlibrary-sync-panel.tsx`, 顶部放 `javlibrary-sync-card.tsx` (总开关在卡片里, 对应字段在通用表单中隐藏), 接着是差异列表 `diff-section.tsx` 与决定历史弹窗 `history-modal.tsx`, 下面用同一个 `SchemaForm` 渲染设置页登记表 (`settings-layout/layout.ts` 的 `javlibrary_sync` 页) 解析出的字段块, 保存走同一个 `PATCH /api/config`. 登记表里的 `javlibrary_sync` 页仍登记这些字段 (编译期覆盖检查不受影响) 但标 `hidden`: 设置侧栏与分页不显示.
 
 面板只在任务运行时每 5 秒轮询状态, 否则 60 秒; `site_blocked` / `too_many_failures` / `write_unverified` 在面板上用醒目告警显示; 测试模式开着时提示「写入外部账号不进测试模式记账, 无法一键还原」(不拒绝运行).
 

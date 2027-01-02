@@ -46,7 +46,7 @@ const DEFAULT_PAGES = [
   { name: "nfo-reviews-images", path: "/nfo-reviews?tab=images" },
   { name: "nfo-reviews-placeholders", path: "/nfo-reviews?tab=placeholders" },
   { name: "nfo-reviews-outputs", path: "/nfo-reviews?tab=outputs" },
-  { name: "javlibrary", path: "/forum-links?tab=javlibrary" },
+  { name: "javlibrary", path: "/feeds/sources?panel=javlibrary" },
   { name: "system", path: "/system" },
   { name: "logs", path: "/system?tab=logs" },
   { name: "data", path: "/data" },

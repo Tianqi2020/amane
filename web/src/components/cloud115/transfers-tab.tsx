@@ -254,6 +254,10 @@ function JobRow({
     });
     if (ok) replaceOld.mutate({ ...target, body: { token: job.old_tasks_token } });
   };
+  // 两样都接着改 115 账号: 先问
+  const askThen = async (title: string, message: string, go: () => void) => {
+    if (await confirm({ title, message, confirmLabel: title, danger: false })) go();
+  };
   return (
     <Table.Tr>
       <Table.Td>
@@ -313,7 +317,13 @@ function JobRow({
             <HintedActionIcon
               variant="subtle"
               label={t("cloudDownload.accept")}
-              onClick={() => accept.mutate(target)}
+              onClick={() =>
+                void askThen(
+                  t("cloudDownload.accept"),
+                  t("cloudDownload.acceptConfirm", { name: job.number }),
+                  () => accept.mutate(target),
+                )
+              }
             >
               <IconCheck size={16} />
             </HintedActionIcon>
@@ -331,7 +341,13 @@ function JobRow({
             <HintedActionIcon
               variant="subtle"
               label={t("cloudDownload.anotherPost")}
-              onClick={() => anotherPost.mutate(target)}
+              onClick={() =>
+                void askThen(
+                  t("cloudDownload.anotherPost"),
+                  t("cloudDownload.anotherPostConfirm", { name: job.number }),
+                  () => anotherPost.mutate(target),
+                )
+              }
             >
               <IconArrowsExchange size={16} />
             </HintedActionIcon>
