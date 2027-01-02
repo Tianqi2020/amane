@@ -137,12 +137,26 @@ def declined_answer(kind: str, response: str) -> bool:
     """整条答复是拒答, 或里面有一题没作答 (删留存只按这个, 不扩大到运行时认可的答复):
 
     - 整条答复开头像拒答: 只在解析不出 JSON 时才算;
-    - 打码还原: ``unmask_llm.declined_for_sure`` (不看门槛; 候选取那一题打分的键, 旧格式一题只回 ``choice`` / ``confidence``);
-    - 字段裁决: 只认 ``choice`` 缺或为 ``undecided`` 的题 (与运行时 ``adjudicator._refused`` 一致: 选了 nfo / online 等的理由里
-      出现类似措辞不算);
-    - 共演 / 演员来源建议: 只认 ``choice`` 为空的题.
+    - 逐题按 ``_item_declined``.
 
     直接读 JSON, 不按现行格式校验 (旧格式也要认得出)."""
+    items = _answer_items(response)
+    if items is None:
+        return is_ruling_refusal(response)
+    return any(_item_declined(kind, item) for item in items)
+
+
+def declined_ids(kind: str, response: str) -> set[int]:
+    """答复里没作答的题号 (``_item_declined``, 与 ``declined_answer`` 同一认法); 运行时套答案时丢掉这些题."""
+    return {
+        item["id"]
+        for item in _answer_items(response) or []
+        if isinstance(item.get("id"), int) and _item_declined(kind, item)
+    }
+
+
+def _answer_items(response: str) -> list[dict[str, Any]] | None:
+    """答复里的各题 (``rulings`` 数组里的对象); 解析不出 JSON 对象时返回 None."""
     body = re.search(r"\{.*\}", re.sub(r"<think>.*?</think>", "", response, flags=re.DOTALL), re.DOTALL)
     data: object = None
     if body is not None:
@@ -151,22 +165,27 @@ def declined_answer(kind: str, response: str) -> bool:
         except ValueError:
             data = None
     if not isinstance(data, dict):
-        return is_ruling_refusal(response)
+        return None
     items = data.get("rulings")
-    for item in items if isinstance(items, list) else []:
-        reason = item.get("reason") if isinstance(item, dict) else None
-        if not isinstance(reason, str):
-            continue
-        if kind == "unmask":
-            scores = _item_scores(item)
-            if declined_for_sure(reason, scores, list(scores)):
-                return True
-        elif kind == "fields":
-            if item.get("choice") in (None, "", "undecided") and is_ruling_refusal(reason):
-                return True
-        elif kind == "review_suggest" and not item.get("choice") and is_ruling_refusal(reason):
-            return True
-    return False
+    return [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
+
+
+def _item_declined(kind: str, item: dict[str, Any]) -> bool:
+    """一题没作答:
+
+    - 打码还原: ``unmask_llm.declined_for_sure`` (不看门槛; 候选取那一题打分的键, 旧格式一题只回 ``choice`` / ``confidence``);
+    - 字段裁决: 只认 ``choice`` 缺或为 ``undecided`` 的题 (与运行时 ``adjudicator._refused`` 一致: 选了 nfo / online 等的理由里
+      出现类似措辞不算);
+    - 共演 / 演员来源建议: 只认 ``choice`` 为空的题."""
+    reason = item.get("reason")
+    if not isinstance(reason, str):
+        return False
+    if kind == "unmask":
+        scores = _item_scores(item)
+        return declined_for_sure(reason, scores, list(scores))
+    if kind == "fields":
+        return item.get("choice") in (None, "", "undecided") and is_ruling_refusal(reason)
+    return kind == "review_suggest" and not item.get("choice") and is_ruling_refusal(reason)
 
 
 def _item_scores(item: dict[str, Any]) -> dict[str, float]:

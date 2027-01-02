@@ -123,6 +123,8 @@ from ..aggregate.unmask_llm import (
     askable,
     concerned,
     keeps_open,
+    recorded_answer,
+    recorded_declined,
     refused,
 )
 from ..config import HotSettings
@@ -551,6 +553,10 @@ async def _rerun_gap_films(repo: Repository, lineage: LineageStore, sources: Sou
     return (merged | listed | await differs_movie_ids(lineage)) & set(await repo.live_metadata_ids())
 
 
+_REVIEW_CHAR = "幼"
+"""登记 unmask-review 改过词表填法的字."""
+
+
 def _unmask_changed(rows: Sequence[tuple[int, str, Sequence[Mapping[str, object]]]], lexicon: Lexicon) -> set[int]:
     found: set[int] = set()
     for metadata_id, original, spans in rows:
@@ -559,9 +565,13 @@ def _unmask_changed(rows: Sequence[tuple[int, str, Sequence[Mapping[str, object]
         for span in spans:
             options = span.get("options")
             unseen_single = span.get("reason") == UNSEEN_REASON and isinstance(options, list) and len(options) == 1
-            young = "幼" in str(span.get("fill") or "") and span.get("method") in ("lexicon", "context", "rule")
-            only_young = options == ["幼"] and span.get("status") == "review"
-            if span.get("reason") == UNRECOGNIZED_UNKNOWN or unseen_single or young or only_young:
+            char_filled = _REVIEW_CHAR in str(span.get("fill") or "") and span.get("method") in (
+                "lexicon",
+                "context",
+                "rule",
+            )
+            only_char = options == [_REVIEW_CHAR] and span.get("status") == "review"
+            if span.get("reason") == UNRECOGNIZED_UNKNOWN or unseen_single or char_filled or only_char:
                 found.add(metadata_id)
                 break
         else:
@@ -571,8 +581,8 @@ def _unmask_changed(rows: Sequence[tuple[int, str, Sequence[Mapping[str, object]
 
 
 async def _unmask_review_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
-    """现行打码还原记录里有旧的「没有能填的词」保留项、单一候选的「全库没见过」待审项 (现在要问模型)、按词表填的「幼」(#454 当时改成保留打码, 已由 ``unmask-school-restore`` 撤回) 的片, 与原文里有
-    切开打码段、新增的词、跨段填词能对上的打码处的片."""
+    """现行打码还原记录里有「没有能填的词」保留项、单一候选的「全库没见过」待审项 (要问模型)、词表 / 上下文 / 规则填的「幼」或只有它一个
+    候选的待审项的片, 与原文里有切开打码段、新增的词、跨段填词能对上的打码处的片."""
     rows = await repo.list_unmask_originals()
     return await asyncio.to_thread(_unmask_changed, rows, load_lexicon())
 
@@ -592,7 +602,7 @@ async def _unmask_scored_films(repo: Repository, lineage: LineageStore, sources:
 
 
 _OLD_KEPT_BY_CONTENT = re.compile(r"涉及.*的字, 保留打码")
-"""旧记录里按字的内容保留打码的理由 (现在这类字与别的词一样按依据还原), 只用来认出旧记录; 不写具体内容, 别的保留理由没有以「涉及」开头的."""
+"""记录里以「涉及…的字, 保留打码」为理由的处: 现行规则不给这个理由, 这些处按依据重算. 别的保留理由没有以「涉及」开头的."""
 
 
 def _school_kept(rows: Sequence[tuple[int, str, Sequence[Mapping[str, object]]]]) -> set[int]:
@@ -667,34 +677,41 @@ async def _unmask_pending_films(repo: Repository, lineage: LineageStore, sources
     return await asyncio.to_thread(_never_asked_films, rows)
 
 
-def _same_rules_span(span: Mapping[str, object], min_fill: float) -> bool:
-    """这一处记录要不要重算: 等重问的; 待审没分数、且本来就要问模型的; 待审记着分数、理由像没作答的.
+def _same_rules_span(span: Mapping[str, object], min_fill: float, min_confidence: float) -> bool:
+    """这一处记录要不要重算: 等重问的; 待审没分数、且要问模型的; 待审记着分数、理由像没作答的; 模型填着字或判为保留、
+    记下的答复 (新旧格式都认, 见 ``recorded_answer``) 按现行门槛算没作答的 (运行时不沿用、要重问).
 
     「待审、没分数、能问的处」一律挑中是近似: 迁移清掉没作答的分数时没留标记, 事后分不出这一处是被清过的还是本来就没问过;
     多挑的只是重问一次 (问过的有留存答复可复用), 不会改动已定的内容. 不另加标记."""
     if span.get("reason") == UNMASK_REASK_REASON:
         return True
-    if span.get("status") != UnmaskStatus.REVIEW.value:
+    if span.get("status") == UnmaskStatus.REVIEW.value:
+        parsed = UnmaskSpan.model_validate(span)
+        if not parsed.scores:
+            return askable(parsed, min_fill)
+        said, _, _ = recorded_answer(parsed)
+        # 理由像没作答的都挑 (只在门槛下才算没作答的迁移不清, 运行时不沿用, 要重问); 有把握的唯一赢家、现行规则算作答的,
+        # 那次的分数照旧, 重算时按现行规则重新判
+        return refused(said) or concerned(said)
+    if span.get("method") != UnmaskMethod.LLM.value:
         return False
-    parsed = UnmaskSpan.model_validate(span)
-    if not parsed.scores:
-        return askable(parsed, min_fill)
-    reason = parsed.model_reason
-    # 理由像没作答的都挑: 只在门槛下才算没作答的 (有正分的唯一赢家但没达到门槛) 迁移不清, 运行时不沿用, 要重问;
-    # 有把握的唯一赢家、现行规则算作答的, 那次的分数照旧, 重算时按现行规则重新判
-    return refused(reason) or concerned(reason)
+    return recorded_declined(UnmaskSpan.model_validate(span), min_fill, min_confidence)
 
 
-def _same_rules_recorded(rows: Sequence[tuple[int, str, Sequence[Mapping[str, object]]]], min_fill: float) -> set[int]:
+def _same_rules_recorded(
+    rows: Sequence[tuple[int, str, Sequence[Mapping[str, object]]]], min_fill: float, min_confidence: float
+) -> set[int]:
     return {
-        metadata_id for metadata_id, _original, spans in rows if any(_same_rules_span(span, min_fill) for span in spans)
+        metadata_id
+        for metadata_id, _original, spans in rows
+        if any(_same_rules_span(span, min_fill, min_confidence) for span in spans)
     }
 
 
 _NOW_UNFILLED_REASONS = frozenset(
     {unmask_guards.ASK_MODEL_REASON, unmask_guards.WEAK_KANA_REASON, unmask_guards.LETTER_DIGIT_REASON}
 )
-"""撤掉按词表的例外之后, 原来直接给字的处现在停在这几道上."""
+"""现行规则不直接给字、停在这几道上的处 (只露一个假名、交模型看、紧挨字母数字)."""
 
 
 def _no_longer_filled(
@@ -711,7 +728,7 @@ def _no_longer_filled(
         now = {
             (span.start, span.masked)
             for span in spans
-            # 停在这几道上, 或旧「只露一个假名」的例外现在改走同片证据 (EVIDENCE) 的, 都不再是原来直接给字的依据
+            # 停在这几道上, 或走同片证据 (EVIDENCE) 的: 现行规则在那处不按词表唯一 / 上下文 / 规则直接给字
             if (span.method is None and span.reason in _NOW_UNFILLED_REASONS) or span.method is UnmaskMethod.EVIDENCE
         }
         if any(
@@ -729,12 +746,13 @@ _SAME_RULES_BATCH = 200
 
 
 async def _unmask_same_rules_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
-    """(清单 A-33) 现行打码还原记录里受「撤掉按词表留给人定」影响的片. 不按词表挑 (词表已删, 旧标记也由迁移清掉了), 挑记录上
-    看得出的 (``_same_rules_span``), 以及规则填着字、现行规则在那处已经不给字的 (以前不过「只露一个假名」那一道的)."""
+    """(清单 A-33) 登记 unmask-same-rules 要重算的片: 记录上看得出要重问的处 (``_same_rules_span``), 以及词表唯一 / 上下文 /
+    规则填着字、现行规则在那处已经不这样给字的处 (``_no_longer_filled``)."""
     rows = await repo.list_unmask_originals()
     hot = unmask_settings()
-    found = await asyncio.to_thread(_same_rules_recorded, rows, hot.min_fill_confidence)
-    methods = {method.value for method in REFERENCE_METHODS}
+    found = await asyncio.to_thread(_same_rules_recorded, rows, hot.min_fill_confidence, hot.min_confidence)
+    # 同片证据填的处 _no_longer_filled 不挑, 只有它的片不用读来源快照
+    methods = {method.value for method in REFERENCE_METHODS if method is not UnmaskMethod.EVIDENCE}
     candidates = sorted(
         {
             metadata_id
@@ -859,8 +877,8 @@ async def _single_archive_tag_films(repo: Repository, lineage: LineageStore, sou
 
 
 async def _unmask_school_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
-    """现行打码还原记录里有旧的「涉及…的字, 保留打码」的处 (现在照常还原), 或单一候选的「全库没见过」待审处
-    (其中涉及这类字的以前不问模型, 现在问) 的片."""
+    """现行打码还原记录里有「涉及…的字, 保留打码」的处 (``_OLD_KEPT_BY_CONTENT``, 按依据重算), 或单一候选的「全库没见过」
+    待审处 (交模型问) 的片."""
     rows = await repo.list_unmask_originals()
     return await asyncio.to_thread(_school_kept, rows)
 

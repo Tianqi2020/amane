@@ -24,8 +24,9 @@
   「保留原样」达到门槛 → 判为保留 (``KEPT``, ``method=llm``, 值不动; 专有名词、人名、地名、品牌的伏字); 达不到 → 仍待审. 模型不写新字.
   判为保留的处与模型填的字一样沿用 (``unmask_word.keep_filled``、``cached_rulings``), 没答 / 请求失败 / 没配模型时照旧保留.
 - (Q568, 清单 R-83、A-33) 逐题认没作答 (``declined``): 整段答复合规、某一题的理由像拒答或在讲内容顾虑, 又没有一个有把握的唯一赢家时,
-  这一题按「没答」处理, 不套用、不留存、不沿用库里这类旧分数, 不当成「判为保留」或「候选都否掉」; 主用没作答的交备用型号, 各类词一样;
-  两个都没作答的处留在审核里, 下次照常重问.
+  这一题按「没答」处理, 不套用、不留存, 不当成「判为保留」或「候选都否掉」; 主用没作答的交备用型号, 各类词一样;
+  两个都没作答的处留在审核里, 下次照常重问. 库里记下的答复 (新格式的 ``model_reason`` / ``scores``, 旧格式的 ``reason`` / ``confidence``,
+  见 ``recorded_answer``) 按现在的门槛算没作答的不沿用、重问, 重问答了按新答复走, 不当现值保护.
 - 旧格式 (一题只回一个答案) 时填好的处靠库里的记录保住; 当时的留存不拿来填待审处 (看不出别的候选的分), 照新格式问.
 """
 
@@ -137,9 +138,9 @@ class UnmaskAnswer(BaseModel):
 
 
 DEFAULT_MIN_FILL = 0.2
+"""没有候选达到门槛时, 最高分至少要有多少才填 (``unmask.min_fill_confidence`` 的默认值; 用户 12-31)."""
 DEFAULT_MIN_CONFIDENCE = 0.8
 """``unmask.min_confidence`` 的默认值; ``declined`` 里理由明确拒答的题要达到它才算有把握的唯一赢家."""
-"""没有候选达到门槛时, 最高分至少要有多少才填 (``unmask.min_fill_confidence`` 的默认值; 用户 12-31)."""
 
 
 def pick(
@@ -194,7 +195,8 @@ def declined(
     min_confidence: float = DEFAULT_MIN_CONFIDENCE,
 ) -> bool:
     """这一题是不是模型没作答、要交备用型号 (清单 R-83、A-33 的通用识别): 理由像拒答 (``refused``) 或提到内容上的顾虑
-    (``concerned``), 且没有一个有把握的唯一赢家: ``options`` 里独占最高分、不是 ``KEEP_OPTION``、分数不低于 ``min_fill``.
+    (``concerned``), 且没有一个有把握的唯一赢家: ``options`` 里独占最高分、不是 ``KEEP_OPTION``, 分数不低于门槛
+    (理由像拒答的取 ``min_confidence``, 只提到顾虑的取 ``min_fill``).
 
     只认「答没答」, 不判内容是什么, 各类词一样."""
     explicit = refused(reason)
@@ -210,6 +212,31 @@ def declined_for_sure(reason: str, scores: Mapping[str, float], options: Sequenc
     """不看门槛就能认定没作答的题 (``declined`` 的门槛都取 0): 没有独占最高分的非「保留原样」候选. 删留存与清记录只按它;
     只在门槛下才算没作答的 (有正分的唯一赢家但没达到门槛) 只是不沿用、重问, 不删."""
     return declined(reason, scores, options, 0.0, 0.0)
+
+
+_MODEL_PART = re.compile(r"^(?:大模型裁决|大模型判定不是审查打码[^:]*): (?P<tail>.*)$", re.DOTALL)
+"""记录理由里模型说的那一段 (``apply_rulings`` / ``_keep_span`` 写的前缀之后)."""
+
+
+def recorded_answer(span: UnmaskSpan) -> tuple[str, dict[str, float], tuple[str, ...]]:
+    """库里一处记下的模型答复: (理由, 各选项的分, 打过分的选项). 理由取 ``model_reason``, 旧记录没有的取 ``reason`` 里模型说的那一段;
+    分数取 ``scores``, 旧记录没有的按填的字与把握度算 (``{fill: confidence}``). 主库迁移 d7a1f09b3c24 的 ``_clean`` 取法相同."""
+    part = _MODEL_PART.match(span.reason or "")
+    said = span.model_reason or (part["tail"] if part else "")
+    scores = dict(span.scores)
+    if not scores and span.fill and span.confidence is not None:
+        scores = {span.fill: span.confidence}
+    seen = (*span.options, KEEP_OPTION) if KEEP_OPTION in scores else tuple(span.options)
+    return said, scores, seen
+
+
+def recorded_declined(
+    span: UnmaskSpan, min_fill: float = DEFAULT_MIN_FILL, min_confidence: float = DEFAULT_MIN_CONFIDENCE
+) -> bool:
+    """库里这一处记下的答复按现在的门槛算没作答 (``declined``): 不沿用、要重问, 重问答了按新答复走, 不当现值保护.
+    删留存、清记录只按 ``declined_for_sure``."""
+    said, scores, seen = recorded_answer(span)
+    return declined(said, scores, seen, min_fill, min_confidence)
 
 
 def is_model_kept(span: UnmaskSpan) -> bool:
@@ -598,7 +625,7 @@ def apply_rulings(
     """按 ``pick`` 把答案套进记录: 那一处改为已还原 (``method=llm``), 还原后的值同步改; 其余原样. 返回新记录 (不改入参).
 
     ``held`` 是填着模型答案的现有记录: 新答案里两个以上达到门槛时那一处退回待审; 否则只有把握度更高才换, 不更高就保持原来那一处.
-    原来那一处当初没作答 (``UNMASK_REASK_REASON``) 而这次答了的, 不保护旧值, 按这次的答复走.
+    原来那一处当初没作答 (``UNMASK_REASK_REASON``, 或 ``recorded_declined``) 而这次答了的, 不保护旧值, 按这次的答复走.
     ``contexts`` 是题号 → 得出该答案时发给模型的文字, 记到套了这个答案的处上 (``asked_context``).
     带「保留原样」的题按 ``_keep_span`` 套 (Q568). ``asked_only`` 时只动 ``questions`` 里有题的处 (同一轮补问「保留原样」用)."""
     by_key = {(q.field, q.start, q.masked): q for q in questions}
@@ -635,8 +662,17 @@ def apply_rulings(
             if ruling is None and before is not None and is_model_kept(before):
                 spans.append(before)  # (Q568) 没答 / 请求失败: 模型判的保留照旧
                 continue
-            # 旧值当初没作答 (主库迁移标的), 这次答了: 旧值不当现值保护, 完全按这次的答复 (选不出就退回打码、进待审)
-            if before is not None and before.reason == UNMASK_REASK_REASON and ruling is not None and ruling.scores:
+            # 模型给的旧值当初没作答 (主库迁移标的, 或记下的答复按现在的门槛算没作答), 这次答了: 旧值不当现值保护,
+            # 完全按这次的答复 (选不出就退回打码、进待审). 规则给的、待模型复核的旧字不在此列
+            if (
+                before is not None
+                and ruling is not None
+                and ruling.scores
+                and (
+                    before.reason == UNMASK_REASK_REASON
+                    or (before.method is UnmaskMethod.LLM and recorded_declined(before, min_fill, min_confidence))
+                )
+            ):
                 before = None
             held_old = before is not None and is_reference_held(before)
             higher = picked is not None and before is not None and (held_old or picked[1] > (before.confidence or 0))
@@ -733,10 +769,7 @@ def cached_rulings(
         for span in old.spans:
             if span.start != question.start or span.masked != question.masked:
                 continue
-            seen = (*span.options, KEEP_OPTION) if KEEP_OPTION in span.scores else tuple(span.options)
-            if declined(
-                span.model_reason, span.scores, seen, min_fill, min_confidence
-            ):  # 旧记录里没作答时打的分不沿用, 重新问
+            if recorded_declined(span, min_fill, min_confidence):  # 记下的是没作答 (新旧格式都认): 不沿用, 重新问
                 break
             if is_model_kept(span) and (question.field, question.start, question.masked) in sourced:
                 break  # 判保留时没有来源写法, 现在有了: 重新问

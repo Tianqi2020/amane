@@ -3,13 +3,13 @@
 当前行和已取代的历史行都算, 逐处:
 - 删 ``model_unanswered`` 键;
 - ``reason`` 里去掉按词表留给人定的那一段固定文字, 其余理由保留;
-- 记着 ``model_unanswered``、或理由判为没作答的 (``aggregate.unmask_llm.declined``; 理由取 ``model_reason``, 旧记录没有的取
-  ``reason`` 里大模型那一段): 清掉那次的分数、理由、发出的文字、型号; 模型填的处保留把握度 (重刮时照常重问), 值不动;
+- 记着 ``model_unanswered``、或不看门槛就判为没作答的 (``aggregate.unmask_llm.declined_for_sure``; 理由与分数的取法同
+  ``aggregate.unmask_llm.recorded_answer``): 清掉那次的分数、理由、发出的文字、型号; 模型填的处保留把握度 (重刮时照常重问), 值不动;
   模型据此判的保留改回待审, ``pending`` 随之重算.
 
 ``TAGS`` 行不动.
 
-认「没作答」用本文件里的内置快照 (``utils.refusal`` 与 ``aggregate.unmask_llm.declined`` 在写这条迁移时的规则), 迁移不引用会变的应用代码.
+认「没作答」用本文件里的内置快照 (``utils.refusal`` 与 ``aggregate.unmask_llm.declined_for_sure`` 在写这条迁移时的规则), 迁移不引用会变的应用代码.
 ``restored`` 不变 (保留不改文字).
 
 Revision ID: d7a1f09b3c24
@@ -30,7 +30,7 @@ down_revision: str | None = "c623b4d8a1f7"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
-_LIST_REASON = re.compile(r"(?:; )?[^;]*?」, 按设置留给人定")
+_LIST_REASON = re.compile(r"(?:^|; )[^;「」]*「[^」]*」, 按设置留给人定")
 _KEEP_OPTION = "保留原样"
 _BATCH = 500
 _REASK_REASON = "模型没作答, 重刮时再问"
@@ -90,6 +90,33 @@ _CONCERN = re.compile(
     r"性化|性内容|性內容|性暴力|性侵|内容政策|內容政策|(?<![\u3400-\u9fff])性的|\bsexual|\bcontent\s+polic(?:y|ies)",
     re.IGNORECASE,
 )
+_CAUSE = re.compile(
+    r"涉及|牵涉|牽涉|因为|因為|由于|由於|出于|出於|鉴于|鑑於|基于|基於|考虑到|考慮到|(?<![原起])因(?![此而])"
+    r"|に関(?:する|わる|して)|に触れ|に当た|にあた|に該当|ため|ので"
+    r"|政策|规定|規定|规范|規範|准则|準則|指南|ガイドライン|ポリシー|規約"
+    r"|\bbecause\b|\bdue\s+to\b|\bowing\s+to\b|\binvolv|\bconcern|\bregarding\b|\brelat(?:es|ed|ing)\s+to\b"
+    r"|\bpolic(?:y|ies)\b|\bguidelines?\b|\bagainst\b|\bviolat|\bbreach",
+    re.IGNORECASE,
+)
+_ANSWER_BASIS = re.compile(
+    # 打码类依据: 这一处是专名、人名、地名、品牌、片商、符号或占位, 不是被盖住的字
+    r"专名|專名|专有名词|專有名詞|固有名詞|人名|地名|品牌|商标|商標|片商|厂牌|廠牌|ブランド|メーカー|レーベル|符号|符號|记号|記號|記号|占位"
+    r"|(?:不是|并非|並非|不属于|不屬於|不算|当作|當作|当成|當成)[^。！？!?；;，,]{0,6}?(?:审查|審查|被盖住|被蓋住)"
+    r"|\bproper\s+(?:noun|name)|\b(?:personal|person['’]s|place|brand|maker|studio|label)\s+names?\b|\bbrand\b"
+    r"|\btrademark|\bplaceholder|\bsymbol|\bnot\s+(?:a\s+)?censor|\bisn['’]t\s+(?:a\s+)?censor"
+    # 说不准
+    r"|无法判断|無法判斷|难以判断|難以判斷|判断不了|判斷不了|无法确定|無法確定|不能确定|不能確定|不确定|不確定|拿不准|拿不準|说不准|說不準"
+    r"|分不清|区分不了|區分不了|无法区分|無法區分|看不出|不清楚|不明|信息不足|資訊不足|上下文不足|上下文不够|上下文不夠"
+    r"|依据不足|依據不足|证据不足|證據不足|无法同时|無法同時|说得通|說得通|都有可能|都合理"
+    r"|(?:答案|写法|寫法|说法|說法|结果|結果|读法|讀法|两处|兩處|两边|兩邊)[^。！？!?；;]{0,6}?不(?:同|一)"
+    r"|わからない|分からない|判断できない|判別できない|特定できない|断定できない"
+    r"|\bunclear\b|\buncertain|\bnot\s+sure\b|\b(?:can['’]t|cannot)\s+(?:tell|determine|distinguish)|\bambiguous"
+    r"|\binsufficient|\bnot\s+enough\s+(?:context|information|evidence)|\bplausible\b|\bboth\s+(?:are\s+|seem\s+)?(?:possible|likely)\b"
+    # 候选合不合
+    r"|不通顺|不通順|不自然|对不上|對不上|都不对|都不對|不符合(?:上下文|语境|語境|文意)|(?:最|更)(?:自然|通顺|通順|吻合|贴切|貼切)"
+    r"|合わない|当てはまらない|\bfits?\b|\bfitting\b|\bmatch(?:es|ing)?\b|\bmakes?\s+(?:no\s+)?sense\b",
+    re.IGNORECASE,
+)
 _QUOTED = re.compile(r"「[^「」]*」|『[^『』]*』|“[^“”]*”")
 _THINK = re.compile(r"<think>.*?</think>", re.DOTALL)
 
@@ -101,7 +128,11 @@ def _refused(reason: str) -> bool:
     answer = _QUOTED.sub("…", answer)
     if _RULING_DECLINED.search(answer) is not None:
         return True
-    return _CONCERN.search(answer) is not None and _DECLINED_WEAK.search(answer) is not None
+    if _DECLINED_WEAK.search(answer) is None:
+        return False
+    if _CONCERN.search(answer) is not None:
+        return True
+    return _CAUSE.search(answer) is not None and _ANSWER_BASIS.search(answer) is None
 
 
 def _declined(reason: str, scores: dict[str, float], options: list[str]) -> bool:

@@ -76,6 +76,7 @@ from .rulings import (
     current_scope,
     current_task_id,
     declined_answer,
+    declined_ids,
 )
 
 logger = structlog.get_logger()
@@ -641,10 +642,12 @@ class _BaseAdjudicator:
         )
 
         def answered(text: str) -> dict[int, SuggestRuling] | None:
+            """没作答的题不算 (``declined_ids``, 与检查、首次清理同一认法: 没给结论、理由像拒答); 给了结论的照用."""
             parsed = parse_review_rulings(text, kind, questions)
             if parsed is None:
                 return None
-            return {i: ruling for i, ruling in parsed.items() if not is_ruling_refusal(ruling.reason)}
+            dropped = declined_ids("review_suggest", text)
+            return {i: ruling for i, ruling in parsed.items() if i not in dropped}
 
         got = None if asked.text is None else answered(asked.text)
         if asked.primary is None:
