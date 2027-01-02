@@ -4062,10 +4062,6 @@
         "label": "Restore deleted sensitive genres",
         "description": "DMM's Japanese genres no longer list rape, gangbang, molester, training, hypnosis and drunk (r18dev keeps only English names). Added back when the maker site or DMM's own genres (DMM, r18dev, MGS) give them, or at least two archive sites do; a genre given by only one archive site is not added and goes to review (it can be added per item on the review page). The evidence (which sources, how strong) is kept in the restore record"
       },
-      "minor_words": {
-        "label": "Also restore words about minors",
-        "description": "Words about minors (中学生, JK, ロリ, ...) are restored like any other word by default; only ones with several possible readings (J● can be JK/JC/JS) go to review (these words end up in organized folder names and Emby). When off they always go to review and stay masked in the title"
-      },
       "tag_exclude_sources": {
         "label": "Sources not trusted for restored genres",
         "description": "When adding back deleted genres, do not use these sources as evidence (e.g. when an archive site's genres prove unreliable). Already scraped titles need a rescrape; the Unmask tab on the review page shows how many titles each source gave a genre alone, which was therefore not added",

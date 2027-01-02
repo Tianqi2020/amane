@@ -24,6 +24,7 @@ if TYPE_CHECKING:
 
 F = MetadataField
 DMM, JAVDB, OFFICIAL, NFO_SITE = str(SiteName.DMM), str(SiteName.JAVDB), str(SiteName.OFFICIAL), str(SiteName.LOCAL_NFO)
+JAVBUS = str(SiteName.JAVBUS)
 
 NFO = """<?xml version="1.0" encoding="UTF-8"?>
 <movie>
@@ -71,7 +72,6 @@ def _handler(
     anchors: dict[ContentType, list[str]] | None = None,
     preferred_fields: list[MetadataField] | None = None,
     unmask: bool = True,
-    minor_words: bool = True,
 ) -> ScrapeHandler:
     scraping: dict[str, object] = {}
     if routes is not None:
@@ -83,9 +83,7 @@ def _handler(
     hot = HotSettings(
         scraping=ScrapingConfig.model_validate(scraping),
         nfo_import=NfoImportConfig(),
-        unmask=UnmaskConfig(enabled=unmask).model_copy(
-            update={"minor_words": minor_words}
-        ),  # 设置层已恒为开, 测试直接改字段造「还原不了」,
+        unmask=UnmaskConfig(enabled=unmask),
     )
     return ScrapeHandler(
         repo=repo,
@@ -257,9 +255,11 @@ async def test_text_anchor_is_inert_outside_route(repo: Repository, resource_sto
 async def test_masked_field_swaps_to_clean_source(
     repo: Repository, resource_store: ResourceStore, clean: str, title: str, source: str, pending_records: int
 ) -> None:
-    crawlers = {DMM: _Crawler(title=_MASKED), JAVDB: _Crawler(title=clean)}
+    # 两个来源写法不一, 原位还原定不下, 才轮到换来源
+    other = clean.replace("高生", "校生").replace("JK", "JC")
+    crawlers = {DMM: _Crawler(title=_MASKED), JAVDB: _Crawler(title=clean), JAVBUS: _Crawler(title=other)}
     handler = _handler(
-        repo, resource_store, crawlers, routes=[DMM, JAVDB], anchors={ContentType.CENSORED: [DMM]}, minor_words=False
+        repo, resource_store, crawlers, routes=[DMM, JAVDB, JAVBUS], anchors={ContentType.CENSORED: [DMM]}
     )
 
     result = await handler.handle(_payload(None, legacy=False))
@@ -291,7 +291,7 @@ async def test_masked_field_not_swapped_when_unmask_disabled(repo: Repository, r
 async def test_masked_field_restored_in_place_with_default_settings(
     repo: Repository, resource_store: ResourceStore
 ) -> None:
-    """默认设置 (含 minor_words) 下 ``女子●生`` 在原位还原, 来源不变, 不触发换来源."""
+    """默认设置下 ``女子●生`` 在原位还原, 来源不变, 不触发换来源."""
     crawlers = {DMM: _Crawler(title=_MASKED), JAVDB: _Crawler(title=_CLEAN)}
     handler = _handler(repo, resource_store, crawlers, routes=[DMM, JAVDB], anchors={ContentType.CENSORED: [DMM]})
 

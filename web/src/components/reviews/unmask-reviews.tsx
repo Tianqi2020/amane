@@ -42,7 +42,7 @@ import { OriginLink } from "@/components/common/origin-link";
 
 const PAGE_SIZE = 30;
 const GROUP_PAGE_SIZE = 20;
-const FILTERS = ["pending", "unanswered", "all"] as const;
+const FILTERS = ["pending", "all"] as const;
 
 /** 待审的还原记录条数 (标签页徽标用). */
 export function useUnmaskPendingCount(): number {
@@ -143,11 +143,6 @@ export function SpanRow({
         <Badge size="sm" variant="light" color={STATUS_COLOR[span.status] ?? "gray"}>
           {t(`unmask.status.${span.status}`)}
         </Badge>
-        {span.status === "review" && span.model_unanswered && (
-          <Badge size="sm" variant="light" color={toneColor("warning")}>
-            {t("unmask.unanswered")}
-          </Badge>
-        )}
         {span.method != null && (
           <Badge variant="light" size="sm">
             {t(`unmask.method.${span.method}`)}
@@ -637,7 +632,6 @@ export function UnmaskReviews({ metadataId }: { metadataId?: number }) {
         ? { metadata_id: metadataId, offset: 0, limit: 50 }
         : {
             pending_only: filter === "pending",
-            unanswered: filter === "unanswered",
             offset: (page - 1) * PAGE_SIZE,
             limit: PAGE_SIZE,
             sort: sortBy,

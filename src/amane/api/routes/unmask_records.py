@@ -100,7 +100,6 @@ async def list_unmask_records(
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     sort: UnmaskSortField | None = None,  # (fork)
     order: SortOrder | None = None,  # (fork)
-    unanswered: bool = False,  # (fork) 只看主模型没作答、留给用户定的 (minor 类)
 ) -> UnmaskRecordListResponse:
     rows, total = await repo.page_unmask_records(
         pending_only=pending_only,
@@ -110,7 +109,6 @@ async def list_unmask_records(
         limit=limit,
         sort=sort,
         order=order,
-        unanswered=unanswered,
     )
     return UnmaskRecordListResponse(items=await _items(repo, rows), total=total)
 

@@ -232,7 +232,7 @@ class FacetDedupRejudger(RowRejudger):
         if not masked or not fulls:
             return RejudgeOutcome.KEEP, "组里没有「打码 / 通配写法 + 完整写法」, 重审不处理", {}
         hot = self._hot.unmask
-        options = UnmaskOptions(lexicon_auto=hot.lexicon_auto, maker_masks=hot.maker_masks, minor_words=hot.minor_words)
+        options = UnmaskOptions(lexicon_auto=hot.lexicon_auto, maker_masks=hot.maker_masks)
         live = {e.name: e for e in await self._repo.list_facet_dedup_entities(row.kind)}
         gone = [n for n in row.names if n not in live]
         if gone:

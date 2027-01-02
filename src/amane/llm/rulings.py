@@ -4,9 +4,10 @@
 同一部片重刮结果可复现, 也省时间和额度. 同一档 Claude 型号之间的版本升级 (opus 5.5 → 5.6) 照旧复用, 换档或换别家模型才重问.
 答复只存原文, 每次照当前代码重新解析, 改解析规则不用作废留存.
 
-属于「项目处理结果」(第二层): 只追加, 不覆盖、不删除, 数据管理页不提供清空.
+属于「项目处理结果」(第二层): 只追加, 不覆盖, 数据管理页不提供清空. 只删一种: 不能用的答复 (拒答、没作答、少答、解析不了),
+复用时这次的检查通不过就删 (``discard``); 以前记下的拒答第一次打开时清一次 (``_purge_declined``, 先备份).
 强制重新裁决 (刮削载荷 ``readjudicate``) 时照常调用模型, 新答复追加一条, 同键的旧答复标 ``superseded_by`` 指向新的.
-请求失败、空答复、解析不出或含拒答的答复不留存, 下次照常重问.
+请求失败、空答复、解析不出或含拒答的答复不留存也不沿用, 下次照常重问.
 
 条目与任务: 裁决发生在写库之前, 新片此时还没有条目 id; 刮削写库后由 ``attach_scope_metadata`` 补上本次记下的各条.
 任务号取自 worker 设定的任务上下文 (``observability.get_task_id``).
@@ -17,7 +18,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import re
 import sqlite3
+from collections import Counter
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -31,9 +34,11 @@ import aiosqlite
 import structlog
 
 from .. import failures  # (fork)
+from ..aggregate.unmask_llm import UnmaskAnswer, declined
 from ..observability import get_task_id
-from ..store_backup import backup_if_columns_missing
+from ..store_backup import backup_if_columns_missing, backup_if_outdated
 from ..utils.claude_models import model_line
+from ..utils.refusal import is_ruling_refusal
 
 if TYPE_CHECKING:
     from .fallback import FallbackEvent
@@ -83,6 +88,9 @@ CREATE TABLE IF NOT EXISTS llm_calls (
 )
 """
 
+_PURGED_VERSION = 1
+"""``PRAGMA user_version``: 达到它表示以前记下的拒答答复已清过."""
+
 _INDEXES = (
     "CREATE INDEX IF NOT EXISTS ix_rulings_key ON rulings(key)",
     "CREATE INDEX IF NOT EXISTS ix_rulings_task ON rulings(task_id)",
@@ -113,6 +121,22 @@ class CallSignature:
     def key(self, system: str, user: str) -> str:
         extra = _sha256(self.key_extra)
         return _sha256(f"{self.model}\x00{self.params_json()}\x00{extra}\x00{system}\x00{user}")
+
+
+def _declined_answer(kind: str, response: str) -> bool:
+    """整条答复是拒答; 打码还原另看每一题有没有没作答的 (``unmask_llm.declined``, 候选取那一题打分的键)."""
+    if is_ruling_refusal(response):
+        return True
+    if kind != "unmask":
+        return False
+    body = re.search(r"\{.*\}", re.sub(r"<think>.*?</think>", "", response, flags=re.DOTALL), re.DOTALL)
+    if body is None:
+        return False
+    try:
+        answer = UnmaskAnswer.model_validate_json(body.group())
+    except ValueError:
+        return False
+    return any(declined(item.reason, item.scores, list(item.scores)) for item in answer.rulings)
 
 
 def _line_of(model: str) -> tuple[str, str]:
@@ -231,6 +255,7 @@ class RulingStore:
                     # (fork) 旧库要补列: 先备份, 做不成就不打开
                     wanted = {"rulings": _APPENDED_COLUMNS}
                     await asyncio.to_thread(backup_if_columns_missing, self._db_path, wanted)
+                    await asyncio.to_thread(backup_if_outdated, self._db_path, _PURGED_VERSION)
                     conn = await aiosqlite.connect(self._db_path)
                     await conn.execute("PRAGMA journal_mode=WAL")
                     await conn.execute(_SCHEMA)
@@ -239,6 +264,7 @@ class RulingStore:
                     for statement in _INDEXES:
                         await conn.execute(statement)
                     await conn.commit()
+                    await _purge_declined(conn)
                     self._conn = conn
         return self._conn
 
@@ -270,6 +296,13 @@ class RulingStore:
                 if _line_of(model) == wanted and replace(signature, model=model).key(system, user) == row[3]:
                     return KeptRuling(id=int(row[0]), response=str(row[1]), model=_answered_by(row[4], model))
         return None
+
+    async def discard(self, ruling_id: int) -> None:
+        """删掉一条不能用的答复. 被它取代的旧行仍算已取代 (不复活旧答复)."""
+        conn = await self._ensure()
+        async with self._lock:
+            await _delete(conn, ruling_id)
+            await conn.commit()
 
     async def append(self, record: RulingRecord) -> int:
         """追加一条; 同键里原先没被取代的各条都标为被它取代. 返回新 id."""
@@ -355,6 +388,29 @@ class RulingStore:
         if self._conn is not None:
             await self._conn.close()
             self._conn = None
+
+
+async def _delete(conn: aiosqlite.Connection, ruling_id: int) -> None:
+    """不提交. 指向它的 ``superseded_by`` 改指那些行自己: 仍算已取代, 也不留悬空的引用."""
+    await conn.execute("UPDATE rulings SET superseded_by=id WHERE superseded_by=?", (ruling_id,))
+    await conn.execute("DELETE FROM rulings WHERE id=?", (ruling_id,))
+
+
+async def _purge_declined(conn: aiosqlite.Connection) -> None:
+    """以前记下的拒答答复清一次 (调用前已备份). 日志只记条数, 不记答复原文."""
+    async with conn.execute("PRAGMA user_version") as cur:
+        row = await cur.fetchone()
+    if row is not None and row[0] >= _PURGED_VERSION:
+        return
+    await conn.execute("BEGIN IMMEDIATE")
+    async with conn.execute("SELECT id, kind, response FROM rulings") as cur:
+        found = [(int(r[0]), str(r[1])) async for r in cur if _declined_answer(str(r[1]), str(r[2]))]
+    for ruling_id, _ in found:
+        await _delete(conn, ruling_id)
+    await conn.execute(f"PRAGMA user_version = {_PURGED_VERSION}")
+    await conn.commit()
+    if found:
+        logger.info("declined rulings purged", total=len(found), by_kind=dict(Counter(kind for _, kind in found)))
 
 
 async def _append_columns(conn: aiosqlite.Connection) -> None:

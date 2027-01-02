@@ -21,9 +21,6 @@
 
 词表里没有能填的词、也没有来源的打码见 ``_unrecognized``: 多数保留, 站点打码 (●) 里判不出是什么的进审核.
 
-「中学生」「JK」「ロリ」等词 (词表 ``minor``) 是片商的营销话术: 日本影片的出演者都是成年人 (用户 12-18), 与别的词一样按依据还原,
-不再有任何特殊对待 (设置 ``unmask.minor_words`` 已弃用、恒为开).
-
 取值来自旧 NFO 时, MDCx 补过的位置 (别的来源在那里打码) 先重新打码再走上面的判定, 定不了的沿用 NFO 的字.
 
 (fork) 防填错 (``unmask_guards``): 项目符号、地名、型号、叠字、只露一个假名的, 词表不自动填 (只露一个假名的交大模型判);
@@ -188,9 +185,6 @@ class UnmaskOptions(BaseModel):
     """没有来源明文时, 词表与规则定下的直接填; 关闭则这些也进审核."""
     maker_masks: bool = True
     """还原片商自己的伏字."""
-    minor_words: bool = True
-    """(用户 12-18: 日本影片的演员都是成年人, 「JK」「ロリ」等是营销话术, 与别的词同样还原) 设置层 ``unmask.minor_words`` 已恒为开;
-    这里只留给单元测试构造「还原不了」的打码."""
 
 
 class UnmaskSpan(BaseModel):
@@ -234,9 +228,6 @@ class UnmaskSpan(BaseModel):
     model: str = Field(default="", exclude_if=lambda value: not value)
     """(fork) 给这一处打分的大模型型号 (实际作答的; 读不到具体型号时是请求时的型号名). 空 = 没问过或记录早于此字段;
     空时不写进记录."""
-    model_unanswered: bool = Field(default=False, exclude_if=lambda value: not value)
-    """(fork) 主用模型对这一处没作答, 而它涉及词表 ``minor`` 类: 没交备用型号, 留在审核里待用户定 (用户 12-31, 审核页可单独筛出).
-    假时不写进记录."""
 
 
 def shown_scores(span: UnmaskSpan) -> dict[str, float | None]:
@@ -271,8 +262,6 @@ class Lexicon:
     """审核时优先建议的词 (2018 年起片商同样打码、统计上多半是它的写法)."""
     kyousei_left: tuple[str, ...] = ()
     """「強●」左侧以这些结尾、右侧只是标点或句末时不按強姦定 (「アクメ強●!」)."""
-    minor: frozenset[str] = frozenset()
-    """涉及未成年的词: 不论依据都不自动填 (除非设置放开)."""
     attested: Mapping[str, int] = dataclass_field(default_factory=dict)
     """打码样式 (词里打码的字写成 ●) → r18dev 全库标题里出现的部数. 由 ``scripts/unmask_attest.py`` 生成."""
     censored_genres: tuple[tuple[str, ...], ...] = ()
@@ -292,7 +281,6 @@ class _LexiconFile(BaseModel):
     kyou_kyousei_right: list[str]
     kyou_kyousei_left: list[str] = Field(default_factory=list)
     review_suggestions: list[str]
-    minor: list[str] = Field(default_factory=list)
     censored_genres: list[list[str]] = Field(default_factory=list)
     attested: dict[str, int] = Field(default_factory=dict)
     fallback: dict[str, str] = Field(default_factory=dict)
@@ -312,7 +300,6 @@ def load_lexicon() -> Lexicon:
         kyousei_right=tuple(raw.kyou_kyousei_right),
         kyousei_left=tuple(raw.kyou_kyousei_left),
         suggestions=tuple(raw.review_suggestions),
-        minor=frozenset(raw.minor),
         attested=dict(raw.attested),
         censored_genres=tuple(tuple(group) for group in raw.censored_genres),
         fallback=dict(raw.fallback),
@@ -970,39 +957,6 @@ class _Where:
         )
 
 
-def could_be_minor(text: str, s: int, e: int, fill: str, lexicon: Lexicon) -> bool:
-    """(fork) 这处打码 (``text[s:e]``) 换成 ``fill`` 后, 盖着它的地方是不是 (或可能是) 词表 ``minor`` 类里的词: 词里别的打码字当任意字.
-    ``fill`` 给打码字本身 = 看它可能还原成什么."""
-    restored = text[:s] + fill + text[e:]
-    end = s + len(fill)
-    return any(
-        all(a == b or a in MASK_CHARS for a, b in zip(restored[at : at + len(word)], word, strict=True))
-        for word in lexicon.minor
-        for at in range(max(0, s - len(word) + 1), min(end, len(restored) - len(word) + 1))
-    )
-
-
-def _minor_word(text: str, s: int, e: int, fill: str, lexicon: Lexicon) -> str | None:
-    """填上 ``fill`` 之后, 盖住这处打码的涉及未成年的词."""
-    restored = text[:s] + fill + text[e:]
-    for word in sorted(lexicon.minor, key=len, reverse=True):
-        at = restored.find(word, max(0, s - len(word) + 1))
-        while at != -1 and at < e:
-            if at + len(word) > s:
-                return word
-            at = restored.find(word, at + 1)
-    return None
-
-
-_MINOR_REASON = "涉及未成年的词「{}」, 按设置留给人定"
-
-
-def _minor_blocked(text: str, s: int, e: int, span: UnmaskSpan, options: UnmaskOptions, lexicon: Lexicon) -> bool:
-    """关了「涉及未成年的词也还原」时, 证据定下的字若拼出这样的词就不自动填."""
-    fill = span.fill or span.suggestion
-    return not options.minor_words and fill is not None and _minor_word(text, s, e, fill, lexicon) is not None
-
-
 _EVIDENCE_SIDE = 4
 """同片证据: 打码两侧各取几个字当上下文."""
 _EVIDENCE_MIN_CONTEXT = 3
@@ -1213,20 +1167,6 @@ def _judge(
         return where.span(UnmaskStatus.KEPT, reason=UNRECOGNIZED_MARK if symbol else guards.BULLET_REASON)
     if fills:
         distinct = sorted(set(fills.values()))
-        minor = (
-            None if options.minor_words or len(distinct) != 1 else _minor_word(base.text, s, e, distinct[0], lexicon)
-        )
-        if minor is not None:
-            return where.span(
-                UnmaskStatus.REVIEW,
-                method=UnmaskMethod.SOURCE,
-                word=minor,
-                grade=_source_grade(sorted(fills)),
-                sources=dict(fills),
-                options=distinct,
-                suggestion=distinct[0],
-                reason=_MINOR_REASON.format(minor),
-            )
         if len(distinct) == 1:
             return where.span(
                 UnmaskStatus.APPLIED,
@@ -1277,7 +1217,7 @@ def _judge(
                 if found
                 else None
             )
-            if evidence is not None and not _minor_blocked(base.text, s, e, evidence, options, lexicon):
+            if evidence is not None:
                 return evidence
         if guards.letter_before_digit(base.text, s, e):
             return where.span(UnmaskStatus.KEPT, reason=guards.LETTER_DIGIT_REASON)
@@ -1296,11 +1236,6 @@ def _judge(
     assert decision.fill is not None
     assert decision.word is not None
     reason = guards.option_reason(base.text, base.breaks, s, e, decision.fill, decision.word)
-    # (fork) 「只露一个假名」这一道不管未成年相关的词 (「幼…」与 ``minor``): 它们的判定保持原样.
-    if reason == guards.WEAK_KANA_REASON and (
-        decision.word.startswith("幼") or _minor_word(base.text, s, e, decision.fill, lexicon) is not None
-    ):
-        reason = None
     if reason is not None:
         if guards.letter_before_digit(base.text, s, e):
             reason = guards.LETTER_DIGIT_REASON
@@ -1313,7 +1248,7 @@ def _judge(
             if found
             else None
         )
-        if evidence is not None and not _minor_blocked(base.text, s, e, evidence, options, lexicon):
+        if evidence is not None:
             return evidence
         if decision.cls is LexiconClass.MAKER and not options.maker_masks:
             return where.span(UnmaskStatus.KEPT, reason=reason)
@@ -1326,14 +1261,10 @@ def _judge(
             suggestion=decision.fill,
             reason=guards.ASK_MODEL_REASON,
         )
-    minor = None if options.minor_words else _minor_word(base.text, s, e, decision.fill, lexicon)
     reason = decision.reason
     candidates = list(decision.options)
     if decision.cls is LexiconClass.MAKER and not options.maker_masks:
         status = UnmaskStatus.KEPT
-    elif minor is not None:
-        status = UnmaskStatus.REVIEW
-        reason = "; ".join(r for r in (reason, _MINOR_REASON.format(minor)) if r)
     else:
         status = UnmaskStatus.REVIEW
         if options.lexicon_auto:

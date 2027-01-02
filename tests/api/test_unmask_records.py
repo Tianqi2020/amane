@@ -78,15 +78,6 @@ async def test_list_shows_spans_tags_and_pending_filter(client: AsyncClient, rep
     pending = (await client.get("unmask-records", params={"pending_only": True})).json()
     assert [item["field"] for item in pending["items"]] == ["title"]
 
-    # (fork) 主模型没作答 (minor 类) 的待审单独筛
-    assert (await client.get("unmask-records", params={"unanswered": True})).json()["total"] == 0
-    marked = _title()
-    marked.spans[0] = marked.spans[0].model_copy(update={"model_unanswered": True})
-    await repo.record_unmask(metadata_id, [marked], tags=_tags())
-    only = (await client.get("unmask-records", params={"unanswered": True})).json()
-    assert [item["field"] for item in only["items"]] == ["title"] and only["total"] == 1
-    assert only["items"][0]["spans"][0]["model_unanswered"] is True
-
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_resolve_writes_decisions_and_queues_cached_rescrape(

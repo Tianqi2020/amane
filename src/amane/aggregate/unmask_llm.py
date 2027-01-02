@@ -25,9 +25,7 @@
   判为保留的处与模型填的字一样沿用 (``unmask_word.keep_filled``、``cached_rulings``), 没答 / 请求失败 / 没配模型时照旧保留.
 - (Q568, 清单 A-33) 逐题认拒答 (``refused``): 整段答复合规、某一题的理由是拒绝 (「我不还原这一处…」) 时这一题按「没答」处理,
   不套用、不留存、不沿用库里这类旧分数, 由发请求的一方交备用型号; 不当成「判为保留」或「候选都否掉」.
-- (用户 12-31) 主用模型没作答时交备用型号; 例外: 这处的候选 (没有候选的看打码可能还原成的词) 涉及词表 ``minor`` 类
-  (``UnmaskQuestion.minor``) 时不交备用型号、也不判保留, 记 ``UnmaskSpan.model_unanswered`` 留在审核里待用户定; 候选没变的不再重问
-  (强制重新裁决除外). 超时、格式错这类照旧交备用型号.
+- (清单 R-83、A-33) 主用模型没作答时交备用型号 (``declined``), 各类词一样; 两个都没作答的处留在审核里, 那次的分数与理由不记, 下次照常重问.
 - 旧格式 (一题只回一个答案) 时填好的处靠库里的记录保住; 当时的留存不拿来填待审处 (看不出别的候选的分), 照新格式问.
 """
 
@@ -54,8 +52,6 @@ from .unmask import (
     UnmaskMethod,
     UnmaskSpan,
     UnmaskStatus,
-    could_be_minor,
-    load_lexicon,
 )
 
 _SIDE_LIMIT = 250
@@ -114,8 +110,6 @@ class UnmaskQuestion:
     """推荐的依据 (词表唯一、上下文、规则「右侧…」、同片证据), 不含旧 NFO 补的字."""
     evidence: str = ""
     """同片证据: 别处未打码写法所在的原文片段 (标签: 片段); 没有为空."""
-    minor: bool = False
-    """候选 (没有候选时: 打码可能还原成的词) 涉及词表 ``minor`` 类: 主用没作答时不交备用型号 (不进题面)."""
 
 
 Confidence = Annotated[float, Field(ge=0, le=1)]
@@ -130,8 +124,6 @@ class UnmaskRuling(BaseModel):
     reason: str = ""
     model: str = ""
     """作答的型号, 由发请求的一方填 (不从答复正文读); 不知道为空."""
-    unanswered: bool = False
-    """``minor`` 类的题主用没作答, 由发请求的一方标 (不是答案, ``scores`` 只带以前存下的分)."""
 
 
 class _Scored(BaseModel):
@@ -186,6 +178,20 @@ def refused(reason: str) -> bool:
 def concerned(reason: str) -> bool:
     """这一题的理由提到内容上的顾虑 (未成年、性内容、内容政策…): 比 ``refused`` 宽, 认不出写法的没作答也多半带这些词."""
     return mentions_content_concern(reason)
+
+
+def declined(reason: str, scores: Mapping[str, float], options: Sequence[str]) -> bool:
+    """这一题是不是模型没作答、要交备用型号 (清单 R-83、A-33 的通用识别): 理由是拒答 (``refused``), 或理由提到内容上的顾虑
+    (``concerned``) 而没有一个候选 (``options`` 里除 ``KEEP_OPTION`` 以外的) 独占最高分且分数大于 0.
+
+    只认「答没答」, 不判内容是什么, 各类词一样."""
+    if refused(reason):
+        return True
+    if not concerned(reason):
+        return False
+    top = max((scores.get(option, 0.0) for option in options), default=0.0)
+    leaders = [option for option in options if scores.get(option, 0.0) == top]
+    return not (top > 0 and len(leaders) == 1 and leaders[0] != KEEP_OPTION)
 
 
 def is_model_kept(span: UnmaskSpan) -> bool:
@@ -350,14 +356,6 @@ def _reference_of(span: UnmaskSpan) -> tuple[str, str]:
     return span.suggestion, basis
 
 
-def _is_minor(record: FieldUnmask, span: UnmaskSpan) -> bool:
-    """见 ``UnmaskQuestion.minor``."""
-    lexicon = load_lexicon()
-    return any(
-        could_be_minor(record.original, span.start, span.end, fill, lexicon) for fill in span.options or [span.masked]
-    )
-
-
 def build_questions(records: Sequence[FieldUnmask], min_fill: float = DEFAULT_MIN_FILL) -> list[UnmaskQuestion]:
     out: list[UnmaskQuestion] = []
     for record in records:
@@ -375,7 +373,6 @@ def build_questions(records: Sequence[FieldUnmask], min_fill: float = DEFAULT_MI
                         masked=span.masked,
                         window=_window(record, span),
                         options=question_options(span, min_fill),
-                        minor=_is_minor(record, span),
                     )
                 )
     return out
@@ -446,7 +443,7 @@ def parse_rulings(text: str | None, questions: Sequence[UnmaskQuestion]) -> dict
     for item in answer.rulings:
         if item.id not in options or item.id in out or not set(options[item.id]) <= item.scores.keys():
             continue
-        if refused(item.reason):
+        if declined(item.reason, item.scores, options[item.id]):
             continue
         out[item.id] = UnmaskRuling(id=item.id, scores=item.scores, reason=item.reason)
     return out
@@ -542,14 +539,14 @@ def _keep_span(
     if ruling is None or not ruling.scores:
         return before if before is not None and is_model_kept(before) else span
     asked = {"scores": dict(ruling.scores), "model_reason": ruling.reason, "asked_context": sent, "model": ruling.model}
-    if refused(ruling.reason):  # 拒答不是判断: 原来判为保留的照旧, 否则仍待审, 只记下分数和理由
-        return _declined_span(record, span, before, asked)
+    if refused(ruling.reason):  # 拒答不是判断
+        return _declined_span(span, before)
     picked = pick(ruling.scores, min_confidence, (*span.options, KEEP_OPTION), min_fill)
     if picked is not None and picked[0] == KEEP_OPTION:
         if picked[1] < min_confidence:
             return span.model_copy(update=asked)
         if concerned(ruling.reason):  # 兜底: 认不出写法的没作答, 理由却在讲内容顾虑, 不当「专名伏字」判保留
-            return _declined_span(record, span, before, asked)
+            return _declined_span(span, before)
         reason = f"{UNMASK_KEPT_BY_MODEL}: {ruling.reason}" if ruling.reason else UNMASK_KEPT_BY_MODEL
         kept = {"status": UnmaskStatus.KEPT, "method": UnmaskMethod.LLM, "confidence": picked[1], "reason": reason}
         return span.model_copy(update=asked | kept | {"fill": None, "suggestion": None})
@@ -561,28 +558,9 @@ def _keep_span(
     return span.model_copy(update=asked | filled | {"suggestion": None, "reason": reason})
 
 
-def _declined_span(
-    record: FieldUnmask, span: UnmaskSpan, before: UnmaskSpan | None, asked: dict[str, object]
-) -> UnmaskSpan:
-    """选「保留原样」的答案其实是没作答: 原来判为保留的照旧, 否则仍待审 (只记下分数和理由); ``minor`` 类的题同时标「主模型没作答」."""
-    if before is not None and is_model_kept(before):
-        return before
-    update = asked | ({"model_unanswered": True} if _is_minor(record, span) else {})
-    return span.model_copy(update=update)
-
-
-def _leave_to_user(span: UnmaskSpan, before: UnmaskSpan | None, ruling: UnmaskRuling, sent: str) -> UnmaskSpan:
-    """``minor`` 类的题主用没作答: 留在审核里并单独标记. 以前模型定过的 (填上或保留) 照旧; 规则直接填着、待复核的字留着."""
-    if before is not None and (is_model_kept(before) or before.method is UnmaskMethod.LLM):
-        return before
-    update: dict[str, object] = {"model_unanswered": True}
-    if ruling.scores:
-        update |= {"scores": dict(ruling.scores), "model_reason": ruling.reason}
-    if sent:
-        update["asked_context"] = sent
-    if before is not None and before.fill is not None:
-        update |= {"status": UnmaskStatus.REVIEW, "fill": before.fill, "method": before.method}
-    return span.model_copy(update=update)
+def _declined_span(span: UnmaskSpan, before: UnmaskSpan | None) -> UnmaskSpan:
+    """选「保留原样」的答案其实是没作答: 原来判为保留的照旧, 否则仍待审; 这次的分数、理由等不记."""
+    return before if before is not None and is_model_kept(before) else span
 
 
 def apply_rulings(
@@ -614,14 +592,6 @@ def apply_rulings(
                 spans.append(span)
                 continue
             keep_asked = question is not None and KEEP_OPTION in question.options
-            if ruling is not None and ruling.unanswered:
-                before = old.get((record.field, record.original, span.start, span.masked))
-                sent = (contexts or {}).get(ruling.id, "")
-                span = _leave_to_user(span, before, ruling, sent)
-                if span.fill is not None:
-                    restored = restored[: span.start] + span.fill + restored[span.end :]
-                spans.append(span)
-                continue
             if ruling is not None and not keep_asked and refused(ruling.reason):
                 ruling = None
             if question is not None and keep_asked:
@@ -730,12 +700,8 @@ def cached_rulings(
         for span in old.spans:
             if span.start != question.start or span.masked != question.masked:
                 continue
-            if span.model_unanswered and tuple(span.options) == (question.options[:-1] if keep else question.options):
-                out[question.id] = UnmaskRuling(  # 留给用户定的不再问
-                    id=question.id, scores=dict(span.scores), reason=span.model_reason, unanswered=True
-                )
-                break
-            if refused(span.model_reason):  # 旧记录里拒答打的分不沿用, 重新问
+            seen = (*span.options, KEEP_OPTION) if KEEP_OPTION in span.scores else tuple(span.options)
+            if declined(span.model_reason, span.scores, seen):  # 旧记录里没作答时打的分不沿用, 重新问
                 break
             if is_model_kept(span) and (question.field, question.start, question.masked) in sourced:
                 break  # 判保留时没有来源写法, 现在有了: 重新问
@@ -796,13 +762,6 @@ class LlmUnmaskStats:
     """沿用上次答案、没有再问的处数."""
 
 
-def _declined(ruling: UnmaskRuling, min_fill: float) -> bool:
-    """``minor`` 类的题: 理由是没作答, 或候选全给低分而理由在讲内容顾虑 (也是没作答)."""
-    if ruling.unanswered or refused(ruling.reason):
-        return True
-    return concerned(ruling.reason) and bool(ruling.scores) and all(v < min_fill for v in ruling.scores.values())
-
-
 async def _ask_round(
     asker: UnmaskAsker,
     number: str,
@@ -812,7 +771,6 @@ async def _ask_round(
     prior: Sequence[FieldUnmask],
     reask: bool,
     stats: LlmUnmaskStats,
-    min_fill: float = DEFAULT_MIN_FILL,
 ) -> tuple[dict[int, UnmaskRuling], dict[int, str]]:
     """一轮题: 先沿用上次的答案 (``reask`` 时不沿用), 其余按 ``_BATCH`` 分批问. 返回 (题号 → 答案, 题号 → 发出去的文字), 计数记进 ``stats``."""
     rulings: dict[int, UnmaskRuling] = {} if reask else cached_rulings(records, questions, prior)
@@ -826,39 +784,11 @@ async def _ask_round(
         if answered is None:
             stats.failed += len(batch)
             continue
-        minor = {q.id for q in batch if q.minor}
-        answered = {
-            i: ruling.model_copy(update={"unanswered": True}) if i in minor and _declined(ruling, min_fill) else ruling
-            for i, ruling in answered.items()
-            if i in minor or not refused(ruling.reason)
-        }
-        stats.failed += sum(1 for q in batch if q.id not in answered or answered[q.id].unanswered)
+        answered = {i: ruling for i, ruling in answered.items() if not refused(ruling.reason)}
+        stats.failed += sum(1 for q in batch if q.id not in answered)
         rulings.update(answered)
         contexts.update({q.id: q.window for q in batch if q.id in answered})
     return rulings, contexts
-
-
-def _carry_unanswered(records: Sequence[FieldUnmask], prior: Sequence[FieldUnmask]) -> list[FieldUnmask]:
-    """这次不问模型 (没配或离线) 时, 库里「主模型没作答」的标记照带 (同一原文、同一处、候选没变)."""
-    marked = {
-        (old.field, old.original, s.start, s.masked): tuple(s.options)
-        for old in prior
-        for s in old.spans
-        if s.model_unanswered and s.status is UnmaskStatus.REVIEW
-    }
-    out: list[FieldUnmask] = []
-    for record in records:
-        spans = [
-            s.model_copy(update={"model_unanswered": True})
-            if s.status is UnmaskStatus.REVIEW
-            and not s.model_unanswered
-            and marked.get((record.field, record.original, s.start, s.masked)) == tuple(s.options)
-            else s
-            for s in record.spans
-        ]
-        changed = any(new is not old for new, old in zip(spans, record.spans, strict=True))
-        out.append(record.model_copy(update={"spans": spans}) if changed else record)  # 没变的原样交回
-    return out
 
 
 async def resolve_with_llm(
@@ -882,12 +812,12 @@ async def resolve_with_llm(
     base = reopen_held(records, fresh, min_fill)
     questions = build_questions(base, min_fill)
     if asker is None or not questions:
-        return list(records) if reask else _carry_unanswered(records, prior), stats
+        return list(records), stats
     # 题面的片名用换回打码后的标题 (与没填时问的一样, 同一题的留存才对得上)
     for before, after in zip(records, base, strict=True):
         if before.field is MetadataField.TITLE and before.restored == title:
             title = after.restored
-    rulings, contexts = await _ask_round(asker, number, title, base, questions, prior, reask, stats, min_fill)
+    rulings, contexts = await _ask_round(asker, number, title, base, questions, prior, reask, stats)
     out = apply_rulings(base, questions, rulings, min_confidence, held=records, contexts=contexts, min_fill=min_fill)
     asked = {(q.field, q.start, q.masked): q.options for q in questions}
     follow = [
@@ -896,7 +826,7 @@ async def resolve_with_llm(
         if KEEP_OPTION in q.options and asked.get((q.field, q.start, q.masked)) != q.options
     ]
     if follow:
-        rulings, contexts = await _ask_round(asker, number, title, out, follow, prior, reask, stats, min_fill)
+        rulings, contexts = await _ask_round(asker, number, title, out, follow, prior, reask, stats)
         out = apply_rulings(
             out, follow, rulings, min_confidence, held=records, contexts=contexts, min_fill=min_fill, asked_only=True
         )

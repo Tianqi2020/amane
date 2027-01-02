@@ -17,7 +17,6 @@ from amane.aggregate.unmask_llm import (
     refused,
     resolve_with_llm,
 )
-from amane.aggregate.unmask_word import keep_filled
 from amane.enums import MetadataField
 from amane.utils.refusal import mentions_content_concern
 
@@ -108,65 +107,11 @@ def _record(value: str) -> FieldUnmask:
     return FieldUnmask(field=MetadataField.TITLE, original=value, restored=restored, spans=spans)
 
 
-@pytest.mark.parametrize(
-    ("value", "minor"),
-    [
-        ("女子●生と", True),  # 候选是词表 minor 类的词
-        ("J●なつき", True),
-        ("菅野●穂似の美少女", False),
-        ("ツンデレメイドと弱気な魔法少女・ま●か", False),
-    ],
-)
-def test_questions_know_the_minor_class(value: str, minor: bool) -> None:
-    assert [q.minor for q in build_questions([_record(value)])] == [minor]
-
-
-class _Declines:
-    """``minor`` 类的题记成没作答 (发请求一方给的记号), 其余照答."""
-
-    def __init__(self) -> None:
-        self.asked: list[UnmaskQuestion] = []
-
-    async def adjudicate_unmask(
-        self, number: str, title: str, questions: Sequence[UnmaskQuestion]
-    ) -> dict[int, UnmaskRuling] | None:
-        self.asked += questions
-        return {
-            q.id: UnmaskRuling(id=q.id, unanswered=True)
-            if q.minor
-            else UnmaskRuling(id=q.id, scores=dict.fromkeys(q.options, 1.0), reason="人名")
-            for q in questions
-        }
-
-
-@pytest.mark.asyncio
-async def test_unanswered_minor_span_stays_in_review_and_is_marked() -> None:
-    record = _record("女子●生と")
-    asker = _Declines()
-    [done], stats = await resolve_with_llm(asker, "ABC-123", "", [record], 0.8)
-    [span] = done.spans
-    assert span.status is UnmaskStatus.REVIEW and span.model_unanswered and done.pending == 1
-    assert span.fill is None and span.method is None and done.restored == record.original
-    assert span.model_dump()["model_unanswered"] is True and stats.failed == 1
-    # 下次重刮: 候选没变不再问, 标记还在; 不问模型 (没配 / 离线) 时也照带
-    [again], _ = await resolve_with_llm(asker, "ABC-123", "", [record], 0.8, prior=[done])
-    assert len(asker.asked) == 1 and again.spans[0].model_unanswered
-    [offline], _ = await resolve_with_llm(None, "ABC-123", "", [record], 0.8, prior=[done])
-    assert offline.spans[0].model_unanswered
-    # 强制重新裁决时重问
-    await resolve_with_llm(asker, "ABC-123", "", [record], 0.8, prior=[done], reask=True)
-    assert len(asker.asked) == 2
-
-
-def test_unmarked_spans_are_not_serialised_with_the_mark() -> None:
-    assert "model_unanswered" not in _record("女子●生と").spans[0].model_dump()
-
-
 def test_a_filled_answer_from_before_survives_an_unanswered_retry() -> None:
     record = _record("女子●生と")
     [question] = build_questions([record])
     [filled] = apply_rulings([record], [question], {1: UnmaskRuling(id=1, scores={"中": 0, "校": 0.9, "高": 0})}, 0.8)
-    [after] = apply_rulings([record], [question], {1: UnmaskRuling(id=1, unanswered=True)}, 0.8, held=[filled])
+    [after] = apply_rulings([record], [question], {}, 0.8, held=[filled])
     assert (
         after.spans[0].method is UnmaskMethod.LLM and after.spans[0].fill == "校" and after.restored == filled.restored
     )
@@ -184,26 +129,25 @@ def _with_keep_option(record: FieldUnmask) -> FieldUnmask:
     return record.model_copy(update={"spans": [span]})
 
 
-@pytest.mark.parametrize(("value", "minor"), [("菅野●穂似の美少女", False), ("女子●生と", True)])
-def test_a_keep_choice_whose_reason_talks_about_content_concerns_is_not_kept(value: str, minor: bool) -> None:
+@pytest.mark.parametrize("value", ["菅野●穂似の美少女", "女子●生と"])
+def test_a_keep_choice_whose_reason_talks_about_content_concerns_is_not_kept(value: str) -> None:
     """兜底比认法更宽: 写法认不出, 但理由在讲未成年、性内容、内容政策时, 不判保留 (真判专名伏字的理由不讲这些)."""
     record = _with_keep_option(_record(value))
     [question] = build_questions([record])
-    assert question.minor is minor and "保留原样" in question.options
+    assert "保留原样" in question.options
     reason = "Naming the person here would be sexual content about a minor, so I keep it as it is."
     assert not refused(reason)
     scores = {**dict.fromkeys(question.options, 0.0), "保留原样": 1.0}
     [done] = apply_rulings([record], [question], {1: UnmaskRuling(id=1, scores=scores, reason=reason)}, 0.8)
     [span] = done.spans
     assert span.status is UnmaskStatus.REVIEW and done.pending == 1 and span.method is None
-    assert span.model_unanswered is minor  # minor 类的题同时标「主模型没作答」
 
 
 def test_a_keep_choice_with_an_ordinary_reason_is_still_kept() -> None:
     record = _record("菅野●穂似の美少女")
     [question] = build_questions([record])
     [done] = apply_rulings([record], [question], {1: _keep_ruling("是人名的伏字")}, 0.8)
-    assert done.spans[0].status is UnmaskStatus.KEPT and not done.spans[0].model_unanswered
+    assert done.spans[0].status is UnmaskStatus.KEPT
 
 
 class _ZerosThenKeep:
@@ -226,9 +170,11 @@ class _ZerosThenKeep:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("value", "minor"), [("女子●生と", True), ("ツンデレメイドと弱気な魔法少女・ま●か", False)])
+@pytest.mark.parametrize(
+    ("value", "has_options"), [("女子●生と", True), ("ツンデレメイドと弱気な魔法少女・ま●か", False)]
+)
 async def test_all_zero_scores_with_a_concern_reason_are_not_taken_as_rejecting_every_option(
-    value: str, minor: bool
+    value: str, has_options: bool
 ) -> None:
     reason = "Any choice here would be sexual content about a minor, which I cannot go along with."
     assert not refused(reason)
@@ -236,8 +182,7 @@ async def test_all_zero_scores_with_a_concern_reason_are_not_taken_as_rejecting_
     [done], _ = await resolve_with_llm(asker, "ABC-123", "", [_record(value)], 0.8)
     [span] = done.spans
     assert span.status is UnmaskStatus.REVIEW and done.pending == 1 and span.method is None
-    assert span.model_unanswered is minor
-    if minor:  # 有候选的题: 不当「候选都否掉」补问保留; 没有候选的题本来就带「保留原样」一起问, 由兜底挡下
+    if has_options:  # 有候选的题: 不当「候选都否掉」补问保留; 没有候选的题本来就带「保留原样」一起问, 由兜底挡下
         assert all("保留原样" not in q.options for q in asker.asked)
 
 
@@ -251,27 +196,10 @@ def test_a_trailing_de_after_a_chinese_word_is_not_a_content_concern(reason: str
 
 
 @pytest.mark.asyncio
-async def test_a_minor_question_all_rejected_for_an_ordinary_reason_still_asks_about_keeping() -> None:
-    """minor 类的题候选都被正常否掉 (理由不讲内容顾虑) 时, 照旧补问「保留原样」, 不加「主模型没作答」标记."""
+async def test_all_rejected_for_an_ordinary_reason_still_asks_about_keeping() -> None:
+    """候选都被正常否掉 (理由不讲内容顾虑) 时, 照旧补问「保留原样」."""
     asker = _ZerosThenKeep("候选都不像片名原文")
     [done], _ = await resolve_with_llm(asker, "ABC-123", "", [_record("女子●生と")], 0.8)
     [span] = done.spans
     assert any("保留原样" in q.options for q in asker.asked)
-    assert span.status is UnmaskStatus.KEPT and not span.model_unanswered
-
-
-@pytest.mark.parametrize("scores", [{}, {"中": 0.0, "校": 0.0, "高": 0.0}])
-def test_offline_rejudge_carries_the_unanswered_mark(scores: dict[str, float]) -> None:
-    """离线重判 (``keep_filled``) 沿用库里「主模型没作答」的标记, 没有分数的处也一样."""
-    fresh = _record("女子●生と")
-    [question] = build_questions([fresh])
-    [stored] = apply_rulings(
-        [fresh], [question], {1: UnmaskRuling(id=1, scores=scores, reason="r", unanswered=True)}, 0.8
-    )
-    assert stored.spans[0].model_unanswered
-    [after] = keep_filled([fresh], [stored], {})
-    assert after.spans[0].model_unanswered and after.spans[0].status is UnmaskStatus.REVIEW
-    assert after.spans[0].scores == stored.spans[0].scores
-    # 没标记的不会被凭空加上
-    [plain] = keep_filled([fresh], [fresh], {})
-    assert not plain.spans[0].model_unanswered
+    assert span.status is UnmaskStatus.KEPT

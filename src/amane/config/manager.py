@@ -3461,17 +3461,6 @@ class UnmaskConfig(SettingsModel):
         description="补回来源站整词删掉的敏感类别 (DMM 日文分类不给 レイプ、輪姦、痴漢 等): 片商官网或 DMM 系 (DMM、r18dev、MGS) 自己的类别给了就补, 收录站要两个以上给了才补, 只有一个收录站给的不补、记待审 (审核页可逐条补上); 依据 (来源与分级) 记在还原记录里",
         json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
     )
-    minor_words: bool = Field(
-        default=True,
-        description="(已弃用, 恒为开) 中学生、JK、ロリ 等是营销话术, 与别的词一样照常还原; 这个开关不再起作用",
-        json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
-    )
-
-    @field_validator("minor_words", mode="before")
-    @classmethod
-    def _minor_words_always_on(cls, _value: object) -> bool:
-        return True
-
     fallback_model: str = Field(
         default="claude-sonnet-5-5",
         description="打码还原的备用型号: 裁决型号这次没给出可用的答复时 (拒答或内容审核拦截、超时、过载、服务端错误、接口返回错误、型号不可用、CLI 出错、答复不是约定的 JSON、少答题或空答), 同样的问题改问它一次; 额度到顶、限流、连不上、登录或密钥被拒、请求过大、本机无法运行 claude 时不换; 留空不用备用. 「大模型任务」表里给打码还原单独设了备用型号时以表里的为准",

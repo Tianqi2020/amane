@@ -54,9 +54,7 @@ _WRITABLE = (MetadataField.TITLE, MetadataField.SERIES)
 
 
 def _options(hot: HotSettings) -> UnmaskOptions:
-    return UnmaskOptions(
-        lexicon_auto=hot.unmask.lexicon_auto, maker_masks=hot.unmask.maker_masks, minor_words=hot.unmask.minor_words
-    )
+    return UnmaskOptions(lexicon_auto=hot.unmask.lexicon_auto, maker_masks=hot.unmask.maker_masks)
 
 
 class UnmaskRejudger:

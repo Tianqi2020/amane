@@ -267,7 +267,7 @@ async def test_stored_refusal_scores_do_not_turn_into_keep() -> None:
     ruling = UnmaskRuling(id=1, scores={KEEP_OPTION: 1.0}, reason=_DECLINED)
     [orphan] = build_questions([_record("菅野●穂似の美少女")])
     [direct] = apply_rulings([_record("菅野●穂似の美少女")], [orphan], {1: ruling}, 0.8)
-    assert direct.spans[0].status is UnmaskStatus.REVIEW and direct.spans[0].model_reason == _DECLINED
+    assert direct.spans[0].status is UnmaskStatus.REVIEW and direct.spans[0].model_reason == ""
 
 
 @pytest.mark.asyncio

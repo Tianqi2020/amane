@@ -204,7 +204,7 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 
 ## 大模型裁决库与备用型号记录 (fork)
 
-`llm_rulings.db` 是独立 SQLite, 不写入主库、不经 Alembic, 属第二层 (项目处理结果): 只追加. `rulings` 表是裁决、打码还原、待审建议的答复留存, 复用规则见 `llm/rulings.py`. 备用型号 (设置见 [config.md](config.md)) 在各处这样记:
+`llm_rulings.db` 是独立 SQLite, 不写入主库、不经 Alembic, 属第二层 (项目处理结果): 只追加 (例外: 不能用的答复会删掉, 见 [llm.md](llm.md)). `rulings` 表是裁决、打码还原、待审建议的答复留存, 复用规则见 `llm/rulings.py`. 备用型号 (设置见 [config.md](config.md)) 在各处这样记:
 
 - **`rulings`**: `model` 是作答者的调用身份, 备用答出的按备用自己的身份落键; `model_resolved` 是实际作答的型号; `fallback_from` (主用的调用身份, 只在备用作答时填) 与 `primary_failure` (主用那次的失败类别) 两列建表时补列.
 - **`llm_calls`** (同一个库): 每次走了备用的调用 (所有任务, 含翻译) 各一行; 分类查重、标签类别、系列种类的每次调用也各记一行 (别处没有记它们用的型号). 记时间、任务号、任务 (`LlmTask` 或 `translate:<字段>`)、番号或标签、主用设置名与实际型号、触发原因、拒答类别 (接口给了才有)、备用设置名与实际型号、结果、对应的 `rulings.id` (有就填). 不记提示词原文.
