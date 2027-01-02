@@ -535,7 +535,7 @@ async def translate_actor_overview(
     if source is not None and source.kind == "manual":
         raise HTTPException(status_code=409, detail="简介是手写的, 不翻译")
     hot = config.hot
-    if not hot.llm.enabled or not hot.llm.api_key or MetadataField.PLOT not in hot.llm.translate_fields:
+    if not hot.llm.can_translate() or MetadataField.PLOT not in hot.llm.translate_fields:  # (fork)
         raise HTTPException(status_code=409, detail="大模型翻译未启用 (或简介不在翻译字段内)")
     if hot.scraping.field_language.get(MetadataField.PLOT) is None:
         raise HTTPException(status_code=409, detail="没有设置简介的目标语言")

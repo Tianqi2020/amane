@@ -296,7 +296,7 @@ class LocalServiceManager:
         llm = self._config.hot.llm
         ls = llm.local_service
         ep = local_endpoint(llm.base_url)
-        llm_enabled = llm.enabled and bool(llm.api_key)
+        llm_enabled = llm.can_translate()  # (fork)
         gate = translation_gate()
         base = ServiceStatus(
             model=llm.model,

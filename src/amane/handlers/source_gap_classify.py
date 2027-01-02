@@ -207,6 +207,15 @@ def _merged_answer(answers: Mapping[str, SiteAnswer], site: str) -> SiteAnswer:
     return out
 
 
+def _open_failure(facts: FilmFacts, site: str) -> SiteResult | None:
+    """(fork, Q333) 这个站对这部片还没结的失败; 没有为 ``None``. 固定失败另按 ``permanent`` 报."""
+    row = facts.rescue.get(site)
+    if row is None or row.resolved_at is not None or is_permanent_row(row.status):
+        return None
+    outcome = "not_sent" if row.reason in NO_REQUEST_REASONS else "failed"
+    return SiteResult(site, outcome, row.last_failed_at, row.reason)
+
+
 def _site_result(facts: FilmFacts, site: str, item: CompletenessItem, urls: Mapping[str, UrlResult]) -> SiteResult:
     meta = facts.meta
     answer = _merged_answer(facts.answers, site)
@@ -232,12 +241,15 @@ def _site_result(facts: FilmFacts, site: str, item: CompletenessItem, urls: Mapp
             return SiteResult(site, "url_untried", answered_at)
         if failed:
             return SiteResult(site, "failed", answer.error_at, answer.error_reason)
-        return SiteResult(site, "empty_page", answered_at)
+        return _open_failure(facts, site) or SiteResult(site, "empty_page", answered_at)
     row = facts.rescue.get(site)
     if row is not None and is_permanent_row(row.status):
         return SiteResult(site, "permanent", row.last_failed_at, row.reason)
     if failed:
         return SiteResult(site, "failed", answer.error_at, answer.error_reason)
+    # (fork, Q333) 有没结的失败时下面的「查无 / 认错 / 空页」都不能算数
+    if (unresolved := _open_failure(facts, site)) is not None:
+        return unresolved
     if answer.miss_at is not None and answer.miss_at >= floor:
         return SiteResult(site, "not_found", answer.miss_at)
     if no_at is not None:
@@ -253,9 +265,6 @@ def _site_result(facts: FilmFacts, site: str, item: CompletenessItem, urls: Mapp
         stamp = check.checked_at or check.queued_at
         if stamp is None or (stamp if stamp.tzinfo else stamp.replace(tzinfo=UTC)) >= floor:
             return SiteResult(site, "empty_page", stamp)
-    if row is not None and row.resolved_at is None:
-        outcome = "not_sent" if row.reason in NO_REQUEST_REASONS else "failed"
-        return SiteResult(site, outcome, row.last_failed_at, row.reason)
     return SiteResult(site, "not_asked")
 
 

@@ -2981,6 +2981,17 @@ class LLMConfig(SettingsModel):
     api_key: str | None = Field(default=None, json_schema_extra={"x-secret": True, "x-secret-bound-to": "base_url"})
     """为空时即使 enabled 也不翻译."""
 
+    def can_translate(self) -> bool:
+        """(fork) 能不能发翻译请求, 各处都调这一处 (与 ``llm.translator.build_translator`` 返回非空同一条件).
+
+        订阅方式 (``provider`` 为 ``claude_cli``) 看订阅型号, 不看接口密钥.
+        """
+        if not self.enabled:
+            return False
+        if getattr(self, "provider", "api") == "claude_cli":
+            return bool(getattr(self, "cli_model", ""))
+        return bool(self.api_key)
+
     api_type: ApiType = ApiType.CHAT
     base_url: str = Field(default="https://api.openai.com/v1", json_schema_extra={"x-secret": "url"})
     model: str = Field(default="", json_schema_extra={"x-widget": "ModelPicker"})  # (fork) 可选「最新型号」
@@ -5843,7 +5854,7 @@ class HotSettings(SettingsModel):
         开启条件与刮削翻译一致: 大模型已启用并配了密钥, 且 ``llm.translate_fields`` 含标签.
         写库归并与查重据此只认目标字形的标签写法 (见 ``utils/glyphs.py``).
         """
-        if not (self.llm.enabled and self.llm.api_key and MetadataField.TAGS in self.llm.translate_fields):
+        if not (self.llm.can_translate() and MetadataField.TAGS in self.llm.translate_fields):  # (fork)
             return None
         target = self.scraping.field_language.get(MetadataField.TAGS)
         return target if target in (Language.ZH_CN, Language.ZH_TW) else None

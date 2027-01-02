@@ -56,7 +56,9 @@ class FakeRepo:
 
 
 def _hot(enabled: bool = True) -> SimpleNamespace:
-    llm = SimpleNamespace(enabled=enabled, api_key="k", translate_fields=[MetadataField.PLOT])
+    llm = SimpleNamespace(
+        enabled=enabled, api_key="k", translate_fields=[MetadataField.PLOT], can_translate=lambda: enabled
+    )
     return SimpleNamespace(llm=llm, worker=SimpleNamespace(held_types=[]))
 
 

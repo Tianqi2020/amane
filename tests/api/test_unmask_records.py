@@ -418,6 +418,32 @@ async def test_group_resolve_leaves_spots_that_appeared_after_listing(client: As
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_group_resolve_refuses_a_list_that_changed(client: AsyncClient, repo: Repository) -> None:
+    """(G05b-14) 看到的几处里有一处已经不是那一块了: 回 409, 一处也不处理."""
+    await _word_films(repo)
+    other = await repo.upsert_metadata(
+        "WRD-009", title=TITLE, raw={"dmm": {"title": TITLE}}, field_sources={"title": "dmm"}
+    )
+    assert other.id is not None
+    await repo.record_unmask(other.id, [_word_title()])
+    seen = await _listed_spans(client, "pending")
+    assert len(seen) == 2
+    body = {
+        "key": "word:女子校生/女子高生",
+        "action": "fill",
+        "fill": "校",
+        "scope": "state",
+        "state": "pending",
+        "rescrape": False,
+    }
+    assert (await client.post("unmask-records/groups/resolve", json=body | {"spans": seen[:1]})).status_code == 200
+    decided_before = await repo.list_unmask_decisions(other.id)
+    stale = await client.post("unmask-records/groups/resolve", json=body | {"spans": seen})
+    assert stale.status_code == 409
+    assert await repo.list_unmask_decisions(other.id) == decided_before
+
+
+@pytest.mark.asyncio(loop_scope="function")
 @pytest.mark.parametrize(
     ("state", "number"),
     [("pending", "WRD-001"), ("llm", "WRD-002"), ("word_manual", "WRD-003"), ("film_manual", "WRD-004")],
