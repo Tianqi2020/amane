@@ -10,6 +10,7 @@ import builtins
 import io
 import os
 import threading
+import time
 import traceback
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -162,9 +163,10 @@ async def test_a_dead_share_is_never_silently_waited_for(
     share = _DeadShare(patch, root, n)
     try:
         task = asyncio.create_task(run())
-        done, _ = await asyncio.wait({task}, timeout=6)
-        if not done:
-            assert stall.stuck(), f"悄悄挂着: {share.blocked[:1]}"
+        deadline = time.monotonic() + 6
+        while not task.done() and not stall.stuck():  # 进了告警名单就不用再等
+            assert time.monotonic() < deadline, f"悄悄挂着: {share.blocked[:1]}"
+            await asyncio.wait({task}, timeout=0.05)
     finally:
         share.released.set()
         await asyncio.wait({task}, timeout=20)
