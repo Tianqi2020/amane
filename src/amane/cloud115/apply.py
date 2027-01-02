@@ -1150,6 +1150,14 @@ class Applier:
         self.report.deleted += 1
         self.report.steps += 1
         await self._repo.cloud115_index_remove([op.file_id])
+        await self._repo.cloud115_forget_mark(op.file_id, drop=True)  # (fork, Q627) 副本的标记是复制时写的
+
+    async def _forget_mark(self, op: Cloud115Op, path: str) -> None:
+        """(fork, Q627) 移回去以后去掉移动时记的归档标记. 换包移过去的是本软件的新包, 整行去掉."""
+        if op.reason == Cloud115OpReason.REPACK:
+            await self._repo.cloud115_forget_mark(op.file_id, drop=True)
+        elif not self._scope.archived(path):
+            await self._repo.cloud115_forget_mark(op.file_id, drop=False)
 
     async def _undo_move(self, op: Cloud115Op) -> None:
         if op.parent_after is None or op.parent_before is None or op.path_before is None:
@@ -1163,12 +1171,11 @@ class Applier:
             entries = await self._drive.entries(op.parent_before)
             if entries is None or (back_already := entries.get(op.file_id)) is None:
                 raise _Skip("文件已不在整理后的位置")
+            path = child_path(_parent_path(op.path_before), back_already.name)
             await self._repo.cloud115_index_moved(  # 上次撤到一半停下: 已经在原处
-                op.file_id,
-                parent_id=op.parent_before,
-                name=back_already.name,
-                path=child_path(_parent_path(op.path_before), back_already.name),
+                op.file_id, parent_id=op.parent_before, name=back_already.name, path=path
             )
+            await self._forget_mark(op, path)
             return
         try:
             back = await self._listing(op.parent_before)
@@ -1184,12 +1191,9 @@ class Applier:
         back.add(replace(live, parent_id=op.parent_before))
         self.report.moved += 1
         self.report.steps += 1
-        await self._repo.cloud115_index_moved(
-            op.file_id,
-            parent_id=op.parent_before,
-            name=live.name,
-            path=child_path(_parent_path(op.path_before), live.name),
-        )
+        path = child_path(_parent_path(op.path_before), live.name)
+        await self._repo.cloud115_index_moved(op.file_id, parent_id=op.parent_before, name=live.name, path=path)
+        await self._forget_mark(op, path)
 
     async def _undo_rename(self, op: Cloud115Op) -> None:
         if op.name_before is None or op.name_after is None:

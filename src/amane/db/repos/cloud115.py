@@ -19,6 +19,7 @@ from sqlmodel import col, select
 from ...cloud115.parts import Named, folder_parts
 from ...compilation.kinds import CompilationKind
 from ...crawlers.series_facets import WorkFormat, work_format
+from ...undo import recording  # (fork)
 from ..cloud115_models import (
     SCAN_ABANDONED,
     Cloud115File,
@@ -919,24 +920,58 @@ class Cloud115RepoMixin(RepositoryMixinBase):
             row = await session.get(Cloud115File, file_id)
             if row is None:
                 return None
-            if clear_manual:
-                row.manual_number = None
-            elif manual_number is not None:
-                row.manual_number = manual_number.strip().upper()
-            if hold is not None:
-                row.hold = hold
-            row.match_key = _key_of(row.number, row.manual_number)
-            session.add(row)
-            mark = await session.get(Cloud115Mark, file_id) or Cloud115Mark(file_id=file_id)
-            mark.manual_number = row.manual_number
-            mark.hold = row.hold
-            if version is not None:
-                mark.version = version or None
-            mark.updated_at = datetime.now(UTC)
-            session.add(mark)
-            await session.commit()
+            async with recording(  # (fork, Q627) 手填值可从修改记录取回
+                session,
+                kind="cloud115_annotate",
+                title=f"115 手填值: {row.name}",
+                action="update",
+                entity="cloud115_files",
+            ) as rec:
+                await rec.capture_rows("cloud115_files", "id", [file_id], full=True)
+                await rec.capture_rows("cloud115_marks", "file_id", [file_id], full=True)
+                await self._annotate(session, row, manual_number, clear_manual, hold, version)
+                await rec.commit()
             await session.refresh(row)
             return _row(row)
+
+    @staticmethod
+    async def _annotate(
+        session: AsyncSession,
+        row: Cloud115File,
+        manual_number: str | None,
+        clear_manual: bool,
+        hold: bool | None,
+        version: str | None,
+    ) -> None:
+        if clear_manual:
+            row.manual_number = None
+        elif manual_number is not None:
+            row.manual_number = manual_number.strip().upper()
+        if hold is not None:
+            row.hold = hold
+        row.match_key = _key_of(row.number, row.manual_number)
+        session.add(row)
+        mark = await session.get(Cloud115Mark, file_id) or Cloud115Mark(file_id=file_id)
+        mark.manual_number = row.manual_number
+        mark.hold = row.hold
+        if version is not None:
+            mark.version = version or None
+        mark.updated_at = datetime.now(UTC)
+        session.add(mark)
+
+    async def cloud115_forget_mark(self, file_id: str, *, drop: bool) -> None:
+        """(fork, Q627) 撤销用: 去掉本软件记下的归档前位置; ``drop``: 文件是那次操作造出来的, 整行去掉. 没别的要记就删行."""
+        async with self._write_session() as session:
+            mark = await session.get(Cloud115Mark, file_id)
+            if mark is None:
+                return
+            mark.origin = None
+            if drop or (mark.version is None and mark.manual_number is None and not mark.hold):
+                await session.delete(mark)
+            else:
+                mark.updated_at = datetime.now(UTC)
+                session.add(mark)
+            await session.commit()
 
     # --- 整理时就地改索引 ---
 

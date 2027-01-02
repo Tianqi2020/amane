@@ -307,6 +307,11 @@ class _Restorer:
             return True
         if table not in _USER_OWNED and row.get("metadata_id") in self.adopted_films:
             return True
+        if table == "cloud115_originals" and (
+            found := await find_row(self.session, table, {"source_id": row["source_id"]})
+        ):
+            await self.adopt_original(original, row, found, root)
+            return True
         if (natural := _ADOPT.get(table)) and (found := await find_row(self.session, table, {natural: row[natural]})):
             await self.adopt(table, original, row, found, root)
             return True
@@ -437,6 +442,24 @@ class _Restorer:
         self.result.notes.append(
             f"{current['number']} 删掉后又入库了: 评论、用户标签、个人评分、文件绑定接到现在这部上, 其余保留现在的"
         )
+
+    async def adopt_original(
+        self, original: Mapping[str, Any], saved: Mapping[str, Any], current: dict[str, Any], root: bool
+    ) -> None:
+        """(fork, Q627) 同步删掉后又挑中了同一份原档: 还没做过的, 把问题与处理结果放回现在这一行."""
+        table = "cloud115_originals"
+        self.ids[(table, original["id"])] = current["id"]
+        columns = ("status", "step", "problem", "detail", "accepted")
+        values = {c: saved[c] for c in columns if c in saved and not _same(current[c], saved[c])}
+        if not values:
+            return
+        fresh = str(current["status"]).lower() in ("pending", "problem") and current["accepted"] in ("[]", None)
+        if not fresh:
+            self.skip(table, current["id"], "status", "这一份之后又处理过, 保留现在的值")
+            return
+        await update_row(self.session, table, {"id": current["id"]}, values)
+        self.result.restored += 1
+        self.recorder.add({"t": table, "before": current, "after": {**current, **values}, "root": root})
 
     async def adopt(
         self, table: str, original: Mapping[str, Any], saved: Mapping[str, Any], current: dict[str, Any], root: bool

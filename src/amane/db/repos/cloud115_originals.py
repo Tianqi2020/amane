@@ -14,6 +14,8 @@ from sqlalchemy import select as sa_select
 from sqlalchemy.orm import aliased
 from sqlmodel import col, select
 
+from ...undo import new_batch, recording, staged  # (fork)
+
 from ..cloud115_models import (
     Cloud115File,
     Cloud115KeyHold,
@@ -169,6 +171,17 @@ def _flaggable(status: str, accepted: Sequence[str], seed: OriginalSeed) -> bool
     return status == Cloud115OriginalStatus.PENDING and seed.problem is not None and seed.problem not in accepted
 
 
+_KIND = "cloud115_original"
+"""(fork, Q627) 原版核实表的修改记录种类."""
+
+
+def _loses_conclusion(row: Cloud115Original, seed: OriginalSeed | None) -> bool:
+    """(fork, Q627) 同步要删掉或清空这一行, 而它带着问题说明、用户让照做过的问题或「不再管」."""
+    if not (row.problem or row.detail or row.accepted or row.status == Cloud115OriginalStatus.IGNORED):
+        return False
+    return seed is None or row.match_key != seed.match_key or _contents(row.sources) != _contents(seed.sources)
+
+
 _SYNC_COLUMNS = (
     "id",
     "source_id",
@@ -287,7 +300,7 @@ class Cloud115OriginalsRepoMixin(RepositoryMixinBase):
         by_id = {seed.source_id: seed for seed in seeds}
         now = datetime.now(UTC)
         columns = [col(getattr(Cloud115Original, name)) for name in _SYNC_COLUMNS]
-        async with self._write_session() as session:
+        async with self._write_session() as session, staged(session) as records:
             light = (await (await session.connection()).execute(sa_select(*columns))).all()
             # 上万行里通常只有个别要改: 比对放线程, 只给要改的取 ORM 对象.
             changing = await asyncio.to_thread(_changing, light, by_id)
@@ -295,6 +308,17 @@ class Cloud115OriginalsRepoMixin(RepositoryMixinBase):
             for chunk in chunks([row_id for row_id, _ in changing]):
                 stmt = select(Cloud115Original).where(col(Cloud115Original.id).in_(chunk))
                 loaded.update({row.id: row for row in (await session.exec(stmt)).all()})
+            lost = [row_id for row_id, seed in changing if _loses_conclusion(loaded[row_id], seed)]
+            kept = None
+            if lost:  # (fork, Q627) 删掉、清空前记下, 可从修改记录取回
+                kept = records.new(
+                    kind=_KIND,
+                    title=f"原版核实表按索引更新, {len(lost)} 份的问题与处理结果被清掉",
+                    action="update",
+                    entity="cloud115_originals",
+                    origin="program",
+                )
+                await kept.capture_rows("cloud115_originals", "id", lost, full=True)
             for row_id, seed in changing:
                 row = loaded[row_id]
                 waiting = row.status in _FINISHED and row.step == Cloud115OriginalStep.PLACED  # 旧文件在等钥匙导出
@@ -325,7 +349,9 @@ class Cloud115OriginalsRepoMixin(RepositoryMixinBase):
                 row = Cloud115Original.model_validate({"source_id": seed.source_id, **_values(seed)})
                 _flag(row, seed)
                 session.add(row)
-            await session.commit()
+            if kept is not None:
+                await kept.stage()
+            await records.commit()
 
     @staticmethod
     async def _move_undone(session: AsyncSession, original_id: int, remote_id: str | None) -> bool:
@@ -418,23 +444,34 @@ class Cloud115OriginalsRepoMixin(RepositoryMixinBase):
         *,
         accept: Cloud115OriginalProblem | None = None,
         only: Collection[Cloud115OriginalStatus] = (Cloud115OriginalStatus.PROBLEM, Cloud115OriginalStatus.IGNORED),
+        batch: str | None = None,
     ) -> int:
         """放回待处理, 从头再做. ``accept``: 用户看过这个问题, 让照样往下做. 不传 ``ids`` 时 ``only`` 里的全部放回."""
         changed = 0
         previous: list[str] = []
-        async with self._write_session() as session:
+        async with self._write_session() as session, staged(session) as records:
+            kept = None
             for chunk in chunks(sorted(ids)) if ids is not None else [None]:
                 stmt = select(Cloud115Original).where(col(Cloud115Original.status).in_(list(only)))
                 if chunk is not None:
                     stmt = stmt.where(col(Cloud115Original.id).in_(chunk))
-                for row in (await session.exec(stmt)).all():
+                rows = (await session.exec(stmt)).all()
+                # (fork, Q627) 用户点重试的记下来; 启动时把做到一半的排回去不记
+                if rows and set(only) != {Cloud115OriginalStatus.WORKING}:
+                    kept = kept or records.new(
+                        kind=_KIND, title="原版核实表重试", action="update", entity="cloud115_originals", batch=batch
+                    )
+                    await kept.capture_rows("cloud115_originals", "id", [row.id for row in rows], full=True)
+                for row in rows:
                     if accept is not None and accept not in row.accepted:
                         row.accepted = [*row.accepted, accept.value]
                     previous.append(f"{row.id}:{row.status}:{row.problem}")
                     row.sqlmodel_update({**_resumed(row), "updated_at": datetime.now(UTC)})
                     session.add(row)
                     changed += 1
-            await session.commit()
+            if kept is not None:
+                await kept.stage()
+            await records.commit()
         if changed:  # Q491: 打包重试改了哪些原档、改前状态
             logger.info(
                 "cloud115 originals reset",
@@ -482,12 +519,21 @@ class Cloud115OriginalsRepoMixin(RepositoryMixinBase):
                     found = Cloud115OriginalProblem(why) if why is not None else None
                     if original_id is not None and (not acceptable or found in acceptable):
                         chosen[found if acceptable else None].append(original_id)
-        return sum([await self.cloud115_reset_originals(rows, accept=accept) for accept, rows in chosen.items()])
+        batch = new_batch()  # (fork, Q627) 一次重试分几组放回, 记成一批
+        return sum(
+            [await self.cloud115_reset_originals(rows, accept=accept, batch=batch) for accept, rows in chosen.items()]
+        )
 
     async def cloud115_ignore_originals(self, ids: Collection[int]) -> int:
         """不再管: 旧文件留着原样, 以后也不挑. 正在做与做完的不改."""
         changed = 0
-        async with self._write_session() as session:
+        async with (
+            self._write_session() as session,
+            recording(  # (fork, Q627)
+                session, kind=_KIND, title="原版核实表设为不再管", action="update", entity="cloud115_originals"
+            ) as rec,
+        ):
+            await rec.capture_rows("cloud115_originals", "id", ids, full=True)
             for chunk in chunks(sorted(ids)):
                 result = await session.exec(
                     update(Cloud115Original)
@@ -495,7 +541,7 @@ class Cloud115OriginalsRepoMixin(RepositoryMixinBase):
                     .values(status=Cloud115OriginalStatus.IGNORED, updated_at=datetime.now(UTC))
                 )  # type: ignore[call-overload]
                 changed += result.rowcount or 0
-            await session.commit()
+            await rec.commit()
         return changed
 
     async def cloud115_query_originals(
