@@ -23,8 +23,10 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel
 
 from ..aggregate.special_edition import SPECIAL_EDITION_TAG
+from ..aggregate.stale import IDENTITY_DISPUTED, current_sources, vote_sources
 from ..crawlers.sites.local_nfo import _parse_xml, _read_limited, parse_nfo
 from ..db.models import MediaFile
+from ..enums import SiteName
 from ..library import outputs
 from ..media.nfo_backup import NfoLookup
 from ..media.nfo_marks import _locate_nfo
@@ -272,8 +274,6 @@ def _product_snapshots(
     被站级身份核对排除 / 身份未定而不供值的站 (``excluded`` / ``held``: 判为另一部片的快照) 默认不算: 它们的片长不是本片的参照;
     只有找「另一部片的年份」(``web_year_of``) 才把它们算进来 (``include_excluded``). 同一站多个语言节点各算一条.
     """
-    from ..aggregate.stale import IDENTITY_DISPUTED, current_sources, vote_sources
-    from ..enums import SiteName
 
     found: list[tuple[int, int | None]] = []
     snapshots = vote_sources(dict(raw or {})) if include_excluded else current_sources(dict(raw or {}))

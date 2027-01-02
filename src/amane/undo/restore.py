@@ -759,9 +759,9 @@ class _Restorer:
         else:
             self.recorder.add({"t": table, "before": current, "after": None, "root": entry.get("root")})
         if table == "metadata":  # 放回之后又绑了文件等: 照删影片的做法解绑, 不撞外键
-            from ..db.models import Metadata
-            from ..db.repos.facet_helpers import cascade_delete_metadata
-            from ..db.repos.metadata import _delete_cascading_children
+            from ..db.models import Metadata  # 与下两行一起, 和仓库层成环
+            from ..db.repos.facet_helpers import cascade_delete_metadata  # 顶层导入会和仓库层成环
+            from ..db.repos.metadata import _delete_cascading_children  # 顶层导入会和仓库层成环
 
             if film := await self.session.get(Metadata, current["id"], populate_existing=True):
                 await cascade_delete_metadata(self.session, film)
