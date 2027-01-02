@@ -50,17 +50,20 @@ async function sendWithUiToken(
 ): Promise<Response> {
   const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
   if (method === "GET" || method === "HEAD") return fetch(input, init);
-  // 请求体只能读一次: 重发要用发之前复制的那份
-  const spare = input instanceof Request ? input.clone() : input;
+  // 请求体只能读一次, 重发还要用: 先读成字节, 每次发一个带这份字节的请求.
+  // 不能用 clone(): 复制过的请求体按流发送, 开发者工具与浏览器测试里看不到发了什么.
+  const body = input instanceof Request ? await input.arrayBuffer() : undefined;
+  const send = (sent: RequestInit | undefined) =>
+    fetch(
+      input instanceof Request ? new Request(input, { method: input.method, body }) : input,
+      sent,
+    );
   const token = getUiToken();
-  const first = await fetch(
-    input,
-    token === null ? init : withHeader(input, init, UI_TOKEN_HEADER, token),
-  );
+  const first = await send(token === null ? init : withHeader(input, init, UI_TOKEN_HEADER, token));
   if (first.status !== 403 || !first.headers.has(UI_STATE_HEADER)) return first;
   const fresh = await refreshUiToken();
   const second =
-    fresh === null ? first : await fetch(spare, withHeader(spare, init, UI_TOKEN_HEADER, fresh));
+    fresh === null ? first : await send(withHeader(input, init, UI_TOKEN_HEADER, fresh));
   if (second.status === 403 && second.headers.has(UI_STATE_HEADER)) {
     window.dispatchEvent(new Event(UI_PAIRING_REQUIRED_EVENT));
   }
