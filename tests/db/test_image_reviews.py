@@ -11,6 +11,7 @@ from sqlalchemy import create_engine, inspect
 
 from amane.db.models import ImageReviewKind, ImageReviewResolution, ImageReviewStatus
 from amane.db.repos import ImageAlreadyResolved, ImageFinding
+from amane.handlers.cover_review import SELF_IDENTIFIED_NOTE
 from tests.helpers import alembic_config
 
 if TYPE_CHECKING:
@@ -208,3 +209,37 @@ def test_migration_creates_table_and_downgrades(alembic_cfg) -> None:
         assert "image_reviews" not in inspect(conn).get_table_names()
         assert "organize_gate_overrides" not in inspect(conn).get_table_names()
         assert "resolution" not in {c["name"] for c in inspect(conn).get_columns("actor_field_reviews")}
+
+
+def _duga_finding(primary: str = "a", *, unverified: bool = True) -> ImageFinding:
+    duga, own = "https://pic.duga.jp/unsecure/x/jacket.jpg", "https://pics.dmm.co.jp/mono/movie/abc001/abc001pl.jpg"
+    first, second = (duga, own) if primary == "a" else (own, duga)
+    candidates = [{"url": first, "role": "primary"}, {"url": second, "role": "other"}]
+    if unverified and first == duga:
+        candidates[0]["unverified"] = True
+    return ImageFinding(ImageReviewKind.LOCAL_DIFFERS, "差别很大", candidates)
+
+
+@pytest.mark.parametrize("prefix", ["", "重审撤回: "])
+@pytest.mark.asyncio
+async def test_a_film_judged_as_its_own_product_image_is_not_reopened(repo: Repository, prefix: str) -> None:
+    """(fork, Q550) 按「主选就是本片商品图」结案后, 同样的候选重刮不重开; 主选换了才重开."""
+    meta = await repo.upsert_metadata(number="ABC-001", title="t")
+    assert meta.id is not None
+    kind = ImageReviewKind.LOCAL_DIFFERS
+    await repo.replace_image_reviews(meta.id, [_duga_finding()], checked=[kind])
+    await repo.replace_image_reviews(meta.id, [], checked=[kind], notes={kind: prefix + SELF_IDENTIFIED_NOTE})
+
+    assert await repo.replace_image_reviews(meta.id, [_duga_finding()], checked=[kind]) == 0
+    assert await repo.replace_image_reviews(meta.id, [_duga_finding("b")], checked=[kind]) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_review_cleared_for_another_reason_is_reopened(repo: Repository) -> None:
+    meta = await repo.upsert_metadata(number="ABC-001", title="t")
+    assert meta.id is not None
+    kind = ImageReviewKind.LOCAL_DIFFERS
+    await repo.replace_image_reviews(meta.id, [_duga_finding()], checked=[kind])
+    await repo.replace_image_reviews(meta.id, [], checked=[kind], notes={kind: "「保留已有图片」已开启"})
+
+    assert await repo.replace_image_reviews(meta.id, [_duga_finding()], checked=[kind]) == 1
