@@ -234,5 +234,6 @@ async def restart_unfinished(repo: Repository, scope: Collection[int]) -> Resume
         resubmitted_organizes=len(organize_resubmits),
         kept_organized=len(kept_organized),
     )
-    logger.info("resume restart", **outcome.model_dump(exclude={"action"}))
+    created_ids = [task.id for task in created[:200]]  # (fork, Q491)
+    logger.info("resume restart", created_ids=created_ids, **outcome.model_dump(exclude={"action"}))
     return outcome

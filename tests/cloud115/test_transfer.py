@@ -187,10 +187,28 @@ async def test_download_opens_link_no_more_than_allowed(
 ) -> None:
     bench.fake.link_query, bench.fake.open_limit, bench.fake.delay_s = query, server_allows, 0.05
     target = tmp_path / "a.rar"
-    await bench.download(target).run()
+    download = bench.download(target)
+    stream, refuse, started, seen = download._stream, download._refused, [], []
+
+    async def late(*args: Any) -> str | None:
+        started.append(None)  # (fork, Q343) 各条连接错开到达, 像繁忙的机器上那样
+        await asyncio.sleep(0.1 * min(len(started) - 1, 4))
+        return await stream(*args)
+
+    async def count(*args: Any) -> None:
+        await refuse(*args)
+        seen.append(None)
+
+    download._stream, download._refused = late, count  # type: ignore[method-assign]
+    bench.fake.release_when = lambda: bench.fake.active >= most and len(seen) >= refused
+    await download.run()
     assert target.read_bytes() == CONTENT
     assert bench.fake.most_active == most
-    assert bench.fake.refused == refused
+    if refused:
+        # 服务端数到几次拒绝随分段开连接的先后变化: 上限在第一次被拒后就调低, 后开的分段不再去连
+        assert 1 <= bench.fake.refused <= 5
+    else:
+        assert bench.fake.refused == 0
     assert bench.fake.requests.count("downurl") == 1  # 地址没有失效, 不重新取
 
 

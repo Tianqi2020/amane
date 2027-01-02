@@ -350,6 +350,13 @@ class TestObtainedImages:
             (CompletenessItem.EXTRAFANART, [_AWS], [(_ARCHIVED, {})], True, "present"),
             (CompletenessItem.EXTRAFANART, [_PICS], [], True, CompletenessState.MISSING),
             (CompletenessItem.THUMB, [_PICS], [(_ARCHIVED, {})], True, CompletenessState.MISSING),
+            (  # (fork, Q46) 片商官网剧照的存档副本
+                CompletenessItem.EXTRAFANART,
+                ["https://moodyz.com/contents/works/midd982/midd982jp-01.jpg"],
+                [("https://web.archive.org/web/id_/https://moodyz.com/contents/works/midd982/midd982jp-01.jpg", {})],
+                True,
+                "present",
+            ),
         ],
     )
     @pytest.mark.asyncio(loop_scope="function")
@@ -399,3 +406,5 @@ class TestObtainedImages:
             original = archive_original_url(url)
             assert original is not None and archive_key_of(url) == archive_key(original), url
         assert archive_key_of("https://x.test/a.jpg") is None
+        maker = "https://moodyz.com/contents/works/midd982/midd982jp-01.jpg"  # (fork, Q46) 片商官网剧照
+        assert archive_key_of(maker) == archive_key(maker)

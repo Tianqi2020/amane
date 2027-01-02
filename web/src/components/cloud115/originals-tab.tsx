@@ -317,8 +317,8 @@ export function Cloud115OriginalsTab() {
                   <SortableTh field="folder" label={t("repack.folder")} {...sort} />
                   <SortableTh field="size" label={t("files.size")} {...sort} ta="right" />
                   <SortableTh field="video" label={t("repack.video")} {...sort} />
-                  <Table.Th>SHA-1</Table.Th>
-                  <Table.Th style={{ whiteSpace: "nowrap" }}>{t("repack.key")}</Table.Th>
+                  <SortableTh field="sha1" label="SHA-1" {...sort} />
+                  <SortableTh field="key" label={t("repack.key")} {...sort} />
                   <SortableTh field="updated_at" label={t("repack.updated")} {...sort} />
                   <Table.Th />
                 </Table.Tr>

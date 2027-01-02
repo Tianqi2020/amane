@@ -28,6 +28,7 @@ from ..aggregate.actor_merge import NON_INDEPENDENT_SITES
 from ..aggregate.stale import current_sources
 from ..enums import ActorGender, CompletenessItem, DownloadableResource
 from ..parsing.placeholder import PLACEHOLDER_WORDS, is_placeholder
+from ..utils.maker_images import is_maker_image
 from .models import Metadata, Resource
 from .online_check_models import OnlineCheck
 from .source_gap_models import SourceGap
@@ -114,7 +115,10 @@ def downloaded_items(kinds: Collection[DownloadableResource]) -> frozenset[Compl
 
 def archive_key_of(url: str) -> str | None:
     """DMM 剧照地址的存档副本资源键 (``archive_key(archive_original_url(url))`` 对 DMM 剧照大图的结果); 不是 DMM 图床的地址返回 ``None``.
-    与 ``_archive_key_sql`` 同一口径; 不判是不是剧照大图: 小样图算出的键在资源表里不会有行."""
+    (fork, Q46) 片商官网的图键就是原地址加前缀. 与 ``_archive_key_sql`` 同一口径 (SQL 那边对任何 http 地址都试一次索引查找);
+    不判是不是剧照大图: 小样图算出的键在资源表里不会有行."""
+    if is_maker_image(url):
+        return ARCHIVE_KEY_PREFIX + url
     if url.startswith(_DMM_PICS):
         return ARCHIVE_KEY_PREFIX + url
     if url.startswith(_DMM_AWS_MONO) and url[len(_DMM_AWS) :].count("/") == 3:
@@ -173,6 +177,8 @@ def _archive_key_sql(value: Any) -> ColumnElement[Any]:
             literal(ARCHIVE_KEY_PREFIX + _DMM_PICS_MONO).concat(func.substr(value, len(_DMM_AWS_MONO) + 1)),
         ),
         (value.like(f"{_DMM_AWS}%"), literal(ARCHIVE_KEY_PREFIX + _DMM_PICS).concat(rel)),
+        # (fork, Q46) 片商官网剧照: 只有取过存档副本的地址才有这个键的行, 不必逐个列域名
+        (value.like("http%"), literal(ARCHIVE_KEY_PREFIX).concat(value)),
         else_=None,
     )
 

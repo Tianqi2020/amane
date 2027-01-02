@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Literal
 
 import pytest
 
+from amane.config.manager import ForumConfig
 from amane.enums import ForumWindowMode
 from amane.forum import offscreen
 from amane.forum.offscreen import (
@@ -693,3 +694,8 @@ def test_launch_blocker_postpones_when_a_query_raises() -> None:
         launch_blocker(ForumWindowMode.OFFSCREEN, 10, platform="win32", idle_seconds=boom, state=lambda: "ok")
         is StopReason.USER_ACTIVE
     )
+
+
+def test_forum_search_does_not_wait_for_the_user_to_leave_by_default() -> None:
+    """Q588: 默认不要求离开电脑多久 (锁屏 / 全屏仍推迟)."""
+    assert ForumConfig().idle_minutes == 0

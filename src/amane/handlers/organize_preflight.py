@@ -179,6 +179,8 @@ async def organize_preflight(repo: Repository, hot: HotSettings) -> list[GateHit
         if folder_version(media.path) is not None:
             version = file_version(media, film.content_type, disk=False)
             if version.conflict is not None:
+                # (fork) 提示文件夹定的版本: 与文件名并存破解和流出时判定结果是破解, 不是文件夹写的
+                ruled = getattr(version, "folder", None) or version.version
                 hits.append(
                     GateHit(
                         OrganizeGate.VERSION_MISMATCH,
@@ -186,7 +188,7 @@ async def organize_preflight(repo: Repository, hot: HotSettings) -> list[GateHit
                         media.id,
                         film.number,
                         media.path,
-                        version=version.version.value,
+                        version=ruled.value,
                         name_version=version.conflict.value,
                     )
                 )

@@ -839,3 +839,12 @@ def test_remaster_without_ai_is_not_called_ai() -> None:
 
     assert (verdict.kind, verdict.of) == (SeriesWorkKind.REISSUE, "AAA-001")
     assert verdict.reason == "リマスター, 与 AAA-001 同标题"
+
+
+@pytest.mark.parametrize(
+    ("first", "second"), [("【前編】", "【後編】"), ("[上巻]", "[下巻]"), ("【第1話】", "【第2話】")]
+)
+def test_part_markers_keep_two_halves_apart(first: str, second: str) -> None:
+    """(fork, Q604) 上下篇只差分部标记: 规范化后不能变成同一个标题."""
+    assert normalize_title(f"{first}架空の物語") != normalize_title(f"{second}架空の物語")
+    assert normalize_title("【数量限定】架空の物語") == normalize_title("架空の物語")

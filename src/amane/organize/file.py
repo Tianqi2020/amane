@@ -9,7 +9,7 @@ from ..enums import MoveMode
 from ..library import fsops
 from ..library.rules import POINTER_EXTENSIONS
 from ..utils.path import existing_disk_path
-from ..utils.threads import in_thread
+from ..utils.threads import in_thread, read_in_thread
 
 logger = structlog.get_logger()
 
@@ -50,7 +50,7 @@ class OrganizeResult:
     error: str | None = None
 
 
-@in_thread
+@read_in_thread  # (fork, Q425)
 def target_state(source: Path, dest: Path) -> TargetCheck:
     """判定 `dest` 位置能否落盘, 只读磁盘.
 
@@ -162,5 +162,5 @@ def execute_organize(
         return OrganizeResult(outcome=PlaceOutcome.PLACED, dest=dest)
 
     except Exception as e:
-        logger.error("organize failed", source=str(source), target_dir=str(target_dir), error=str(e))
+        logger.error("organize failed", source=str(source), target_dir=str(target_dir), error=str(e), exc_info=True)
         return OrganizeResult(outcome=PlaceOutcome.FAILED, error=str(e))

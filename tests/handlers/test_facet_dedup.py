@@ -3433,3 +3433,37 @@ async def test_rows_stored_with_an_old_match_key_are_refreshed_before_merging(re
     assert (entity.name, entity.match_key, entity.count) == ("再会─偶然", "再会偶然", 3)
     rows, _ = await repo.list_facet_dedup_reviews()
     assert [r.reason for r in rows] == ["写法只差空格、全半角、大小写或标点"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("listed", [True, False], ids=["site-series-page-lists-more", "only-this-film"])
+async def test_a_series_whose_site_page_lists_more_works_is_not_flagged_as_a_title(
+    repo: Repository, listed: bool
+) -> None:
+    """(fork, Q331) 库里只有一部、系列名又是片名的一段: 来源站系列页另列了同系列的别的作品 (清单 A-21) 就是真系列."""
+    name = "架空の夏休み出張記録"
+    works = [["ZZA-001", f"{name} 甲"], ["ZZA-002", f"{name} 乙"]] if listed else [["ZZA-001", f"{name} 甲"]]
+    from amane.db.models import Series
+
+    async with repo._write_session() as session:
+        session.add(Series(name=name))
+        raw = {"javdb": {"series": name, "series_works": works}}
+        session.add(Metadata(number="ZZA-001", series=name, title=f"{name} 甲", raw=raw))
+        await session.commit()
+    await _series_run(repo)
+    rows, _ = await repo.list_facet_dedup_reviews()
+    assert [r.names for r in rows] == ([] if listed else [[name]])
+
+
+@pytest.mark.asyncio
+async def test_short_studio_names_differing_only_by_decor_symbols_merge(repo: Repository) -> None:
+    """(fork, Q584 / 清单 C-02) 片商名很短 (3 个字以内) 也一样直接合并, 没有这条例外."""
+    await _series_rows(repo, [("A-1", "系列甲", "架空☆", {}), ("A-2", "系列甲", "架空★", {})])
+    from amane.db.models import Studio
+
+    async with repo._write_session() as session:
+        session.add_all([Studio(name="架空☆"), Studio(name="架空★")])
+        await session.commit()
+    await _series_run_kind(repo, FacetKind.STUDIO)
+    rows, _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.AUTO_MERGED])
+    assert [sorted(r.names) for r in rows] == [["架空★", "架空☆"]]

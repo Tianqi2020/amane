@@ -23,6 +23,7 @@ import structlog
 from ...db.cloud115_models import Cloud115Job, Cloud115JobKind, Cloud115JobProblem, Cloud115JobStatus
 from ...net.mihomo_line import LineError
 from ...transcode.records import turn_of
+from ...transient import network_reason
 from ..api import Cloud115Error, LoginLost, Rejected, Unreachable, stop_reason
 from ..backoff import Backoff, pause
 from ..classify import Classifier, match_key
@@ -607,7 +608,10 @@ class JobService:
                     wait_until=datetime.now(UTC) + timedelta(seconds=_OFFLINE_WAIT_S),
                 )
             raise
-        except PermissionError as exc:  # (fork) 一个文件动不了只耽误这一件, 不停整个传输
+        except OSError as exc:  # (fork, Q253) 一个文件读写不成只耽误这一件, 不停整个传输
+            # 磁盘满和连不上是整组的事, 交给上层停下或退避
+            if not isinstance(exc, PermissionError) and (exc.errno == errno.ENOSPC or network_reason(exc)):
+                raise
             await self._file_busy(job.id, ctx, exc)
         except JobWaits as exc:
             await self._unblock(job)
@@ -655,14 +659,15 @@ class JobService:
         plan.blocked_since = since
         await self._repo.cloud115_change_job(job_id, plan=plan.model_dump(mode="json"))
 
-    async def _file_busy(self, job_id: int, ctx: JobContext, exc: PermissionError) -> None:
+    async def _file_busy(self, job_id: int, ctx: JobContext, exc: OSError) -> None:
         """(fork) 本机文件被占用或没权限: 过一会再试, 临时文件留着不用重新下; 太久了算这一件有问题."""
         row = await self._repo.cloud115_job(job_id)
         assert row is not None
         now = datetime.now(UTC)
         since = plan_of(row).blocked_since or now
         names = " → ".join(f"「{name}」" for name in (exc.filename, exc.filename2) if name) or "本机文件"
-        detail = f"{names}被别的程序占用, 或没有权限 ({exc.strerror or exc})"
+        why = "被别的程序占用, 或没有权限" if isinstance(exc, PermissionError) else "读写没成"
+        detail = f"{names}{why} ({exc.strerror or exc})"
         tries = self._file_tries[job_id] = self._file_tries.get(job_id, 0) + 1
         give_up = now - since >= _FILE_GIVE_UP and tries >= _FILE_TRIES
         if give_up:

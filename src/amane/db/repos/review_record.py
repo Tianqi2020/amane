@@ -11,8 +11,11 @@ from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ...undo import Recorder, recording
+from ...undo.capture import Staged
 from ..undo_models import UndoRecord
 
+REOPENED = "review_reopened"
+"""(fork, Q627) 程序把处理过的审核结论改回待审: 改之前那一行记在这里."""
 REVIEW_ACTOR = "review_actor"
 """演员待审 (保留现值 / 是同一人) 的修改记录种类."""
 ADOPT_ACTION = "adopt"
@@ -37,6 +40,20 @@ _TARGETS = {
     "metadata": ("metadata", "metadata_actors", "metadata_directors", "metadata_tags"),
     "actors": ("actors", "actor_aliases", "actor_identity_records"),
 }
+
+
+async def keep_conclusion(records: Staged, table: str, row_id: int, title: str) -> Recorder:
+    """(fork, Q627) 在覆盖一条处理过的审核结论**之前**调用; 改完后 ``await`` 返回值的 ``stage()``, 用 ``records.commit()`` 提交."""
+    entry = records.new(
+        kind=REOPENED,
+        title=f"审核结论改回待审: {title}",
+        action="update",
+        entity=table,
+        entity_id=row_id,
+        origin="program",
+    )
+    await entry.capture_rows(table, "id", [row_id], full=True)
+    return entry
 
 
 class ReviewRecord:

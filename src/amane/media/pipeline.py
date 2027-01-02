@@ -47,7 +47,9 @@ from .cover_ratio import (  # (fork) 来源取舍
 )
 from .cover_watermark import clean_first, is_watermarked_url  # (fork) 封面水印
 from .duga_cover import (  # (fork)
+    DUGA_SOURCE,
     EDITION_NOTE,
+    USED_NOTE,
     CoverPick,
     clearly_larger,
     larger_cover,
@@ -66,7 +68,7 @@ from .images import (
     should_crop_poster,
     validate_crop_box,
 )
-from .placeholders import ResourceKind, extrafanart_kind, size_policy_from_config
+from .placeholders import ResourceKind, extrafanart_kind, is_preview_thumb_url, size_policy_from_config
 from .poster_pick import (  # (fork) 海报小图下限 / 高清优先 / 4:3 封套
     PickNotes,
     acquire_front_min_height,
@@ -730,10 +732,12 @@ async def _materialize_images(
     pinned_thumbs = list(thumb_urls) if pin_thumb and thumb_urls else None
     pinned_posters = list(poster_urls) if pin_poster and poster_urls else None
     had_preview = any(map(is_pics_preview_thumb, poster_urls))  # (fork) 147x200 的 DMM 普通图, 下面会丢掉
+    # (fork, Q585) 有没有下面会丢掉的小预览图: 只有它们时, 完整封套仍可裁
+    dropped_preview = any(is_pics_preview_thumb(u) or is_preview_thumb_url(u) for u in poster_urls)
     if pinned_posters is None:
         poster_urls = clean_poster_candidates(
             poster_urls, min_height=min_height
-        )  # (fork) 丢 pics 的 ps, 预览缩略图沉底
+        )  # (fork) 丢 pics 的 ps 和 javbus 预览缩略图
     thumb_urls = clean_cover_candidates(thumb_urls)  # (fork) 占位网址不当候选
     first_before = thumb_urls[0] if thumb_urls else None
     thumb_urls = clean_first(thumb_urls)  # (fork) 带水印的来源 (javdb) 排在干净候选后面, 先下干净的
@@ -1006,6 +1010,21 @@ async def _materialize_images(
                 crop_fallback_winner, poster_winner, cand_size, force_crop = poster_winner, None, None, "jacket"
             elif cand_size is not None and cand_size[1] < min_height:
                 low_pick = (poster_winner, cand_size)
+        # (fork, Q585) 候选只有小预览图 (已丢掉) 或都没下到: 封面是完整封套就从它裁, 和以前「来源海报全是小图」一样
+        if (
+            poster_winner is None
+            and force_crop is None
+            and dropped_preview
+            and min_height > 0
+            and not crop_enabled
+            and config.scraping.crop_poster
+            and thumb_local is not None
+            and await asyncio.to_thread(
+                assess_cover, thumb_local, poster_ratio=config.scraping.poster_ratio, relaxed=True
+            )
+            is CoverKind.JACKET
+        ):
+            force_crop = "jacket"
 
     # (fork) 确定不裁切、要用来源海报之后才判宽高比 (会裁切的不判、不读参照图). 从前面挑出的那张起判, 合格就保留, 不合格只往后找
     # (开着裁切时后面的还要够高), 都找不到就裁切; 改走裁切时留痕在输出时丢掉.
@@ -1248,17 +1267,37 @@ async def _materialize_images(
                 size_policy=policy,
                 notes=orient_notes,
             )
+            # (fork, Q46) 封套仍空: DUGA 横版封套补上. avbase 挂的 DUGA 编号不能凭编号认, 同样要正面与竖版封面是同一幅画.
+            filled = False
+            if jacket is None and duga_covers and (no_cover or thumb_winner is None):
+                jacket = await sample_jacket(
+                    store,
+                    duga_covers,
+                    [*result_poster_urls, *thumb_urls],
+                    front_ratio=config.scraping.poster_ratio,
+                    client=client,
+                    size_policy=policy,
+                    kind="cover",
+                )
+                filled = jacket is not None
             if jacket is not None:
                 url, size = jacket
                 # 按剧照的站点顺序认来源: 几个站首张相同时记排在前面的那个
-                site = next(site for site, urls in (extrafanart_urls or {}).items() if urls[:1] == [url])
+                site = (
+                    DUGA_SOURCE
+                    if filled
+                    else next(site for site, urls in (extrafanart_urls or {}).items() if urls[:1] == [url])
+                )
                 ordered_thumbs = [url, *(u for u in ordered_thumbs if u != url)]
                 thumb_winner, no_cover = url, False
                 borrowed[url] = site
-                orient_notes.append(f"cover_orient:sample_jacket:{site}:{size[0]}x{size[1]}:{short_hash(url)}")
-                logger.info("sample picture used as jacket", url=url, site=site, size=size)
+                if not filled:
+                    orient_notes.append(f"cover_orient:sample_jacket:{site}:{size[0]}x{size[1]}:{short_hash(url)}")
+                logger.info("verified picture used as jacket", url=url, site=site, size=size)
                 if (local := await store.resolve(url)) is not None:
                     larger_notes.clear()  # 换成借来的封套重比, 拿原来那张比出的留痕作废
+                    if filled:  # 认身份与主选核对靠这个记号知道这张比对过 (``duga_was_compared``)
+                        larger_notes.append(f"{USED_NOTE}:{size[0]}x{size[1]}:filled:{short_hash(url)}")
                     edition_upgrade: str | None = None
                     for note, pick in await larger_picks((url, local, size)):
                         ordered_thumbs = [pick.url, *(u for u in ordered_thumbs if u != pick.url)]

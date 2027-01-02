@@ -72,7 +72,7 @@ async def films_of(session: AsyncSession, kind: FacetKind, facet_id: int, name: 
     return tuple(sorted(int(row[0]) for row in (await conn.execute(text(sql), {"value": value})).all()))
 
 
-async def snapshot(session: AsyncSession, scope: RenameScope) -> Rows:
+async def snapshot(session: AsyncSession, scope: RenameScope, *, also: Rows | None = None) -> Rows:
     await session.flush()
     names = [scope.old, scope.new]
     wanted: list[tuple[str, str, list[Any]]] = [
@@ -84,6 +84,9 @@ async def snapshot(session: AsyncSession, scope: RenameScope) -> Rows:
     if scope.kind is FacetKind.ACTOR:
         wanted.append(("actor_aliases", "actor_id", [scope.facet_id]))
         wanted.append(("facet_dedup_reviews", "decided_canonical", [scope.new]))  # 手改展示名的标记
+    if also and (rules := [key[0] for table, key in also if table == "facet_rules"]):
+        # (fork, Q627) 改到屏蔽名时旧名的别名规则被压成屏蔽 (目标清空), 只按名字查不到, 放回时当成删了的.
+        wanted.append(("facet_rules", "id", rules))
     if link := _LINKS.get(scope.kind):
         wanted.append((link[0], "metadata_id", list(scope.films)))
     if scope.entity:

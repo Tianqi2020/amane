@@ -71,6 +71,8 @@ def _withdrawn(key: str, sites: Mapping[str, Any]) -> bool:
 
     本次判定按站名记 (盖住它的各语言键); 只记在 ``not_aggregated`` 里的是这次没重取也没重判的旧快照, 按完整键."""
     own = sites.get(key) or {}
+    if own.get("remaster_dropped"):  # (fork, Q559) 另一版重制的链接和编号本来就不记
+        return True
     if own.get("identity") or own.get("demoted") or own.get("not_aggregated") == "identity:excluded":
         return True
     whole = sites.get(key.split(":", 1)[0]) or {}

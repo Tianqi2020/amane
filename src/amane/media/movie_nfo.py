@@ -29,7 +29,7 @@ from urllib.parse import quote
 import structlog
 from pydantic import BaseModel, Field
 
-from .. import task_issues  # (fork)
+from .. import nfo_changes, task_issues  # (fork)
 from ..concurrency import stall  # (fork, Q425)
 from ..library import fsops, outputs
 from ..library.journal import get_journal
@@ -213,8 +213,11 @@ def _write_bytes(target: Path, data: bytes, library_root: Path | None) -> None:
             tmp.unlink(missing_ok=True)
         raise
     # 不经 fsops 的原地顶替: 成功之后补记成果清单.
-    outputs.record_write(target, kind=outputs.OutputKind.NFO, library_root=library_root, existed=existed)
-    _note_recorded(target, hashlib.sha256(data).hexdigest())  # (fork)
+    digest = hashlib.sha256(data).hexdigest()  # (fork)
+    outputs.record_write(
+        target, kind=outputs.OutputKind.NFO, library_root=library_root, existed=existed, content_sha256=digest
+    )
+    _note_recorded(target, digest)  # (fork)
 
 
 def _note_recorded(target: Path, digest: str) -> None:
@@ -236,7 +239,9 @@ def _written_by_us(target: Path, data: bytes) -> bool | None:
         return None
     digest = hashlib.sha256(data).hexdigest()
     try:
-        return _unrecorded.get(outputs.output_key(target)) == digest or outputs.is_recorded_file(target, digest)
+        if _unrecorded.get(outputs.output_key(target)) == digest or outputs.is_recorded_file(target, digest):
+            return True
+        return outputs.noted_unrecorded(target, digest)  # (fork, Q554) 重启后内存备忘没了
     except DatabaseUnavailable, sqlite3.Error:
         return None
 
@@ -407,6 +412,7 @@ def sync_after_write(nfo: Path, *, library_root: Path | None = None) -> MirrorRe
 
     任何失败只记日志, 不影响调用方的写入结果.
     """
+    nfo_changes.note(nfo)  # (fork, Q135) 任务结束时让 Emby 刷新
     if is_movie_nfo_name(nfo.name):
         return None
     try:

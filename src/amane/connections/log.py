@@ -154,7 +154,7 @@ class ConnectionLog:
         except FileNotFoundError:
             return
         except (OSError, ValueError, TypeError, AttributeError, KeyError) as exc:
-            logger.warning("connection status file unreadable, ignored", path=path.name)
+            logger.warning("connection status file unreadable, ignored", path=path.name, exc_info=True)
             failures.note(  # (fork)
                 "connection_state",
                 "连接状态文件读不出, 「曾登录过」的记录丢了, 掉登录可能不再提醒",

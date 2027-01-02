@@ -18,13 +18,17 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ... import failures  # (fork)
 from ...aggregate.content_retype import retyped  # (fork)
+from ...aggregate.edition_decision import evidence_snapshots
 from ...aggregate.maker_composite import MakerLexicon  # (fork)
 from ...aggregate.rating import compute_rating, score_counts_from_raw, valid_score_count
 from ...aggregate.series_gate import SeriesCensus  # (fork)
 from ...aggregate.stale import (
+    IDENTITY_DISPUTED,
     IDENTITY_MARK,
     StalePlan,
     clear_released_marks,
+    is_identity_marked,
+    is_stale,
     merge_raw_keep_stale,
     release_identity_marks,
     stale_sites,
@@ -45,7 +49,7 @@ from ...undo import BATCH_SIZE, Staged, new_batch, recording, staged  # (fork)
 from ...undo.restore import YIELD_SECONDS  # (fork)
 from ...utils.collections import unique_ids
 from ...utils.text import decode_entities, normalize_long_text
-from ..actor_lookup import CREATED_ACTORS_KEY
+from ..actor_lookup import CAST_CREDITS_KEY, CREATED_ACTORS_KEY
 from ..completeness import missing_condition, source_none_condition, stats_columns
 from ..discard import DeletedFilm, DiscardedCountMismatch, DiscardRecord, PackFile
 from ..facet_rules import RulesByKind
@@ -67,7 +71,6 @@ from ..models import (
     NfoFieldReview,
     NfoReviewChoice,
     NfoReviewStatus,
-    OrganizeIntent,
     Publisher,
     Resource,
     Series,
@@ -176,6 +179,28 @@ def _write_columns(instance: Metadata, fields: MetadataFields) -> None:
     for key, value in fields.items():
         setattr(instance, key, value)
     _flag_ordered(instance, fields)
+
+
+def _new_cast_names(old: Mapping[str, Any] | None, new: Mapping[str, Any] | None) -> set[str]:
+    """(fork, Q601) 新的网上快照出演名单里、写库前任何快照都没有过的名字 (旧 NFO、带旧数据或身份标记的不算新依据)."""
+    if not new:
+        return set()
+
+    def names(raw: Mapping[str, Any], *, current: bool) -> set[str]:
+        found: set[str] = set()
+        for snap in raw.values():
+            if not isinstance(snap, Mapping):
+                continue
+            if current and (is_stale(snap) or is_identity_marked(snap)):
+                continue
+            for actor in snap.get("actors") or ():
+                name = actor.get("name") if isinstance(actor, Mapping) else actor
+                if isinstance(name, str) and name.strip():
+                    found.add(name.strip())
+        return found
+
+    # 旧 NFO 的署名不算新依据
+    return names(evidence_snapshots(new), current=True) - names(old or {}, current=False)
 
 
 def _without_raw_sites(raw: Mapping[str, Any], sites: Collection[str]) -> dict[str, Any]:
@@ -1140,6 +1165,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
                     drop_sites=drop_raw_sites,
                 )
                 prior_names = film_facet_names(existing)
+                if added := _new_cast_names(existing.raw, fields.get("raw")):  # (fork, Q601)
+                    session.info.setdefault(CAST_CREDITS_KEY, {}).setdefault(existing.id, set()).update(added)
                 _write_columns(existing, fields)
                 existing.content_type = retyped(existing.content_type, existing.number, existing.raw)  # (fork)
                 existing.rating = _derive_rating(existing, self._current_rating_config())
@@ -1401,10 +1428,12 @@ class MetadataRepoMixin(RepositoryMixinBase):
     ) -> list[str]:
         """条目 ``raw`` 里身份未定 (``_identity.state == held``) 的快照改记 ``released`` (并记下内容指纹): 这些站当支持方, 下次刮削不再扣.
 
-        ``include_excluded`` 时被排除的 (``excluded``) 快照一并放行 (用户选「是网上那部」). 只写 ``raw`` 一列 (同 ``mark_raw_stale``). 返回被改的快照键.
+        ``include_excluded`` 时被排除的 (``excluded``) 与存疑的 (``disputed``) 快照一并放行 (用户选「是网上那部」). 只写 ``raw`` 一列 (同 ``mark_raw_stale``). 返回被改的快照键.
         """
         stamp = at or _utcnow().isoformat()
-        states = {"held", "excluded"} if include_excluded else {"held"}
+        states = (
+            {"held", "excluded", IDENTITY_DISPUTED} if include_excluded else {"held"}
+        )  # (fork, Q621) 存疑的兜底快照一并放行
         async with self._write_session() as session:
             await acquire_write_lock(session)
             meta = await session.get(Metadata, metadata_id)
@@ -1891,11 +1920,6 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 ).all()
                 for row_id, created in gone:  # (fork)
                     record_media(row_id, created)
-                # 整理意图表无外键: 删行时一并删掉, 免得 id 复用后被对账套到别的片上.
-                if deleted_ids := [row[0] for row in gone]:
-                    await session.exec(
-                        sqla_delete(OrganizeIntent).where(col(OrganizeIntent.media_file_id).in_(deleted_ids))
-                    )
             await session.commit()
             await session.refresh(metadata)
             return metadata

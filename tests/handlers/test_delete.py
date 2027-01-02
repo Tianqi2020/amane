@@ -1137,3 +1137,36 @@ async def test_delete_cancel_keeps_rows_in_step_with_disk(
         assert partial is not None
         assert (partial.deleted, partial.indexed, partial.failed) == (len(gone), len(gone), int(fail))
         assert partial.trash_batches and partial.trashed_bytes == len(gone)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_delete_submitted_twice_keeps_each_task_its_own_progress(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(Q610) 同一份清单提交两次: 排在后面、什么都没做的那个取消时, 拿不到前一个的进度."""
+    handler, payload, _rows = await _two_ads(repo, tmp_path)
+    again = payload.model_copy()
+    entered, release = asyncio.Event(), asyncio.Event()
+    real = delete_module.delete_target
+
+    async def blocked(*args, **kwargs):
+        entered.set()
+        await release.wait()
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(delete_module, "delete_target", blocked)
+    first = asyncio.create_task(task_issues.run_collecting(handler, payload))
+    await asyncio.wait_for(entered.wait(), LOAD_TOLERANT_TIMEOUT)
+    second = asyncio.create_task(task_issues.run_collecting(handler, again))
+    await asyncio.sleep(0.1)
+    second.cancel()
+    await asyncio.wait({second}, timeout=LOAD_TOLERANT_TIMEOUT)
+    assert second.cancelled()
+    assert handler.failure_result(again) is None
+
+    first.cancel()
+    await asyncio.sleep(0)
+    release.set()
+    await asyncio.wait({first}, timeout=LOAD_TOLERANT_TIMEOUT)
+    partial = handler.failure_result(payload)
+    assert partial is not None and partial.deleted == 1

@@ -40,6 +40,7 @@ import type {
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { FormModal } from "@/components/common/form-modal";
 import { SelectionBar } from "@/components/common/selection-bar";
+import { OrganizeChecklist } from "@/components/reviews/organize-checklist";
 import { OrganizeGates } from "@/components/reviews/organize-gates";
 import { RejudgeButton } from "@/components/reviews/rejudge-button";
 import { ReviewSuggestButtons } from "@/components/reviews/review-suggest-buttons";
@@ -507,6 +508,7 @@ export function UnresolvedReviews() {
                 ))}
               </Group>
               <OrganizeGates summary={summary} />
+              <OrganizeChecklist />
             </Stack>
           )
         }

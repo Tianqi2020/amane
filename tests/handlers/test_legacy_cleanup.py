@@ -936,3 +936,41 @@ async def test_cancel_during_auto_cleanup(
         assert (result.legacy_cleaned > 0) is cleaned
         assert result.legacy_cleanup_problems == (0 if cleaned else 1)
         assert ("已清除旧文件" if cleaned else "任务取消") in first["说明"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_cleanup_submitted_twice_keeps_each_task_its_own_progress(
+    env: _Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(Q610) 同一份预览提交两次: 排在后面、什么都没做的那个取消时, 拿不到前一个的进度."""
+    await _organized_films(env, NUMBER, "AARM-166")
+    hot = _hot()
+    preview = await env.preview(hot)
+    include = [plan.inputs.media_file_id for plan in preview.plans]
+    handler = env.handler(hot)
+    payload = LegacyCleanupPayload(library_id=env.src.id or 0, preview_id=preview.preview_id, include=include)
+    again = payload.model_copy()
+    entered, release = threading.Event(), threading.Event()
+    real = legacy_cleanup.execute_film
+
+    def blocked(*args, **kwargs):
+        entered.set()
+        release.wait(LOAD_TOLERANT_TIMEOUT)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(legacy_cleanup, "execute_film", blocked)
+    first = asyncio.create_task(task_issues.run_collecting(handler, payload))
+    await wait_until(entered.is_set)
+    second = asyncio.create_task(task_issues.run_collecting(handler, again))
+    await asyncio.sleep(0.2)
+    second.cancel()
+    await asyncio.wait({second}, timeout=LOAD_TOLERANT_TIMEOUT)
+    assert second.cancelled()
+    assert handler.failure_result(again) is None
+
+    first.cancel()
+    await asyncio.sleep(0)
+    release.set()
+    await asyncio.wait({first}, timeout=LOAD_TOLERANT_TIMEOUT)
+    partial = handler.failure_result(payload)
+    assert partial is not None and partial.films == 1

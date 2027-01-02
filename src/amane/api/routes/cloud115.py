@@ -30,6 +30,7 @@ from ...cloud115.scan import list_all
 from ...cloud115.scope import Scope
 from ...cloud115.session_store import clear_session, load_session, save_session
 from ...cloud115.source_folders import source_folders
+from ...cloud115.staging import delete_staging_orphans, staging_orphans
 from ...cloud115.versions import Versions
 from ...cloud115.web_api import new_http, qr_image, qr_login, qr_status, qr_token
 from ...db import TaskStatus
@@ -81,6 +82,10 @@ from ..models.cloud115 import (
     Cloud115SmsRequest,
     Cloud115SourceFolder,
     Cloud115Sources,
+    Cloud115StagingDeleted,
+    Cloud115StagingDeleteRequest,
+    Cloud115StagingOrphan,
+    Cloud115StagingOrphans,
     Cloud115Status,
     Cloud115TaskSubmitted,
     Cloud115VersionChoice,
@@ -447,6 +452,46 @@ async def _account(config: ConfigDep, *, write: bool) -> Cloud115Account:
     )
 
 
+# --- (fork, Q511) 打包暂存里没人认领的包 ---
+
+
+def _require_session(config: ConfigDep) -> Session:
+    if (session := load_session(config.cold.data_dir)) is None:
+        raise HTTPException(status_code=409, detail="还没登录 115")
+    return session
+
+
+@router.get("/staging/orphans")
+async def cloud115_staging_orphans(repo: RepoDep, config: ConfigDep) -> Cloud115StagingOrphans:
+    """列出「打包暂存」里本程序留下、没有哪一件认领的包 (只读)."""
+    session = _require_session(config)
+    settings = config.hot.cloud115
+    found = await _ask(
+        config,
+        session,
+        "列打包暂存",
+        lambda api: staging_orphans(api, repo, Scope.from_config(settings), settings.page_size),
+    )
+    return Cloud115StagingOrphans(items=[Cloud115StagingOrphan(id=e.id, name=e.name, size=e.size) for e in found])
+
+
+@router.post("/staging/orphans/delete")
+async def cloud115_delete_staging_orphans(
+    req: Cloud115StagingDeleteRequest, repo: RepoDep, config: ConfigDep
+) -> Cloud115StagingDeleted:
+    """把确认过的孤立包删进 115 回收站."""
+    session = _require_session(config)
+    settings = config.hot.cloud115
+    deleted = await _ask(
+        config,
+        session,
+        "清打包暂存",
+        lambda api: delete_staging_orphans(api, repo, Scope.from_config(settings), settings.page_size, req.ids),
+        write=True,
+    )
+    return Cloud115StagingDeleted(deleted=deleted, kept=[i for i in req.ids if i not in set(deleted)])
+
+
 # --- 盘点与整理 ---
 
 
@@ -781,8 +826,8 @@ async def cloud115_sources(
     folders = source_folders(files, scope.archive, scope.include, parent)
     if undecided_only:
         folders = [folder for folder in folders if folder.undecided > 0]
-    folders = sort_sources(folders, parent, sort, order)
     rules = {rule.path: rule for rule in cfg.folder_rules}
+    folders = sort_sources(folders, parent, sort, order, rules)
     return Cloud115Sources(
         ready=await repo.cloud115_latest_scan() is not None,
         choices=[

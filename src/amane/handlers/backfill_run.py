@@ -45,7 +45,7 @@ def configure(data_dir: Path | None) -> None:
     except FileNotFoundError:
         return
     except OSError, ValueError, KeyError, TypeError:
-        logger.warning("online backfill run state unreadable, not running", path=str(_path))
+        logger.warning("online backfill run state unreadable, not running", path=str(_path), exc_info=True)
 
 
 def load() -> BackfillRun | None:

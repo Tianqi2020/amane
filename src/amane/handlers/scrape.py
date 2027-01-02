@@ -215,7 +215,15 @@ from ..llm.translator import (
 )
 from ..media import MaterializedImages, RatioGate, materialize_images
 from ..media.cover_hash import CoverFacts
-from ..media.cover_orient import has_real_poster, poster_crop_origin, sample_jacket, settled_hd_covers
+from ..media.cover_orient import (
+    Orientation,
+    cached_sizes,
+    has_real_poster,
+    orientation_of,
+    poster_crop_origin,
+    sample_jacket,
+    settled_hd_covers,
+)
 from ..media.dmm_dvd_cover import (
     PROBED_SOURCE,
     DvdCoverMemory,
@@ -244,7 +252,7 @@ from ..media.resource_store import (
 from ..net.errors import FailureReason, SourceError
 from ..net.site_session import backfill_share_scope  # (fork)
 from ..observability import current
-from ..observability.models import SiteOutcomeKind, SiteOutcomeRecord
+from ..observability.models import SiteOutcomeKind, SiteOutcomeRecord, failed_site_reasons
 from ..observability.provenance import ProvenanceStage
 from ..observability.recorder import get_task_id
 from ..organize.legacy_assets import find_legacy_assets
@@ -1087,6 +1095,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         limited = (
             bool(payload.only_sites) or scope.active or sb is not None or payload.offline
         )  # (fork) 离线: 所有站只用缓存
+        unasked_sites = [str(site) for site in route if str(site) not in only] if limited else []  # (fork, Q329)
         # 没发请求的站 (只补抓别的站 / 登录熔断跳过) 的旧快照: 不论是否用缓存, 都从库里取来参与聚合.
         stored = db_data if db_data is not None else await self._repo.get_metadata_by_number(payload.number, variant)
 
@@ -1259,7 +1268,15 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 await self._repo.mark_raw_stale(
                     payload.number,
                     variant=variant,
-                    plan=self._stale_plan(result, route, rescue, ambiguous, failure_stamp, nfo_attempted=nfo_attempted),
+                    plan=self._stale_plan(
+                        result,
+                        route,
+                        rescue,
+                        ambiguous,
+                        failure_stamp,
+                        nfo_attempted=nfo_attempted,
+                        cache_only=unasked_sites,
+                    ),
                 )
             else:
                 sb.block("mark_raw_stale")
@@ -1596,6 +1613,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 rescue_accepted=list(result.rescue_accepted),
                 rescue_fields={k: list(v) for k, v in result.rescue_fields.items()},
                 agreed_cast=[list(names) for names in result.agreed_cast],  # (fork)
+                remaster_dropped=list(result.remaster_dropped),  # (fork, Q559)
                 costars=[dict(e) for e in result.costars],  # (fork)
                 costar_record=costar_on,  # (fork)
                 aggregate_result=result,  # (fork, Q336)
@@ -1926,6 +1944,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             failure_stamp,
             nfo_attempted=nfo_attempted,
             nfo_from_snapshot=snapshot_import is not None,
+            cache_only=unasked_sites,
         )
         # 快照来自库里: 不再原样写回 (保持它的内部标记; 读文件失败时照常标「没找到」), 只在这次的聚合里用过.
         written_raw = {
@@ -2306,6 +2325,13 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             actor_followups=len(actor_followups),
             organize_followups=len(organize_followups),
         )
+        if result.failed_sites or translation_failures:  # (fork, Q492) 部分失败的任务至少有一条 WARNING
+            current().warning(
+                "scrape completed with failures",
+                number=payload.number,
+                sites=failed_site_reasons(result.failed_sites, current().site_outcomes()),
+                translation=[f"{item.field}: {item.kind}" for item in translation_failures],
+            )
 
         await queue_performer_flag_recompute(self._repo, self._hot(), metadata_id=meta.id)  # (fork)
         await record_rescue_report(  # (fork) 兜底站失败记录与恢复后自动补抓 (Q214)
@@ -3233,7 +3259,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 {key: value for key, value in snapshot.items() if not key.startswith("_")}
             )
         except ValueError:
-            current().warning("stored legacy nfo snapshot unusable", number=number)
+            current().warning("stored legacy nfo snapshot unusable", number=number, exc_info=True)
             return None
         old_rows = [row.review for row in (await self._repo.list_nfo_reviews(metadata_id=prior.id, limit=1000))[0]]
         frozen = {field for field in map(_lock_field, user_locked(prior, old_rows)) if field is not None}
@@ -3606,6 +3632,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         *,
         nfo_attempted: bool,
         nfo_from_snapshot: bool = False,
+        cache_only: Collection[str] = (),
     ) -> StalePlan:
         """本次没带来新快照的站怎么处理: 失败 / 前缀跳过 / 线索对不上标明确原因; 缓存命中的原样保留; 其余按没查记."""
         outcomes = current().site_outcomes()
@@ -3621,11 +3648,16 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         # local_nfo 不是网站, 不按路由判「没查」: 只有这次确实去读了旧 NFO、却没读到时才标旧; 不带文件的刮削保持原样.
         if nfo_attempted and (NFO_SOURCE not in result.raw or nfo_from_snapshot):
             marks[NFO_SOURCE] = {"at": stamp.isoformat(), "reason": REASON_NFO_NOT_FOUND}
+        # (fork, Q329) 没发请求的兜底站 (兜底没触发) 与只读快照的站 (``cache_only``): 快照原样保留, 不能记成「没抓」
+        asked = {row.site.split(":", 1)[0] for row in outcomes}
+        unasked = (
+            set() if ambiguous else {str(site).split(":", 1)[0] for site in (*rescue, *cache_only)} - asked - set(marks)
+        )
         return StalePlan(
             at=stamp.isoformat(),
             marks=marks,
             retained_sites=set(result.stale_fallback_sites),
-            frozen_sites=set(result.frozen_sites),
+            frozen_sites={*result.frozen_sites, *unasked},
             exempt_sites=() if nfo_attempted else (NFO_SOURCE,),
             rejudged_sites=set(result.rejudged_keys),  # (fork)
             default_reason=REASON_AMBIGUOUS if ambiguous else "not_fetched",
@@ -4011,7 +4043,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         try:
             return await self._repo.maker_lexicon()
         except Exception:
-            current().warning("maker lexicon unavailable, splitting by same-film evidence only")
+            current().warning("maker lexicon unavailable, splitting by same-film evidence only", exc_info=True)
             return None
 
     async def _series_census(self) -> SeriesCensus:
@@ -4020,7 +4052,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         try:
             return await self._repo.series_census()
         except Exception:
-            current().warning("series census unavailable, third-party series cannot be verified")
+            current().warning("series census unavailable, third-party series cannot be verified", exc_info=True)
             return SeriesCensus(unavailable=True)
 
     async def _load_rules(self, names: RuleQuery) -> RulesByKind | None:
@@ -4031,7 +4063,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         try:
             return await self._repo.load_rules_for_names(names)
         except Exception:
-            current().warning("facet rules unavailable, resolving without rules", kinds=sorted(str(k) for k in names))
+            current().warning(
+                "facet rules unavailable, resolving without rules", kinds=sorted(str(k) for k in names), exc_info=True
+            )
             return None
 
     def failure_result(self, payload: ScrapePayload) -> ScrapeResult | None:
@@ -4117,7 +4151,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 for actor_id in actors_needing_scrape(self._hot(), actors)
             ]
         except Exception:
-            current().warning("failed to build actor scrape followups", actors=actor_names)
+            current().warning("failed to build actor scrape followups", actors=actor_names, exc_info=True)
             return []
 
     async def _unasked_cast_followups(
@@ -4147,7 +4181,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             if not sites:
                 return []
         except Exception:
-            current().warning("failed to build cast refetch followup", number=payload.number)
+            current().warning("failed to build cast refetch followup", number=payload.number, exc_info=True)
             return []
         return [
             FollowupTask(
@@ -4198,7 +4232,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 for actor_id, sites in sorted(pages.items())
             ]
         except Exception:
-            current().warning("failed to build film page followups", actors=sorted(names))
+            current().warning("failed to build film page followups", actors=sorted(names), exc_info=True)
             return []
 
     async def translate_value(
@@ -4610,6 +4644,15 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 )
             ):
                 jacket[str(MetadataField.THUMB_URLS)] = [picked[0]]
+            if (
+                not jacket
+                and candidate.duga_covers
+                and not prior.thumb_urls
+                and str(MetadataField.THUMB_URLS) not in (prior.locked_fields or [])
+                and DownloadableResource.thumb in self._hot().scraping.download_resources
+                and (filler := await self._duga_filler(prior, candidate)) is not None
+            ):
+                jacket[str(MetadataField.THUMB_URLS)] = [filler]
             found = await restored_images(
                 self._resource_store,
                 lineage_runtime.get_store(),
@@ -4624,6 +4667,22 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         return jacket | {
             str(field): urls for field, urls in found.items() if str(field) not in (prior.locked_fields or [])
         }
+
+    async def _duga_filler(self, prior: Metadata, candidate: AggregatedMetadata) -> str | None:
+        """(fork, Q46) 能补空封套的 DUGA 图: 缓存里核对通过的; 有竖版封面可核对而图还没下过的 (下了才知道). 只读缓存."""
+        fronts = [*(prior.poster_urls or []), *candidate.thumb_urls]
+        picked = await sample_jacket(
+            self._resource_store, candidate.duga_covers, fronts, front_ratio=self._hot().scraping.poster_ratio
+        )
+        if picked is not None:
+            return picked[0]
+        sizes = await cached_sizes(self._resource_store, fronts)
+        if not any(orientation_of(size) is Orientation.PORTRAIT for size in sizes.values()):
+            return None
+        for url in candidate.duga_covers:
+            if await self._resource_store.resolve(url) is None and not self._resource_store.not_adopted(url):
+                return url
+        return None
 
     async def settled_covers(self, prior: Metadata, candidate: AggregatedMetadata) -> set[str]:
         """(fork) 缓存里就能断定不会换掉现用封面的候选 (``cover_orient.settled_hd_covers``); 出错当没有."""

@@ -433,7 +433,8 @@
       "repack": "重新打包后换包",
       "upload": "弃置的包归档",
       "cloud_move": "云下载换位置",
-      "cloud_task": "撤掉挡路的旧离线任务"
+      "cloud_task": "撤掉挡路的旧离线任务",
+      "staging_orphan": "清掉暂存区孤立包"
     },
     "kind": {
       "mkdir": "新建文件夹",
@@ -639,5 +640,13 @@
     "files": "文件"
   },
   "listSeparator": "、",
-  "openPage": "去 115 网盘页"
+  "openPage": "去 115 网盘页",
+  "orphans": {
+    "title": "打包暂存里没人认领的包",
+    "look": "查看",
+    "delete": "删到 115 回收站",
+    "confirm": "把列出的 {{count}} 个包 ({{size}}) 删到 115 回收站. 它们是本软件传的, 现在没有任何传输或打包任务还要用.",
+    "none": "没有",
+    "deleted": "已删到 115 回收站: {{count}} 个"
+  }
 }

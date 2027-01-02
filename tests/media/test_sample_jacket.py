@@ -189,3 +189,37 @@ async def test_the_same_dmm_still_is_fetched_once(
         resource_store, [mirror, STILL], [PORTRAIT_URL], front_ratio=0.7, client=cast("WebClient", client)
     )
     assert len({u for u in asked if u.endswith("jp-1.jpg")}) == downloads
+
+
+@pytest.mark.parametrize(
+    ("thumbs", "posters", "other", "filled"),
+    [
+        pytest.param([PORTRAIT_URL], [PORTRAIT_URL], frozenset(), True, id="只有竖图候选"),
+        pytest.param([], [PORTRAIT_URL], frozenset(), True, id="没有任何封面候选"),
+        pytest.param([PORTRAIT_URL], [PORTRAIT_URL], frozenset({DUGA}), False, id="DUGA 是另一幅画"),
+        pytest.param([], [], frozenset(), False, id="没有竖版封面可核对"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_duga_fills_an_empty_jacket_only_when_the_front_matches(
+    resource_store: ResourceStore,
+    tmp_path: Path,
+    thumbs: list[str],
+    posters: list[str],
+    other: frozenset[str],
+    filled: bool,
+) -> None:
+    """(fork, Q46) 封套空着时 DUGA 横版封套补上; 正面要与竖版封面是同一幅画 (avbase 挂的 DUGA 编号不能凭编号认)."""
+    client = cast("WebClient", _FrontClient({PORTRAIT_URL: PORTRAIT, DUGA: (1000, 671)}, other))
+    for _ in range(2):  # 第二遍拿第一遍的结果再做一次, 结果不变
+        out = await materialize_images(
+            posters, thumbs, [], resource_store, client, HotSettings(), tmp_path,
+            content_type=ContentType.CENSORED, duga_covers=[DUGA],
+        )  # fmt: skip
+        assert (out.thumb_urls[:1] == [DUGA]) is filled
+        assert out.cover_missing is (not filled)
+        if _ == 0:
+            assert out.borrowed_thumbs == ({DUGA: "duga"} if filled else {})
+            notes = out.ratio_notes.get("thumb_urls", ())
+            assert any(n.startswith("duga_cover:used:") for n in notes) is filled
+        thumbs, posters = out.thumb_urls, out.poster_urls

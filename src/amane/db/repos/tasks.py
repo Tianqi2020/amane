@@ -31,6 +31,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlmodel.sql.expression import SelectOfScalar
 
 from ... import task_issues  # (fork)
+from ...aggregate.actor_identity import FILL_ONLY  # (fork)
 from ...lineage.guard import detached_scope  # (fork)
 from ...operator_context import UNATTENDED, UnattendedRefused, current_consent, current_operator  # (fork)
 from ...parsing.placeholder import is_placeholder
@@ -38,7 +39,8 @@ from ...task_warnings import RESULT_KEY as WARNINGS_KEY  # (fork)
 from ...transient import RESULT_KEY as TRANSIENT_KEY  # (fork)
 from ...undo import BATCH_SIZE, new_batch, staged  # (fork)
 from ...utils.language import is_romanized  # (fork)
-from ..actor_lookup import CREATED_ACTORS_KEY, IDENTITY_RECHECK_KEY, RELINK_NAMES_KEY
+from ...utils.name_key import match_key  # (fork)
+from ..actor_lookup import CAST_CREDITS_KEY, CREATED_ACTORS_KEY, IDENTITY_RECHECK_KEY, RELINK_NAMES_KEY
 from ..actor_recheck import PARTNER_RECHECK_KEY, PartnerRecheck
 from ..models import (
     RESULT_RETRIED_BY_KEY,
@@ -46,6 +48,7 @@ from ..models import (
     ActorIdentityRecord,
     MediaFile,
     Metadata,
+    MetadataActor,
     SortOrder,
     Task,
     TaskGroup,
@@ -93,6 +96,14 @@ from .task_transient import (  # (fork)
 )
 
 logger = structlog.get_logger()
+
+_LISTED_IDS = 200
+
+
+def listed_ids(ids: Sequence[int | None]) -> list[int | None]:
+    """(fork, Q491) 日志里最多列这么多个任务号, 总数另记."""
+    return list(ids[:_LISTED_IDS])
+
 
 #: 批量产生的演员任务不能抢占影片任务 (与刮削后继一致).
 ACTOR_FOLLOWUP_PRIORITY = -1
@@ -616,6 +627,38 @@ async def _queued_overview_translate(session: AsyncSession, payload: Mapping[str
         .order_by(col(Task.id))
     )
     return next((t for t in (await session.exec(stmt)).all() if t.payload == payload), None)
+
+
+def _adopt_identity(payload: Mapping[str, object]) -> str | None:
+    """(fork, Q337) 离线采用刮削的同一性: 除来源 (``adopt_run_id`` / ``adopt_also``) 以外的载荷; 不是离线采用返回 ``None``."""
+    if payload.get("offline") is not True or not payload.get("number"):
+        return None
+    rest = {k: v for k, v in payload.items() if k not in ("adopt_run_id", "adopt_also")}
+    return json.dumps(rest, sort_keys=True, ensure_ascii=False)
+
+
+def _add_adopt_source(task: Task, payload: Mapping[str, object], source: str | None = None) -> None:
+    """(fork, Q337) 并进排着的采用时记下这次的来源 (重算运行编号, 没有的用 ``source``), 演员表改动的触发归因据此读."""
+    new = payload.get("adopt_run_id") or source
+    merged = dict(task.payload or {})
+    also = list(merged.get("adopt_also") or [])
+    if new and new != merged.get("adopt_run_id") and new not in also:
+        merged["adopt_also"] = [*also, new]
+        task.payload = merged
+
+
+async def _queued_adopt_scrapes(session: AsyncSession) -> dict[str, Task]:
+    """(fork, Q337) 还在排队的离线采用刮削 (已经在跑的可能读过旧的输入, 不算)."""
+    stmt = (
+        select(Task)
+        .where(
+            col(Task.type) == TaskType.SCRAPE,
+            col(Task.status) == TaskStatus.QUEUED,
+            func.json_extract(col(Task.payload), "$.offline") == 1,
+        )
+        .order_by(col(Task.id).desc())
+    )
+    return {key: task for task in (await session.exec(stmt)).all() if (key := _adopt_identity(task.payload))}
 
 
 async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) -> list[Task]:
@@ -1170,6 +1213,9 @@ class TasksRepoMixin(RepositoryMixinBase):
         created = session.info.pop(CREATED_ACTORS_KEY, None)
         gate = self._actor_scrape_gate
         recheck = session.info.pop(IDENTITY_RECHECK_KEY, None)
+        credits = session.info.pop(CAST_CREDITS_KEY, None)  # (fork, Q601)
+        if credits and gate is not None and gate():
+            await self._enqueue_credit_rechecks(session, credits)
         if recheck and gate is not None and gate():
             await self._enqueue_identity_rechecks(session, {int(i) for i in recheck} - {int(i) for i in created or ()})
         if not created or gate is None or not gate():
@@ -1271,8 +1317,35 @@ class TasksRepoMixin(RepositoryMixinBase):
                 skipped=len(unsettled) - len(pending),
                 enqueued=len(pending),
             )
-        if not pending:
-            return
+        if pending:
+            await self._enqueue_offline_actor_scrapes(session, pending)
+
+    async def _enqueue_credit_rechecks(self, session: AsyncSession, credits: Mapping[int, set[str]]) -> None:
+        """(fork, Q601) 影片的网上出演名单多出名字 (``credits``: 影片 -> 名字) 时, 挂在这部片上、有只填空或身份没定的站、
+        而新名字正是那一页写着的名字 (展示名除外: 它本来就对得上) 的演员, 排离线复核. 影片侧佐证变了, 快照没变, 不看输入指纹."""
+        pending: list[int] = []
+        for metadata_id, names in credits.items():
+            new = {key for name in names if (key := match_key(name))}
+            rows = await session.exec(
+                select(ActorIdentityRecord, Actor)
+                .join(Actor, col(Actor.id) == col(ActorIdentityRecord.actor_id))
+                .join(MetadataActor, col(MetadataActor.actor_id) == col(ActorIdentityRecord.actor_id))
+                .where(col(MetadataActor.metadata_id) == metadata_id)
+            )
+            for record, actor in rows.all():
+                if record.status not in UNSETTLED_IDENTITY_STATUSES and not (record.detail or {}).get(FILL_ONLY):
+                    continue
+                page = (actor.raw or {}).get(record.site)
+                if not isinstance(page, Mapping):
+                    continue
+                written = [page.get("name"), page.get("current_name"), *(page.get("aliases") or ())]
+                if new & ({match_key(n) for n in written if isinstance(n, str)} - {match_key(actor.name), ""}):
+                    pending.append(record.actor_id)
+        if pending:
+            await self._enqueue_offline_actor_scrapes(session, pending)
+
+    async def _enqueue_offline_actor_scrapes(self, session: AsyncSession, actor_ids: Collection[int]) -> None:
+        pending = sorted(set(actor_ids))
         group = await _resolve_group_id(session, None)
         await _insert_tasks(
             session,
@@ -1284,11 +1357,11 @@ class TasksRepoMixin(RepositoryMixinBase):
                     None,
                     group,
                 )
-                for i in sorted(pending)
+                for i in pending
             ],
         )
         session.info.setdefault(ENQUEUED_GROUPS_KEY, set()).add(group)
-        logger.info("actor identity recheck enqueued (offline)", actor_ids=sorted(pending))
+        logger.info("actor identity recheck enqueued (offline)", actor_ids=pending)
 
     def _notify_groups(self, group_ids: Iterable[int | None]) -> None:
         """分组计数变了: 交给推送节流合并 (由运行时挂接; 没挂接时无操作)."""
@@ -1413,24 +1486,59 @@ class TasksRepoMixin(RepositoryMixinBase):
         *,
         group_id: int | None = None,
     ) -> Task | None:
-        """同类型任务没有排队 / 运行中的才新建, 否则返回 ``None``. 查与建在同一个 ``BEGIN IMMEDIATE`` 事务里, 两个并发请求不会都建出来."""
+        """同类型任务没有排队 / 运行中的才新建, 否则返回 ``None``. 查与建在同一个 ``BEGIN IMMEDIATE`` 事务里, 两个并发请求不会都建出来.
+
+        (fork, Q588) 论坛的续登录任务 (``keepalive``) 不挡论坛搜索: 排着的那条直接改成这次搜索 (合并), 在跑的不算, 搜索另排一条等它跑完
+        (该类型并发上限 1)."""
+        data = _payload_dict(payload)
+        search = task_type == TaskType.FORUM_SEARCH and not data.get("keepalive")
         async with self._write_session() as session:
             connection = await session.connection()
             await connection.exec_driver_sql("BEGIN IMMEDIATE")
             active = (
                 await session.exec(
-                    select(Task.id).where(col(Task.type) == task_type, col(Task.status).in_(_ACTIVE_STATUSES)).limit(1)
+                    select(Task).where(col(Task.type) == task_type, col(Task.status).in_(_ACTIVE_STATUSES))
                 )
-            ).first()
-            if active is not None:
+            ).all()
+            if any(not (search and row.payload.get("keepalive")) for row in active):
                 return None
             group = await _resolve_group_id(session, group_id)
-            (task,) = await _insert_tasks(
-                session, [_PendingTask(task_type, _payload_dict(payload), priority, None, group)]
-            )
+            queued = next((row for row in active if row.status == TaskStatus.QUEUED), None)
+            if queued is None:
+                (task,) = await _insert_tasks(session, [_PendingTask(task_type, data, priority, None, group)])
+                groups = [group]
+            else:
+                groups = [queued.group_id, group]
+                queued.payload, queued.priority, queued.group_id = data, priority, group
+                session.add(queued)
+                task = queued
             await session.commit()
-        self._notify_groups([group])
+        self._notify_groups(groups)
         return task
+
+    async def has_active_scrapes(self) -> bool:
+        """(fork, Q589) 有没有刮削还在排队或运行."""
+        async with self._session() as session:
+            found = await session.exec(
+                select(Task.id)
+                .where(col(Task.type) == TaskType.SCRAPE, col(Task.status).in_(_ACTIVE_STATUSES))
+                .limit(1)
+            )
+            return found.first() is not None
+
+    async def has_active_adopt_scrapes(self) -> bool:
+        """(fork, Q337) 有没有重算排出的离线采用刮削还在排队或运行."""
+        async with self._session() as session:
+            found = await session.exec(
+                select(Task.id)
+                .where(
+                    col(Task.type) == TaskType.SCRAPE,
+                    col(Task.status).in_(_ACTIVE_STATUSES),
+                    func.json_extract(col(Task.payload), "$.adopt_run_id").is_not(None),
+                )
+                .limit(1)
+            )
+            return found.first() is not None
 
     async def create_task_unless_same_active(
         self,
@@ -1513,6 +1621,38 @@ class TasksRepoMixin(RepositoryMixinBase):
             group = await _resolve_group_id(session, group_id)
             pending = [_PendingTask(task_type, _payload_dict(payload), priority, None, group) for payload in payloads]
             tasks = await _insert_tasks(session, pending)
+            await session.commit()
+        self._notify_groups([group])
+        return tasks
+
+    async def submit_adopt_scrapes(
+        self, payloads: Sequence[BaseModel], *, group_id: int | None = None, source: str | None = None
+    ) -> list[Task]:
+        """(fork, Q337) 离线采用刮削入队: 同一部片的采用还排着就并进去, 不另排; 给了 ``group_id`` 时并进的任务改归这个组,
+        没给时留在原组. ``source`` 是没有重算运行编号的来源名. 返回与 ``payloads`` 同序的任务; 查找与新建在同一个
+        ``BEGIN IMMEDIATE`` 事务里."""
+        if not payloads:
+            return []
+        async with self._write_session() as session:
+            connection = await session.connection()
+            await connection.exec_driver_sql("BEGIN IMMEDIATE")
+            group = await _resolve_group_id(session, group_id)
+            queued = await _queued_adopt_scrapes(session)
+            reused: dict[int, Task] = {}
+            pending: list[_PendingTask] = []
+            for index, payload in enumerate(payloads):
+                data = _payload_dict(payload)
+                identity = _adopt_identity(data)
+                if identity is not None and (task := queued.get(identity)) is not None:
+                    if group_id is not None:
+                        task.group_id = group
+                    _add_adopt_source(task, data, source)
+                    session.add(task)
+                    reused[index] = task
+                    continue
+                pending.append(_PendingTask(TaskType.SCRAPE, data, 0, None, group))
+            fresh = iter(await _insert_tasks(session, pending))
+            tasks = [reused[i] if i in reused else next(fresh) for i in range(len(payloads))]
             await session.commit()
         self._notify_groups([group])
         return tasks
@@ -1990,6 +2130,7 @@ class TasksRepoMixin(RepositoryMixinBase):
             # 位置 -> 复用的既有排队任务 (Q07: 同一文件已有排队整理时不再新建; 补译简介同理).
             reused: dict[int, Task] = {}
             claimed_reuse: set[int] = set()
+            queued_adopts: dict[str, Task] | None = None  # (fork, Q337) 用到时读一次
             for key, task_type, payload, priority in followups:
                 if key in seen_keys:
                     continue
@@ -2002,6 +2143,17 @@ class TasksRepoMixin(RepositoryMixinBase):
                         _retarget_organize(existing, payload, priority, root_id, group)
                         session.add(existing)
                         reused[len(keys)] = existing
+                        keys.append(key)
+                        continue
+                elif task_type is TaskType.SCRAPE and (identity := _adopt_identity(payload)) is not None:
+                    # (fork, Q337) 同一部片的离线采用还排着就并进去: 它开跑时才读快照, 一次够用
+                    if queued_adopts is None:
+                        queued_adopts = await _queued_adopt_scrapes(session)
+                    if (queued := queued_adopts.get(identity)) is not None:
+                        queued.priority = max(queued.priority, priority)
+                        _add_adopt_source(queued, payload)
+                        session.add(queued)
+                        reused[len(keys)] = queued
                         keys.append(key)
                         continue
                 elif task_type is TaskType.ACTOR_OVERVIEW_TRANSLATE:
@@ -2094,6 +2246,7 @@ class TasksRepoMixin(RepositoryMixinBase):
         count_types: Iterable[TaskType] = (),
         max_interrupts: int = 3,
         grace_seconds: float | None = None,
+        swept: list[tuple[int, bool]] | None = None,
     ) -> tuple[int, int]:
         """清扫残留的 RUNNING: 启动时 (进程被强杀, 没走优雅关停) 须在 worker 认领前调用; 优雅关停在全部 worker 处置完后调用.
 
@@ -2123,6 +2276,7 @@ class TasksRepoMixin(RepositoryMixinBase):
         async with self._write_session() as session:
             requeued = 0
             looped = 0
+            running = list((await session.exec(select(Task.id).where(col(Task.status) == TaskStatus.RUNNING))).all())
             if counted:
                 result = await session.exec(
                     update(Task)
@@ -2181,8 +2335,20 @@ class TasksRepoMixin(RepositoryMixinBase):
                 )
             )
             await session.commit()
+            back: set[int | None] = set()  # (fork, Q491)
+            for part in chunks(running):
+                stmt = select(Task.id).where(col(Task.id).in_(part), col(Task.status) == TaskStatus.QUEUED)
+                back.update((await session.exec(stmt)).all())
         for task_id, payload in told:
             announce_organize_dropped(task_id, payload)
+        if running:
+            logger.warning(
+                "interrupted tasks swept",
+                requeued_ids=listed_ids([i for i in running if i in back]),
+                failed_ids=listed_ids([i for i in running if i not in back]),
+            )
+        if swept is not None:
+            swept.extend((task_id or 0, task_id in back) for task_id in running)
         return requeued, result.rowcount + looped
 
     async def active_exclusive_ids(self, task_types: Iterable[TaskType], key: str, ids: Sequence[int]) -> set[int]:
@@ -2512,6 +2678,7 @@ class TasksRepoMixin(RepositoryMixinBase):
             conditions.append(col(Task.type).in_(list(task_types)))
         if group_id is not None:
             conditions.append(col(Task.group_id) == group_id)
+        cancelled: list[int] = []  # (fork, Q491) 日志里逐件列出
         parts = [conditions] if ids is None else [[*conditions, col(Task.id).in_(part)] for part in chunks(ids)]
         values = {
             col(Task.status): TaskStatus.FAILED,
@@ -2524,9 +2691,13 @@ class TasksRepoMixin(RepositoryMixinBase):
         async with self._write_session() as session:
             for part in parts:
                 # 先取受影响的组: 取消 / 失败标记不经 worker, 分组计数的推送要靠这里通知.
-                groups.extend((await session.exec(select(col(Task.group_id)).where(*part).distinct())).all())
+                for task_id, group in (await session.exec(select(col(Task.id), col(Task.group_id)).where(*part))).all():
+                    cancelled.append(task_id or 0)
+                    groups.append(group)
                 changed += (await session.exec(update(Task).where(*part).values(values))).rowcount
             await session.commit()
+        if changed:
+            logger.info("queued tasks cancelled", count=changed, task_ids=listed_ids(cancelled), error=error)
         self._notify_groups(list(dict.fromkeys(groups)))
         return changed
 

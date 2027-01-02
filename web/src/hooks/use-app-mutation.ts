@@ -47,6 +47,7 @@ export function useAppMutation<TData, TError, TVars>(
       if (custom !== null) {
         notifications.show({
           color: "red",
+          autoClose: false, // (fork) 报错留到用户自己关
           message: custom ?? extractErrorMessage(error, t("toast.operationFailed")),
         });
       }

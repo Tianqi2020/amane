@@ -233,8 +233,11 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
         involved = [m.library_id for m in await self._repo.get_media_by_metadata_id(payload.metadata_id)]
         if waiting := await stalled_postpone(self._repo, involved, extra=[config.archive_root]):  # (fork, Q425)
             return waiting
-        archive_root = await asyncio.to_thread(
-            files.check_archive_root, config.archive_root, [Path(r) for lib in all_libraries for r in lib.roots]
+        archive_root = await stall.look(  # (fork, Q425) 还没动任何文件: 盘没有响应时放下
+            partial(
+                files.check_archive_root, config.archive_root, [Path(r) for lib in all_libraries for r in lib.roots]
+            ),
+            path=Path(config.archive_root),
         )
 
         async with AsyncExitStack() as stack:
@@ -246,9 +249,10 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
             names = await self._pack_names(metadata, sources)
             # (fork) 上次弃置后撤销留下的包: 沿用或移进回收目录
             old = await find_leftovers(self._repo, config, metadata, sources, archive_root, names)
-            plans = await asyncio.to_thread(
+            check = partial(  # (fork, Q425) 还没动任何文件: 盘没有响应时放下, 交回库锁
                 files.precheck_sources, sources, archive_root, config.recovery_percent, names, old.replaceable
             )
+            plans = await stall.look_long(check, path=sources[0].video)
             await old.clear(archive_root)
             return await self._execute(
                 payload, metadata, config, archive_root, media_files, libraries, plans, old.reuse
@@ -793,6 +797,7 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
                 rows = [await self._repo.get_media_file_by_path(a.video.path) for a in record.archives]
                 if any(row is not None and row.metadata_id not in (None, metadata_id) for row in rows):
                     task_issues.warn("撤回后取消弃置状态", label, "原位置的文件记录已归别的影片, 没有接管")
+                    logger.warning("discard state not cleared: row owned by another movie", metadata_id=metadata_id)
                     continue
                 try:
                     prepared, _, pending = await self._prepare_internal(metadata_id, record)
@@ -875,6 +880,7 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
                 media = await register_media_file(self._repo, archive.library_id, video, library=library)
             assert media.id is not None
             await finalize_media_file(self._repo, media.id, metadata_id)
+            await self._repo.adopt_organize_history(media.id, str(video))  # (fork, Q627)
         except Exception as exc:
             task_issues.warn("视频已放回但没能重新登记 (刷新该库会补上)", video.name, exc)  # (fork)
             logger.exception("discard restore register failed", video=str(video))

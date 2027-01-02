@@ -39,7 +39,7 @@ from .cover_ratio import short_hash
 from .cover_watermark import is_watermarked_url
 from .duga_cover import NEAR_FRONT, SAME_FRONT, clearly_larger, front_correlation, same_front, same_shape
 from .images import probe_oriented_size
-from .placeholders import extrafanart_kind
+from .placeholders import ImageKind, extrafanart_kind
 from .resource_store import META_PLACEHOLDER, RESOURCE_URL_PREFIX, internal_url_hash
 
 if TYPE_CHECKING:
@@ -438,8 +438,9 @@ async def sample_jacket(
     client: WebClient | None = None,
     size_policy: SizePolicy | None = None,
     notes: list[str] | None = None,
+    kind: ImageKind | None = None,
 ) -> tuple[str, Size] | None:
-    """(fork) ``samples`` (DMM 剧照首张) 里第一张是本片封套扫描图的 (见模块说明) 与它的尺寸; 没有返回 ``None``.
+    """(fork) ``samples`` (DMM 剧照首张; 给 ``kind`` 时是同样要核对正面的别的候选, 如 DUGA 大封面) 里第一张是本片封套扫描图的 (见模块说明) 与它的尺寸; 没有返回 ``None``.
 
     ``fronts`` 是本片的封面 / 海报网址, 只拿其中缓存里有的竖图比正面; 一张都没有时无从核对, 不认.
     不给 ``client`` 时只看缓存, 不发请求. 没认出来、但有图正面「差一点」(``duga_cover.NEAR_FRONT``) 时往 ``notes`` 记一笔."""
@@ -460,7 +461,7 @@ async def sample_jacket(
             await store.resolve(url)
             if client is None
             else await store.acquire(
-                url, client, recheck_hours=None, kind=extrafanart_kind(url), size_policy=size_policy
+                url, client, recheck_hours=None, kind=kind or extrafanart_kind(url), size_policy=size_policy
             )
         )
         size = await asyncio.to_thread(probe_oriented_size, local) if local is not None else None
@@ -529,6 +530,8 @@ async def settled_hd_covers(
     }  # 与挑重做对象同一口径: 缓存里有文件就算下过
     if current is not None and hd_cover_group([current, *candidates], cached) is None:
         settled |= {url for url in candidates if is_hd_host(url)}  # 挑重做对象时不挑的, 这里同样不算没取舍过
+    if current is not None and current in candidates:
+        settled |= await _other_picture(store, current, candidates, sizes, front_ratio=front_ratio, tolerance=tolerance)
     if current is not None:
         settled |= await _kept_over(store, current, candidates, sizes, front_ratio=front_ratio, tolerance=tolerance)
     if current is None or not is_dmm_digital(current):
@@ -548,6 +551,33 @@ async def settled_hd_covers(
                 break
     # 能换回 DVD 封套的: 即使尺寸不比普通图大也要取舍
     return settled | set(dvd) if keeps else settled - set(dvd)
+
+
+async def _other_picture(
+    store: ResourceStore,
+    current: str,
+    candidates: Sequence[str],
+    sizes: Mapping[str, Size | None],
+    *,
+    front_ratio: float,
+    tolerance: float,
+) -> set[str]:
+    """(fork, Q326) 现用是它那一档排第一的标准封套, 而高清图正面是另一幅画 (另排版): ``hd_first`` 不会提前它, 重做也不会换."""
+    size = sizes.get(current)
+    if size is None or (tier := tier_of(size)) is None or not same_shape(size, STANDARD_JACKET, tolerance=tolerance):
+        return set()
+    if current != next((u for u in candidates if (s := sizes.get(u)) and tier_of(s) is tier), None):
+        return set()
+    later = [u for u in candidates if u != current and is_hd_host(u) and (s := sizes.get(u)) and tier_of(s) is tier]
+    front = await store.resolve(current) if later else None
+    if front is None:
+        return set()
+    out: set[str] = set()
+    for url in later:
+        path = await store.resolve(url)
+        if path is not None and not await asyncio.to_thread(same_front, front, path, front_ratio=front_ratio):
+            out.add(url)
+    return out
 
 
 async def _kept_over(

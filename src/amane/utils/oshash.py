@@ -33,7 +33,7 @@ def compute_oshash(path: Path) -> str | None:
     try:
         file_size = path.stat().st_size
     except OSError as e:
-        logger.debug("oshash stat failed", path=str(path), error=str(e))
+        logger.warning("oshash stat failed", path=str(path), error=str(e))
         return None
     if file_size < _MIN_FILE_SIZE:
         logger.debug("oshash skipped: file too small", path=str(path), size=file_size)
@@ -54,7 +54,7 @@ def compute_oshash(path: Path) -> str | None:
             file_hash = _sum_chunk(tail, file_hash)
             return f"{file_hash:016x}"
     except OSError as e:
-        logger.debug("oshash read failed", path=str(path), error=str(e))
+        logger.warning("oshash read failed", path=str(path), error=str(e))
         return None
 
 

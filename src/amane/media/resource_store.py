@@ -494,6 +494,8 @@ class ResourceStore:
         self._placeholder_memory_path = base_dir.parent / _PLACEHOLDER_MEMORY_FILE
         self._rejections = RejectionLedger(base_dir.parent)  # (fork) 下到了但不采用的网址
         self._problems: dict[str, DownloadProblem] = {}  # (fork) 本进程里每个网址最近一次没取到的原因
+        # (fork, Q510) 本进程里从 ``.internal`` 放回库的网址 -> 放回时刻. 删掉过行号最大的行之后新行会复用行号, 单靠行号认不出.
+        self._adopted_at: dict[str, datetime] = {}
         self._placeholder_dirty = False  # (fork) 占位记录有未落盘的变动
         self._placeholder_flush_handle: asyncio.TimerHandle | None = None
         self._write_lock = write_lock if write_lock is not None else asyncio.Lock()
@@ -601,7 +603,20 @@ class ResourceStore:
                 return False
             session.add(Resource.model_validate(clean))
             await session.commit()
+            self._adopted_at[url] = datetime.now(UTC)  # (fork, Q510)
             return True
+
+    def adopted_after(self, url: str, when: datetime) -> bool:
+        """(fork, Q510) 这个网址的行是不是 ``when`` 之后才放回库里的 (只记本进程里放回的)."""
+        at = self._adopted_at.get(url)
+        return at is not None and at > when
+
+    async def max_row_id(self) -> int:
+        """(fork, Q510) 资源表现在最大的行号; 空表是 0."""
+        async with self._session() as session:
+            stmt = sa_select(func.max(col(Resource.id)))
+            found = (await (await session.connection()).execute(stmt)).scalar()
+        return int(found or 0)
 
     def full_path(self, resource: Resource) -> Path:
         rel = resource.file_path

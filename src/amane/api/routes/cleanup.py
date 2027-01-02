@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Annotated
 import structlog
 from fastapi import APIRouter, HTTPException, Query
 
-from ...db.models import TaskStatus, TaskType
+from ...db.models import Task, TaskStatus, TaskType
 from ...library import (
     TRASH_DIRNAME,
     CleanupInventory,
@@ -50,6 +50,7 @@ from ..models.cleanup import (
     TrashPurgeResponse,
     TrashSummaryResponse,
 )
+from ..support.queued_held import queued_held  # (fork)
 
 if TYPE_CHECKING:
     from ...db.repository import Repository
@@ -127,22 +128,24 @@ def _page(
     )
 
 
-async def _scan_state(repo: Repository, library_id: int) -> tuple[bool, str | None]:
-    """该库是否有扫描在跑, 以及最近一次扫描的失败原因 (面板据此给出可见的错误)."""
+async def _scan_state(repo: Repository, library_id: int) -> tuple[list[Task], str | None]:
+    """该库排队或运行中的扫描任务, 以及最近一次扫描的失败原因 (面板据此给出可见的错误)."""
     running = await repo.list_tasks(statuses=_SCAN_STATUSES, task_types=(TaskType.SCAN_INVALID,), limit=50)
-    is_running = any(task.payload.get("library_id") == library_id for task in running)
+    mine = [task for task in running if task.payload.get("library_id") == library_id]
     recent = await repo.list_tasks(task_types=(TaskType.SCAN_INVALID,), limit=50)
     for task in recent:
         if task.payload.get("library_id") != library_id:
             continue
         if task.status is TaskStatus.FAILED:
-            return is_running, task.error or "扫描失败"
-        return is_running, None
-    return is_running, None
+            return mine, task.error or "扫描失败"
+        return mine, None
+    return mine, None
 
 
 @router.get("/{library_id}/cleanup/inventory")
-async def get_cleanup_inventory(library_id: int, repo: RepoDep, runtime: RuntimeDep) -> InventorySummaryResponse:
+async def get_cleanup_inventory(
+    library_id: int, repo: RepoDep, runtime: RuntimeDep, config: ConfigDep
+) -> InventorySummaryResponse:  # (fork)
     """面板的入口: 有清单给状态与范围, 无清单只给 ``exists=False``; 节点经 ``/inventory/nodes`` 另取.
 
     遍历设置与当前库配置不一致的清单按不存在处理: 面板只渲染代表整库的规则来源清单,
@@ -154,7 +157,12 @@ async def get_cleanup_inventory(library_id: int, repo: RepoDep, runtime: Runtime
         raise HTTPException(status_code=404, detail="Library not found")
     inventory = runtime.inventory_store.latest(library_id, InventorySource.RULES)
     if inventory is None or inventory.recursive != library.recursive or inventory.patterns != tuple(library.patterns):
-        return InventorySummaryResponse(exists=False, scan_running=running, last_scan_error=last_error)
+        return InventorySummaryResponse(
+            exists=False,
+            scan_running=bool(running),
+            scan_held=queued_held(running, runtime, config),  # (fork)
+            last_scan_error=last_error,
+        )
 
     return InventorySummaryResponse(
         exists=True,
@@ -166,7 +174,8 @@ async def get_cleanup_inventory(library_id: int, repo: RepoDep, runtime: Runtime
         skipped_dirs=inventory.skipped_dirs,
         skipped_files=inventory.skipped_files,
         blocked_dirs=inventory.blocked.unexplained,
-        scan_running=running,
+        scan_running=bool(running),
+        scan_held=queued_held(running, runtime, config),  # (fork)
         last_scan_error=last_error,
     )
 

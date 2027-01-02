@@ -4,12 +4,13 @@ NFO 可能是 MDCx 等别的工具写的 (未转义的 ``&``、CDATA、CRLF、BO
 """
 
 import contextlib
+import hashlib
 import os
 import re
 import shutil
 import stat
 import uuid
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -474,9 +475,7 @@ def _write_nfo_bytes(nfo: Path, data: bytes, *, backup: bool, library_root: Path
         with contextlib.suppress(OSError):
             tmp.chmod(stat.S_IWRITE | stat.S_IREAD)
         if backup:
-            moved_to = backup_nfo.sync(
-                nfo, library_root=library_root, is_amane_output=outputs.is_recorded_file
-            ).moved_to
+            moved_to = backup_nfo.sync(nfo, library_root=library_root, is_amane_output=outputs.is_own_file).moved_to
         existed = os.path.lexists(nfo)
         tmp.replace(nfo)
     except OSError as exc:
@@ -491,7 +490,13 @@ def _write_nfo_bytes(nfo: Path, data: bytes, *, backup: bool, library_root: Path
             _discard_tmp(tmp)
         raise
     # 不经 fsops 的原地顶替: 成功之后补记成果清单 (测试模式开着时走 _write_journaled, 由 fsops.create 记).
-    outputs.record_write(nfo, kind=outputs.OutputKind.NFO, library_root=library_root, existed=existed)
+    outputs.record_write(
+        nfo,
+        kind=outputs.OutputKind.NFO,
+        library_root=library_root,
+        existed=existed,
+        content_sha256=hashlib.sha256(data).hexdigest(),  # (fork, Q554)
+    )
     return moved_to is not None and moved_to == nfo_backup_path(nfo)
 
 
@@ -499,9 +504,7 @@ def _write_journaled(nfo: Path, data: bytes, *, backup: bool, library_root: Path
     moved_to: Path | None = None
     try:
         if backup:
-            moved_to = backup_nfo.sync(
-                nfo, library_root=library_root, is_amane_output=outputs.is_recorded_file
-            ).moved_to
+            moved_to = backup_nfo.sync(nfo, library_root=library_root, is_amane_output=outputs.is_own_file).moved_to
         fsops.create(nfo, lambda: nfo.write_bytes(data), library_root=library_root)
     except OSError as exc:
         if moved_to is not None:
@@ -513,6 +516,7 @@ def _write_journaled(nfo: Path, data: bytes, *, backup: bool, library_root: Path
     return moved_to is not None and moved_to == nfo_backup_path(nfo)
 
 
+@stall.watching  # (fork, Q425)
 def _patch_nfo(
     video_path: Path,
     patch_text: Callable[[str], TextPatch],
@@ -895,7 +899,7 @@ def _rename_slots(
     ``new`` 为空表示删除 (整个元素); ``extra`` 是拆成多个名字时紧随新名写入的其余名字, 同组里已有的不重复写.
     """
     if not old:  # (fork)
-        return _add_slots(text, kind, new, options, rendered)
+        return _add_slots(text, kind, new, options, rendered, keep)
     key = match_key(old)
     # VR 标签是固定写法, 改名与字形转换都不动它 (除非新名本身也是 VR 写法).
     protect_vr = kind == FacetKind.TAG and not is_protected_vr_spelling(new)
@@ -914,7 +918,9 @@ def _rename_slots(
             start, end = _span_to_delete(text, *slot.element)
             text = text[:start] + text[end:]
         return text
-    present = {(slot.group, match_key(slot.name)) for slot in _slots_for(text, kind, options)}
+    replacing = {s.text for s in slots}
+    present = [(s.group, s.name) for s in _slots_for(text, kind, options) if s.text not in replacing]
+    present += [(s.group, new) for s in slots]
     for slot in sorted(slots, key=lambda s: s.text[0], reverse=True):
         start, end = slot.text
         content = text[start:end]
@@ -931,9 +937,9 @@ def _rename_slots(
             slot.suffix,
         )
         for name in reversed(extra):
-            if (slot.group, match_key(name)) not in present:
+            if not _already_there((n for group, n in present if group == slot.group), name, keep):
                 text = _clone_after(text, moved, name)
-                present.add((slot.group, match_key(name)))
+                present.append((slot.group, name))
     seen: set[tuple[str, str]] = set()
     duplicates: list[tuple[int, int]] = []
     for slot in sorted(_slots_for(text, kind, options), key=lambda s: s.text[0]):
@@ -948,20 +954,27 @@ def _rename_slots(
     return text
 
 
-def _add_slots(text: str, kind: FacetKind, name: str, options: NfoConfig, rendered: str) -> str:
+def _already_there(present: Iterable[str], name: str, keep: Collection[str]) -> bool:
+    """(fork, Q37) 这个实体是不是已经写着: 字面相同算; 只是比对键相同的, 它是这部片另一个现有名字 (``keep``) 时不算."""
+    key = match_key(name)
+    return any(found == name or (found not in keep and match_key(found) == key) for found in present)
+
+
+def _add_slots(
+    text: str, kind: FacetKind, name: str, options: NfoConfig, rendered: str, keep: Collection[str] = ()
+) -> str:
     """(fork) 把 ``rendered`` 里名字是 ``name`` 的元素抄进 ``text``: 紧跟同类元素, 没有同类的放在末尾.
     只有一个值的元素 (片商、系列等, 标签写法除外) 已经有别的值时不加."""
     key = match_key(name)
-    for wanted in _slots_for(rendered, kind, options):
-        if match_key(wanted.name) != key:
-            continue
+    same_key = [s for s in _slots_for(rendered, kind, options) if match_key(s.name) == key]
+    for wanted in [s for s in same_key if s.name == name] or same_key:  # (fork, Q37) 有字面一致的只抄它
         element = rendered[wanted.element[0] : wanted.element[1]]
         present = [s for s in _slots_for(text, kind, options) if s.group == wanted.group]
         single = kind not in (FacetKind.ACTOR, FacetKind.DIRECTOR, FacetKind.TAG) and wanted.group not in (
             "genre",
             "tag",
         )
-        if any(match_key(s.name) == key for s in present) or (single and present):
+        if _already_there((s.name for s in present), name, keep) or (single and present):
             continue
         newline = "\r\n" if "\r\n" in text else "\n"
         element = element.replace("\r\n", "\n").replace("\n", newline)

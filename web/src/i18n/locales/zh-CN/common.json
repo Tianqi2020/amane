@@ -418,7 +418,8 @@
     },
     "backupDisk": {
       "title": "磁盘快满了",
-      "body": "备份共 {{value}} 份 {{size}}, 占整个磁盘 {{percent}}%, 只剩 {{free}}. 暂不自动清理, 需要时请自己挪走旧备份. 备份在数据文件夹和它下面的 backups 子文件夹里."
+      "body": "备份共 {{value}} 份 {{size}}, 占整个磁盘 {{percent}}%, 只剩 {{free}}. 自动清理没打开, 需要时请自己挪走旧备份. 备份在数据文件夹和它下面的 backups 子文件夹里.",
+      "bodyCleanupOn": "备份共 {{value}} 份 {{size}}, 占整个磁盘 {{percent}}%, 只剩 {{free}}. 自动清理开着, 仍放不下时请自己挪走旧备份或调小保留份数. 备份在数据文件夹和它下面的 backups 子文件夹里."
     },
     "unknown": {
       "title": "系统提示",

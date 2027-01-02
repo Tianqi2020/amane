@@ -9,6 +9,7 @@ from amane.config import HotSettings, NfoConfig
 from amane.db.models import DuplicateResolution, DuplicateReviewStatus, MediaFile, MediaFileStatus
 from amane.handlers import OrganizeHandler, OrganizePayload
 from amane.handlers import duplicates as duplicate_handlers
+from amane.handlers.file import record_nfo_version_as_mosaic
 from amane.media import ResourceStore
 from amane.observability.models import OrganizeConflictReason
 from amane.organize import duplicates as duplicates_module
@@ -351,14 +352,16 @@ async def test_outside_source_folders_keeps_the_stored_mark(
     """不在片源文件夹下: 整理前不读 NFO 记版本, 库里的原始标记原样保留."""
     monkeypatch.setattr(version_folders, "_folders", ())
 
-    def _unexpected(*args: object) -> None:
+    def _unexpected(*args: object, **kwargs: object) -> None:
         raise AssertionError("不该读 NFO")
 
-    monkeypatch.setattr("amane.handlers.file.nfo_mosaic", _unexpected)
     lib_id, root = await _library(repo, tmp_path)
     meta_id = await _metadata(repo)
     media_id, _ = await _file(repo, lib_id, root, meta_id, f"inbox/{NUMBER}.mp4")
     await repo.update_media_file(media_id, mosaic=Mosaic.UNCENSORED)
+    with monkeypatch.context() as patched:  # 整理本身判版本也走 file_version, 只在记版本这一步拦
+        patched.setattr("amane.handlers.file.file_version", _unexpected)
+        await record_nfo_version_as_mosaic(repo, await _media(repo, media_id), None)
     result = await _run(repo, resource_store, lib_id, media_id)
     assert result.organized == 1
     assert (await _media(repo, media_id)).mosaic is Mosaic.UNCENSORED

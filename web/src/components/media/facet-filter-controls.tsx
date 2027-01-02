@@ -29,6 +29,8 @@ import classes from "./facet-filter-controls.module.css";
 
 /** URL / 控件用的三态; null = 不限. */
 export type HasFilesFilter = boolean | null;
+/** (fork) 弃置筛选: ``null`` 默认 (不含), ``"all"`` 都显示. */
+export type DiscardFilter = HasFilesFilter | "all";
 
 export type FilePhaseFilters = {
   has_subtitle: HasFilesFilter;
@@ -57,8 +59,8 @@ interface FacetFilterControlsProps {
   vr: HasFilesFilter;
   onVrChange: (value: HasFilesFilter) => void;
   /** 弃置状态; null = 不限. */
-  discarded: HasFilesFilter;
-  onDiscardedChange: (value: HasFilesFilter) => void;
+  discarded: DiscardFilter;
+  onDiscardedChange: (value: DiscardFilter) => void;
   filePhase: FilePhaseFilters;
   onFilePhaseChange: (value: FilePhaseFilters) => void;
   /** 信息完整度筛选. */
@@ -103,6 +105,35 @@ function BooleanFilter({
       noLabel={labels?.no ?? t("search.no")}
       onChange={(next) => onChange(next === undefined ? null : next === "true")}
     />
+  );
+}
+
+function DiscardedFilter({
+  value,
+  onChange,
+}: {
+  value: DiscardFilter;
+  onChange: (value: DiscardFilter) => void;
+}) {
+  const { t } = useTranslation("metadata");
+  const labels = {
+    any: "search.discardedAny",
+    true: "search.discardedOnly",
+    false: "search.discardedExclude",
+    all: "search.discardedAll",
+  } as const;
+  return (
+    <Input.Wrapper label={t("search.discarded")} size="sm" maw="100%">
+      <EnumToggle<keyof typeof labels>
+        ariaLabel={t("search.discarded")}
+        options={["any", "true", "false", "all"]}
+        value={value === null ? "any" : (`${value}` as keyof typeof labels)}
+        onChange={(next) =>
+          onChange(next === "any" ? null : next === "all" ? "all" : next === "true")
+        }
+        getLabel={(option) => t(labels[option])}
+      />
+    </Input.Wrapper>
   );
 }
 
@@ -205,16 +236,8 @@ export function FacetFilterControls({
             onChange={onHasFilesChange}
           />
           <BooleanFilter label={t("search.vr")} value={vr} onChange={onVrChange} />
-          <BooleanFilter
-            label={t("search.discarded")}
-            value={discarded}
-            onChange={onDiscardedChange}
-            labels={{
-              any: t("search.discardedAny"),
-              yes: t("search.discardedOnly"),
-              no: t("search.discardedExclude"),
-            }}
-          />
+          {/* (fork) 弃置有四档: 默认 (不含) / 只显示 / 不显示 / 都显示 */}
+          <DiscardedFilter value={discarded} onChange={onDiscardedChange} />
           <BooleanFilter
             label={t("search.hasSubtitle")}
             value={filePhase.has_subtitle}

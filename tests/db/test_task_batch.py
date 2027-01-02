@@ -1,4 +1,4 @@
-"""execute_task_batch / cleanup_task_artifacts: 不经 FastAPI lifespan."""
+"""execute_task_batch: 不经 FastAPI lifespan."""
 
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -9,7 +9,7 @@ from sqlalchemy import update
 from sqlmodel import col
 
 from amane.api.models.tasks import TaskBatchAction
-from amane.api.support.task_batch import cleanup_task_artifacts, execute_task_batch
+from amane.api.support.task_batch import execute_task_batch
 from amane.db.models import (
     RESULT_ERROR_KIND_KEY,
     RESULT_RETRIED_BY_KEY,
@@ -32,17 +32,6 @@ def _cancel(*, ok: bool = True) -> Callable[[int], Awaitable[bool]]:
         return ok
 
     return cancel
-
-
-@pytest.mark.asyncio(loop_scope="function")
-async def test_cleanup_task_artifacts_removes_task_dir(repo: Repository, tmp_path: Path) -> None:
-    t = await repo.create_task(task_type=TaskType.SCRAPE, payload={})
-    assert t.id is not None
-    task_dir = task_dir_for(tmp_path, t.id)
-    (task_dir / "http").mkdir(parents=True)
-    (task_dir / "task.log").write_text('{"event": "x"}\n', encoding="utf-8")
-    cleanup_task_artifacts(t, tmp_path)
-    assert not task_dir.exists()
 
 
 @pytest.mark.asyncio(loop_scope="function")

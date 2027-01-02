@@ -39,6 +39,7 @@ import { toneColor, type StatusTone } from "@/lib/ui-colors";
 import { useRawSearchValue, useSearchUpdater, useUrlPage, useUrlSort } from "@/lib/url-state";
 import { formatFileSize } from "@/lib/utils";
 import { formatTime } from "./format";
+import { StagingOrphans } from "./staging-orphans";
 import { QueryError } from "@/components/common/query-error";
 import { TransfersCard } from "./transfers-card";
 import { transferPoll, useTransferActions, useTransferStatus } from "./use-transfers";
@@ -51,6 +52,7 @@ const SORT_FIELDS = [
   "status",
   "size",
   "updated_at",
+  "place", // (fork)
 ] as const satisfies readonly Cloud115JobSortField[];
 const VIEWS = ["all", ...CLOUD115_JOB_STATUSES] as const;
 
@@ -112,6 +114,7 @@ export function Cloud115TransfersTab() {
   return (
     <Stack gap="md" style={{ height: "100%", minHeight: narrow ? "60rem" : "38rem" }}>
       <TransfersCard status={status.data} />
+      <StagingOrphans />
       <TabToolbar
         start={
           <EnumToggle
@@ -193,7 +196,7 @@ export function Cloud115TransfersTab() {
                   <SortableTh field="kind" label={t("transfers.what")} {...sort} />
                   <SortableTh field="status" label={t("repack.statusLabel")} {...sort} />
                   <SortableTh field="size" label={t("files.size")} {...sort} ta="right" />
-                  <Table.Th>{t("transfers.place")}</Table.Th>
+                  <SortableTh field="place" label={t("transfers.place")} {...sort} />
                   <SortableTh field="updated_at" label={t("repack.updated")} {...sort} />
                   <Table.Th />
                 </Table.Tr>

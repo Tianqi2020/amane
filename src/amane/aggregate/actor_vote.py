@@ -1,7 +1,7 @@
 """(fork) 演员资料多源表决的补充规则 (``aggregate/actor_identity.py::vote_fields`` 之外).
 
 - 少数来源冲突: 表决 (同档内按独立来源票数严格多) 已经出了胜者, 但落败的取值与胜者差得太多 (生日差 >= 1 年, 身高差 >= ``height_review_gap_cm`` 厘米 = 10),
-  值照胜者取, (fork) 多数已定不进待审, 由 ``handlers/actor_scrape`` 记成已结案的 ``auto_majority`` 行 (候选与依据留着, 可改判). 票数打平后按来源顺序定的字段 (``FieldVote.tiebreak``) 不算, 它们另记已结案的自动行.
+  值照胜者取. (fork) 生日多数已定不进待审, 由 ``handlers/actor_scrape`` 记成已结案的 ``auto_majority`` 行 (候选与依据留着, 可改判); 身高差到门槛的进待审 (清单 B-18, Q587). 票数打平后按来源顺序定的字段 (``FieldVote.tiebreak``) 不算, 它们另记已结案的自动行.
 - 库内现值对平票与单一来源改值的保护 (台账 Q207) 已并入 ``vote_fields(library=, stored=)``: 只有多源核对或人工审定采用的库内值 (``actor_basis``) 作为「库内」一票参与表决; 新值只有一个来源又与没核对过的库内生日差一年以上转冲突待审.
 """
 
@@ -79,6 +79,16 @@ def minority_conflicts(
         ):
             out.append(vote)
     return out
+
+
+def heights_apart(candidates: Mapping[str, Sequence[str]], gap: int = HEIGHT_GAP_CM) -> bool:
+    """(fork, Q587) 各来源给出的身高 (只有「库内」给的不算) 最大与最小差到 ``gap`` 厘米: 要人看 (清单 B-18), 程序不结案."""
+    values = [
+        number
+        for value, sites in candidates.items()
+        if (number := _as_int(value)) is not None and (not sites or any(s != LIBRARY_SITE for s in sites))
+    ]
+    return bool(values) and max(values) - min(values) >= gap
 
 
 def _as_int(value: str) -> int | None:

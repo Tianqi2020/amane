@@ -1,5 +1,6 @@
 """series_folder_reviews: 拦下 / 处理 / 列表."""
 
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
@@ -80,3 +81,17 @@ async def test_list_filters_by_status_and_pages(repo: Repository) -> None:
     assert total == 2 and len(page) == 1
     empty, total = await repo.list_series_folder_reviews(offset=5)
     assert total == 2 and empty == []
+
+
+@pytest.mark.parametrize(
+    ("folder", "held"),
+    [("片商甲", True), ("别的系列", True), ("(自定义)我的收藏", False), ("（自定义）系列甲", False)],
+)
+def test_folder_check_compares_only_with_the_series(tmp_path: Path, folder: str, held: bool) -> None:
+    """(fork, Q584 / 清单 R-95) 文件夹名和片商、发行商一样的不放行, 「(自定义)」开头的不比不拦."""
+    from amane.db.models import Metadata
+    from amane.handlers.series_folder import mismatched_folder
+
+    meta = Metadata(number="ABC-001", series="系列乙", studio="片商甲", publisher="片商甲")
+    video = tmp_path / folder / "ABC-001" / "ABC-001.mp4"
+    assert mismatched_folder(video, meta, tmp_path) == (folder if held else None)

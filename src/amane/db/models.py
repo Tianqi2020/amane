@@ -1826,7 +1826,7 @@ class OrganizeIntent(SQLModel, table=True):
     """整理要挪动一个文件的意图记录: 移动前写入, 路径提交 (或确认没挪) 后清除; 每个文件只有一行.
 
     关停或崩溃把整理打断在「文件已挪、数据库未提交」时, 启动对账按它补提交路径.
-    不设外键: 库内行被刷新删除时记录必须留着, 对账才找得到.
+    不设外键: 库内行被删除时记录必须留着 (撤销放回后对账才找得到); 它占着的编号新行不取 (``reserved_media_id``).
     """
 
     __tablename__ = "organize_intents"  # type: ignore[assignment]

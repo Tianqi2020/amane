@@ -1,9 +1,9 @@
 from collections.abc import Sequence
 from datetime import UTC, datetime
 
-from sqlmodel import col, select
+from sqlmodel import col, select, update
 
-from ..models import OrganizeHistory
+from ..models import MediaFile, OrganizeHistory, OrganizeIntent
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 
 
@@ -41,6 +41,30 @@ class OrganizeHistoryRepoMixin(RepositoryMixinBase):
             await session.commit()
             await session.refresh(row)
             return row
+
+    async def adopt_organize_history(self, media_file_id: int, dest_path: str) -> None:
+        """(fork, Q627) 弃置后放回的文件换了行号: 整理到这个路径、而原行已经没了的来源记录与整理意图改指新行."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            stmt = (
+                update(OrganizeHistory)
+                .where(
+                    col(OrganizeHistory.dest_path) == dest_path,
+                    col(OrganizeHistory.media_file_id).not_in(select(col(MediaFile.id))),
+                )
+                .values(media_file_id=media_file_id)
+            )
+            await session.exec(stmt)
+            # 没做完的整理意图同样按路径改指新行, 否则对账按旧行号找不到文件, 撤销没放回这张表.
+            await session.exec(
+                update(OrganizeIntent)
+                .where(
+                    col(OrganizeIntent.dest_path) == dest_path,
+                    col(OrganizeIntent.media_file_id).not_in(select(col(MediaFile.id))),
+                )
+                .values(media_file_id=media_file_id)
+            )
+            await session.commit()
 
     async def list_organize_history(self, *, media_file_id: int) -> list[OrganizeHistory]:
         """一个文件的全部整理记录, 新的在后."""

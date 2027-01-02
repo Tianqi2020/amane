@@ -286,6 +286,8 @@ async def resolve_unmask_group(req: UnmaskGroupResolveRequest, repo: RepoDep) ->
     if not req.spans:  # (fork)
         raise HTTPException(status_code=422, detail="要带上看到的那几处 (spans)")
     seen = {(ref.record_id, ref.start) for ref in req.spans}
+    # (fork) 勾选影片时, 看到的是整组 (含没勾的片): 拿过滤前的整组比; 另两种范围看到的就是那一块
+    compare = {(row.record_id, span.start) for row, span in members}
     if req.scope == "films":
         chosen = set(req.metadata_ids)
         members = [(row, span) for row, span in members if row.metadata_id in chosen]
@@ -299,10 +301,12 @@ async def resolve_unmask_group(req: UnmaskGroupResolveRequest, repo: RepoDep) ->
         members = [(row, span) for row, span in members if span.status is UnmaskStatus.REVIEW]
         if req.action is None or not members:
             raise HTTPException(status_code=422, detail="这一组没有待审的处可以整组定")
-    members = [(row, span) for row, span in members if (row.record_id, span.start) in seen]  # (fork)
-    skipped = len(seen - {(row.record_id, span.start) for row, span in members})
-    if not members:
+    # (fork) 看到的清单与现算的对不上就整批不动: 有一处已被重刮换掉或不再是那一块, 用户看到的已经不是现状
+    if req.scope != "films":
+        compare = {(row.record_id, span.start) for row, span in members}
+    if seen - compare:
         raise HTTPException(status_code=409, detail="看到的那几处已经变了, 请刷新")
+    members = [(row, span) for row, span in members if (row.record_id, span.start) in seen]
     by_record: dict[int, list[UnmaskSpan]] = {}
     for row, span in members:
         by_record.setdefault(row.record_id, []).append(span)
@@ -334,7 +338,7 @@ async def resolve_unmask_group(req: UnmaskGroupResolveRequest, repo: RepoDep) ->
         spans=spans_done,
         failed=len(failed),
     )
-    return UnmaskGroupResolveResponse(records=done_records, spans=spans_done, failed=failed, skipped=skipped)
+    return UnmaskGroupResolveResponse(records=done_records, spans=spans_done, failed=failed)
 
 
 def _fill(span: UnmaskSpan, req: UnmaskGroupResolveRequest, first: UnmaskSpan) -> str | None:

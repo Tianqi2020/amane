@@ -10,7 +10,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from ...enums import GenreMappingAction, GenreMappingOrigin
 from ...parsing.genre_canon import LEARNED_MAPPING_REASON, SeedMapping, genre_key
 from ..models import GenreMapping, GenreNameOverride, LearnedGenre, Metadata, MetadataTag, Tag, TagTranslation
-from ..repo_types import GenreEvidence, GenreReviewDraft, TagFilmRaw, _utcnow, parse_genre_codes
+from ..repo_types import GenreEvidence, GenreReviewDraft, TagFilmRaw, UndoConflictError, _utcnow, parse_genre_codes
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 
 _PENDING_REASON = "库里出现但类别表与种子都没有收录"
@@ -266,13 +266,25 @@ class GenresRepoMixin(RepositoryMixinBase):
             rows = (await session.exec(select(GenreNameOverride))).all()
             return {row.code: (row.zh_cn, row.zh_tw) for row in rows}
 
-    async def set_genre_name_override(self, code: str, zh_cn: str | None, zh_tw: str | None) -> None:
-        """写类别的显示名覆盖 (空串或 ``None`` 表示该语言不覆盖); 两者都空时删行."""
+    async def set_genre_name_override(
+        self,
+        code: str,
+        zh_cn: str | None,
+        zh_tw: str | None,
+        *,
+        expect: tuple[str | None, str | None] | None = None,
+    ) -> tuple[str | None, str | None] | None:
+        """写类别的显示名覆盖 (空串或 ``None`` 表示该语言不覆盖); 两者都空时删行. 返回写之前的覆盖值 (没有这一行为 ``None``).
+
+        (fork, Q432) 给了 ``expect`` 而写锁内的现值和它不一样时抛 ``UndoConflictError``, 什么都不写; 没有行按两个 ``None`` 比."""
         zh_cn = (zh_cn or "").strip() or None
         zh_tw = (zh_tw or "").strip() or None
         async with self._write_session() as session:
             await acquire_write_lock(session)
             row = await session.get(GenreNameOverride, code)
+            previous = None if row is None else (row.zh_cn, row.zh_tw)
+            if expect is not None and (previous or (None, None)) != expect:
+                raise UndoConflictError("这个类别的显示名之后又被改过, 没有撤回")
             if zh_cn is None and zh_tw is None:
                 if row is not None:
                     await session.delete(row)
@@ -282,6 +294,7 @@ class GenresRepoMixin(RepositoryMixinBase):
                 row.zh_cn, row.zh_tw, row.updated_at = zh_cn, zh_tw, _utcnow()
                 session.add(row)
             await session.commit()
+            return previous
 
     async def list_film_tags(self, after_id: int, limit: int) -> list[TagFilmRaw]:
         """按 id 升序取有标签的影片 (``id > after_id``); 最后一条的 ``metadata_id`` 作下一页的 ``after_id``."""

@@ -25,7 +25,7 @@ from .recorder import (
 )
 from .redact import hot_slice_for_task, redact_dsn, redact_hot, redact_proxy
 from .source import invoke_source
-from .task_log import read_task_log
+from .task_log import note_interrupted, read_task_log
 
 __all__ = [
     "RECORD_VERSION",
@@ -50,6 +50,7 @@ __all__ = [
     "invoke_source",
     "load_http_index",
     "network_hosts",
+    "note_interrupted",
     "read_task_log",
     "redact_dsn",
     "redact_hot",

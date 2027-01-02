@@ -35,7 +35,7 @@ def series_folder_of(video: Path, number: str, library_root: Path) -> str | None
 
 
 def is_exempt_folder(folder: str) -> bool:
-    """以 ``(自定义)`` 开头的文件夹由用户自行命名, 不校验."""
+    """以 ``(自定义)`` 开头的文件夹由用户自行命名, 不校验 (清单 R-95)."""
     return folder.startswith(_EXEMPT_PREFIXES)
 
 

@@ -14,6 +14,8 @@ from amane.config import HotSettings, NfoImportConfig, ScrapingConfig
 from amane.config.manager import CompletenessConfig
 from amane.db.completeness import CompletenessState, evaluate
 from amane.db.models import TaskStatus
+from amane.db.online_check_models import OnlineCheck
+from amane.db.rescue_failure_models import RescueFailure
 from amane.enums import CompletenessItem, TaskType
 from amane.handlers import backfill_run, source_gaps
 from amane.handlers.source_gap_classify import (
@@ -41,7 +43,7 @@ from amane.handlers.source_gaps import (
 from amane.net.recording import clear_exit, last_exit, note_exit, safe_exit_label, take_exit
 from amane.parsing import ContentType
 from amane.sources import runtime as sources_runtime
-from amane.sources.answered import load_movie_answers
+from amane.sources.answered import SiteAnswer, load_movie_answers
 from amane.sources.store import SourcesStore
 
 if TYPE_CHECKING:
@@ -557,6 +559,38 @@ async def test_an_unconfigured_site_is_a_failure_not_a_missing_film(repo: Reposi
     facts = FilmFacts(meta, answers=answers, fetches={}, usable=set(), placeholders=set(), check=None, rescue={})
     gap = classify(facts, _hot(("dmm", "javbus")), downloaded=(), backfill=False, now=_NOW)[_ACTORS]
     assert gap.state == FAILED and {s.site: s.outcome for s in gap.sites}["javbus"] == "failed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", ["not_found", "mismatch", "snapshot", "online_check"])
+@pytest.mark.parametrize(("reason", "outcome"), [("network", "failed"), ("cooldown", "not_sent")])
+async def test_an_open_failure_is_not_a_missing_source(
+    repo: Repository, store: SourcesStore, answer: str, reason: str, outcome: str
+) -> None:
+    """(Q333) 这个站有没结的失败时不判「来源没有」: 不管此前是查无、认错片、空页还是补问过."""
+    snapshot = {"raw": {"dmm": {"title": "t", "actors": []}, "javbus": {"title": "t"}}}
+    meta = await _film(repo, **(snapshot if answer == "snapshot" else {}))
+    await _answered(store, "dmm")
+    answers = dict((await load_movie_answers(store, ["ABC-123"])).get("ABC-123", {}))
+    if answer == "not_found":
+        answers["javbus"] = SiteAnswer(miss_at=_NOW - _DAY)
+    elif answer == "mismatch":
+        answers["javbus"] = SiteAnswer(no_at=_NOW - _DAY)
+    assert meta.id is not None
+    asked = OnlineCheck(metadata_id=meta.id, sites=["javbus"], checked_at=_NOW - _DAY)
+    check = asked if answer == "online_check" else None
+    row = RescueFailure(metadata_id=meta.id, site="javbus", status="failed", reason=reason, last_failed_at=_NOW)
+
+    def judge(rescue: dict[str, RescueFailure]) -> tuple[str, str]:
+        facts = FilmFacts(
+            meta, answers=answers, fetches={}, usable=set(), placeholders=set(), check=check, rescue=rescue
+        )
+        gap = classify(facts, _hot(("dmm", "javbus")), downloaded=(), backfill=False, now=_NOW)[_ACTORS]
+        return gap.state, {s.site: s.outcome for s in gap.sites}["javbus"]
+
+    assert judge({"javbus": row}) == (FAILED, outcome)
+    row.resolved_at = _NOW
+    assert judge({"javbus": row})[0] == NOSOURCE
 
 
 @pytest.mark.asyncio

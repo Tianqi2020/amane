@@ -1023,6 +1023,14 @@ class Cloud115RepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             return list((await session.exec(query.order_by(col(Cloud115Op.id)))).all())
 
+    async def cloud115_staging_ops(self) -> list[Cloud115Op]:
+        """(fork, Q511) 清掉暂存区孤立包的记录."""
+        query = select(Cloud115Op).where(
+            col(Cloud115Op.batch) == 0, col(Cloud115Op.reason) == Cloud115OpReason.STAGING_ORPHAN.value
+        )
+        async with self._session() as session:
+            return list((await session.exec(query.order_by(col(Cloud115Op.id)))).all())
+
     async def cloud115_ops(self, batch: int) -> list[Cloud115Op]:
         async with self._session() as session:
             return list(

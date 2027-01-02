@@ -3,6 +3,7 @@ from typing import Any
 
 from sqlmodel import col, func, select
 
+from ...undo.capture import staged
 from ..models import (
     MediaFile,
     Metadata,
@@ -15,6 +16,7 @@ from ..repo_types import _utcnow
 from ..review_sort import SeriesFolderReviewSortField, order_clauses
 from ..task_group_context import stamp_group
 from .base import RepositoryMixinBase, acquire_write_lock
+from .review_record import keep_conclusion
 
 
 @dataclass(frozen=True)
@@ -47,10 +49,14 @@ class SeriesFolderReviewsRepoMixin(RepositoryMixinBase):
         publisher: str | None,
     ) -> SeriesFolderReview:
         """拦下一个文件: 新建或改回待确认, 刷新快照, 清掉上次的处理结果."""
-        async with self._write_session() as session:
+        async with self._write_session() as session, staged(session) as records:
             await acquire_write_lock(session)
             stmt = select(SeriesFolderReview).where(col(SeriesFolderReview.media_file_id) == media_file_id)
             review = (await session.exec(stmt)).first()
+            entry = None
+            if review is not None and review.status is SeriesFolderReviewStatus.RESOLVED:  # (fork, Q627)
+                assert review.id is not None
+                entry = await keep_conclusion(records, "series_folder_reviews", review.id, folder_name)
             if review is None:
                 review = SeriesFolderReview(
                     media_file_id=media_file_id,
@@ -69,7 +75,9 @@ class SeriesFolderReviewsRepoMixin(RepositoryMixinBase):
             review.approved_series = None
             review.updated_at = _utcnow()
             session.add(review)
-            await session.commit()
+            if entry is not None:
+                await entry.stage()
+            await records.commit()
             await session.refresh(review)
             return review
 

@@ -99,7 +99,7 @@ from ..organize import (
     video_dest,
 )
 from ..organize.bif import discover_bif, place_bif  # (fork) 整理时带走 Emby 缩略图轨
-from ..organize.duplicates import DuplicateVersion, file_version, nfo_mosaic
+from ..organize.duplicates import DuplicateVersion, file_version
 from ..organize.legacy_assets import LegacyAssets, LegacyContext, find_legacy_assets, snapshot_titles
 from ..organize.link import create_video_link
 from ..organize.misfit import is_misfit, is_series_entry
@@ -490,7 +490,9 @@ async def _ensure_sidecar_organize(repo: Repository, media: MediaFile) -> bool:
         await repo.enqueue_organize(OrganizePayload(library_id=media.library_id, media_file_ids=[media.id]))
     except Exception as exc:
         task_issues.warn("排附属文件的整理 (下次启动对账再排)", f"文件 {media.id}", exc)  # (fork)
-        logger.error("organize follow-up enqueue failed, intent kept", media_file_id=media.id, error=str(exc))
+        logger.error(
+            "organize follow-up enqueue failed, intent kept", media_file_id=media.id, error=str(exc), exc_info=True
+        )
         return False
     return True
 
@@ -583,7 +585,7 @@ async def reconcile_organize_intent(
     - 两边都在: 「移动」方式下大小与修改时间一致 (只差最后删源) 就补删源 (直接 unlink) 再提交, 对不上记 error
       并保留; 复制 / 链接方式两边都在是正常状态, 大小一致就提交路径, 对不上同样记 error 保留.
     - 目标不在、源在: 没挪, 清记录. 两边都不在: 记 error, 清记录.
-    - 库内行已不存在: 记 error (源 / 目标路径一并写进工作文件), 清记录.
+    - (fork, Q626) 库内行已不存在 (删了文件记录 / 媒体库): 源 / 目标写进工作文件, 记录保留, 撤销放回后照常对账.
     - 库内行的路径既不是记录的源也不是目标: 记录已过期 (行被删后 id 复用、文件被另行挪走), 清记录, 不按它改行.
     补提交成功后 (记录在提交前已改为 ``sidecars_pending``) 一律给该行所在库排一个只含这个文件的 ORGANIZE,
     补写 NFO / 链接 / 字幕, 不看 ``enqueue``: 这是这部片第一次补提交, 调用方 (清点步骤) 不会再处理它; 下次对账它已是待补记录,
@@ -614,7 +616,9 @@ async def reconcile_organize_intent(
     await _unlink_quiet(fsops.part_path(dest))
 
     if media is None:
-        logger.error("organize intent has no database row", media_file_id=media_id, source=str(source), dest=str(dest))
+        logger.warning(
+            "organize intent kept, no database row", media_file_id=media_id, source=str(source), dest=str(dest)
+        )
         await _note_intent_problem(
             intent,
             safe_dirs,
@@ -624,8 +628,7 @@ async def reconcile_organize_intent(
             always=True,
             data_dir=data_dir,
         )
-        await repo.clear_organize_intent(media_id)
-        return IntentOutcome.CLEARED
+        return IntentOutcome.KEPT
     if path_key(media.path) not in (path_key(source), path_key(dest)):
         logger.error(
             "organize intent does not match the database row, cleared as stale",
@@ -930,9 +933,7 @@ async def _place_nfo(
     nfo_backup = NfoBackup(NfoBackupOutcome.NONE)
     if nfo_error is None and nfo_options.backup_existing:
         try:
-            nfo_backup = await backup_nfo(
-                paths.nfo, library_root=library_root, is_amane_output=outputs.is_recorded_file
-            )
+            nfo_backup = await backup_nfo(paths.nfo, library_root=library_root, is_amane_output=outputs.is_own_file)
         except OSError as exc:  # (fork) 旧 NFO 备份不了就不覆盖
             nfo_error = nfo_backup_failed(paths.nfo, exc)
         nfo_extra_backup = nfo_backup.outcome is NfoBackupOutcome.EXTRA_BACKUP
@@ -1531,18 +1532,18 @@ async def _with_folder_version(
 
 
 async def record_nfo_version_as_mosaic(repo: Repository, media: MediaFile, trailer_pattern: str | None) -> None:
-    """整理前把片源文件夹下这份文件的版本记进 ``MediaFile.mosaic``: 与整理时用的同一来源 (``file_version``:
+    """整理前把片源文件夹下这份文件的版本记进 ``MediaFile.mosaic``: 就是整理时用的那个判定 (``file_version``:
     Amane 写的 NFO 优先, 没标的按片源文件夹的设置), 设为普通的清掉原记的标记.
 
     整理按模板改名、移出片源文件夹, 版本不先记下来, 整理后查重就把它当普通版; 必须在移动之前 (移动后读不到源 NFO).
     记的是原始标记, 不是换算后的值: 有码番号上的「无码」由读的一方套 ``effective_mosaic``, 条目类型改正后能跟着恢复.
     不在片源文件夹下的文件不读盘, 库里记的标记保持原样.
     """
-    if media.id is None or (ruled := folder_version(media.path)) is None:
+    if media.id is None or folder_version(media.path) is None:
         return
-    mosaic = await asyncio.to_thread(nfo_mosaic, Path(media.path), trailer_pattern)
-    if mosaic is None and ruled != DuplicateVersion.NORMAL:
-        mosaic = Mosaic(ruled)
+    # 不给条目类型: 判出来的是原始标记, 不做「有码番号的无码按破解」换算
+    version = await asyncio.to_thread(file_version, media, None, trailer_pattern)
+    mosaic = _VERSION_MOSAIC[version.version]
     if mosaic is media.mosaic:
         return
     await repo.update_media_file(media.id, mosaic=mosaic)
@@ -2085,7 +2086,7 @@ def _is_nonempty_file_sync(path: Path) -> bool:
         return False
 
 
-_is_nonempty_file = in_thread(_is_nonempty_file_sync)
+_is_nonempty_file = read_in_thread(_is_nonempty_file_sync)  # (fork, Q425)
 
 
 @in_thread
@@ -2220,7 +2221,7 @@ async def _download_images_via_store(
     trailer_target = paths.trailer
     extrafanart_legacy = False
     legacy_stills_present = False  # (fork) 源目录或目标位置上有旧剧照
-    present = await _present_targets(paths)
+    present = await look(partial(_present_targets.sync, paths), path=paths.video)  # (fork, Q425)
     thumb_needed = DownloadableResource.thumb in kinds and thumb_local is None and not {"thumb", "fanart"} <= present
     poster_needed = DownloadableResource.poster in kinds and poster_local is None and "poster" not in present
     trailer_needed = (
@@ -2288,7 +2289,7 @@ async def _download_images_via_store(
         and metadata.extrafanart_urls
         and (deferred_keys or archive_still)
         and not legacy_stills_present
-        and not await _has_extrafanart_files(paths)
+        and not await look(partial(_has_extrafanart_files.sync, paths), path=paths.extrafanart_dir)
     ):
         extrafanart = await store.acquire_extrafanart(
             metadata.extrafanart_urls,
@@ -2375,7 +2376,7 @@ async def _snapshot_source_titles(
     return snapshot
 
 
-@in_thread
+@read_in_thread  # (fork, Q425)
 def _find_legacy_assets(
     source_video: Path,
     metadata: Metadata,
@@ -2785,9 +2786,8 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                     )
                     if version.conflict is not None:
                         # 片源文件夹定的版本与文件名写的不一致: 不移动、不写 NFO, 等人工改文件名或文件夹设置.
-                        detail = (
-                            f"片源文件夹定的是{enum_text(version.version)}, 文件名写的是{enum_text(version.conflict)}"
-                        )
+                        ruled = getattr(version, "folder", None) or version.version  # (fork) 文件夹定的版本
+                        detail = f"片源文件夹定的是{enum_text(ruled)}, 文件名写的是{enum_text(version.conflict)}"
                         conflicted += _record_conflicts(
                             conflicts,
                             [

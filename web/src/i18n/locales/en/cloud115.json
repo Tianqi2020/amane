@@ -466,7 +466,8 @@
       "repack": "Replaced by repacked archive",
       "upload": "Discarded packs filed",
       "cloud_move": "Cloud download folder changed",
-      "cloud_task": "Removed an old offline task"
+      "cloud_task": "Removed an old offline task",
+      "staging_orphan": "Removed orphan staging packs"
     },
     "kind": {
       "mkdir": "New folder",
@@ -693,5 +694,15 @@
     "files": "Files"
   },
   "listSeparator": ", ",
-  "openPage": "Go to 115 Drive"
+  "openPage": "Go to 115 Drive",
+  "orphans": {
+    "title": "Unclaimed packs in the packing staging folder",
+    "look": "Check",
+    "delete": "Move to 115 recycle bin",
+    "confirm_one": "Move the {{count}} pack listed ({{size}}) to the 115 recycle bin. It was uploaded by this app, and no transfer or packing task needs it any more.",
+    "confirm_other": "Move the {{count}} packs listed ({{size}}) to the 115 recycle bin. They were uploaded by this app, and no transfer or packing task needs them any more.",
+    "none": "None",
+    "deleted_one": "Moved to the 115 recycle bin: {{count}} pack",
+    "deleted_other": "Moved to the 115 recycle bin: {{count}} packs"
+  }
 }

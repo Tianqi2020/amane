@@ -1,7 +1,7 @@
 """按 ID 或与列表同形的 status/type 筛选."""
 
 from collections.abc import Awaitable, Callable, Sequence
-from datetime import datetime
+from datetime import datetime  # (fork)
 from pathlib import Path
 
 from fastapi import HTTPException
@@ -17,9 +17,8 @@ from ...db.models import (
 )
 from ...db.repos.tasks import scrape_retained
 from ...db.repository import Repository
-from ...handlers.cloud115_stale import STALE_APPLY_MESSAGE, is_unreviewed_apply
+from ...handlers.cloud115_stale import STALE_APPLY_MESSAGE, is_unreviewed_apply  # (fork)
 from ...handlers.models import CacheKind
-from ...observability import remove_task_dir
 from ...scheduler.worker import CANCEL_ERROR
 from ...sources import runtime as sources_runtime
 from ...utils.collections import unique_ids
@@ -81,13 +80,7 @@ def _intersect_statuses(requested: Sequence[TaskStatus] | None, allowed: frozens
     return [status for status in requested if status in allowed]
 
 
-def cleanup_task_artifacts(task: Task, log_dir: Path) -> None:
-    """任务产物全部位于 ``task_dir_for``, 按 id 整体删除."""
-    if task.id is not None:
-        remove_task_dir(log_dir, task.id)
-
-
-async def _cancel_running(
+async def _cancel_running(  # (fork)
     cancel_task: CancelRunning, repo: Repository, tasks: Sequence[Task], cancel_error: str = CANCEL_ERROR
 ) -> int:
     """取消失败的记录为 failed (``cancel_error``, 缺省用户取消); 不覆盖已终态."""
@@ -95,6 +88,7 @@ async def _cancel_running(
     for task in tasks:
         if task.id is None:
             continue
+        # (fork)
         cancelled = await (cancel_task(task.id) if cancel_error == CANCEL_ERROR else cancel_task(task.id, cancel_error))
         if cancelled or await repo.fail_running_task(task.id, error=cancel_error):
             affected += 1
@@ -147,7 +141,7 @@ async def execute_task_batch(
             log_dir=log_dir,
             found=found,
             missing=missing,
-            cancel_error=cancel_error,
+            cancel_error=cancel_error,  # (fork)
             retain_scrapes=False,  # 按 id 点名删除是用户手动指认的, 不拦 (界面的单条删除走这里)
             authorize=authorize,
         )
@@ -157,9 +151,10 @@ async def execute_task_batch(
         return TaskBatchResponse()
 
     # CANCEL 区分 queued / running
-    if action == TaskBatchAction.CANCEL and seen_ids is None:
+    if action == TaskBatchAction.CANCEL and seen_ids is None:  # (fork)
         queued_n = 0
         if TaskStatus.QUEUED in effective:
+            # (fork)
             queued_n = await repo.fail_queued_tasks(error=cancel_error, task_types=task_types, group_id=group_id)
         running: list[Task] = []
         if TaskStatus.RUNNING in effective:
@@ -181,7 +176,7 @@ async def execute_task_batch(
         log_dir=log_dir,
         found=found,
         missing=0,
-        cancel_error=cancel_error,
+        cancel_error=cancel_error,  # (fork)
         retain_scrapes=True,  # 按状态 / 类型筛选的批量清除: 刮削类任务记录暂时保留
         authorize=authorize,
     )
@@ -195,7 +190,7 @@ async def _apply_found(
     log_dir: Path,
     found: Sequence[Task],
     missing: int,
-    retain_scrapes: bool,
+    retain_scrapes: bool,  # (fork)
     cancel_error: str = CANCEL_ERROR,
     authorize: Authorize | None = None,
 ) -> TaskBatchResponse:
@@ -235,15 +230,15 @@ async def _apply_found(
         running = [task for task in eligible if task.status == TaskStatus.RUNNING]
         affected = 0
         if queued_ids:
-            affected += await repo.fail_queued_tasks(error=cancel_error, task_ids=queued_ids)
+            affected += await repo.fail_queued_tasks(error=cancel_error, task_ids=queued_ids)  # (fork)
         if running:
-            affected += await _cancel_running(cancel_task, repo, running, cancel_error)
+            affected += await _cancel_running(cancel_task, repo, running, cancel_error)  # (fork)
         return TaskBatchResponse(affected=affected, skipped=skipped, skipped_status=skipped, missing=missing)
 
     if action == TaskBatchAction.DELETE:
         ids = [task.id for task in eligible if task.id is not None]
         deleted = await repo.delete_tasks(ids)
-        if deleted:
+        if deleted:  # (fork)
             # 组里的任务全删光后组行也不留 (零散 / 系统任务组按天分组, 当天再有任务时重建).
             # 只清本次删除涉及的组: 全表扫描会误删刚建好、任务还没入队的组.
             await repo.prune_empty_task_groups({task.group_id for task in eligible if task.group_id is not None})
@@ -251,9 +246,9 @@ async def _apply_found(
         if deleted and deleted < len(ids):
             leftover_ids = {task.id for task in await repo.find_tasks(task_ids=ids) if task.id is not None}
         if deleted:
-            for task in eligible:
-                if task.id is not None and task.id not in leftover_ids:
-                    cleanup_task_artifacts(task, log_dir)
+            # (fork, Q627) 日志目录不直接删: 挪进撤销目录, 任务从修改记录放回时搬回.
+            gone = [task.id for task in eligible if task.id is not None and task.id not in leftover_ids]
+            await repo.hold_task_logs(log_dir, gone)
         # 有集合外后裔的行被跳过, 计入 skipped (与 status 不合格的 skipped 相加).
         blocked = len(eligible) - deleted
         blocked_pending = blocked_failed = 0
@@ -308,12 +303,12 @@ async def _apply_found(
         new_ids.extend(task.id for task in created if task.id is not None)
     return TaskBatchResponse(
         affected=len(new_ids),
-        skipped=skipped + len(permanent) + len(stale),
+        skipped=skipped + len(permanent) + len(stale),  # (fork)
         skipped_status=skipped,
         skipped_permanent=len(permanent),
         skipped_unreviewed=len(stale),
         missing=missing,
         submitted=len(new_ids),
         task_ids=new_ids,
-        note=STALE_APPLY_MESSAGE if stale else None,
+        note=STALE_APPLY_MESSAGE if stale else None,  # (fork)
     )

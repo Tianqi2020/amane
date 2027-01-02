@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, TypedDict, Unpack
@@ -23,6 +24,7 @@ from ..cloud115_models import (
 from ..cloud115_sort import Cloud115JobSortField, job_order
 from ..discard import DiscardRecord
 from ..models import DiscardPack, Metadata, SortOrder
+from ..sql_casefold import folded  # (fork)
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 
 if TYPE_CHECKING:
@@ -301,7 +303,7 @@ class Cloud115JobsRepoMixin(RepositoryMixinBase):
         """一部片正式登记、没有退役的弃置包."""
         async with self._session() as session:
             stmt = select(DiscardPack).where(
-                func.lower(col(DiscardPack.number)) == number.lower(),
+                folded(col(DiscardPack.number), number.casefold()) == number.casefold(),
                 col(DiscardPack.variant) == variant,
                 *_registered(),
             )
@@ -312,10 +314,12 @@ class Cloud115JobsRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             connection = await session.connection()
             waiting = sa_select(
-                func.lower(col(DiscardPack.number)), col(DiscardPack.variant), func.sum(col(DiscardPack.size))
+                col(DiscardPack.number), col(DiscardPack.variant), func.sum(col(DiscardPack.size))
             ).where(*_registered(), col(DiscardPack.remote_id).is_(None))
-            grouped = waiting.group_by(func.lower(col(DiscardPack.number)), col(DiscardPack.variant))
-            sizes = {(number, variant): int(size or 0) for number, variant, size in await connection.execute(grouped)}
+            grouped = waiting.group_by(col(DiscardPack.number), col(DiscardPack.variant))
+            sizes: Counter[tuple[str, str]] = Counter()  # (fork, Q416) 大小写在 Python 里折: 全角字母也对得上
+            for number, variant, size in await connection.execute(grouped):
+                sizes[number.casefold(), variant] += int(size or 0)
             if not sizes:
                 return []
             films = sa_select(
@@ -323,9 +327,9 @@ class Cloud115JobsRepoMixin(RepositoryMixinBase):
             ).where(col(Metadata.discarded_at).is_not(None))
             rows = (await connection.execute(films.order_by(col(Metadata.discarded_at)))).all()
         return [
-            UnsentFilm(metadata_id, number, variant, discarded_at, sizes[number.lower(), variant])
+            UnsentFilm(metadata_id, number, variant, discarded_at, sizes[number.casefold(), variant])
             for metadata_id, number, variant, discarded_at in rows
-            if metadata_id is not None and discarded_at is not None and (number.lower(), variant) in sizes
+            if metadata_id is not None and discarded_at is not None and (number.casefold(), variant) in sizes
         ]
 
     async def switch_discard_pack(self, metadata_id: int, old_path: str, archive: DiscardedArchive) -> bool:

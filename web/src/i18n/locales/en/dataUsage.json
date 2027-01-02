@@ -109,7 +109,7 @@
     },
     "database_backup": {
       "name": "Database backups",
-      "note": "Database copies taken daily and before upgrades and bulk changes. Backups are only added for now; move old ones away yourself. They are in the backups subfolder of the data folder (a few taken before upgrades sit directly in the data folder)."
+      "note": "Database copies taken daily and before upgrades and bulk changes. Unless automatic cleanup is on, backups are only added; move old ones away yourself. They are in the backups subfolder of the data folder (a few taken before upgrades sit directly in the data folder)."
     },
     "config": {
       "name": "Config and access tokens",
@@ -514,7 +514,7 @@
       "dir_unreadable": "The backup folder cannot be used: {{target}}. It should be a readable, writable folder; an empty list here does not mean there are no backups.",
       "no_verified": "{{target}}: no backup passed verification, nothing is deleted for this database",
       "failed_check": "{{target}}: failed the check and is never deleted automatically. Once you have another verified backup you may move this file (with its -wal and -shm) elsewhere",
-      "over_limit": "The copies that must be kept (the latest of each database, recent daily and weekly copies of the main one, pinned ones) still exceed the size cap {{target}}; nothing more is removed. At least {{need}} GB is needed",
+      "over_limit": "The copies that must be kept (the latest of each database, recent daily and weekly copies of the main one, pinned ones) still exceed the size cap {{target}}; nothing more is removed",
       "delete_failed": "{{target}}: could not be moved or deleted. Close whatever holds it and click Clear selected again",
       "live_unreadable": "{{target}}: the database in use cannot be read, so nothing is deleted for it this time",
       "dropped": "Content shrank: in the backup of {{day}}, table {{table}} went from {{before}} to {{after}} rows. {{target}} is pinned; if this was a normal cleanup, choose \"Confirm as normal\" in the backup list",
@@ -526,7 +526,7 @@
       "reduced": "Content shrank: table {{table}} of {{target}} has {{after}} rows against {{before}}, and there is no earlier good backup to pin",
       "too_few_good": "{{target}}: fewer than 3 complete backups, nothing is deleted for this database this time",
       "pin_missing": "A pinned backup cannot be found: {{target}}. Put it back; nothing of that database is removed until it is found",
-      "main_over": "Over the size cap {{target}}. Other databases were trimmed first; from {{day}} older copies of the main database are removed, keeping the latest and recent daily and weekly ones. Raise the cap to keep them (at least {{need}} GB is needed for what must stay)",
+      "main_over": "Over the size cap {{target}}. Other databases were trimmed first; from {{day}} older copies of the main database are removed, keeping the latest and recent daily and weekly ones. Raise the cap to keep them",
       "records_damaged": "Cleanup record {{target}} is missing, damaged, unreadable or cannot be written, so nothing is removed this round. Backups continue; it was restored from the intact copy where possible and cleanup resumes next round",
       "trash_unique": "{{target}}: due in the trash folder, but it holds entries found nowhere else or could not be checked, so it stays",
       "low_disk": "Only {{target}} of disk space left (under 20 GB). The trash folder is not emptied early",
@@ -585,6 +585,7 @@
       "actor_field_reviews": "Common cause: pending rows are removed when a recompute resolves the conflict. Handled rows do not decrease.",
       "actors~lost": "Common cause: an entry with no films is removed by the orphan rule (not for being male), or a film crediting it is still pending review and will recreate it. Names are listed above; their original rows are kept in a small file in the backups folder."
     },
+    "need": "At least {{need}} GB is needed for what must stay.",
     "recorded": "{{value}} of them have a deletion record.",
     "trash": "Trash folder: {{value}} backups, {{size}}",
     "trashNote": "Not counted in the size cap. Deleted for good when due, the oldest earlier above 30 GB. To use one within 7 days, move the file back to where it was.",

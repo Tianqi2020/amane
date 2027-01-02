@@ -614,7 +614,14 @@ class DmmCrawler(Crawler):
         result = self._align_number(result, query.number)
         elapsed = round(time.monotonic() - t0, 2)
         if result is None:
-            self.logger.warning("scrape failed", number=query.number, url=primary, duration_s=elapsed)
+            # (fork, Q492) 走到这里是页面取到了但没解析出内容; 查无与请求失败另有记录
+            self.logger.warning(
+                "scrape failed",
+                number=query.number,
+                url=primary,
+                duration_s=elapsed,
+                reason="detail page yielded nothing",
+            )
         else:
             self.logger.info("scrape ok", number=query.number, title=result.title, duration_s=elapsed)
         return result

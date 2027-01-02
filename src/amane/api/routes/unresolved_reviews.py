@@ -24,6 +24,7 @@ from ...db.models import (
 from ...db.repo_types import FacetChange, FacetRename, MetadataFacetChange, WriteMode
 from ...db.repos import (
     ActorFieldAlreadyResolved,
+    ActorScrapeRunning,
     ImageAlreadyResolved,
     ImageReviewChanged,
     ImageReviewGroupRows,
@@ -58,6 +59,8 @@ from ..models.unresolved_reviews import (
     ImageReviewListResponse,
     ImageReviewResolveRequest,
     ImageReviewResolveResponse,
+    OrganizeChecklistItem,
+    OrganizeChecklistResponse,
     UnresolvedCountResponse,
     UnresolvedFilm,
     UnresolvedGateHit,
@@ -229,6 +232,8 @@ async def resolve_actor_field_review(review_id: int, repo: RepoDep) -> ActorFiel
     """确认演员字段待审「保留库里现值」: 结案并记下时间; 之后的演员刮削候选没变就不重开这一行."""
     try:
         row = await repo.resolve_actor_field_review(review_id)
+    except ActorScrapeRunning as e:  # (fork)
+        raise HTTPException(status_code=409, detail=str(e)) from e
     except ActorFieldAlreadyResolved as e:
         raise HTTPException(status_code=409, detail="这条演员字段待审已处理") from e
     if row is None:
@@ -243,6 +248,8 @@ async def adopt_actor_field_review(review_id: int, repo: RepoDep) -> ActorFieldR
     batch = new_batch()  # (fork) 确认和之后刮削并进的别名记在同一批, 撤销确认时一起退
     try:
         row = await repo.adopt_actor_source(review_id, batch=batch)
+    except ActorScrapeRunning as e:  # (fork)
+        raise HTTPException(status_code=409, detail=str(e)) from e
     except ActorFieldAlreadyResolved as e:
         raise HTTPException(status_code=409, detail="这条演员字段待审已处理") from e
     except ValueError as e:
@@ -399,6 +406,49 @@ async def _image_group(repo: Repository, group: ImageReviewGroupRows, *, pending
     )
 
 
+@router.get("/organize-checklist")
+async def organize_checklist(repo: RepoDep, config: ConfigDep) -> OrganizeChecklistResponse:
+    """(fork, Q124) 整理前后的待办和现状. 只读: 不改设置, 不放行整理."""
+    hot = config.hot
+    schedules = await repo.list_schedules()
+    enabled = sum(1 for schedule in schedules if schedule.enabled)
+    server = "已配置" if hot.media_server.enabled else "未配置"
+    push = "开" if hot.actor_scraping.auto_push else "关"
+
+    def switch(on: bool) -> str:
+        return "现在开着" if on else "现在关着"
+
+    rows: list[tuple[str, str, bool | None, str]] = [
+        ("emby_backup", "整理和推送之前备份 Emby", None, "程序看不到备份, 请自己确认"),
+        ("actor_push", "推送演员到 Emby", None, f"Emby {server}, 自动推送{push}; 数据整理好后手动推送一次"),
+        (
+            "facet_auto_merge",
+            "恢复分类查重自动合并",
+            hot.facet_dedup.auto_merge,
+            switch(hot.facet_dedup.auto_merge),
+        ),
+        ("facet_sync_nfo", "恢复分类查重同步 NFO", hot.facet_dedup.sync_nfo, switch(hot.facet_dedup.sync_nfo)),
+        ("log_level", "日志级别改回 INFO", hot.logging.level != "DEBUG", f"现在是 {hot.logging.level}"),
+        ("source_leftovers", "处理整理后源目录里剩下的旧文件", None, "整理完成后自己核对"),
+        (
+            "schedules",
+            "启用定时任务",
+            bool(schedules) and enabled == len(schedules),
+            f"共 {len(schedules)} 个, 启用 {enabled} 个",
+        ),
+        ("emby_nfo_saver", "落盘之后关掉 Emby 库的 NFO 元数据保存器", None, "在 Emby 库设置里取消勾选"),
+        (
+            "emby_refresh",
+            "打开「改写 NFO 后让 Emby 刷新」",
+            hot.media_server.refresh_after_nfo,
+            switch(hot.media_server.refresh_after_nfo),
+        ),
+    ]
+    return OrganizeChecklistResponse(
+        items=[OrganizeChecklistItem(key=k, title=t, done=d, detail=x) for k, t, d, x in rows]
+    )
+
+
 @router.get("/images/groups")
 async def list_image_review_groups(
     repo: RepoDep,
@@ -437,34 +487,42 @@ async def resolve_image_review_group(
     if req.action is ImageReviewAction.KEEP and has_local:
         raise HTTPException(status_code=422, detail="「与已有图片不同」要选「用新图」或「保留本地图」")
     seen = {row.id: row.fingerprint for row in rows if row.id is not None}  # (fork) 只结案用户看到的
+    changed = False
     try:
-        if req.action is ImageReviewAction.CHOOSE:
-            if not req.url:
-                raise HTTPException(status_code=422, detail="选定封面要给出候选的网址")
-            owner = next(
-                (r for r in rows if any(c.get("url") == req.url and c.get("role") != "local" for c in r.candidates)),
-                None,
-            )
-            if owner is None or owner.id is None:
-                raise HTTPException(status_code=422, detail="这个网址不在候选里")
-            # 认领一行 (记成仍挡落盘的「处理中」), 写完影片数据再结案; 同片其余待审随之结案, 写失败整组退回待审.
-            if await repo.claim_image_review(owner.id, req.url) is None:
-                raise HTTPException(status_code=404, detail="封面待审不存在")
-            try:
-                await _apply_chosen_cover(repo, runtime, owner, req.url)
-                done = await repo.finish_image_review(owner.id, seen=seen)
-            except ImageReviewChanged as e:  # 别处刚改的状态不退回
-                raise HTTPException(status_code=409, detail=_CHANGED_MEANWHILE) from e
-            except BaseException:
-                await repo.reopen_image_review(owner.id)
-                raise
-            if done is None:
-                raise HTTPException(status_code=404, detail="封面待审不存在")
-        else:
-            keep_local = req.action is ImageReviewAction.KEEP_LOCAL
-            await repo.settle_image_review_group(metadata_id, keep_local=keep_local, seen=seen)
+        async with repo.cover_review_record(next(iter(seen)), metadata_id, *list(seen)[1:]):  # (fork, Q592) 可撤销
+            if req.action is ImageReviewAction.CHOOSE:
+                if not req.url:
+                    raise HTTPException(status_code=422, detail="选定封面要给出候选的网址")
+                owner = next(
+                    (
+                        r
+                        for r in rows
+                        if any(c.get("url") == req.url and c.get("role") != "local" for c in r.candidates)
+                    ),
+                    None,
+                )
+                if owner is None or owner.id is None:
+                    raise HTTPException(status_code=422, detail="这个网址不在候选里")
+                # 认领一行 (记成仍挡落盘的「处理中」), 写完影片数据再结案; 同片其余待审随之结案, 写失败整组退回待审.
+                if await repo.claim_image_review(owner.id, req.url) is None:
+                    raise HTTPException(status_code=404, detail="封面待审不存在")
+                try:
+                    await _apply_chosen_cover(repo, runtime, owner, req.url)
+                    done = await repo.finish_image_review(owner.id, seen=seen)
+                except ImageReviewChanged:  # 别处刚改的状态不退回; 封面已写进影片, 记录照存
+                    changed, done = True, owner
+                except BaseException:
+                    await repo.reopen_image_review(owner.id)
+                    raise
+                if done is None:
+                    raise HTTPException(status_code=404, detail="封面待审不存在")
+            else:
+                keep_local = req.action is ImageReviewAction.KEEP_LOCAL
+                await repo.settle_image_review_group(metadata_id, keep_local=keep_local, seen=seen)
     except ImageAlreadyResolved as e:
         raise HTTPException(status_code=409, detail="这部片的封面待审已处理") from e
+    if changed:
+        raise HTTPException(status_code=409, detail=_CHANGED_MEANWHILE)
     still = {r.id for r in await repo.pending_image_reviews(metadata_id)}
     return ImageGroupResolveResponse(metadata_id=metadata_id, resolved=[i for i in seen if i not in still])
 

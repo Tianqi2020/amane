@@ -275,7 +275,9 @@ function alertBody(t: CommonT, alert: SystemAlertResponse, language?: string): s
   }
   if (alert.code === "database_backup_disk") {
     // (fork)
-    return t("systemAlerts.backupDisk.body", {
+    // (fork, Q619) 自动清理开着时不能还说「暂不自动清理」
+    const key = alert.params.cleanup === "on" ? "bodyCleanupOn" : "body";
+    return t(`systemAlerts.backupDisk.${key}`, {
       value: alert.params.count ?? "",
       size: alert.params.size ?? "",
       percent: alert.params.percent ?? "",
