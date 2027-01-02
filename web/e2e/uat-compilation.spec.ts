@@ -56,20 +56,21 @@ test("名单可以改: 去掉、恢复、确认可能的、手动添加, 刷新�
   await expect(row(page, "NEW-001")).toContainText("不在库");
 });
 
-test("用声纹重新核对: 马上开始, 做完按钮恢复; 取声纹的设置在「转码」页", async ({
+// 合成数据里这些片的视频不在盘上: 这时核对请求不记做完 (ede346121), 按钮一直停在「正在核对」.
+test("用声纹重新核对: 马上开始; 视频不在就一直等着, 原因在「转码」页", async ({
   page,
   manifest,
 }) => {
   await page.goto(`/meta/${movie(manifest, SELECTION).id}`);
   await page.getByRole("button", { name: "用声纹重新核对" }).click();
   await expect(page.getByText(/^开始用声纹核对/)).toBeVisible();
-  await expect(page.getByRole("button", { name: "用声纹重新核对" })).toBeEnabled({
-    timeout: 20_000,
-  });
+  await expect(page.getByRole("button", { name: "正在用声纹核对…" })).toBeDisabled();
 
   await page.goto("/settings?section=transcode");
   await expect(page.getByText("声纹 (识别总集编用)")).toBeVisible();
-  await expect(page.getByTestId("sound-status")).toBeVisible();
+  const status = page.getByTestId("sound-status");
+  await status.getByText(/个文件取不出声音/).click({ timeout: 30_000 });
+  await expect(status.getByText(/视频不在/).first()).toBeVisible();
   await expect(page.getByRole("switch", { name: "转码时取声纹" })).toBeChecked();
 });
 

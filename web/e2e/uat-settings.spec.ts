@@ -106,7 +106,11 @@ test("保存失败时保留改动并说明原因", async ({ page, issues }) => {
   );
   await field(page, "nfo.mpaa").fill("失败的值");
   await saveButton(page).click();
-  await expect(page.getByText("测试故意失败")).toBeVisible();
+  // 原因两处都给: 保存栏里常驻一份, 右上角提示一份 (d2e81a67a).
+  await expect(page.locator('p[role="alert"]')).toHaveText("测试故意失败");
+  await expect(
+    page.locator(".mantine-Notification-description").filter({ hasText: "测试故意失败" }),
+  ).toBeVisible();
   await expect(field(page, "nfo.mpaa")).toHaveValue("失败的值");
   await expect(saveBar(page)).toBeVisible();
 });
