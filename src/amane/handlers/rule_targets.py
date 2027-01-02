@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 
 from parsel import Selector
 
+from ..aggregate.actor_conflict_settle import library_birthday_unbacked  # (fork)
 from ..aggregate.actor_dup import normalize_id
 from ..aggregate.actor_identity import (
     CLAIM_HELD,
@@ -33,6 +34,7 @@ from ..aggregate.actor_identity import (
     identity_key,
     is_other_birthday,
     is_unnamed_page,
+    known_name_origins,
     second_source_tier,
     source_group,
     witness_group,
@@ -51,8 +53,8 @@ from ..aggregate.actor_merge import (
 from ..aggregate.actor_overview_pick import has_facts, is_thin_overview
 from ..aggregate.actor_pair_settle import page_ref, pages_listing_both
 from ..aggregate.actor_second_evidence import Side, trusted_snapshots
-from ..aggregate.actor_unverified import ChainKind, other_owner_birthday, unbacked_generic_chain
-from ..aggregate.actor_vote import holds_level_figure  # (fork)
+from ..aggregate.actor_unverified import AUTO_UNVERIFIED, ChainKind, other_owner_birthday, unbacked_generic_chain
+from ..aggregate.actor_vote import heights_apart, holds_level_figure  # (fork)
 from ..aggregate.birthday_precision import PlaceholderTable, lone_new_year, table_from_entries
 from ..aggregate.birthday_slip import EARLY_DAY_SITES, SLIP_DAYS, days_apart
 from ..aggregate.cast_counter import MIN_NAME_PART
@@ -79,6 +81,7 @@ from ..aggregate.identity import (
 from ..aggregate.latest_stage_name import (
     LATER_MARK,
     ONE_OFF_MARK,
+    SHORT_NAME_MARK,
     may_have_newer_name,
     name_usage,
     overlapping_periods,
@@ -88,7 +91,7 @@ from ..aggregate.name_strength import is_generic_name, is_short_kana, is_weak_na
 from ..aggregate.rescue import MIN_COSTAR_GROUPS, CostarReason, RescueReason
 from ..aggregate.series_gate import not_a_series_reason
 from ..aggregate.special_edition import SPECIAL_EDITION_TAG
-from ..aggregate.stale import IDENTITY_MARK, STALE_MARK, retry_decision
+from ..aggregate.stale import IDENTITY_MARK, REASON_NOT_FETCHED, STALE_MARK, retry_decision, stale_reason
 from ..aggregate.title_completion import is_truncated
 from ..aggregate.tunables import actor_settings, llm_settings, scraping_settings, unmask_settings  # (fork)
 from ..aggregate.unmask import (
@@ -122,10 +125,10 @@ from ..crawlers.editions import FORMAT_KINDS, EditionKind, marker_kind, strip_ed
 from ..crawlers.models import FilmActor, MediaMetadata
 from ..crawlers.parsing import fold_number
 from ..crawlers.same_number import norm_text
-from ..crawlers.site_roles import STUDIO_OFFICIAL_SITES
+from ..crawlers.site_roles import RESCUE_SOURCE_IDS, STUDIO_OFFICIAL_SITES
 from ..db.actor_person import locked_fields_of
-from ..db.models import ActorFieldReviewStatus, CostarStatus, FacetKind
-from ..db.repos.actor_field_reviews import NAME_OVERLAP_FIELD
+from ..db.models import ActorFieldReviewStatus, CostarStatus, FacetDedupStatus, FacetKind
+from ..db.repos.actor_field_reviews import AUTO_MAJORITY, NAME_OVERLAP_FIELD
 from ..enums import ActorField, ActorGender, Language, MetadataField, SiteName
 from ..lineage.first_layer import held_in_current
 from ..lineage.recompute import RESULTS, differs_movie_ids
@@ -2536,6 +2539,206 @@ async def _placeholder_covered_films(repo: Repository, lineage: LineageStore, so
 
 
 MOVIE_TARGETS["part7a-placeholder-cover"] = _placeholder_covered_films
+
+
+async def _q525_short_names(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork, Q525) 现名之后的单人作品署通用短名、会提现名待审的演员."""
+    await _require_work_index()
+    updater = StageNameUpdater(repo, HotSettings())
+    unsure = await _other_solo_names(repo, actor_ids)
+    found: set[int] = set()
+    for actor in await repo.get_actors(actor_ids):
+        if actor.id is None or actor.id not in unsure:
+            continue
+        raw = dict(actor.raw or {})
+        if (page := await _stored_name_page(actor.id, raw.get(str(SiteName.AVBASE)))) is not None:
+            raw[str(SiteName.AVBASE)] = page
+        sougouwiki = _stored_snapshot(raw.get(str(SiteName.SOUGOUWIKI)))
+        current = await updater.latest_name(actor.model_copy(update={"raw": raw}), sougouwiki)
+        if current is not None and SHORT_NAME_MARK in current.basis:
+            found.add(actor.id)
+    return found
+
+
+ACTOR_TARGETS["actor-q525-short-name"] = _q525_short_names
+
+
+async def _q587_heights(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork, Q587) 身高按多数自动结案、别的来源给的身高差到了进审核门槛的演员."""
+    wanted = set(actor_ids)
+    gap = HotSettings().actor_scraping.height_review_gap_cm
+    return {
+        row.actor_id
+        for row in await repo.list_actor_field_reviews()
+        if row.actor_id in wanted
+        and row.field == "height"
+        and row.resolution == AUTO_MAJORITY
+        and heights_apart(row.candidates, gap)
+    }
+
+
+ACTOR_TARGETS["actor-q587-height-majority"] = _q587_heights
+
+
+async def _q329_marked_fallbacks(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork, Q329) 兜底站快照带着「没取到」记号的片."""
+    found: set[int] = set()
+    async for metadata_id, _tags, raw in repo.iter_live_raws():
+        if any(
+            key.split(":", 1)[0] in RESCUE_SOURCE_IDS
+            and isinstance(snap, Mapping)
+            and stale_reason(snap) == REASON_NOT_FETCHED
+            for key, snap in raw.items()
+        ):
+            found.add(metadata_id)
+    return found
+
+
+MOVIE_TARGETS["movie-q329-unasked-fallback"] = _q329_marked_fallbacks
+
+
+async def _q334_substituted_seats(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork, Q334) 片页里某个混着两个人的资料页所在的站拿乙顶了甲位置的片."""
+    return await repo.substituted_seat_films()
+
+
+MOVIE_TARGETS["movie-q334-substituted-seat"] = _q334_substituted_seats
+
+
+async def _q320_closed_record_text(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork, Q320) 来源已按「无证据」结案、身份记录还写着「请人核对」的演员."""
+    asking = {(r.actor_id, r.site) for r in await repo.list_actor_identity_records() if "请人核对" in r.reason}
+    closed = {
+        row.actor_id
+        for row in await repo.list_actor_field_reviews()
+        if row.resolution in AUTO_UNVERIFIED and (row.actor_id, row.field.partition(":")[2]) in asking
+    }
+    return closed & set(actor_ids)
+
+
+ACTOR_TARGETS["actor-q320-record-text"] = _q320_closed_record_text
+
+
+async def _q530_borrowed_images(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork, Q530) gfriends 图片文件名是另一位演员 (含别名互写但生日年份差得远) 的演员."""
+    found: set[int] = set()
+    for actor in await repo.get_actors(sorted(actor_ids)):
+        assert actor.id is not None
+        page = _stored_snapshot((actor.raw or {}).get(SiteName.GFRIENDS))
+        if page is not None and await borrowed_image_owner(
+            repo, actor, page, aliases=await repo.get_actor_aliases(actor.id)
+        ):
+            found.add(actor.id)
+    return found
+
+
+ACTOR_TARGETS["actor-q530-borrowed-image"] = _q530_borrowed_images
+
+
+async def _q325_rescue_and_remaster(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork, Q325) 带着片名总时数当片长、被打了身份标记的快照, 或混着重制版与原版两种快照的片."""
+    found: set[int] = set()
+    async for metadata_id, _tags, raw in repo.iter_live_raws():
+        titles = [(snap, str(snap.get("title") or "")) for snap in raw.values() if isinstance(snap, Mapping)]
+        remaster = {"リマスター" in title for _, title in titles if title}
+        marked = any(
+            snap.get(IDENTITY_MARK)
+            and (hours := re.search(r"全\s*(\d{1,2})\s*時間", title))
+            and snap.get("runtime") == int(hours[1]) * 60
+            for snap, title in titles
+        )
+        if marked or remaster == {True, False}:
+            found.add(metadata_id)
+    return found
+
+
+MOVIE_TARGETS["movie-q325-rescue-remaster"] = _q325_rescue_and_remaster
+
+
+async def _q603_official_compilation(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork, Q603) 片商官网快照标了「総集編」的片."""
+    found: set[int] = set()
+    async for metadata_id, _tags, raw in repo.iter_live_raws():
+        if any(
+            key.split(":", 1)[0] in STUDIO_OFFICIAL_SITES
+            and isinstance(snap, Mapping)
+            and any("総集編" in str(tag) for tag in snap.get("tags") or ())
+            for key, snap in raw.items()
+        ):
+            found.add(metadata_id)
+    return found
+
+
+MOVIE_TARGETS["movie-q603-official-compilation"] = _q603_official_compilation
+
+
+async def _q526_unbacked_birthday(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork, Q526) 库里生日只有只凭名字采用的页面写着、作品核对通过的页面写别的日期的演员."""
+    confirmed: dict[int, set[str]] = {}
+    for record in await repo.list_actor_identity_records():
+        if record.evidence == Evidence.CONFIRMED:
+            confirmed.setdefault(record.actor_id, set()).add(record.site)
+    found: set[int] = set()
+    for actor in await repo.get_actors(sorted(actor_ids)):
+        assert actor.id is not None
+        if actor.birthday is None:
+            continue
+        pages = {
+            site: str(page.birthday)
+            for site, raw in (actor.raw or {}).items()
+            if (page := _stored_snapshot(raw)) is not None and page.birthday
+        }
+        evidence = dict.fromkeys(confirmed.get(actor.id, ()), Evidence.CONFIRMED)
+        if library_birthday_unbacked(str(actor.birthday), pages, evidence):
+            found.add(actor.id)
+    return found
+
+
+ACTOR_TARGETS["actor-q526-unbacked-birthday"] = _q526_unbacked_birthday
+
+
+async def _b07_second_source_rename(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork, B-07) 现名是按单人作品时间自动改来的演员: 新名只有一个独立来源的要改回."""
+    rows, _ = await repo.list_facet_dedup_reviews(
+        statuses=[FacetDedupStatus.AUTO_MERGED], kind=FacetKind.ACTOR, limit=100_000
+    )
+    renamed = {
+        r.decided_canonical
+        for r in rows
+        if len(r.names) == 2 and r.names[1] == r.decided_canonical and "单人作品 (含素人)" in r.reason
+    }
+    return {a.id for a in await repo.get_actors(sorted(actor_ids)) if a.id is not None and a.name in renamed}
+
+
+ACTOR_TARGETS["actor-b07-second-source"] = _b07_second_source_rename
+
+
+async def _q327_self_alias_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork, Q327) 有一页只填空、这页带 DMM 女优编号、页面主名是只由本站 (同一来源组) 记过的别名的演员."""
+    wanted = set(actor_ids)
+    filled: dict[int, set[str]] = {}
+    for record in await repo.list_actor_identity_records():
+        if record.actor_id in wanted and (record.detail or {}).get(FILL_ONLY):
+            filled.setdefault(record.actor_id, set()).add(record.site)
+    found: set[int] = set()
+    for actor in await repo.get_actors(sorted(filled)):
+        if actor.id is None:
+            continue
+        raw = (actor.raw or {}).items()
+        stored = {site: page for site, snapshot in raw if (page := _stored_snapshot(snapshot)) is not None}
+        origins = known_name_origins(await repo.get_actor_aliases(actor.id), stored)
+        for site in filled[actor.id]:
+            page = stored.get(site)
+            if page is None or not page.name or not (page.provider_ids or {}).get("fanza"):
+                continue
+            key = identity_key(page.name)
+            origin = {s for alias, sites in origins.items() if identity_key(alias) == key for s in sites}
+            if origin and all(source_group(s) == source_group(site) for s in origin):
+                found.add(actor.id)
+    return found
+
+
+ACTOR_TARGETS["actor-q327-self-alias-dmm-page"] = _q327_self_alias_pages
 
 
 async def _q565_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:

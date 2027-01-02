@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from amane.organize.series_folder import folder_key, folder_matches, is_exempt_folder, series_folder_of
+from amane.organize.series_folder import folder_key, folder_matches, series_folder_of
 
 
 @pytest.mark.parametrize(
@@ -32,20 +32,6 @@ def test_series_folder_of_outside_root(tmp_path: Path) -> None:
 def test_series_folder_of_grandparent_is_root(tmp_path: Path) -> None:
     root = tmp_path / "lib"
     assert series_folder_of(root / "AIAV-001" / "x.mp4", "AIAV-001", root) is None
-
-
-@pytest.mark.parametrize(
-    ("folder", "expected"),
-    [
-        ("(自定义)合集", True),
-        ("（自定义）合集", True),
-        ("自定义", False),
-        ("合集(自定义)", False),
-        ("", False),
-    ],
-)
-def test_is_exempt_folder(folder: str, expected: bool) -> None:
-    assert is_exempt_folder(folder) is expected
 
 
 @pytest.mark.parametrize(

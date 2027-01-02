@@ -33,7 +33,8 @@ class ResolvedPaths:
     """渲染剧照文件名需要的同一份取值 (含 ``{video_*}`` / ``{link_*}``); 手工构造时可为 None."""
 
 
-VIDEO_TEMPLATE_DEFAULT = "{studio}/{number}/{number}[-CD{cd?}][-{sub?}].{ext}"
+# (fork) 默认不带 {sub?}: 有中文字幕不改视频文件名 (要求清单 A-29). 只管以后新建的库, 已存的模板不动
+VIDEO_TEMPLATE_DEFAULT = "{studio}/{number}/{number}[-CD{cd?}].{ext}"
 THUMB_TEMPLATE_DEFAULT = "{link_dir}/thumb.jpg"
 POSTER_TEMPLATE_DEFAULT = "{link_dir}/poster.jpg"
 FANART_TEMPLATE_DEFAULT = "{link_dir}/fanart.jpg"

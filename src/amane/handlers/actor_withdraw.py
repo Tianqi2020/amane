@@ -220,6 +220,8 @@ async def withdraw_untrusted(
     )
     if actor.id is None or not plan:
         return WithdrawOutcome(plan)
+    # (fork, Q320) 撤下的名字是库里另一位的展示名时写明, 只说「身份不可信」看不出来由
+    others = {a.name for a in await repo.get_actors_by_names([a.name for a in plan.aliases]) if a.id != actor.id}
     batch = batch_id or f"withdraw-{actor.id}-{datetime.now(UTC):%Y%m%d%H%M%S}-{uuid.uuid4().hex[:4]}"
     drafts = [
         ActorCorrectionDraft(
@@ -227,7 +229,8 @@ async def withdraw_untrusted(
             actor_id=actor.id,
             target=alias.name,
             new_value=None,
-            reason="来源站点身份不可信, 别名回撤",
+            reason="来源站点身份不可信, 别名回撤"
+            + ("; 这个名字是库里另一位演员的展示名" if alias.name in others else ""),
             evidence={"sites": list(alias.sites)},
         )
         for alias in plan.aliases

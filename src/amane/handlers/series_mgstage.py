@@ -121,7 +121,7 @@ async def _fill_details(repo: Repository, source: SeriesCatalogSource, catalog_i
         try:
             detail = await source.mgstage_detail(site_number)
         except SourceError as e:
-            logger.info("mgstage detail failed", number=site_number, error=str(e))
+            logger.warning("mgstage detail failed", number=site_number, error=str(e))
             break
         if detail is None:
             continue

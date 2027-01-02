@@ -32,7 +32,8 @@ class MetadataFilters:
     match_any: frozenset[MetadataMatchGroup] = frozenset()
     has_files: bool | None = None
     has_subtitle: bool | None = None
-    discarded: bool | None = None
+    discarded: bool | None = None  # (fork)
+    include_discarded: bool = False  # (fork, Q589) 「都显示」
     vr: bool | None = None
     mosaic: Mosaic | None = None
     uncensored: bool | None = None
@@ -59,6 +60,8 @@ class MetadataFilters:
         """(fork) 没指定 ``discarded`` 时: 有搜索词就连弃置片一起找 (可搜索), 否则默认不含."""
         if self.discarded is not None:
             return self.discarded
+        if self.include_discarded:  # (fork, Q589)
+            return None
         return None if any(term and term.strip() for term in search_terms) else False
 
     @property
@@ -76,7 +79,7 @@ class MetadataFilters:
                 self.library_id,
                 self.has_files is not None,
                 self.has_subtitle is not None,
-                self.discarded is not None,
+                self.discarded is not None,  # (fork)
                 self.vr is not None,
                 self.mosaic is not None,
                 self.uncensored is not None,
@@ -136,13 +139,16 @@ async def parse_metadata_filters(
     ] = None,
     has_files: Annotated[bool | None, Query(description="Filter by presence of linked MediaFile(s)")] = None,
     has_subtitle: Annotated[bool | None, Query(description="Filter by linked file subtitle marker")] = None,
-    discarded: Annotated[
+    discarded: Annotated[  # (fork)
         bool | None,
         Query(
             description="Filter by discard state (true: only discarded; false: exclude discarded; omitted: exclude discarded "
             "unless a search term is given, searches include discarded films)"
         ),
     ] = None,
+    include_discarded: Annotated[  # (fork, Q589)
+        bool, Query(description="Show discarded and other films together (ignored when discarded is given)")
+    ] = False,
     vr: Annotated[bool | None, Query(description="Filter by VR marker (entry tag vocabulary)")] = None,
     mosaic: Annotated[Mosaic | None, Query(description="Filter by linked file mosaic marker")] = None,
     uncensored: Annotated[
@@ -215,6 +221,7 @@ async def parse_metadata_filters(
         has_files=has_files,
         has_subtitle=has_subtitle,
         discarded=discarded,  # (fork) 没指定时见 ``effective_discarded``
+        include_discarded=include_discarded,  # (fork)
         vr=vr,
         mosaic=mosaic,
         uncensored=uncensored,

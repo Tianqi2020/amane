@@ -264,6 +264,12 @@ async def test_trigger_for_task_reads_the_task_and_its_run(repo: Repository, sto
     assert trigger.task_type == "scrape" and trigger.operator == f"task:{task.id}"
     plain = await trigger_for_task(repo, store, 999999)
     assert (plain.kind, plain.task_id, plain.run_id) == (TriggerKind.SCRAPE, 999999, None)
+    # (Q337) 排着时并进来的来源也算: 先排的是共演采纳 (没有运行编号), 规则重算后来并进来
+    payload = ScrapePayload(number="A-1", offline=True, adopt_also=["r1"]).model_dump(mode="json")
+    merged = await repo.create_task(TaskType.SCRAPE, payload)
+    trigger = await trigger_for_task(repo, store, merged.id)
+    assert (trigger.kind, trigger.rule_change_ids) == (TriggerKind.RULE_RERUN, ("PR1",))
+    assert trigger.refs == {"adopt_also": ["r1"]}
 
 
 async def _restore_latest(repo: Repository) -> None:

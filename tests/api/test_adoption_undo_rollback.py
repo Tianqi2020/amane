@@ -297,3 +297,69 @@ async def test_two_adoptions_of_one_actor_undo_in_either_order(
     await _run(repo, ActorScrapePayload(actor_id=actor_id, use_cache=set()), two_sites=True)
     records, _ = await repo.list_undo_records(kind="review_actor", entity_id=actor_id, restored=False, limit=200)
     assert [r.title for r in records if r.action == "aliases"] == []
+
+
+async def _running_scrape(repo: Repository, actor_id: int) -> None:
+    await repo.create_task(TaskType.ACTOR_SCRAPE, ActorScrapePayload(actor_id=actor_id))
+    running = await repo.claim_next_task(only_types=[TaskType.ACTOR_SCRAPE])
+    assert running is not None and running.payload["actor_id"] == actor_id
+
+
+async def test_adoption_is_refused_while_the_actor_is_being_scraped(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    """在跑的刮削按开跑时读的判定整份写回: 这时确认会被冲掉, 单条确认回 409、什么都不改."""
+    actor_id = await _held_actor(repo)
+    review_id = await _review(repo, actor_id)
+    await _set_review(repo, review_id, status=ActorFieldReviewStatus.PENDING, resolution=None)
+    await _running_scrape(repo, actor_id)
+    before = await _state(repo, actor_id)
+
+    refused = await client.post(f"reviews/actor-field/{review_id}/adopt")
+
+    assert refused.status_code == 409 and "正在刮削" in refused.json()["detail"], refused.text
+    assert await _state(repo, actor_id) == before
+    [review] = [r for r in await repo.list_actor_field_reviews(actor_id=actor_id) if r.id == review_id]
+    assert review.status is ActorFieldReviewStatus.PENDING
+
+
+async def test_batch_confirm_skips_only_the_actor_being_scraped(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    busy = await _held_actor(repo)
+    idle = await _held_actor(repo, "乙", "BBB")
+    ids = [await _review(repo, busy), await _review(repo, idle)]
+    for review_id in ids:
+        await _set_review(repo, review_id, status=ActorFieldReviewStatus.PENDING, resolution=None)
+    await repo.put_review_suggestions(
+        ReviewSuggestionKind.ACTOR_SOURCE,
+        [SuggestionDraft(actor_id, "source:minnano", "same", 0.95, "r") for actor_id in (busy, idle)],
+    )
+    items = (await client.get("review-suggestions/actor_source/batch")).json()["items"]
+    await _running_scrape(repo, busy)
+
+    response = await client.post(
+        "review-suggestions/actor_source/batch-confirm",
+        json={"items": [{"ref_id": item["ref_id"], "choice": item["choice"]} for item in items]},
+    )
+
+    body = response.json()
+    assert body["done"] == [ids[1]], response.text
+    assert list(body["failed"]) == [str(ids[0])] and "正在刮削" in body["failed"][str(ids[0])]
+
+
+async def test_keep_current_value_is_refused_while_the_actor_is_being_scraped(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    """「保留现值」写下的依据也会被在跑的刮削整份写回冲掉."""
+    actor_id = await _held_actor(repo)
+    await repo.update_actor(actor_id, birthday="1999-01-01")
+    review_id = await _review(repo, actor_id)
+    await _set_review(repo, review_id, field="birthday", status=ActorFieldReviewStatus.PENDING, resolution=None)
+    await _running_scrape(repo, actor_id)
+
+    refused = await client.post(f"reviews/actor-field/{review_id}/resolve")
+
+    assert refused.status_code == 409 and "正在刮削" in refused.json()["detail"], refused.text
+    [review] = [r for r in await repo.list_actor_field_reviews(actor_id=actor_id) if r.id == review_id]
+    assert review.status is ActorFieldReviewStatus.PENDING

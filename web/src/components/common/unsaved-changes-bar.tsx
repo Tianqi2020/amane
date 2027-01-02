@@ -14,6 +14,8 @@ interface UnsavedChangesBarProps {
   formId?: string;
   onDiscard: () => void;
   submitLabel?: string;
+  /** (fork) 上一次保存失败的原因. */
+  error?: string;
   /**
    * - `affix`: viewport-bottom bar (settings + edit modals). z-index 300 to sit above Modal (200).
    * - `sticky`: sticks to the nearest scrollport (embedded forms).
@@ -32,6 +34,7 @@ export function UnsavedChangesBar({
   formId,
   onDiscard,
   submitLabel,
+  error,
   placement = "sticky",
 }: UnsavedChangesBarProps) {
   const { t } = useTranslation("common");
@@ -39,6 +42,11 @@ export function UnsavedChangesBar({
 
   const bar = (
     <Paper withBorder shadow="md" px="md" py="sm" radius="md">
+      {error ? (
+        <Text size="sm" c="red" role="alert" mb="xs">
+          {error}
+        </Text>
+      ) : null}
       <Group gap="md" wrap="nowrap" justify="space-between">
         <Text size="sm" className={classes.label}>
           {t("status.unsavedChanges")}

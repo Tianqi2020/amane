@@ -339,6 +339,12 @@ async def test_reject_review_moves_films_and_can_be_undone(repo: Repository) -> 
     assert not (await repo.revert_actor_corrections(correction.batch_id)).skipped
     assert await _cast(repo, films["CC-001"]) == ["甲野花"]
     assert await repo.alias_revert_names(correction.batch_id) is None
+    # Q592②B: 撤回以后待审行回到待审, 能重新判
+    async with repo._session() as session:
+        row = await session.get(ActorFieldReview, review.id)
+        assert row is not None
+        assert (row.status, row.resolution, row.resolved_at) == (ActorFieldReviewStatus.PENDING, None, None)
+    assert await repo.reject_alias_review(review.id, new_alias_batch(actor_id)) is not None
 
 
 @pytest.mark.asyncio

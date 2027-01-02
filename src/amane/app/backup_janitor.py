@@ -138,6 +138,7 @@ async def run_daily_backup(config: ConfigManager, repo: Repository, alerts: Aler
             busy=bool(running),
             max_bytes=int(settings.daily_other_max_gb * 1024**3),
             keep=0 if settings.auto_cleanup else settings.daily_other_keep,
+            policy=None if settings.auto_cleanup else backup_policy(settings),
         )
     except BackupSpaceError as exc:  # (fork) 没写任何东西, 下一轮只是再看一眼空间
         logger.warning("daily database backup skipped, not enough space")

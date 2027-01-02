@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, cast
 from unittest.mock import AsyncMock
 
 import pytest
+from structlog.testing import capture_logs
 
 from amane.config import ActorScrapingConfig, HotSettings, MediaServerConfig
 from amane.crawlers.actor import ActorFetcher, ActorMetadata
@@ -1118,3 +1119,22 @@ async def test_actor_site_with_identity_marked_cooling_snapshot_is_skipped() -> 
     found, hit = await _fetch_site(SiteName.MINNANO, Never(), ["旧名"], {"minnano": snap})  # type: ignore[arg-type]
     assert found is None and hit is False
     assert Never.calls == 0
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_partly_failed_actor_scrape_warns_with_site_and_reason(repo: Repository, hot: HotSettings) -> None:
+    """Q492: 部分站点失败、任务照样完成时, 日志里有一条 WARNING 写站点和原因."""
+    actor_id = await _actor_id(repo, "Alice")
+    minnano = _FakeActorCrawler({"Alice": ActorMetadata(name="Alice", height=160)})
+    gfriends = _ScriptedActorCrawler("nobody", ActorMetadata(name="nobody"), FailureReason.TIMEOUT)
+    factory = _FakeFactory({"minnano": minnano, "gfriends": gfriends})
+    handler = ActorScrapeHandler(repo, factory, AsyncMock(), hot, web_client=None)
+
+    with capture_logs() as logs:
+        result = await handler.handle(ActorScrapePayload(actor_id=actor_id))
+
+    assert result.success and result.result is not None
+    assert result.result.failed_sites == ["gfriends"]
+    (warned,) = [e for e in logs if e["event"] == "actor scrape completed with failures"]
+    assert warned["log_level"] == "warning"
+    assert list(warned["sites"]) == ["gfriends"]

@@ -51,6 +51,7 @@ const SORT_FIELDS = [
   "status",
   "size",
   "updated_at",
+  "place", // (fork)
 ] as const satisfies readonly Cloud115JobSortField[];
 const VIEWS = ["all", ...CLOUD115_JOB_STATUSES] as const;
 
@@ -193,7 +194,7 @@ export function Cloud115TransfersTab() {
                   <SortableTh field="kind" label={t("transfers.what")} {...sort} />
                   <SortableTh field="status" label={t("repack.statusLabel")} {...sort} />
                   <SortableTh field="size" label={t("files.size")} {...sort} ta="right" />
-                  <Table.Th>{t("transfers.place")}</Table.Th>
+                  <SortableTh field="place" label={t("transfers.place")} {...sort} />
                   <SortableTh field="updated_at" label={t("repack.updated")} {...sort} />
                   <Table.Th />
                 </Table.Tr>

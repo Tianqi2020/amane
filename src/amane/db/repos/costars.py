@@ -641,12 +641,15 @@ class CostarsRepoMixin(RepositoryMixinBase):
             names = [name for _, name, _ in transitions]
             ids = {**await self.actor_ids_by_name(names), **(entity_ids or {})}
             films: dict[int, tuple[str, str, tuple[str, ...]]] = {}
+            groups: dict[tuple[int, str], Sequence[str]] = {}  # (fork, Q462)
             async with self._session() as session:
                 for metadata_id in dict.fromkeys(mid for mid, _, _ in transitions):
                     meta = await session.get(Metadata, metadata_id)
                     if meta is None:
                         continue
                     films[metadata_id] = (meta.number, meta.variant or "", tuple(meta.actors))
+                    rows = await session.exec(select(CostarRecord).where(col(CostarRecord.metadata_id) == metadata_id))
+                    groups |= {(metadata_id, row.name): list(row.groups) for row in rows.all()}
             decided_by = trigger.operator or operator_context.or_current("manual")
             now = ao.now_iso()
             changes: list[CastChange] = []
@@ -655,13 +658,17 @@ class CostarsRepoMixin(RepositoryMixinBase):
                     continue
                 number, variant, listed = films[metadata_id]
                 actor_id = ids.get(name)
+                # (fork, Q462) 三条写记录的路径都带站点组: 任务清理后也要查得回当时是哪些组
+                site_groups = f"站点组：{'、'.join(groups.get((metadata_id, name), ())) or '无'}"
                 text = render_reason_text(
                     reason,
                     status_before=costar.status_before or "无记录",
                     status_after=costar.status_after,
                     decided_by=decided_by,
-                    detail=detail or costar.reason_after,
+                    detail=f"{detail or costar.reason_after or '状态变化'}；{site_groups}",
                 )
+                if reason is Reason.COSTAR_DECIDED:  # 模板里没有 {detail}: 它和补记共用, 站点组接在后面
+                    text = f"{text}；{site_groups}"
                 changes.append(
                     CastChange(
                         metadata_id=metadata_id,

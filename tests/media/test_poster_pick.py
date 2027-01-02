@@ -88,7 +88,7 @@ def test_assess_cover_padded_only_when_allowed(tmp_path: Path):
     ("urls", "min_height", "expect"),
     [
         ([PICS, "https://s/a.jpg"], 400, ["https://s/a.jpg"]),
-        ([JB, "https://s/a.jpg"], 400, ["https://s/a.jpg", JB]),
+        ([JB, "https://s/a.jpg"], 400, ["https://s/a.jpg"]),
         ([AWS, "https://s/a.jpg"], 400, [AWS, "https://s/a.jpg"]),  # aws 的 ps 不按网址判小
         ([PICS, JB, "https://s/a.jpg"], 0, [PICS, JB, "https://s/a.jpg"]),  # 关闭: 原样
         ([], 400, []),
@@ -168,11 +168,10 @@ async def test_amateur_jacket_crops_when_all_posters_small(resource_store: Resou
 
 @pytest.mark.asyncio
 async def test_amateur_without_jacket_cover_keeps_small(resource_store: ResourceStore, tmp_path: Path):
-    """封面不是封套 (非竖图) 又不能裁: 小图照旧兜底."""
+    """封面不是封套 (非竖图) 又不能裁: 小预览图也不下载、不兜底 (清单 G146 / Q585)."""
     sizes = {COVER: (1000, 563), JB: (147, 200)}
     out, _ = await _run(resource_store, tmp_path, sizes, [JB], [COVER], _cfg(), content_type=ContentType.AMATEUR)
-    assert out.poster_urls == [JB]
-    assert not out.origins
+    assert JB not in out.poster_urls
 
 
 @pytest.mark.asyncio
