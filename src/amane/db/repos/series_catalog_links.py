@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 from collections import defaultdict
 from collections.abc import Collection
 from dataclasses import dataclass, field
@@ -16,6 +17,9 @@ from ...aggregate.stale import IDENTITY_MARK, STALE_MARK, current_sources
 from ...crawlers.series_link import is_foreign_link, names_related
 from ...enums import SiteName
 from ..models import (
+    FacetKind,
+    FacetRule,
+    FacetRuleAction,
     Metadata,
     Series,
     SeriesCatalog,
@@ -24,7 +28,7 @@ from ..models import (
     metadata_number_matches,
 )
 from ..repo_types import _utcnow
-from .series_namesakes import is_named
+from .series_namesakes import is_named, same_series_name
 
 _SAMPLES: Final = 30
 FOREIGN_LINK_ERROR: Final = "疑为联动作品"
@@ -33,8 +37,15 @@ FOREIGN_RULE_VERSION: Final = 1
 """联动作品判定规则 (``crawlers/series_link.py``) 改了就加一, 旧结论随下次全量刷新重判."""
 
 
-async def foreign_basis(session: AsyncSession, series_name: str) -> str:
-    """判定依据: 规则版本 + 本地系列名下影片各来源快照给的 (系列名, 系列编号)."""
+_QUOTED_CATALOG: Final = re.compile(r"DMM 系列「(.+)」对不上")
+
+
+async def foreign_basis(session: AsyncSession, series_name: str, error: str | None) -> str:
+    """判定依据: 规则版本 + 本地系列名下影片各来源快照给的 (系列名, 系列编号) + 相关清单现在的判定结果.
+
+    (fork, Q239) 相关清单: 快照编号指到的, 以及结论 ``error`` 里写的那个. 记它的 (编号, 名字, 现在判不判得出错挂):
+    清单改名、清单名下对得上的本地系列没了 / 改了名、判定代码变了 (忘了加版本号也算), 结论都会撤掉重判.
+    """
     rows = (await session.exec(select(Metadata.raw).where(col(Metadata.series) == series_name))).all()
     pairs = {
         (str(snap.get("series")), str(snap.get("series_id")))
@@ -42,8 +53,37 @@ async def foreign_basis(session: AsyncSession, series_name: str) -> str:
         for snap in current_sources(raw).values()
         if snap.get("series_id")
     }
-    digest = hashlib.sha1(json.dumps(sorted(pairs), ensure_ascii=False).encode()).hexdigest()[:16]
+    quoted = _QUOTED_CATALOG.search(error or "")
+    related = (
+        await session.exec(
+            select(SeriesCatalog)
+            .where(
+                col(SeriesCatalog.dmm_series_id).in_([series_id for _, series_id in pairs])
+                | (col(SeriesCatalog.name) == (quoted[1] if quoted else None))
+            )
+            .order_by(col(SeriesCatalog.dmm_series_id))
+        )
+    ).all()
+    verdicts = [
+        (
+            c.dmm_series_id,
+            c.name,
+            is_foreign_link(series_name, c.name, await _sibling_names(session, c.id, series_name)),
+        )
+        for c in related
+    ]
+    digest = hashlib.sha1(json.dumps([sorted(pairs), verdicts], ensure_ascii=False).encode()).hexdigest()[:16]
     return f"{FOREIGN_RULE_VERSION}:{digest}"
+
+
+async def _sibling_names(session: AsyncSession, catalog_id: int | None, series_name: str) -> list[str]:
+    """关联在这个清单上的其它本地系列名."""
+    names = await session.exec(
+        select(Series.name)
+        .join(SeriesCatalogLink, col(SeriesCatalogLink.series_id) == col(Series.id))
+        .where(col(SeriesCatalogLink.catalog_id) == catalog_id)
+    )
+    return [n for n in names.all() if n != series_name]
 
 
 async def reopen_foreign(session: AsyncSession) -> list[str]:
@@ -58,7 +98,7 @@ async def reopen_foreign(session: AsyncSession) -> list[str]:
     )
     reopened: list[str] = []
     for link, name in (await session.exec(stmt)).all():
-        if link.foreign_basis != await foreign_basis(session, name):
+        if link.foreign_basis != await foreign_basis(session, name, link.error):
             await session.delete(link)
             reopened.append(name)
     return reopened
@@ -97,14 +137,7 @@ async def foreign_reason(
     catalog_name = catalog.name if catalog is not None else dmm_name
     if catalog is None or catalog_name is None:
         return None
-    siblings = (
-        await session.exec(
-            select(Series.name)
-            .join(SeriesCatalogLink, col(SeriesCatalogLink.series_id) == col(Series.id))
-            .where(col(SeriesCatalogLink.catalog_id) == catalog.id)
-        )
-    ).all()
-    if is_foreign_link(series_name, catalog_name, [n for n in siblings if n != series_name]):
+    if is_foreign_link(series_name, catalog_name, await _sibling_names(session, catalog.id, series_name)):
         return f"{FOREIGN_LINK_ERROR}: 名字与 DMM 系列「{catalog_name}」对不上, 该清单另有名字对得上的本地系列"
     return None
 
@@ -155,8 +188,11 @@ async def prune_links(session: AsyncSession, *, dry_run: bool) -> LinkPruneRepor
         catalog_name = catalogs[link.catalog_id].name if link.catalog_id in catalogs else ""
         link.catalog_id = None
         link.error = f"{FOREIGN_LINK_ERROR}: 名字与 DMM 系列「{catalog_name}」对不上, 该清单另有名字对得上的本地系列"
-        link.foreign_basis = await foreign_basis(session, series[link.series_id])
         link.checked_at = _utcnow()
+        session.add(link)
+    await session.flush()
+    for link in demote:  # (fork, Q239) 全部改记完再记依据: 依据里有清单名下还剩哪些系列
+        link.foreign_basis = await foreign_basis(session, series[link.series_id], link.error)
         session.add(link)
     await session.flush()
     return report
@@ -248,6 +284,43 @@ async def link_evidence(session: AsyncSession, catalog_ids: Collection[int] | No
         SeriesLinkEvidence(sid, series_name, catalog_id, dmm_series_id, bool(subscribed), error, frozenset(named[sid]))
         for sid, series_name, catalog_id, dmm_series_id, subscribed, error in links.values()
     ]
+
+
+async def merged_series_ids(session: AsyncSession, catalog_id: int) -> list[str]:
+    """(fork, Q534) 挂在这个清单上的本地系列并进过别的名字时, 影片快照里那些名字的 DMM 系列 ID; 清单要把它们的作品也列上.
+
+    本地系列只能关联一个清单, 合并两个 DMM 系列后第二个的作品靠这里带进来. 只认分类规则并进来的名字 (没并过的另一个同名系列不算,
+    那归 ``crawlers/series_twins.py`` 按片商认); 同一部片 DMM 页面给了的不看镜像给的; 已有清单且另有本地系列关联着的 ID 是那个系列的, 不取.
+    """
+    found: set[str] = set()
+    own = ""
+    for link in await link_evidence(session, [catalog_id]):
+        own = link.dmm_series_id
+        merged = (
+            await session.exec(
+                select(col(FacetRule.source_name)).where(
+                    col(FacetRule.kind) == FacetKind.SERIES,
+                    col(FacetRule.action) == FacetRuleAction.ALIAS,
+                    col(FacetRule.target_name) == link.series_name,
+                )
+            )
+        ).all()
+        named = [
+            (film, from_dmm, series_id)
+            for film, from_dmm, name, series_id in link.named_ids
+            if any(same_series_name(name, other) for other in merged)
+        ]
+        on_dmm = {film for film, from_dmm, _ in named if from_dmm}
+        found |= {series_id for film, from_dmm, series_id in named if from_dmm or film not in on_dmm}
+    found.discard(own)
+    if not found:
+        return []
+    taken = await session.exec(
+        select(col(SeriesCatalog.dmm_series_id))
+        .join(SeriesCatalogLink, col(SeriesCatalogLink.catalog_id) == col(SeriesCatalog.id))
+        .where(col(SeriesCatalog.dmm_series_id).in_(found))
+    )
+    return sorted(found - set(taken.all()))
 
 
 MIN_FILM_MATCHES: Final = 2

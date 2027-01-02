@@ -22,6 +22,8 @@ import {
   COMPILATION_FILTER_KINDS,
   LINK_LEVELS,
   SOURCE_PRESENCES,
+  COMPILATION_OVERLAP_FILTERS,
+  FILM_FORMS,
   PERFORMER_CATEGORIES,
   PERFORMER_FLAG_LEVELS,
   PLOT_TRANSLATION_STATES,
@@ -174,6 +176,9 @@ export const metaSearchSchema = z.object({
   compilation_kind: z.enum(COMPILATION_FILTER_KINDS).optional().catch(undefined),
   compilation_presence: z.enum(SOURCE_PRESENCES).optional().catch(undefined),
   compilation_level: z.enum(LINK_LEVELS).optional().catch(undefined),
+  /** (fork) 内容是否在库 (可弃置候选 / 可能已在库) 与影片形态 (配信短片). */
+  compilation_overlap: z.enum(COMPILATION_OVERLAP_FILTERS).optional().catch(undefined),
+  compilation_form: z.enum(FILM_FORMS).optional().catch(undefined),
   /** 简介翻译状态 (fork): untranslated = 简介仍含大量假名, ok = 有简介且不含大量假名, empty = 没有简介. */
   plot_translation: z.enum(PLOT_TRANSLATION_STATES).optional().catch(undefined),
   /** (fork) 收藏按钮: 只看收藏的影片 / 系列, 两个页签共用. */

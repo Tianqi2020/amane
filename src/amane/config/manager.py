@@ -11,6 +11,7 @@ from copy import copy, deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
+from itertools import combinations
 from pathlib import Path
 from types import UnionType
 from typing import Annotated, Any, Literal, Self, Union, get_args, get_origin
@@ -4690,9 +4691,28 @@ class CompilationConfig(SettingsModel):
         description="整理时, 属于某个系列的总集编放进哪个文件夹, 里面先按系列名分. 没填时放进上面那个文件夹",
         json_schema_extra={"x-widget": "PathPicker", "x-path-type": "directory"},
     )
+    discard_folder: str = Field(
+        default="",
+        description=(
+            "整理时, 内容已在库、可弃置候选的单集片放进哪个文件夹, 例如建一个「待弃置单集」文件夹. "
+            "只放可弃置候选; 内容相同的两部都留在原处. 只移动, 不删除, 弃置仍由你决定. 没填时照常放. 只对整理方式是「移动」的媒体库有效"
+        ),
+        json_schema_extra={"x-widget": "PathPicker", "x-path-type": "directory"},
+    )
+    discard_series_folder: str = Field(
+        default="",
+        description=(
+            "整理时, 属于某个系列的可弃置候选放进哪个文件夹, 例如建一个「待弃置系列」文件夹. "
+            "只放可弃置候选; 内容相同的两部都留在原处. 没填时放进上面那个文件夹"
+        ),
+        json_schema_extra={"x-widget": "PathPicker", "x-path-type": "directory"},
+    )
     folder_kinds: list[CompilationKind] = Field(
-        default_factory=lambda: list(CompilationKind),
-        description="哪几种算总集编, 要单独放: clips 短片合并 / selection 精选总集编 / recut 重新剪辑. 115 归档的「只收总集编」也按它",
+        default_factory=lambda: [CompilationKind.CLIPS, CompilationKind.SELECTION],
+        description=(
+            "哪几种算总集编, 要单独放: clips 短片合并 / selection 精选总集编 / recut 重新剪辑. 115 归档的「只收总集编」也按它. "
+            "重新剪辑不在这里时照单集、系列放; 是可弃置候选的进待弃置"
+        ),
     )
 
     sound_take: bool = Field(
@@ -4721,19 +4741,22 @@ class CompilationConfig(SettingsModel):
         description="NFO 的简介末尾写上收录了哪些番号, Emby 里就能看到. 只写网站写明的和已证实的, 不写推断的",
     )
 
-    @field_validator("folder", "series_folder")
+    @field_validator("folder", "series_folder", "discard_folder", "discard_series_folder")
     @classmethod
     def _strip_folder(cls, value: str) -> str:
         return value.strip()
 
     @model_validator(mode="after")
-    def _two_folders(self) -> Self:
-        if (
-            self.folder
-            and self.series_folder
-            and (path_is_under(self.folder, self.series_folder) or path_is_under(self.series_folder, self.folder))
-        ):
-            raise ValueError("总集编与总集编系列的文件夹不能相同, 也不能一个在另一个里面")
+    def _folders_apart(self) -> Self:
+        named = (
+            ("总集编", self.folder),
+            ("总集编系列", self.series_folder),
+            ("待弃置", self.discard_folder),
+            ("待弃置系列", self.discard_series_folder),
+        )
+        for (first, one), (second, other) in combinations([item for item in named if item[1]], 2):
+            if path_is_under(one, other) or path_is_under(other, one):
+                raise ValueError(f"「{first}」与「{second}」的文件夹不能相同, 也不能一个在另一个里面")
         return self
 
 
@@ -5044,6 +5067,10 @@ class Cloud115ArchiveGroup(BaseModel):
     compilation: bool = Field(
         default=False, description="只收总集编 (哪几种算, 见 compilation.folder_kinds). 关 = 不看是不是总集编"
     )
+    discard: bool = Field(
+        default=False,
+        description="只收待弃置 (内容已在库的可弃置候选). 关 = 不看是不是待弃置. 不能和「只收总集编」同时开",
+    )
     split_by: Cloud115GroupSplit = Field(
         default=Cloud115GroupSplit.PREFIX,
         description=(
@@ -5061,6 +5088,25 @@ class Cloud115ArchiveGroup(BaseModel):
         if self.split_by is Cloud115GroupSplit.SERIES and self.series is not Cloud115SeriesRule.SERIES:
             raise ValueError(f"「{self.folder}」按系列名分文件夹时, 只能收有系列的片")
         return self
+
+    @model_validator(mode="after")
+    def _one_kind_of_aside(self) -> Self:
+        if self.discard and self.compilation:
+            raise ValueError(f"「{self.folder}」不能同时只收总集编和只收待弃置")
+        return self
+
+
+def _discard_groups() -> list[Cloud115ArchiveGroup]:
+    """(fork) 待弃置的两组, 排在最前面: 是总集编的可弃置候选也归它们."""
+    return [
+        Cloud115ArchiveGroup(
+            folder="待弃置/系列",
+            series=Cloud115SeriesRule.SERIES,
+            discard=True,
+            split_by=Cloud115GroupSplit.SERIES,
+        ),
+        Cloud115ArchiveGroup(folder="待弃置/单集", discard=True),
+    ]
 
 
 def _compilation_groups() -> list[Cloud115ArchiveGroup]:
@@ -5096,6 +5142,7 @@ def _default_cloud115_groups() -> list[Cloud115ArchiveGroup]:
 
     fc2 = Cloud115ArchiveGroup(folder="FC2", types=[ContentType.FC2], split_by=Cloud115GroupSplit.SELLER)
     return [
+        *_discard_groups(),
         *_compilation_groups(),
         fc2,
         *pair("VR/", formats=[WorkFormat.VR]),
@@ -5499,14 +5546,17 @@ class Cloud115Config(SettingsModel):
 
     @field_validator("archive_groups", mode="before")
     @classmethod
-    def _add_compilation_groups(cls, value: object) -> object:
-        """有总集编分组以前存下的分组表: 在最前面加上它们, 其余不动. 存过一次之后每组都带 ``compilation``, 用户删掉的不再加回."""
-        if not isinstance(value, list) or not value:
+    def _add_new_groups(cls, value: object) -> object:
+        """有待弃置、总集编分组以前存下的分组表: 在最前面加上缺的 (待弃置在前), 其余不动.
+        存过一次之后每组都带 ``discard`` 与 ``compilation``, 用户删掉的不再加回."""
+        if not isinstance(value, list) or not value or not all(isinstance(group, dict) for group in value):
             return value
-        if not all(isinstance(group, dict) and "compilation" not in group for group in value):
-            return value
+        new: list[Cloud115ArchiveGroup] = []
+        for key, build in (("discard", _discard_groups), ("compilation", _compilation_groups)):
+            if not any(key in group for group in value):
+                new += build()
         taken = {str(group.get("folder", "")).strip().casefold() for group in value}
-        added = [group.model_dump() for group in _compilation_groups() if group.folder.casefold() not in taken]
+        added = [group.model_dump() for group in new if group.folder.casefold() not in taken]
         return [*added, *value]
 
     @model_validator(mode="after")
@@ -6273,9 +6323,10 @@ class ConfigManager:
                 part[seen_key] = full[section][seen_key]
         cloud115 = data.get("cloud115")
         if isinstance(cloud115, dict) and "archive_groups" in cloud115:
-            # (fork) 每组都写明: 没有这个键的分组表是有总集编分组以前存下的, 读回时会补上 (见 Cloud115Config)
+            # (fork) 每组都写明: 没有这两个键的分组表是有总集编 / 待弃置分组以前存下的, 读回时会补上 (见 Cloud115Config)
             for saved, group in zip(cloud115["archive_groups"], hot.cloud115.archive_groups, strict=True):
                 saved["compilation"] = group.compilation
+                saved["discard"] = group.discard
         apply_site_field_omission(hot.scraping.site_config, _SITE_CONFIG_DEFAULTS, data)  # (fork) 代理池
         self._write_toml(config_path, data)
 

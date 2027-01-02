@@ -3,6 +3,8 @@ from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from ...compilation.kinds import OverlapRelation
+from ...compilation.placement import DiscardProblem
 from ...db.models import FacetKind, ImageReviewKind, ImageReviewResolution, ImageReviewStatus, UnresolvedKind
 from ...handlers.organize_preflight import OrganizeGate
 from ...organize.duplicates import DuplicateVersion
@@ -79,6 +81,32 @@ class UnresolvedCountResponse(BaseModel):
     blocked_films: int = Field(description="有未决项且没被放行的影片数 (标签徽标用, 不跑落盘前推演)")
 
 
+class UnresolvedDiscardFilm(BaseModel):
+    """(fork) 下次整理会移进或移出待弃置的一个文件."""
+
+    metadata_id: int
+    number: str
+    path: str
+    relation: OverlapRelation | None = None
+    """移进时: 最强的一条依据里的关系 (从这部片看)."""
+    other_number: str | None = None
+    """移进时: 包含它的那一部."""
+    home: str | None = None
+    """移回时: 目标库的根目录; 为空表示找不到原来的媒体库, 会留在原处."""
+
+
+class UnresolvedDiscard(BaseModel):
+    """(fork) 待弃置的进出; 一部片有几个文件就有几条."""
+
+    entering: list[UnresolvedDiscardFilm]
+    leaving: list[UnresolvedDiscardFilm]
+    """按媒体库记录推算, 不看磁盘; 实际以整理时为准."""
+    problem: DiscardProblem | None = None
+    """出错或整理会拒绝时上面两项没有算; ``mapping_timeout`` 时照常列出, 但可能不准."""
+    problem_libraries: list[str] = Field(default_factory=list)
+    """``library_in_use`` 时: 这些媒体库."""
+
+
 class UnresolvedSummaryResponse(BaseModel):
     blocked_films: int
     """有未决项、整理时会被搁置的影片数 (已人工放行的不算)."""
@@ -98,6 +126,8 @@ class UnresolvedSummaryResponse(BaseModel):
     """各类未决项影响的影片数."""
     gate_kinds: list[UnresolvedKind]
     """当前会挡落盘的类别 (全部减去 ``nfo.gate_disabled_kinds``); 汇总与列表只算这些."""
+    discard: UnresolvedDiscard | None = None
+    """(fork) 两个待弃置文件夹都没设时为空."""
 
 
 class UnresolvedListResponse(BaseModel):

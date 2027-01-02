@@ -97,6 +97,8 @@ NOT_SECRET_PATHS: frozenset[str] = frozenset(
         "cloud115.archive_groups[].folder",  # (fork) 归档分组的文件夹名, 不是凭据
         "compilation.folder",  # (fork) 总集编的文件夹
         "compilation.series_folder",
+        "compilation.discard_folder",  # (fork) 待弃置的文件夹
+        "compilation.discard_series_folder",
         "cloud115.unverified_folder",  # (fork) 同上
         "cloud115.trusted_paths[]",  # (fork) 115 上的文件夹路径, 不是凭据
         "cloud115.unsorted_folder",  # (fork) 同上

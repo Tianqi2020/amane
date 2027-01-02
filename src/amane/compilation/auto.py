@@ -12,7 +12,7 @@ import structlog
 from .. import failures
 from ..db.models import TaskType
 from ..db.task_group_context import as_system_origin
-from ..handlers.compilation_sync import LAST_FULL, PENDING, SIGNATURE
+from ..handlers.compilation_sync import LAST_FULL, PENDING, RERUN, SIGNATURE
 from ..handlers.models import CompilationSyncPayload
 from .judge import signature_with_rules
 from .store import COMPILATION_DB_NAME, CompilationStore
@@ -44,7 +44,7 @@ class CompilationAuto:
         self._path = data_dir / COMPILATION_DB_NAME
 
     async def tick(self) -> int | None:
-        """到期就入队, 返回任务 id."""
+        """到期或有没补上的重算 (``RERUN``) 就入队, 返回任务 id."""
         cfg = self._config.hot.compilation
         if not cfg.enabled:
             return None
@@ -57,12 +57,15 @@ class CompilationAuto:
                 pending=cfg.lookup and int(await store.get_state(PENDING) or 0) > 0,
                 now=datetime.now(UTC),
             )
+            rerun = bool(await store.get_state(RERUN))
         finally:
             await store.close()
-        if not due:
+        if not (due or rerun):
             return None
         with as_system_origin():
-            task = await self._repo.create_task_if_none_active(TaskType.COMPILATION_SYNC, CompilationSyncPayload())
+            task = await self._repo.create_task_if_none_active(
+                TaskType.COMPILATION_SYNC, CompilationSyncPayload(online=due)
+            )
         return task.id if task is not None else None
 
     async def run_forever(self) -> None:

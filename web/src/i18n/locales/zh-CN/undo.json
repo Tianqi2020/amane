@@ -40,6 +40,8 @@
     "partial": "已撤销 {{value}} 项, 有内容没能改回, 见「日志与数据 › 修改记录」"
   },
   "tables": {
+    "content_overlaps": "内容已在库标记",
+    "movie_forms": "影片形态",
     "source_gaps": "暂时找不到记录",
     "metadata": "影片",
     "actors": "演员",
@@ -148,6 +150,15 @@
     "reverted": "恢复了 {{value}} 项"
   },
   "columns": {
+    "file_seconds": "文件实测秒数",
+    "other_id": "对方影片",
+    "other_number": "对方番号",
+    "relation": "内容关系",
+    "llm_answer": "大模型原答案",
+    "unmatched_seconds": "没对上的秒数",
+    "longest_gap_seconds": "最长空档秒数",
+    "covered_ratio": "对上的比例",
+    "form": "形态",
     "item": "资料项",
     "state": "状态",
     "considered": "已处理过的来源",

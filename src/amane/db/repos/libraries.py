@@ -249,6 +249,7 @@ def _target_library_for(base: Library, *, name: str, path: str, layout: LibraryS
         auto_organize=False,
         ingest=LibraryIngest.NATIVE,
         cloud_path=None,
+        extra_paths=[],
         series_kind=LibrarySeriesKind.NONE,
         organize_target_id=None,
         misfit_target_id=None,

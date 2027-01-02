@@ -56,6 +56,8 @@ class SoundPhase(StrEnum):
     NO_FFMPEG = "no_ffmpeg"
     STALLED = "stalled"
     """影片所在的盘没有响应, 过一会再读."""
+    FAILED = "failed"
+    """(fork, Q422) 上一步出错了, 过一会再试; 连着出错另进告警栏."""
 
 
 class SourcePresence(StrEnum):
@@ -64,6 +66,51 @@ class SourcePresence(StrEnum):
     ALL = "all"
     SOME = "some"
     NONE = "none"
+
+
+class OverlapPresence(StrEnum):
+    """(fork) 一部片的内容是不是已经在别的片里."""
+
+    CANDIDATE = "candidate"
+    """内容已在库 · 可弃置候选."""
+    SAME = "same"
+    """内容相同, 两部都标, 不预选."""
+    POSSIBLE = "possible"
+    """可能已在库."""
+
+
+class OverlapRelation(StrEnum):
+    """(fork) 从被标的一部看."""
+
+    RECUT_OF = "recut_of"
+    """被标的是重新剪辑, 内容在原片里."""
+    EXCERPT_OF = "excerpt_of"
+    """被标的是别的合集一方, 内容在原片里."""
+    INCLUDED_IN = "included_in"
+    """被标的是原片, 内容被合集收录."""
+    REISSUE_OF = "reissue_of"
+    """重发对."""
+
+
+class OverlapBasis(StrEnum):
+    SOUND = "sound"
+    USER = "user"
+    STATED = "stated"
+    CATALOG = "catalog"
+
+
+class FilmForm(StrEnum):
+    """(fork) 影片的形态, 只在软件里用."""
+
+    DIGITAL_SHORT = "digital_short"
+    """配信短片."""
+
+
+PRESENCE_ORDER: tuple[OverlapPresence, ...] = (
+    OverlapPresence.CANDIDATE,
+    OverlapPresence.SAME,
+    OverlapPresence.POSSIBLE,
+)
 
 
 COMPILATION_TAGS: dict[CompilationKind, str] = {

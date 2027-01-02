@@ -132,7 +132,9 @@ OTHER = [
     "unattended_grant",  # (fork) 无人模式开关记录
     "access_state",  # (fork) 配对状态代次, 启动时与数据目录的标记文件核对
     "compilation_links",
+    "content_overlaps",
     "movie_compilations",
+    "movie_forms",
     "undo_records",  # 原行在 ``archive/undo/`` 的留档里
 ]
 """能重新生成、能重新抓取, 或另有整库备份兜底的表."""

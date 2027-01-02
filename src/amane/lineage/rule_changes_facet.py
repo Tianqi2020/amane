@@ -69,5 +69,6 @@ FACET_RULES: tuple[tuple[str, str, str, str, tuple[str, ...]], ...] = (
     ("Q297-series-edition-dates", "2026-12-29T01:30:00Z", "", "系列清单: 正片与 DOD / BOD / AI 等版本作品的官方发售日分开取, 算不出的旧值清掉", ("series_reclassify",)),
     ("part7a-series", "2026-12-31T12:00:00Z", "", "系列名里的制表横线不算区别; 版本条目的片长不取原片、按本编号的 DMM 页改; DMM 页的片商盖过 r18dev 牌子编号", ("dedup", "names_sync", "series_reclassify")),
     ("Q604-series-part-marks", "2027-01-02T01:30:00Z", "", "系列清单: 标题里【前編】【後編】这类分部标记保留, 上下篇不再判成同名重发", ("series_reclassify",)),
+    ("F1231-series-compilation-align", "2027-01-02T03:30:00Z", "", "系列清单里合集识别认定的合集记「合集」、重新剪辑记「重发」, 来源「合集识别」; 清单片长首选同一商品编号的 DMM 页", ("series_reclassify",)),
 )
 # fmt: on

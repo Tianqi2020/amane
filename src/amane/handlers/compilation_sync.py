@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from .. import task_issues
 from ..compilation.archive import read_archived_pages
 from ..compilation.covers import new_covers, small_covers
 from ..compilation.judge import signature_with_rules
@@ -27,12 +28,15 @@ from ..compilation.lookup import (
     run_lookups,
     unchecked_members,
 )
+from ..compilation.models import ReissuePair
+from ..compilation.numbers import number_key
 from ..compilation.service import Library, RecomputeStats, load_library, recompute
 from ..compilation.sound.store import SOUND_DB_NAME, SoundStore
 from ..compilation.store import COMPILATION_DB_NAME, CompilationStore, now_iso
 from ..crawlers.base import Crawler
 from ..enums import SiteName, TaskType
 from ..parsing import ContentType
+from ..scheduler.interactive import interactive_priority
 from ..task_warnings import TaskWarning
 from .hot_source import HotSource
 from .models import CompilationSyncPayload, CompilationSyncResult, ScrapePart, ScrapePayload
@@ -59,6 +63,8 @@ LAST_FULL = "last_full"
 """上一次带补查的重算."""
 SIGNATURE = "signature"
 PENDING = "pending"
+RERUN = "rerun"
+"""重算期间又有改动 (接口排不进新任务): 非空时本次结束后补排一次不联网重算."""
 
 
 def _image_redo(film: CoverRow) -> FollowupTask:
@@ -133,6 +139,9 @@ class CompilationSyncHandler(TaskHandler[CompilationSyncPayload, CompilationSync
                 await store.set_state(LAST_FULL, now_iso())
             offers = new_covers(films, await store.load_works(), await store.cover_offers())
             await store.mark_offered({film.metadata_id: urls for film, urls in offers})  # 最后写: 前面中断的下次重排
+            followups = [_image_redo(film) for film, _ in offers]
+            if await store.get_state(RERUN):
+                followups.append(self._rerun())
         finally:
             await store.close()
         return TaskResult(
@@ -150,11 +159,20 @@ class CompilationSyncHandler(TaskHandler[CompilationSyncPayload, CompilationSync
                 locked_skipped=stats.locked_skipped,
                 covers=len(offers),
             ),
-            followups=[_image_redo(film) for film, _ in offers],
+            followups=followups,
             # (fork, Q609) 任务列表要看得出这次没查完
             warnings=[TaskWarning(step="合集补查中途停下, 之后自动接着查", reason=report.stopped)]
             if report.stopped
             else [],
+        )
+
+    def _rerun(self) -> FollowupTask:
+        hot = self._hot_source.hot() if self._hot_source is not None else self._hot
+        return FollowupTask(
+            key="compilation-rerun",
+            task_type=TaskType.COMPILATION_SYNC,
+            payload=CompilationSyncPayload(online=False).model_dump(mode="json"),
+            priority=interactive_priority(hot, TaskType.COMPILATION_SYNC),
         )
 
     async def _fill_titles(self, store: CompilationStore) -> list[str]:
@@ -202,17 +220,47 @@ class CompilationSyncHandler(TaskHandler[CompilationSyncPayload, CompilationSync
             return 0
 
     async def _recompute(self, store: CompilationStore, library: Library, *, lookup: bool) -> RecomputeStats:
+        """重算, 结论变了的番号让收它的系列清单跟着重分 (只按规则, 不问大模型)."""
+        await store.set_state(RERUN, "")  # 须在读用户修改之前: 之后的改动会再记下
+        hints = await self._repo.compilation_series_kinds()
+        stats = await self._judge_library(store, library, lookup=lookup)
+        latest = await self._repo.compilation_series_kinds()
+        changed = {key for key in hints.keys() | latest.keys() if hints.get(key) != latest.get(key)}
+        await self._align_series(changed)
+        return stats
+
+    async def _align_series(self, numbers: Collection[str]) -> None:
+        if not numbers:
+            return
+        try:
+            catalogs = await self._repo.series_catalog_ids_for_numbers(numbers)
+            if catalogs:
+                await self._classifier.classify(catalogs, None, use_llm=False)
+        except Exception as exc:
+            # 清单种类只是跟随结果, 下次分类还会对上; 不让合集重算因它失败
+            logger.warning("series catalog alignment failed", exc_info=True)
+            task_issues.warn("系列清单跟随合集识别结果", f"{len(numbers)} 个番号", exc)
+
+    async def _judge_library(self, store: CompilationStore, library: Library, *, lookup: bool) -> RecomputeStats:
         works = await store.load_works()
         unchecked: Collection[str] | None = None  # 关掉补查时不会再有发售日, 只能照名单算
         if lookup:
             skip = set(await store.lookups())
             unchecked = await asyncio.to_thread(unchecked_members, library.films, works, skip)
+        facts = await self._repo.series_work_facts()
+        owned = {number_key(film.number) for film in library.films}
+        twins = {
+            ReissuePair(later, earlier)
+            for later, earlier in ((number_key(a), number_key(b)) for a, b in facts.reissues)
+            if later != earlier and later in owned and earlier in owned
+        }
+        splits = frozenset(number_key(number) for number in facts.splits)
         if self._data_dir is None or not (path := self._data_dir / SOUND_DB_NAME).exists():
-            return await recompute(self._repo, library, works, unchecked=unchecked)
+            return await recompute(self._repo, library, works, unchecked=unchecked, twins=twins, splits=splits)
         sounds = SoundStore(path)
         try:
             mark = await sounds.unjudged()
-            stats = await recompute(self._repo, library, works, await sounds.results(), unchecked)
+            stats = await recompute(self._repo, library, works, await sounds.results(), unchecked, twins, splits)
             if mark is not None:
                 await sounds.judged(mark)
         finally:

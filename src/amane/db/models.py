@@ -455,10 +455,10 @@ class Metadata(SQLModel, table=True):
         return is_vr(self.tags or [])
 
 
-def metadata_not_discarded() -> ColumnElement[bool]:
+def metadata_not_discarded(film: Any = Metadata) -> ColumnElement[bool]:
     """(fork) 影片没被弃置. 片库列表、分类页与演员 / 系列的计数、统计默认只算这一类, 弃置片的数据单独成一类 (规则: 弃置片的数据分离);
-    各处统一用这个条件, 不各写各的 ``discarded_at IS NULL``."""
-    return col(Metadata.discarded_at).is_(None)
+    各处统一用这个条件, 不各写各的 ``discarded_at IS NULL``. ``film``: 查别名 (``aliased(Metadata)``) 时传进来."""
+    return col(film.discarded_at).is_(None)
 
 
 def metadata_vr_predicate() -> ColumnElement[bool]:
@@ -2135,6 +2135,8 @@ class SeriesKindSource(StrEnum):
     LLM = "llm"
     MANUAL = "manual"
     """用户手改; 自动分类不覆盖."""
+    COMPILATION = "compilation"
+    """(fork) 合集识别; 自动分类里优先于规则与大模型, 不盖过人工."""
 
 
 class SeriesCatalog(SQLModel, table=True):
@@ -2212,6 +2214,8 @@ class SeriesCatalogWork(SQLModel, table=True):
     """原片番号 (找得到时): 分割版 / 重发 / 版本指向的那一部."""
     kind_version: int = Field(default=0, nullable=False, sa_column_kwargs={"server_default": "0"})
     """分类时的规则版本; 低于当前版本的作品在下次分类时重判. 0 为还没判过."""
+    llm_answer: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON(none_as_null=True), nullable=True))
+    """(fork) 被合集结论盖掉的大模型原答案 (kind / kind_of / kind_reason / kind_version); 只在来源为 ``compilation`` 时有值."""
     runtime_mins: int | None = None
     """r18dev 的片长 (分钟); DMM 系列接口不带."""
     category_ids: list[int] = Field(default_factory=list, sa_column=Column(JSON))

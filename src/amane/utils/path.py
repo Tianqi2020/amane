@@ -2,8 +2,20 @@ from __future__ import annotations
 
 import os
 import stat
+import sys
 import unicodedata
 from pathlib import Path
+
+import structlog
+
+logger = structlog.get_logger(__name__)
+
+_ERROR_NOT_CONNECTED = 2250
+"""WNetGetConnectionW: 这个盘符不是网络盘."""
+_ERROR_CONNECTION_UNAVAIL = 1201
+"""WNetGetConnectionW: 记住的映射, 当前没连上."""
+_WARNED_DRIVES: set[tuple[str, int]] = set()
+"""(fork) 认不出目标时已经警告过的 (盘符, 返回码): 页面每次打开都会查, 只记一次."""
 
 #: 重解析点 tag 的 name surrogate 位: 置位表示该目录项代表系统里另一个命名对象.
 NAME_SURROGATE = 0x20000000
@@ -30,6 +42,56 @@ def resolved_path(path: str | Path) -> Path:
     库路径及其派生的索引路径必须同一形式: 两侧按字面比较, 写法不同会把同一个文件算成两个.
     """
     return Path(_resolve_or_literal(path))
+
+
+def _connection(letter: str) -> tuple[int, str]:
+    """(fork) WNetGetConnectionW 的返回码与 UNC (只查本机的映射表); 非 Windows 当作不是网络盘."""
+    if sys.platform != "win32":
+        return _ERROR_NOT_CONNECTED, ""
+    import ctypes
+
+    buf = ctypes.create_unicode_buffer(1024)
+    size = ctypes.c_ulong(len(buf))
+    rc = ctypes.windll.mpr.WNetGetConnectionW(letter, buf, ctypes.byref(size))
+    return rc, buf.value
+
+
+def _remembered_target(letter: str) -> str | None:
+    """(fork) 注册表里记住的映射 (重新登录后恢复的那些), 当前没连上时也有."""
+    if sys.platform != "win32":
+        return None
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, f"Network\\{letter[:1]}") as key:
+            value, _ = winreg.QueryValueEx(key, "RemotePath")
+    except OSError:
+        return None
+    return value if isinstance(value, str) and value else None
+
+
+def mapped_target(letter: str) -> str | None:
+    """(fork) 映射网络盘的 UNC 目标, 当前断开的持久映射也认; 不是映射盘或查不到时 None."""
+    rc, target = _connection(letter)
+    if target and rc in (0, _ERROR_CONNECTION_UNAVAIL):
+        return target
+    remembered = _remembered_target(letter)
+    if remembered is None and rc not in (0, _ERROR_NOT_CONNECTED) and (letter.upper(), rc) not in _WARNED_DRIVES:
+        _WARNED_DRIVES.add((letter.upper(), rc))
+        logger.warning("mapped drive target unknown, comparing paths literally", drive=letter, code=rc)
+    return remembered
+
+
+def stored_forms(raw: str) -> tuple[str, ...]:
+    """(fork) 不访问磁盘: 填写的文件夹在库记录里可能的写法. 库记录存的是 ``resolved_path``, 映射盘在那里是 UNC.
+
+    只换映射盘, 其余按字面 (比较时经 ``path_key`` 统一大小写与分隔符, 非 Windows 上大小写有别);
+    路径里的符号链接、目录联接认不出."""
+    absolute = os.path.abspath(raw)  # noqa: PTH100
+    drive, rest = os.path.splitdrive(absolute)
+    if len(drive) == 2 and (target := mapped_target(drive)) is not None:
+        return (absolute, target.rstrip("\\") + rest)
+    return (absolute,)
 
 
 def is_resolved_path(path: str | Path) -> bool:

@@ -14,22 +14,33 @@ from amane.aggregate.models import AggregatedMetadata
 from amane.app.alerts import AlertBoard
 from amane.compilation.auto import CompilationAuto
 from amane.compilation.avbase import AvbaseWork, WorkRef
-from amane.compilation.kinds import CompilationKind, LinkLevel, SourcePresence
-from amane.compilation.models import Judgment
+from amane.compilation.kinds import (
+    CompilationKind,
+    FilmForm,
+    LinkLevel,
+    OverlapPresence,
+    OverlapRelation,
+    SourcePresence,
+)
+from amane.compilation.models import Judgment, SoundResult
 from amane.compilation.numbers import number_key
 from amane.compilation.service import apply_compilation_tag, edit_link, load_library, recompute
 from amane.compilation.sound.match import Heard
 from amane.compilation.sound.store import SOUND_DB_NAME, SoundStore
 from amane.compilation.store import COMPILATION_DB_NAME, CompilationStore
 from amane.config import HotSettings
+from amane.crawlers.models import SeriesWork
 from amane.crawlers.sites.avbase import AvbaseCrawler
-from amane.db.models import Metadata, Resource
+from amane.db.models import MediaFileStatus, Metadata, Resource, SeriesKindSource, SeriesWorkKind
 from amane.db.repo_types import WriteMode
+from amane.db.repos.compilations import detach_compilation
+from amane.db.repos.series_catalogs import WorkKindUpdate
 from amane.db.repository import Repository
 from amane.enums import SiteName, TaskType
-from amane.handlers.compilation_sync import LAST_FULL, CompilationSyncHandler, CompilationSyncPayload
+from amane.handlers.compilation_sync import LAST_FULL, RERUN, CompilationSyncHandler, CompilationSyncPayload
 from amane.media.resource_store import ResourceStore
 from amane.net.errors import FailureReason, SourceError
+from amane.parsing import ContentType
 from tests.helpers import LOAD_TOLERANT_TIMEOUT
 
 from .fakes import FakeClient, page
@@ -437,3 +448,237 @@ async def test_auto_check_that_keeps_failing_reaches_the_alert_board(
         loop.cancel()
         await asyncio.wait({loop})
         failures.bind(None)
+
+
+async def recut_pair(repo: Repository) -> tuple[int, int]:
+    """CLO-292 是 VDD-157 的重新剪辑 (网站写明), 两部都有实测时长."""
+    library = await repo.create_library("片库", "/films")
+    ids: list[int] = []
+    for number, seconds, release in (("CLO-292", 1800, "2021-01-01"), ("VDD-157", 7200, "2020-01-01")):
+        metadata_id = await add(repo, number, release=release, runtime=seconds // 60, content_type=ContentType.CENSORED)
+        await repo.create_media_file(
+            library.id or 0, path=f"/films/{number}.mp4", number=number, metadata_id=metadata_id, duration=seconds
+        )
+        ids.append(metadata_id)
+    return ids[0], ids[1]
+
+
+RECUT_WORK = AvbaseWork("CLO-292", "", parents=(WorkRef("VDD-157"),), fetched_at="2026-01-01")
+
+
+async def test_overlaps_and_forms_replaced_with_judgment(repo: Repository) -> None:
+    short, original = await recut_pair(repo)
+    lone = await add(repo, "AAA-001", content_type=ContentType.CENSORED)
+    await repo.create_media_file(1, path="/films/AAA-001.mp4", number="AAA-001", metadata_id=lone, duration=600)
+    assert await repo.film_file_seconds() == {short: 1800, original: 7200, lone: 600}
+    for _ in range(2):
+        await run(repo, RECUT_WORK)
+        [row] = (await repo.content_overlaps_of(short)).marked
+        assert (row.other_id, row.presence, row.relation) == (
+            original,
+            OverlapPresence.POSSIBLE,
+            OverlapRelation.RECUT_OF,
+        )
+        [covered] = (await repo.content_overlaps_of(original)).covering
+        assert (covered.metadata_id, covered.other_number) == (short, "CLO-292")
+        assert await repo.movie_form(lone) is FilmForm.DIGITAL_SHORT
+        assert await repo.movie_form(short) is None, "重新剪辑不算配信短片"
+    await repo.replace_compilations(Judgment())
+    assert (await repo.content_overlaps_of(short)).marked == ()
+    assert await repo.movie_form(lone) is None
+
+
+async def heard_run(repo: Repository) -> None:
+    """声纹听出 CLO-292 整部都在 VDD-157 里."""
+    key = (number_key("CLO-292"), number_key("VDD-157"))
+    sounds = [SoundResult(*key, spans=((0, 1800, 100),), matched=True)]
+    await recompute(repo, await load_library(repo), [RECUT_WORK], sounds)
+
+
+async def marked(repo: Repository) -> tuple[int, int]:
+    short, original = await recut_pair(repo)
+    await heard_run(repo)
+    return short, original
+
+
+@pytest.mark.parametrize("which", [0, 1])
+async def test_discarded_either_side_is_hidden_when_read(repo: Repository, which: int) -> None:
+    short, original = await marked(repo)
+    assert await repo.discard_candidates()
+    async with repo._write_session() as session:
+        film = await session.get(Metadata, (short, original)[which])
+        assert film is not None
+        film.discarded_at = datetime.now(UTC)
+        session.add(film)
+        await session.commit()
+    assert await repo.discard_candidates() == {}
+    assert (await repo.content_overlaps_of(short)).marked == ()
+    assert (await repo.content_overlaps_of(original)).covering == ()
+
+
+async def test_discard_candidates_only_candidates(repo: Repository) -> None:
+    short, original = await recut_pair(repo)
+    await run(repo, RECUT_WORK)
+    assert await repo.discard_candidates() == {}, "网站写明的只是可能"
+    await repo.edit_compilation(short, "VDD-157", True)
+    await run(repo, RECUT_WORK)
+    assert await repo.discard_candidates() == {}, "用户确认过但没比过声纹的也只是可能"
+    await heard_run(repo)
+    found = await repo.discard_candidates()
+    assert list(found) == [short]
+    assert [row.other_id for row in found[short]] == [original]
+    assert await repo.discard_candidates([original]) == {}
+
+
+@pytest.mark.parametrize("which", [0, 1])
+async def test_detach_removes_overlaps_both_ways(repo: Repository, which: int) -> None:
+    short, original = await marked(repo)
+    async with repo._write_session() as session:
+        await detach_compilation(session, (short, original)[which])
+        await session.commit()
+    assert (await repo.content_overlaps_of(short)).marked == ()
+
+
+async def test_sync_aligns_series_kinds_of_changed_numbers(repo: Repository, tmp_path: Path) -> None:
+    await add(repo, "BAZX-268", series="系列甲")
+    ref = next(r for r in await repo.list_series_without_catalog() if r.name == "系列甲")
+    catalog = await repo.link_series_catalog(ref.id, "100", "系列甲")
+    assert catalog.id is not None
+    await repo.apply_series_works(catalog.id, [SeriesWork(number="BAZX-268", title="題", release="2020-01-01")])
+    store = CompilationStore(tmp_path / COMPILATION_DB_NAME)
+    await store.put_works([merged("BAZX-268", "ETQR-1", "ETQR-2")])
+    await store.close()
+    subject = handler(repo, tmp_path, lookup=False)
+    assert (await subject.handle(CompilationSyncPayload(online=False))).success
+    [row] = await repo.list_series_catalog_works(catalog.id)
+    assert (row.kind, row.kind_source, row.kind_reason) == (
+        SeriesWorkKind.COMPILATION,
+        SeriesKindSource.COMPILATION,
+        "合集识别: 短片合并",
+    )
+
+
+async def _state(data_dir: Path, value: str | None = None) -> str | None:
+    store = CompilationStore(data_dir / COMPILATION_DB_NAME)
+    try:
+        if value is not None:
+            await store.set_state(RERUN, value)
+        return await store.get_state(RERUN)
+    finally:
+        await store.close()
+
+
+async def test_a_change_during_the_task_queues_one_more_offline_recompute(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await add(repo, "BAZX-268")
+    await _state(tmp_path, "1")
+    quiet = await handler(repo, tmp_path).handle(CompilationSyncPayload(online=False))
+    assert quiet.followups == [], "开始前记下的, 这一次自己就读到了"
+    replace = repo.replace_compilations
+
+    async def edited_meanwhile(judgment: Judgment) -> None:
+        await replace(judgment)
+        await _state(tmp_path, "1")
+
+    monkeypatch.setattr(repo, "replace_compilations", edited_meanwhile)
+    outcome = await handler(repo, tmp_path).handle(CompilationSyncPayload(online=False))
+    [followup] = outcome.followups or []
+    assert (followup.task_type, followup.payload["online"]) == (TaskType.COMPILATION_SYNC, False)
+
+
+async def test_auto_picks_up_a_rerun_nobody_queued(repo: Repository, tmp_path: Path) -> None:
+    await add(repo, "BAZX-268")
+    assert (await handler(repo, tmp_path, FakeClient({})).handle(CompilationSyncPayload())).success
+    auto = CompilationAuto(repo, SimpleNamespace(hot=HotSettings()), tmp_path)  # type: ignore[arg-type]
+    assert await auto.tick() is None
+    await _state(tmp_path, "1")
+    task_id = await auto.tick()
+    assert task_id is not None
+    task = await repo.get_task(task_id)
+    assert task is not None and task.payload["online"] is False
+
+
+async def test_signature_follows_files_and_series_catalogs(repo: Repository) -> None:
+    metadata_id = await add(repo, "AAA-001")
+    library = await repo.create_library("片库", "/films")
+    seen = [await repo.compilation_signature()]
+    media = await repo.create_media_file(
+        library.id or 0, path="/films/AAA-001.mp4", number="AAA-001", metadata_id=metadata_id
+    )
+    seen.append(await repo.compilation_signature())
+    assert media.id is not None
+    await repo.update_media_file(media.id, duration=1800)
+    seen.append(await repo.compilation_signature())
+    await repo.upsert_metadata("SEED-1", series="系列甲")
+    ref = next(r for r in await repo.list_series_without_catalog() if r.name == "系列甲")
+    catalog = await repo.link_series_catalog(ref.id, "100", "系列甲")
+    assert catalog.id is not None
+    await repo.apply_series_works(catalog.id, [SeriesWork(number="SPL-001", title="作品")])
+    before = await repo.compilation_signature()
+    [work] = await repo.list_series_catalog_works(catalog.id)
+    assert work.id is not None
+    update = WorkKindUpdate(work.id, SeriesWorkKind.SPLIT, SeriesKindSource.RULE, "r", None, 1)
+    await repo.apply_series_work_kinds([update])
+    seen += [before, await repo.compilation_signature()]
+    await repo.upsert_metadata("AAA-001", release_physical="2020-01-01")
+    seen.append(await repo.compilation_signature())
+    assert len(set(seen)) == len(seen)
+    # 判定用不到的改动不算变化
+    await repo.update_media_file(
+        media.id, status=MediaFileStatus.SKIP, has_external_subtitle=True, path="/films/x/AAA-001.mp4"
+    )
+    assert await repo.compilation_signature() == seen[-1]
+    await repo.update_media_file(media.id, size=2)
+    assert await repo.compilation_signature() != seen[-1]
+
+
+async def test_signature_sees_another_source_for_a_javdb_only_physical_date(repo: Repository) -> None:
+    javdb: dict[str, object] = {"release_physical": "2020-01-01"}
+    await add(repo, "AAA-001", release_physical="2020-01-01", raw={"javdb": javdb, "dmm": {"title": "t"}})
+    before = await repo.compilation_signature()
+    ignored: list[dict[str, object]] = [
+        {"release_physical": ""},
+        {**javdb, "_stale": {}},
+        {**javdb, "_identity": {"state": "excluded"}},
+    ]
+    for snapshot in ignored:
+        await repo.upsert_metadata("AAA-001", raw={"javdb": javdb, "dmm": snapshot, "javdb:zh": javdb})
+        assert await repo.compilation_signature() == before
+    await repo.upsert_metadata("AAA-001", raw={"javdb": javdb, "dmm:ja": javdb})
+    assert await repo.compilation_signature() != before
+
+
+@pytest.mark.parametrize(
+    ("raw", "javdb_only"),
+    [
+        pytest.param({"javdb": True}, True, id="只有javdb"),
+        pytest.param({"javdb:zh": True, "local_nfo": True}, True, id="语言节点与旧NFO"),
+        pytest.param({"javdb": True, "dmm": True}, False, id="还有别家"),
+        pytest.param({"javdb": True, "dmm": {"_stale": {}}}, True, id="别家过期"),
+        pytest.param({"javdb": True, "dmm": {"_identity": {"state": "excluded"}}}, True, id="别家被排除"),
+        pytest.param({"javdb": True, "dmm": {"_identity": {"state": "demoted"}}}, False, id="demoted照常算"),
+        pytest.param({"javdb": True, "dmm": {"release_physical": " "}}, True, id="别家空串"),
+        pytest.param({}, False, id="没有快照库里有值"),
+    ],
+)
+async def test_physical_date_given_only_by_javdb(repo: Repository, raw: dict[str, Any], javdb_only: bool) -> None:
+    day = {"release_physical": "2020-01-01"}
+    snapshots = {site: day if extra is True else day | extra for site, extra in raw.items()}
+    await add(repo, "AAA-001", release_physical="2020-01-01", raw=snapshots)
+    [film] = (await load_library(repo)).films
+    assert (film.release_physical is not None, film.physical_javdb_only) == (True, javdb_only)
+
+
+async def test_failed_series_alignment_is_reported(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    warned: list[str] = []
+    monkeypatch.setattr("amane.task_issues.warn", lambda step, subject, reason: warned.append(step))
+
+    async def broken(numbers: object) -> list[int]:
+        raise OSError("disk")
+
+    monkeypatch.setattr(repo, "series_catalog_ids_for_numbers", broken)
+    await handler(repo, tmp_path)._align_series(["AAA-001"])
+    assert warned == ["系列清单跟随合集识别结果"]

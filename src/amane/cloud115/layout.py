@@ -39,6 +39,8 @@ class FilmFacts:
     """FC2 卖家."""
     compilation: bool | None = False
     """要单独放的总集编; ``None`` = 不知道."""
+    discard: bool | None = False
+    """内容已在库的可弃置候选; ``None`` = 不知道."""
 
 
 UNKNOWN_FILM = FilmFacts()
@@ -49,8 +51,9 @@ def film_facts(
     vr_films: Collection[int],
     listed: Mapping[str, ListedWork],
     compilations: Collection[int] = (),
+    discards: Collection[int] = (),
 ) -> dict[str, FilmFacts]:
-    """番号比对键 → 归档依据. 片库条目优先; ``vr_films`` 与 ``compilations`` 是其中 VR 片与总集编的条目 id.
+    """番号比对键 → 归档依据. 片库条目优先; ``vr_films``、``compilations`` 与 ``discards`` 是其中 VR 片、总集编与可弃置候选的条目 id.
     片库里没有的看系列补全的作品清单 ``listed``.
 
     同号的几个条目在某一项上不一致时, 分不清文件是哪一部, 对应的那一项按不知道处理.
@@ -63,6 +66,7 @@ def film_facts(
         series = {film.series for film in members}
         forms = {WorkFormat.VR if film.metadata_id in vr_films else WorkFormat.FLAT for film in members}
         apart = {film.metadata_id in compilations for film in members}
+        aside = {film.metadata_id in discards for film in members}
         sellers = {film.studio for film in members if film.content_type is ContentType.FC2 and film.studio}
         facts[key] = FilmFacts(
             in_library=True,
@@ -71,6 +75,7 @@ def film_facts(
             form=forms.pop() if len(forms) == 1 else None,
             seller=sellers.pop() if len(sellers) == 1 else None,
             compilation=apart.pop() if len(apart) == 1 else None,
+            discard=aside.pop() if len(aside) == 1 else None,
         )
     return facts
 
@@ -87,6 +92,7 @@ class _Group:
     formats: frozenset[WorkFormat]
     series: Cloud115SeriesRule
     compilation: bool
+    discard: bool
     split_by: Cloud115GroupSplit
 
 
@@ -110,6 +116,7 @@ class ArchiveLayout:
                     formats=frozenset(g.formats),
                     series=g.series,
                     compilation=g.compilation,
+                    discard=g.discard,
                     split_by=g.split_by,
                 )
                 for g in cfg.archive_groups
@@ -123,6 +130,8 @@ class ArchiveLayout:
         film = number.upper()
         content_type = facts.content_type or _content_type(number)
         for group in self.groups:
+            if group.discard and not facts.discard:
+                continue
             if group.compilation and facts.compilation is None:
                 break
             if group.compilation and not facts.compilation:

@@ -17,6 +17,7 @@ from sqlalchemy.sql.elements import ColumnElement
 from sqlmodel import col, exists, select, update
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from ...compilation.numbers import number_key as compilation_key  # (fork)
 from ...crawlers.editions import parse_cid  # (fork)
 from ...crawlers.models import SeriesWork
 from ...crawlers.series_facets import (
@@ -77,6 +78,7 @@ from .series_catalog_links import (
     foreign_basis,
     foreign_reason,
     link_evidence,
+    merged_series_ids,
     prune_links,
     reopen_foreign,
 )
@@ -281,6 +283,8 @@ class WorkKindUpdate:
     reason: str | None
     of: str | None
     version: int
+    llm_answer: dict[str, Any] | None = None
+    """(fork) 随合集结论一起存的大模型原答案; 其他结论一律为空 (落库即清掉)."""
 
 
 @dataclass(frozen=True)
@@ -409,6 +413,34 @@ def _one_row_per_work[W: SeriesCatalogWork | SummaryWork](rows: Sequence[tuple[W
     return list(best.values())
 
 
+@dataclass(frozen=True, slots=True)
+class SeriesWorkFacts:
+    """(fork) 合集识别要用的清单结论; 番号是清单里的原样."""
+
+    reissues: tuple[tuple[str, str], ...] = ()
+    """(重发的番号, 原片番号). 种类由合集识别写的不在里面: 否则重新剪辑又被当成重发对读回来."""
+    splits: frozenset[str] = frozenset()
+
+
+async def read_series_work_facts(session: AsyncSession) -> SeriesWorkFacts:
+    """(fork) 重发对 (合集识别自己写的不算) 与分割版; 合集识别的输入与变化标识同用."""
+    reissued = (
+        select(SeriesCatalogWork.number, SeriesCatalogWork.kind_of)
+        .where(
+            col(SeriesCatalogWork.kind) == SeriesWorkKind.REISSUE,
+            col(SeriesCatalogWork.kind_of).is_not(None),
+            col(SeriesCatalogWork.kind_of) != "",
+            col(SeriesCatalogWork.kind_source).is_(None)
+            | (col(SeriesCatalogWork.kind_source) != SeriesKindSource.COMPILATION),
+        )
+        .order_by(col(SeriesCatalogWork.number), col(SeriesCatalogWork.kind_of))
+    )
+    split = select(SeriesCatalogWork.number).where(col(SeriesCatalogWork.kind) == SeriesWorkKind.SPLIT)
+    pairs = [(number, of) for number, of in (await session.exec(reissued)).all() if of]
+    splits = frozenset((await session.exec(split)).all())
+    return SeriesWorkFacts(tuple(dict.fromkeys(pairs)), splits)
+
+
 class SeriesCatalogsRepoMixin(RepositoryMixinBase):
     # --- 解析: 本地系列 ↔ DMM 系列 ID ---
 
@@ -513,6 +545,11 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             return await link_evidence(session, catalog_ids)
 
+    async def list_merged_series_ids(self, catalog_id: int) -> list[str]:
+        """(fork, Q534) 清单还要并进哪些 DMM 系列 ID 的作品 (``merged_series_ids``)."""
+        async with self._session() as session:
+            return await merged_series_ids(session, catalog_id)
+
     async def list_series_work_numbers(self) -> dict[str, set[str]]:
         """(fork) 本地系列名 → 关联清单里来源仍列着的番号."""
         stmt = (
@@ -552,7 +589,7 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
             if error.startswith(FOREIGN_LINK_ERROR):  # (fork) 记下依据, 依据变了重判
                 series = await session.get(Series, series_id)
                 if series is not None:
-                    link.foreign_basis = await foreign_basis(session, series.name)
+                    link.foreign_basis = await foreign_basis(session, series.name, error)
             session.add(link)
             await session.commit()
 
@@ -585,12 +622,14 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
         name: str | None = None,
         site: WorkSource = WorkSource.DMM,
         partial: bool = False,
+        backfill: Collection[str] = (),
     ) -> int:
         """合并一次刷新的结果, 返回新出现的作品数. 只增不删: 来源不再给出的作品保留并标 ``in_source = False``.
 
         首次刷新带入的作品不算新; 之后新出现的标 ``is_new``, 直到用户标为已看.
         (fork) ``site`` 是这份一览来自哪个网站: 作品的 ``listed_on`` 按网站记是否仍列出, 任一网站列出即 ``in_source``;
         ``partial``: 这次有来源没查成, 没给出的作品不改在列标记.
+        ``backfill``: 这些番号是补进来的旧作品 (刚并进清单的另一个系列), 不标「新」也不计数.
         MGStage 的一览只补 DMM 行缺的字段, 首次并入 MGStage 一览 (``mgstage_initialized``) 带入的作品同样不算新.
         """
         async with self._write_session() as session:
@@ -643,12 +682,12 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                         cover_url=work.cover_url,
                         actors=work.actors,
                         first_seen_at=now,
-                        is_new=initialized,
+                        is_new=initialized and number not in backfill,  # (fork, Q534)
                         listed_on={site.value: True},
                     )
                     session.add(created)
                     existing[number] = created  # (fork) 新作品也参与写法对齐
-                    added += 1
+                    added += number not in backfill
                     continue
                 if primary:
                     row.content_id = work.content_id or row.content_id
@@ -733,6 +772,7 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
             "kind_reason",
             "kind_of",
             "kind_version",
+            "llm_answer",
         )
         items = [(r.number, r.content_id) for r in rows]
         dropped: list[SeriesCatalogWork] = []
@@ -1325,6 +1365,8 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                 row.actors = actors or row.actors
                 if row.kind_source is not SeriesKindSource.MANUAL:
                     row.kind_version = 0
+                    # 留底也归零: 有疑例时重问, 没有疑例的合集判定仍可恢复
+                    row.llm_answer = {**row.llm_answer, "kind_version": 0} if row.llm_answer else None
                 session.add(row)
                 changed += 1
                 catalogs.add(row.catalog_id)
@@ -1348,6 +1390,22 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                 session.add(row)
             await session.commit()
 
+    async def series_work_facts(self) -> SeriesWorkFacts:
+        """(fork) 全部清单里的重发对与分割版."""
+        async with self._session() as session:
+            return await read_series_work_facts(session)
+
+    async def series_catalog_ids_for_numbers(self, numbers: Collection[str]) -> list[int]:
+        """(fork) 收了这些番号 (按比对键比) 的清单."""
+        wanted = {compilation_key(number) for number in numbers}
+        if not wanted:
+            return []
+        async with self._session() as session:
+            rows = (await session.exec(select(SeriesCatalogWork.catalog_id, SeriesCatalogWork.number))).all()
+        return await asyncio.to_thread(
+            lambda: sorted({catalog_id for catalog_id, number in rows if compilation_key(number) in wanted})
+        )
+
     async def apply_series_work_kinds(self, updates: Sequence[WorkKindUpdate]) -> int:
         """写入分类结果, 返回种类或来源变了的作品数; 人工分类的作品不改."""
         if not updates:
@@ -1366,6 +1424,7 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                 row.kind_reason = update_.reason
                 row.kind_of = update_.of
                 row.kind_version = update_.version
+                row.llm_answer = update_.llm_answer
                 session.add(row)
             await session.commit()
         return changed
@@ -1379,6 +1438,7 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
             row = await session.get(SeriesCatalogWork, work_id)
             if row is None:
                 return None
+            row.llm_answer = None
             if kind is None:
                 row.kind, row.kind_source, row.kind_reason, row.kind_of, row.kind_version = (
                     SeriesWorkKind.ORIGINAL,

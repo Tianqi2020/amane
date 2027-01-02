@@ -41,6 +41,7 @@ import {
   deleteMetadataMutation,
   getMetadataOptions,
   getMetadataQueryKey,
+  getMovieCompilationHeadlineOptions, // (fork)
   listFacetsOptions,
   listFacetsQueryKey,
   listMetadataQueryKey,
@@ -74,6 +75,8 @@ import {
   CompilationContainers,
   CompilationSources,
 } from "@/components/compilation/compilation-tab"; // (fork)
+import { ContentOverlapHeadline } from "@/components/compilation/content-overlap-headline"; // (fork)
+import { containersTabKey, sourcesTabKey } from "@/lib/compilation-overlap"; // (fork)
 import { FILM_TABS, FilmDetailTabs } from "@/components/metadata/detail-tabs"; // (fork)
 import { FilmMoreMenu } from "@/components/metadata/film-more-menu"; // (fork)
 import { LineagePanel } from "@/components/metadata/lineage-panel";
@@ -280,6 +283,10 @@ function TitleDetailPage() {
   });
 
   const discard = useDiscardFilm(id); // (fork)
+  // (fork) 「被收录」页签的叫法要看收录方的种类; 与页头、页签共用缓存.
+  const { data: compilationHeadline } = useQuery(
+    getMovieCompilationHeadlineOptions({ path: { metadata_id: id } }),
+  );
   const sitesPicker = useScrapeSitesPicker();
   const scrapeDefs = useScrapeItemDefs();
   const scrapeItems = [
@@ -902,6 +909,12 @@ function TitleDetailPage() {
           </div>
           <PerformerFlagNotice flag={item.performer_flag} />
           <CompilationHeadline info={item.compilation} containedIn={data.contained_in ?? 0} />
+          {/* (fork) 内容已在库 */}
+          <ContentOverlapHeadline
+            metadataId={id}
+            onDiscard={item.discarded_at ? null : discard.openWith}
+            discarding={discard.busy}
+          />
           <Group gap="lg" wrap="wrap">
             {item.studio && (
               <FieldBlock label={t("detail.fields.studio")} lock={lockProps("studio")}>
@@ -1106,8 +1119,12 @@ function TitleDetailPage() {
             />
           ) : null
         }
+        sourcesLabel={t(`detailTabs.${sourcesTabKey(item.compilation?.kind)}`)}
         sourceCount={item.compilation?.total ?? data.contains ?? 0}
         containers={(data.contained_in ?? 0) > 0 ? <CompilationContainers metadataId={id} /> : null}
+        containersLabel={t(
+          `detailTabs.${containersTabKey(compilationHeadline?.containers_recut ?? false)}`,
+        )}
         containerCount={data.contained_in ?? 0}
         playback={
           showPlayback && !item.discarded_at ? (

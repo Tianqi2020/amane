@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 
 from sqlmodel import col, func, select
@@ -77,6 +77,15 @@ class SoundRepoMixin(RepositoryMixinBase):
                 for job in (await session.exec(statement)).all()
                 if job.number is not None and job.output is not None
             ]
+
+
+def file_seconds_of(found: Mapping[int, Sequence[SoundFile]]) -> dict[int, float]:
+    """(fork) ``film_sound_files`` 的结果 -> 每部的实测时长; 任一分集没测到的不在结果里."""
+    return {
+        metadata_id: sum(part.seconds or 0 for part in parts)
+        for metadata_id, parts in found.items()
+        if parts and all(part.seconds for part in parts)
+    }
 
 
 def _largest(rows: Iterable[tuple[str, MediaFile]]) -> dict[int, list[SoundFile]]:

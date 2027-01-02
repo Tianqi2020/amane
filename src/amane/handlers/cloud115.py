@@ -375,6 +375,7 @@ async def current_plan(
             await repo.cloud115_vr_films(),
             await repo.cloud115_listed_works(compilation_kinds),
             await repo.compilations_apart(compilation_kinds),
+            set(await repo.discard_candidates()),
         ),
     )
 

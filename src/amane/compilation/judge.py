@@ -16,8 +16,19 @@ from ..utils.name_key import match_key
 from .avbase import AvbaseWork, WorkRef, pick_work
 from .infer import SeriesIndex
 from .kinds import CompilationKind, LinkBasis
-from .models import USER_ONLY, Judgment, LibraryFilm, Link, SoundResult, UserEdit, is_tentative, summarize
+from .models import (
+    USER_ONLY,
+    Judgment,
+    LibraryFilm,
+    Link,
+    ReissuePair,
+    SoundResult,
+    UserEdit,
+    is_tentative,
+    summarize,
+)
 from .numbers import number_key, split_label
+from .overlap import forms_of, overlaps_of
 from .plot import PlotSources, parse_plot
 from .relations import ChildrenKind, ChildrenVerdict, classify_children
 
@@ -29,8 +40,8 @@ RECUT_RATIO = 0.75
 NEAR_DAYS = 60
 """短片与本片几乎同时上架时日期分不出先后: 晚于本片不超过这么多天的, 按同一对品番的多数定方向."""
 
-RULES_VERSION = "5"
-"""判定规则有改动、已有结果要重算时增加. (fork) 4: 装上后即跑一次, 给系列清单补日文标题."""
+RULES_VERSION = "6"
+"""判定规则有改动、已有结果要重算时增加. (fork) 4: 装上后即跑一次, 给系列清单补日文标题. 6: 内容已在库的标记与配信短片."""
 
 
 def signature_with_rules(signature: str) -> str:
@@ -251,8 +262,14 @@ def judge(
     edits: Sequence[UserEdit] = (),
     sounds: Iterable[SoundResult] = (),
     unchecked: Collection[str] | None = None,
+    twins: Collection[ReissuePair] = (),
+    splits: Collection[str] = (),
 ) -> Judgment:
-    """``unchecked``: 名单里还没到 avbase 查过的番号 (``lookup.unchecked_members``); ``None`` 是关掉了补查."""
+    """``unchecked``: 名单里还没到 avbase 查过的番号 (``lookup.unchecked_members``); ``None`` 是关掉了补查.
+
+    ``twins``: 系列清单里两部都在库的重发对. 它们之间没有别的收录依据时, 声纹对上只用来判内容是否已在库,
+    不变成收录关系 (重发的不是合集). ``splits``: 清单里的分割版, 番号键.
+    """
     by_number: dict[str, list[AvbaseWork]] = {}
     for work in works:
         by_number.setdefault(work.key, []).append(work)
@@ -263,36 +280,15 @@ def judge(
         film.id: classify_children(film.number, picked[film.id].children) for film in films if film.id in picked
     }
     library = _Library(films, picked, verdicts, by_number, unchecked)
-    index = SeriesIndex.build(films)
     links: dict[tuple[str, str], Link] = {}
     kinds: dict[int, CompilationKind] = {}
-    for film in films:
-        found, kind = _sources(film, library)
-        if not found:
-            found = _inferred(film, index)
-            if any(not link.candidate for link in found):
-                kind = CompilationKind.SELECTION
-        if kind is None and is_compilation(film.title, film.runtime):
-            kind = CompilationKind.SELECTION
-        if kind is not None:
-            kinds[film.id] = kind
-        for link in found:
-            _merge(links, link)
-    for film in films:
-        for link in _containers(film, library, by_number):
-            if link.compilation_id == film.id:
-                kinds[film.id] = CompilationKind.RECUT
-            reverse = (link.source_key, link.compilation_key)
-            if reverse in links:  # 简介已写明是它剪自对方, 站点记反了
-                links[reverse] = replace(links[reverse], bases=links[reverse].bases | link.bases)
-                continue
-            _merge(links, link)
-    _apply_sounds(links, sounds, library)
+    _add_listed(films, library, links, kinds)
+    _add_containers(films, library, links, kinds)
+    pairs = _unlinked(twins, links, edits, library)
+    ordinary, twin_sounds = _split_twin_sounds(sounds, pairs)
+    _apply_sounds(links, ordinary, library)
     _apply_edits(links, edits, library)
-    for link in links.values():
-        # 收录了哪些只从被收录的一方得知 (合集自己的条目没查到), 或用户手动加的
-        if link.compilation_id is not None and link.compilation_id not in kinds and not is_tentative(link):
-            kinds[link.compilation_id] = CompilationKind.SELECTION
+    _kinds_from_links(kinds, links.values())
     _drop_refused(kinds, links.values(), library)
     _drop_bonus_packs(kinds, links.values(), library)
     ordered = sorted(
@@ -306,9 +302,93 @@ def judge(
     for link in ordered:
         if link.compilation_id is not None:
             grouped.setdefault(link.compilation_id, []).append(link)
+    judged = tuple(summarize(film_id, kind, grouped.get(film_id, [])) for film_id, kind in sorted(kinds.items()))
     return Judgment(
-        films=tuple(summarize(film_id, kind, grouped.get(film_id, [])) for film_id, kind in sorted(kinds.items())),
+        films=judged,
         links=tuple(ordered),
+        overlaps=overlaps_of(films, judged, ordered, pairs, twin_sounds),
+        forms=forms_of(films, judged, splits),
+    )
+
+
+def _add_listed(
+    films: Sequence[LibraryFilm],
+    library: _Library,
+    links: dict[tuple[str, str], Link],
+    kinds: dict[int, CompilationKind],
+) -> None:
+    """每部片自己收录了哪些 (名单, 没有名单时反推), 以及它是不是合集."""
+    index = SeriesIndex.build(films)
+    for film in films:
+        found, kind = _sources(film, library)
+        if not found:
+            found = _inferred(film, index)
+            if any(not link.candidate for link in found):
+                kind = CompilationKind.SELECTION
+        if kind is None and is_compilation(film.title, film.runtime):
+            kind = CompilationKind.SELECTION
+        if kind is not None:
+            kinds[film.id] = kind
+        for link in found:
+            _merge(links, link)
+
+
+def _add_containers(
+    films: Sequence[LibraryFilm],
+    library: _Library,
+    links: dict[tuple[str, str], Link],
+    kinds: dict[int, CompilationKind],
+) -> None:
+    """从被收录的一方得知的关系."""
+    for film in films:
+        for link in _containers(film, library, library.by_number):
+            if link.compilation_id == film.id:
+                kinds[film.id] = CompilationKind.RECUT
+            reverse = (link.source_key, link.compilation_key)
+            if reverse in links:  # 简介已写明是它剪自对方, 站点记反了
+                links[reverse] = replace(links[reverse], bases=links[reverse].bases | link.bases)
+                continue
+            _merge(links, link)
+
+
+def _split_twin_sounds(
+    sounds: Iterable[SoundResult], pairs: Collection[ReissuePair]
+) -> tuple[list[SoundResult], dict[tuple[str, str], SoundResult]]:
+    """(照常处理的声纹结果, 重发对两部之间的结果)."""
+    ordinary: list[SoundResult] = []
+    twin_sounds: dict[tuple[str, str], SoundResult] = {}
+    both_ways = {(pair.later, pair.earlier) for pair in pairs} | {(pair.earlier, pair.later) for pair in pairs}
+    for heard in sounds:
+        key = (heard.compilation_key, heard.source_key)
+        if key in both_ways:
+            twin_sounds[key] = heard
+            if heard.matched:  # 没对上的照常用来降低反推出来的关系
+                continue
+        ordinary.append(heard)
+    return ordinary, twin_sounds
+
+
+def _kinds_from_links(kinds: dict[int, CompilationKind], links: Iterable[Link]) -> None:
+    """收录了哪些只从被收录的一方得知 (合集自己的条目没查到), 或用户手动加的: 也算合集."""
+    for link in links:
+        if link.compilation_id is not None and link.compilation_id not in kinds and not is_tentative(link):
+            kinds[link.compilation_id] = CompilationKind.SELECTION
+
+
+def _unlinked(
+    twins: Collection[ReissuePair],
+    links: Mapping[tuple[str, str], Link],
+    edits: Sequence[UserEdit],
+    library: _Library,
+) -> list[ReissuePair]:
+    """两部之间没有收录关系的重发对: 网站写明的、用户确认或去掉过的都算有, 只靠反推的不算."""
+    related = {key for key, link in links.items() if link.bases - {LinkBasis.INFERRED}}
+    for edit in edits:
+        source = library.find(edit.source_number) if edit.source_number else None
+        related.add((edit.compilation_key, number_key(source.number) if source is not None else edit.source_key))
+    return sorted(
+        {pair for pair in twins if not {(pair.later, pair.earlier), (pair.earlier, pair.later)} & related},
+        key=lambda pair: (pair.later, pair.earlier),
     )
 
 

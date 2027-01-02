@@ -23,6 +23,7 @@ from ..concurrency.detached import start_detached
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
     from pathlib import Path
+    from typing import IO
 
 logger = structlog.get_logger()
 
@@ -79,6 +80,24 @@ class Watched:
                 return
 
 
+def supervise[Out: (str, bytes)](proc: subprocess.Popen[Out], watched: Watched, read: Callable[[IO[Out]], None]) -> int:
+    """看着 ``proc`` 读完它的标准输出 (``read``) 并等它退出, 返回退出码; 读的途中出错就结束它再往外抛."""
+    watcher = threading.Thread(target=watched.watch, args=(proc,), daemon=True)
+    watcher.start()
+    try:
+        assert proc.stdout is not None
+        with proc.stdout as out:
+            read(out)
+        return proc.wait()
+    except BaseException:
+        proc.kill()
+        proc.wait()
+        raise
+    finally:
+        watched.ended.set()
+        watcher.join()
+
+
 def _run(
     cmd: Sequence[str | Path], cwd: Path | None, on_line: Callable[[str], bool] | None, watched: Watched
 ) -> tuple[str, str]:
@@ -96,27 +115,18 @@ def _run(
             )
         except OSError as exc:
             raise ToolFailed(f"无法启动 {cmd[0]}: {exc.strerror or type(exc).__name__}") from exc
-        watcher = threading.Thread(target=watched.watch, args=(proc,), daemon=True)
-        watcher.start()
         said: list[str] = []
-        try:
-            assert proc.stdout is not None
-            with proc.stdout as out:
-                for line in out:
-                    if watched.stop.is_set() or watched.stuck.is_set():
-                        continue  # 正在结束, 可能已经没有人在等
-                    if on_line is None:
-                        said.append(line)
-                    elif on_line(line.rstrip("\r\n")):
-                        watched.steps += 1
-            code = proc.wait()
-        except BaseException:
-            proc.kill()
-            proc.wait()
-            raise
-        finally:
-            watched.ended.set()
-            watcher.join()
+
+        def read(out: IO[str]) -> None:
+            for line in out:
+                if watched.stop.is_set() or watched.stuck.is_set():
+                    continue  # 正在结束, 可能已经没有人在等
+                if on_line is None:
+                    said.append(line)
+                elif on_line(line.rstrip("\r\n")):
+                    watched.steps += 1
+
+        code = supervise(proc, watched, read)
         errors.seek(0)
         complaint = errors.read().decode("utf-8", errors="replace").strip()
     if watched.stuck.is_set():

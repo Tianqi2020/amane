@@ -7,13 +7,16 @@ import pytest
 from pydantic import ValidationError
 
 from amane import task_issues
+from amane.compilation.kinds import CompilationKind, LinkBasis, LinkLevel
+from amane.compilation.models import CompilationFilm, Judgment, Link
 from amane.crawlers.factory import CrawlerFactory
 from amane.crawlers.models import SeriesWork
 from amane.crawlers.r18dev.models import R18WorkTraits
 from amane.crawlers.series import SeriesCatalogSource, SeriesLookupError
 from amane.crawlers.series_facts import WorkFact
 from amane.crawlers.series_kinds import RULE_VERSION
-from amane.db.models import SeriesKindSource, SeriesWorkKind
+from amane.db.models import SeriesCatalogWork, SeriesKindSource, SeriesWorkKind
+from amane.db.repos import WorkKindUpdate
 from amane.db.repos.series_catalogs import SeriesTitleFill
 from amane.db.repository import Repository
 from amane.handlers import SeriesKindClassifier, SeriesRefreshHandler, SeriesRefreshPayload
@@ -520,6 +523,25 @@ async def test_reissue_runtime_follows_its_own_dmm_page(repo: Repository, page_c
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_dmm_page_runtime_beats_the_mirror_row(repo: Repository) -> None:
+    """(fork, Q534, A-08) 正片: 镜像同一商品编号配信行的片长与 DMM 页不同时, 以 DMM 页为准."""
+    catalog_id = await _catalog(repo, [SeriesWork(number="FCT-003", content_id="1fct00003", title="例の作品")])
+    work = await _work(repo, catalog_id, "FCT-003")
+    assert work.id is not None
+    source = _source({"1fct00003": R18WorkTraits(runtime_mins=134)})
+    source.work_facts.return_value = [WorkFact(work.id, None, None, [], 134)]
+    sources = AsyncMock()
+    url = "https://video.dmm.co.jp/av/content/?id=1fct00003"
+    sources.movie_detail_payloads.return_value = [(url, {"runtime": 125})]
+    classifier = SeriesKindClassifier(repo, sources=sources)
+
+    await classifier.classify([catalog_id], source, use_llm=False)
+    assert (await _work(repo, catalog_id, "FCT-003")).runtime_mins == 125
+    await classifier.classify([catalog_id], source, use_llm=False)  # 重跑不跳回镜像的值
+    assert (await _work(repo, catalog_id, "FCT-003")).runtime_mins == 125
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_failed_trait_query_leaves_the_catalog_untouched(repo: Repository) -> None:
     """(fork) 片长与分类查失败: 这个清单不按只有标题的规则落结论, 报出来下次再判."""
     await repo.upsert_metadata("A-1", series="系列甲")
@@ -544,3 +566,303 @@ async def test_unanswered_batch_is_reported(repo: Repository, monkeypatch: pytes
     catalog_id = await _catalog(repo, _mixed())
     await SeriesKindClassifier(repo, _Judge(fail=True)).classify([catalog_id], _source())
     assert warned == [("请模型判定系列类型", "3 部作品")]
+
+
+async def _judged(repo: Repository, *rows: tuple[str, CompilationKind, str | None]) -> None:
+    """让这些番号在合集识别里是合集; 第三项是重新剪辑的原片番号."""
+    films, links = [], []
+    for number, kind, source in rows:
+        await repo.upsert_metadata(number)
+        found = await repo.get_metadata_by_number(number)
+        assert found is not None and found.id is not None
+        films.append(CompilationFilm(found.id, kind, 1, 0, LinkLevel.STATED))
+        if source is not None:
+            links.append(
+                Link(number, source, found.id, compilation_kind=kind, bases=frozenset({LinkBasis.AVBASE}), position=0)
+            )
+    await repo.replace_compilations(Judgment(films=tuple(films), links=tuple(links)))
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_compilation_verdict_beats_rule_and_llm_not_manual(repo: Repository) -> None:
+    catalog_id = await _catalog(repo, _mixed())
+    judge = _Judge({"DUP-010": _ruling("DUP-010", SeriesWorkKind.REISSUE, 0.99, "OLD-010")})
+    classifier = SeriesKindClassifier(repo, judge)
+    await classifier.classify([catalog_id], _source(_TRAITS))
+    manual = await _work(repo, catalog_id, "KW-001")
+    assert manual.id is not None
+    await repo.set_series_work_kind(manual.id, SeriesWorkKind.ORIGINAL)
+
+    await _judged(
+        repo,
+        ("DUP-010", CompilationKind.SELECTION, None),
+        ("SPL-001", CompilationKind.CLIPS, None),
+        ("KW-001", CompilationKind.SELECTION, None),
+    )
+    await classifier.classify([catalog_id], None, use_llm=False)
+
+    for number in ("DUP-010", "SPL-001"):
+        row = await _work(repo, catalog_id, number)
+        assert (row.kind, row.kind_source) == (SeriesWorkKind.COMPILATION, SeriesKindSource.COMPILATION)
+    kept = await _work(repo, catalog_id, "KW-001")
+    assert (kept.kind, kept.kind_source) == (SeriesWorkKind.ORIGINAL, SeriesKindSource.MANUAL)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_recut_is_reissue_of_its_source(repo: Repository) -> None:
+    catalog_id = await _catalog(repo, _mixed())
+    await _judged(repo, ("AAA-001", CompilationKind.RECUT, "OLD-010"))
+    await SeriesKindClassifier(repo).classify([catalog_id], None, use_llm=False)
+    row = await _work(repo, catalog_id, "AAA-001")
+    assert (row.kind, row.kind_source, row.kind_of, row.kind_reason) == (
+        SeriesWorkKind.REISSUE,
+        SeriesKindSource.COMPILATION,
+        "OLD-010",
+        "合集识别: 重新剪辑",
+    )
+    assert (await repo.series_work_facts()).reissues == (), "合集识别写的不当成重发对读回来"
+
+
+@pytest.mark.parametrize("use_llm", [False, True])
+@pytest.mark.parametrize("number", ["AAA-001", "DUP-010"], ids=["规则判正片", "规则拿不准"])
+@pytest.mark.asyncio(loop_scope="function")
+async def test_compilation_source_reverts_when_no_longer_compilation(
+    repo: Repository, number: str, use_llm: bool
+) -> None:
+    catalog_id = await _catalog(repo, _mixed())
+    classifier = SeriesKindClassifier(repo)
+    await _judged(repo, (number, CompilationKind.SELECTION, None))
+    await classifier.classify([catalog_id], _source(_TRAITS), use_llm=False)
+    assert (await _work(repo, catalog_id, number)).kind is SeriesWorkKind.COMPILATION
+
+    await repo.replace_compilations(Judgment())
+    await classifier.classify([catalog_id], None, use_llm=use_llm)
+
+    row = await _work(repo, catalog_id, number)
+    assert row.kind is SeriesWorkKind.ORIGINAL
+    assert row.kind_source is not SeriesKindSource.COMPILATION
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_compiled_numbers_are_not_sent_to_llm(repo: Repository) -> None:
+    catalog_id = await _catalog(repo, _mixed())
+    await _judged(repo, ("DUP-010", CompilationKind.SELECTION, None))
+    judge = _Judge()
+    await SeriesKindClassifier(repo, judge).classify([catalog_id], _source(_TRAITS))
+    assert "DUP-010" not in [question.number for question in judge.questions]
+    assert judge.questions
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_series_kind_source_compilation_round_trips(repo: Repository) -> None:
+    catalog_id = await _catalog(repo, _mixed())
+    row = await _work(repo, catalog_id, "AAA-001")
+    assert row.id is not None
+    update = WorkKindUpdate(row.id, SeriesWorkKind.COMPILATION, SeriesKindSource.COMPILATION, "r", None, RULE_VERSION)
+    await repo.apply_series_work_kinds([update])
+    assert (await _work(repo, catalog_id, "AAA-001")).kind_source is SeriesKindSource.COMPILATION
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_compilation_hint_skips_other_editions(repo: Repository) -> None:
+    """比对键去掉了分隔符, 版本会撞上同键的另一部: 版本不套合集提示."""
+    title = "普通の作品名です、長めの題名"
+    catalog_id = await _catalog(repo, [_w("AAA-001", title), _w("AAA-001V", title)])
+    classifier = SeriesKindClassifier(repo)
+    await classifier.classify([catalog_id], None, use_llm=False)
+    assert (await _work(repo, catalog_id, "AAA-001V")).kind is SeriesWorkKind.EDITION
+
+    await _judged(repo, ("AAA-001V", CompilationKind.SELECTION, None))
+    await classifier.classify([catalog_id], None, use_llm=False)
+
+    row = await _work(repo, catalog_id, "AAA-001V")
+    assert (row.kind, row.kind_source) == (SeriesWorkKind.EDITION, SeriesKindSource.RULE)
+
+
+async def _covered_llm_answer(repo: Repository) -> tuple[int, _Judge, SeriesKindClassifier, SeriesCatalogWork]:
+    """大模型判 DUP-010 为重发, 再被合集结论盖掉; 返回的是盖掉前的那一行."""
+    catalog_id = await _catalog(repo, _mixed())
+    judge = _Judge({"DUP-010": _ruling("DUP-010", SeriesWorkKind.REISSUE, 0.99, "OLD-010")})
+    classifier = SeriesKindClassifier(repo, judge)
+    await classifier.classify([catalog_id], _source(_TRAITS))
+    before = await _work(repo, catalog_id, "DUP-010")
+    assert before.kind_source is SeriesKindSource.LLM and before.llm_answer is None
+    await _judged(repo, ("DUP-010", CompilationKind.SELECTION, None))
+    await classifier.classify([catalog_id], None)
+    judge.questions.clear()
+    return catalog_id, judge, classifier, before
+
+
+@pytest.mark.parametrize("use_llm", [True, False])  # False 是合集重算撤掉结论时走的路径
+@pytest.mark.asyncio(loop_scope="function")
+async def test_compilation_keeps_llm_answer_and_restores_it(repo: Repository, use_llm: bool) -> None:
+    catalog_id, judge, classifier, before = await _covered_llm_answer(repo)
+    await classifier.classify([catalog_id], None)  # 结论还在: 重跑不丢原答案
+    covered = await _work(repo, catalog_id, "DUP-010")
+    assert covered.kind_source is SeriesKindSource.COMPILATION
+    assert covered.llm_answer == {
+        "kind": "reissue",
+        "kind_of": "OLD-010",
+        "kind_reason": before.kind_reason,
+        "kind_version": RULE_VERSION,
+    }
+
+    await repo.replace_compilations(Judgment())
+    await classifier.classify([catalog_id], None, use_llm=use_llm)
+
+    row = await _work(repo, catalog_id, "DUP-010")
+    assert (row.kind, row.kind_source, row.kind_of, row.kind_reason, row.kind_version, row.llm_answer) == (
+        SeriesWorkKind.REISSUE,
+        SeriesKindSource.LLM,
+        "OLD-010",
+        before.kind_reason,
+        RULE_VERSION,
+        None,
+    )
+    assert "DUP-010" not in [q.number for q in judge.questions]
+
+
+@pytest.mark.parametrize("stale", [True, False], ids=["版本不等", "没有留底"])
+@pytest.mark.asyncio(loop_scope="function")
+async def test_retracted_compilation_without_usable_llm_answer_asks_again(repo: Repository, stale: bool) -> None:
+    catalog_id, judge, classifier, _ = await _covered_llm_answer(repo)
+    row = await _work(repo, catalog_id, "DUP-010")
+    assert row.id is not None and row.llm_answer is not None
+    saved = {**row.llm_answer, "kind_version": RULE_VERSION - 1} if stale else None
+    await repo.apply_series_work_kinds(
+        [
+            WorkKindUpdate(
+                row.id, row.kind, row.kind_source, row.kind_reason, row.kind_of, row.kind_version, llm_answer=saved
+            )
+        ]
+    )
+
+    await repo.replace_compilations(Judgment())
+    await classifier.classify([catalog_id], None)
+
+    assert "DUP-010" in [q.number for q in judge.questions]
+    assert (await _work(repo, catalog_id, "DUP-010")).llm_answer is None
+
+
+async def _llm_compilation(repo: Repository) -> tuple[int, int, _Judge, SeriesKindClassifier]:
+    """大模型判 KW-001 (英文标题) 为合集."""
+    works = [w for w in _mixed() if w.number != "KW-001"]
+    catalog_id = await _catalog(repo, [*works, _w("KW-001", "Best Selection Special", content_id="kw001")])
+    judge = _Judge({"KW-001": _ruling("KW-001", SeriesWorkKind.COMPILATION, 0.9)})
+    classifier = SeriesKindClassifier(repo, judge)
+    await classifier.classify([catalog_id], _source())
+    row = await _work(repo, catalog_id, "KW-001")
+    assert row.id is not None
+    assert (row.kind, row.kind_source) == (SeriesWorkKind.COMPILATION, SeriesKindSource.LLM)
+    return catalog_id, row.id, judge, classifier
+
+
+async def _cover_and_retract(
+    repo: Repository, catalog_id: int, classifier: SeriesKindClassifier, fill: SeriesTitleFill | None = None
+) -> None:
+    await _judged(repo, ("KW-001", CompilationKind.SELECTION, None))
+    await classifier.classify([catalog_id], None)
+    assert (await _work(repo, catalog_id, "KW-001")).kind_source is SeriesKindSource.COMPILATION
+    if fill is not None:
+        await repo.fill_series_titles([fill])
+        saved = (await _work(repo, catalog_id, "KW-001")).llm_answer
+        assert saved is not None and saved["kind_version"] == 0
+    await repo.replace_compilations(Judgment())
+    await classifier.classify([catalog_id], None, use_llm=False)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_retracted_compilation_restores_llm_compilation_without_a_case(repo: Repository) -> None:
+    catalog_id, work_id, _, classifier = await _llm_compilation(repo)
+    await repo.fill_series_titles([SeriesTitleFill(work_id, "題名を付け直した作品です", [])])  # 疑例没了
+
+    await _cover_and_retract(repo, catalog_id, classifier)
+
+    row = await _work(repo, catalog_id, "KW-001")
+    assert (row.kind, row.kind_source, row.kind_version, row.llm_answer) == (
+        SeriesWorkKind.COMPILATION,
+        SeriesKindSource.LLM,
+        0,
+        None,
+    )
+
+
+@pytest.mark.parametrize(
+    ("title", "kept"),
+    [
+        pytest.param("題名を付け直した作品です", True, id="no-case-restored"),
+        pytest.param("完全ノーカット版の作品です", False, id="rule-excludes-compilation"),
+        pytest.param(None, False, id="case-remains-asks-again"),
+    ],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_title_filled_while_covered(repo: Repository, title: str | None, kept: bool) -> None:
+    catalog_id, work_id, judge, classifier = await _llm_compilation(repo)
+
+    await _cover_and_retract(repo, catalog_id, classifier, SeriesTitleFill(work_id, title, ["女優甲"]))
+
+    row = await _work(repo, catalog_id, "KW-001")
+    assert (row.kind_source is SeriesKindSource.LLM) is kept
+    assert (row.kind is SeriesWorkKind.COMPILATION) is kept
+    if title is None:
+        judge.questions.clear()
+        await classifier.classify([catalog_id], _source())
+        assert "KW-001" in [q.number for q in judge.questions]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_rule_taking_over_clears_llm_answer(repo: Repository) -> None:
+    catalog_id = await _catalog(repo, _mixed())
+    classifier = SeriesKindClassifier(repo)
+    await classifier.classify([catalog_id], _source())
+    row = await _work(repo, catalog_id, "SPL-001")  # 规则有结论: 分割版
+    assert row.id is not None
+    answer = {"kind": "reissue", "kind_of": None, "kind_reason": "依据", "kind_version": RULE_VERSION}
+    covered = WorkKindUpdate(
+        row.id, SeriesWorkKind.COMPILATION, SeriesKindSource.COMPILATION, "r", None, RULE_VERSION, llm_answer=answer
+    )
+    await repo.apply_series_work_kinds([covered])
+
+    await classifier.classify([catalog_id], _source())
+
+    row = await _work(repo, catalog_id, "SPL-001")
+    assert (row.kind, row.kind_source, row.llm_answer) == (SeriesWorkKind.SPLIT, SeriesKindSource.RULE, None)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_manual_reset_clears_llm_answer(repo: Repository) -> None:
+    catalog_id, *_ = await _covered_llm_answer(repo)
+    row = await _work(repo, catalog_id, "DUP-010")
+    assert row.id is not None and row.llm_answer is not None
+    await repo.set_series_work_kind(row.id, None)
+    assert (await _work(repo, catalog_id, "DUP-010")).llm_answer is None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_merging_same_work_rows_keeps_the_primary_llm_answer(repo: Repository) -> None:
+    works = [_w("VDD-015", "标题", content_id="24vdd015")]
+    catalog_id = await _catalog(repo, works)
+    keep = await _work(repo, catalog_id, "VDD-015")
+    assert keep.id is not None
+    answer = {"kind": "reissue", "kind_of": None, "kind_reason": "依据", "kind_version": RULE_VERSION}
+    await repo.apply_series_work_kinds(
+        [
+            WorkKindUpdate(
+                keep.id,
+                SeriesWorkKind.COMPILATION,
+                SeriesKindSource.COMPILATION,
+                "r",
+                None,
+                RULE_VERSION,
+                llm_answer=answer,
+            )
+        ]
+    )
+    async with repo._write_session() as session:
+        session.add(SeriesCatalogWork(catalog_id=catalog_id, number="RDTD-174", content_id="24vdd015"))
+        await session.commit()
+
+    await repo.apply_series_works(catalog_id, works)
+
+    (row,) = await repo.list_series_catalog_works(catalog_id)
+    assert (row.id, row.llm_answer) == (keep.id, answer)

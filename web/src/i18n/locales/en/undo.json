@@ -40,6 +40,8 @@
     "partial": "Undid {{value}} items; some could not be changed back, see Logs & data › Change history"
   },
   "tables": {
+    "content_overlaps": "content-in-library mark",
+    "movie_forms": "movie form",
     "source_gaps": "Not-found records",
     "metadata": "movie",
     "actors": "performer",
@@ -148,6 +150,15 @@
     "reverted": "Restored {{value}} items"
   },
   "columns": {
+    "file_seconds": "file duration (seconds)",
+    "other_id": "other movie",
+    "other_number": "other number",
+    "relation": "content relation",
+    "llm_answer": "saved model answer",
+    "unmatched_seconds": "unmatched seconds",
+    "longest_gap_seconds": "longest gap seconds",
+    "covered_ratio": "covered ratio",
+    "form": "form",
     "item": "Item",
     "state": "State",
     "considered": "Sources already handled",

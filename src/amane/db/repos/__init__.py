@@ -25,7 +25,7 @@ from .cast_roster import CastRosterRepoMixin  # (fork)
 from .cloud115 import Cloud115RepoMixin  # (fork) 115 网盘整理
 from .cloud115_jobs import Cloud115JobsRepoMixin  # (fork) 115 上传与取回
 from .cloud115_originals import Cloud115OriginalsRepoMixin  # (fork) 115 原档重新打包
-from .compilations import CompilationsRepoMixin, CompilationView  # (fork) 合集识别
+from .compilations import CompilationsRepoMixin, CompilationView, FilmOverlaps, SeriesKindHint  # (fork) 合集识别
 from .costars import CostarsRepoMixin
 from .downloads import DownloadRow, DownloadsRepoMixin, LibraryInfo  # (fork)
 from .duplicate_reviews import DuplicateAlreadyResolved, DuplicateReviewRow, DuplicateReviewsRepoMixin
@@ -91,6 +91,7 @@ from .series_catalogs import (
     SeriesCatalogSummary,
     SeriesProgress,
     SeriesRef,
+    SeriesWorkFacts,
     SeriesWorkRow,
     UnresolvedSeries,
     WorkDetailUpdate,
@@ -164,6 +165,7 @@ __all__ = [
     "FacetsRepoMixin",
     "FeedsRepoMixin",
     "FilmCatalogMatch",
+    "FilmOverlaps",
     "FilmSeriesNames",  # (fork)
     "ForumRepoMixin",
     "GenreChangesRepoMixin",
@@ -229,6 +231,7 @@ __all__ = [
     "SeriesCatalogsRepoMixin",
     "SeriesFolderReviewRow",
     "SeriesFolderReviewsRepoMixin",
+    "SeriesKindHint",
     "SeriesLinkEvidence",  # (fork)
     "SeriesOfficialNamesRepoMixin",  # (fork)
     "SeriesProgress",
@@ -236,6 +239,7 @@ __all__ = [
     "SeriesShelfRepoMixin",  # (fork)
     "SeriesShelfRow",  # (fork)
     "SeriesShelfSort",  # (fork)
+    "SeriesWorkFacts",
     "SeriesWorkRow",
     "SoundFile",  # (fork)
     "SoundRepoMixin",  # (fork)

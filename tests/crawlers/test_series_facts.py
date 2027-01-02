@@ -5,7 +5,7 @@ from datetime import date
 import pytest
 
 from amane.crawlers.r18dev.models import R18Product
-from amane.crawlers.series_facts import WorkKey, dmm_page_runtime, is_version_cid, sort_release, work_facts
+from amane.crawlers.series_facts import WorkKey, dmm_page_runtime, sort_release, work_facts
 
 
 def _row(
@@ -128,19 +128,6 @@ def test_version_entry_does_not_borrow_the_original_runtime() -> None:
     rows = [_row("1abc00001", "2015-02-01", dvd="ABC-001", runtime=177)]
     [fact] = work_facts([WorkKey(1, "1abc00001re", "ABC-001", None)], rows)
     assert fact.runtime_mins is None
-
-
-@pytest.mark.parametrize(
-    ("cid", "expected"),
-    [
-        pytest.param("1abc00001rejo01", True, id="序号再贩"),
-        pytest.param("1abc00001ai", True, id="AI重制"),
-        pytest.param("1abc00001", False, id="正片"),
-        pytest.param("1sdjs00240z", False, id="z后缀按正片"),
-    ],
-)
-def test_version_cid(cid: str, expected: bool) -> None:
-    assert is_version_cid(cid) is expected
 
 
 @pytest.mark.parametrize(

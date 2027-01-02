@@ -23,7 +23,9 @@ from amane.compilation.sound.match import Heard
 from amane.compilation.sound.prints import RATE, NoSound, SoundPrint
 from amane.compilation.sound.service import SoundService
 from amane.config import HotSettings
-from amane.db.models import TaskType
+from amane.crawlers.models import SeriesWork
+from amane.db.models import SeriesKindSource, SeriesWorkKind, TaskType
+from amane.db.repos import WorkKindUpdate
 from amane.db.transcode_models import TranscodeJob, TranscodeOrigin, TranscodeStatus
 from amane.dependencies.programs import ProgramError
 from amane.handlers.compilation_sync import CompilationSyncHandler, CompilationSyncPayload
@@ -362,6 +364,7 @@ async def test_a_step_that_keeps_failing_reaches_the_alert_board(desk: Desk, mon
             while not board.items():
                 await asyncio.sleep(0.01)
         assert [a.key for a in board.items()] == ["background_failure:compilation_sound"]
+        assert (await desk.service.status()).phase is not SoundPhase.IDLE  # 不显示成「空闲」
         broken[0] = False
         async with asyncio.timeout(LOAD_TOLERANT_TIMEOUT):
             while board.items():
@@ -389,3 +392,20 @@ async def test_missing_largest_file_falls_back_and_missing_all_keeps_the_request
     assert "ABF-001" in desk.taken and "ABF-002" not in desk.taken
     assert await desk.service.asked("BEST-100")
     assert [(film, part) for film, part, _ in desk.service.waiting_for_files()] == [(number_key("ABF-002"), 0)]
+
+
+async def test_look_includes_reissue_pairs_from_catalogs(desk: Desk) -> None:
+    later = await desk.film("ABF-002", release="2021-01-01", series="系列甲")
+    earlier = await desk.film("ABF-001")
+    ref = next(r for r in await desk.repo.list_series_without_catalog() if r.name == "系列甲")
+    catalog = await desk.repo.link_series_catalog(ref.id, "100", "系列甲")
+    assert catalog.id is not None
+    await desk.repo.apply_series_works(catalog.id, [SeriesWork(number="ABF-002", title="題", release="2021-01-01")])
+    [row] = await desk.repo.list_series_catalog_works(catalog.id)
+    assert row.id is not None
+    await desk.repo.apply_series_work_kinds(
+        [WorkKindUpdate(row.id, SeriesWorkKind.REISSUE, SeriesKindSource.RULE, "r", "ABF-001", 1)]
+    )
+    known = await desk.service._look([])
+    assert [(entry.film.id, [item.id for item in entry.linked]) for entry in known.candidates] == [(later, [earlier])]
+    assert known.candidates[0].film.file_seconds == 360

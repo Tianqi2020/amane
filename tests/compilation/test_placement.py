@@ -1,5 +1,6 @@
 """总集编单独放: 哪些片算, 整理时放进哪个文件夹."""
 
+from itertools import combinations
 from pathlib import Path
 from typing import Any
 
@@ -57,11 +58,14 @@ async def test_which_films_are_kept_apart(repo: Repository) -> None:
 
 
 @pytest.mark.parametrize(
-    ("folder", "series_folder"), [("/a/x", "/a/x"), ("/a/x", "/a/x/y"), ("/a/x/y", "/a/x"), ("/a/x", "/a/x/ ")]
+    ("first", "second"), list(combinations(("folder", "series_folder", "discard_folder", "discard_series_folder"), 2))
 )
-def test_folders_must_not_overlap(folder: str, series_folder: str) -> None:
+@pytest.mark.parametrize(
+    ("one", "other"), [("/a/x", "/a/x"), ("/a/x", "/a/x/y"), ("/a/x/y", "/a/x"), ("/a/x", "/a/x/ ")]
+)
+def test_folders_must_not_overlap(first: str, second: str, one: str, other: str) -> None:
     with pytest.raises(ValidationError, match="不能相同"):
-        CompilationConfig(folder=folder, series_folder=series_folder)
+        CompilationConfig.model_validate({first: one, second: other})
 
 
 class _Env:
@@ -147,8 +151,12 @@ async def test_compilations_leave_for_their_own_folders(env: _Env) -> None:
 
 @pytest.mark.parametrize(
     ("settings", "moved"),
-    [({}, {"XYZ-001", "XYZ-002", "XYZ-003"}), ({"folder_kinds": [CLIPS]}, {"XYZ-002"})],
-    ids=["默认三种都放", "只放选中的"],
+    [
+        ({}, {"XYZ-001", "XYZ-002"}),
+        ({"folder_kinds": [CLIPS]}, {"XYZ-002"}),
+        ({"folder_kinds": [SELECTION, CLIPS, RECUT]}, {"XYZ-001", "XYZ-002", "XYZ-003"}),
+    ],
+    ids=["默认不单独放重新剪辑", "只放选中的", "三种都放"],
 )
 @pytest.mark.asyncio(loop_scope="function")
 async def test_kinds_that_leave(env: _Env, settings: dict[str, Any], moved: set[str]) -> None:

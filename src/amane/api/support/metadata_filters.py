@@ -8,8 +8,8 @@ from typing import Annotated
 
 from fastapi import HTTPException, Query
 
-from ...compilation.filters import CompilationFilter, CompilationFilterKind  # (fork)
-from ...compilation.kinds import LinkLevel, SourcePresence  # (fork)
+from ...compilation.filters import CompilationFilter, CompilationFilterKind, CompilationOverlapFilter  # (fork)
+from ...compilation.kinds import FilmForm, LinkLevel, SourcePresence  # (fork)
 from ...db.plot_translation import PlotTranslationFilter  # (fork)
 from ...db.repo_types import MetadataMatchGroup
 from ...enums import CompletenessItem
@@ -197,6 +197,15 @@ async def parse_metadata_filters(
     compilation_level: Annotated[
         LinkLevel | None, Query(description="(fork) Filter compilations by their most reliable source link")
     ] = None,
+    compilation_overlap: Annotated[
+        CompilationOverlapFilter | None,
+        Query(
+            description="(fork) Filter films whose content is already in another library film (candidate: also includes identical content; possible)"
+        ),
+    ] = None,
+    compilation_form: Annotated[
+        FilmForm | None, Query(description="(fork) Filter by film form (digital_short)")
+    ] = None,
     plot_translation: Annotated[
         PlotTranslationFilter | None,
         Query(
@@ -235,7 +244,9 @@ async def parse_metadata_filters(
         performer_flag=PerformerFlagFilter(performer_flag, tuple(performer_category or ()))
         if performer_flag is not None or performer_category
         else None,
-        compilation=CompilationFilter.of(compilation_kind, compilation_presence, compilation_level),  # (fork)
+        compilation=CompilationFilter.of(  # (fork)
+            compilation_kind, compilation_presence, compilation_level, compilation_overlap, compilation_form
+        ),
         plot_translation=plot_translation,  # (fork)
         favorite=favorite,  # (fork)
         wanted=wanted,  # (fork)

@@ -20,16 +20,21 @@ export function FilmDetailTabs({
   files,
   records,
   sources,
+  sourcesLabel,
   sourceCount,
   containers,
+  containersLabel,
   containerCount,
 }: {
   metadataId: number;
   /** 这部片收录的影片; 不是合集为空. */
   sources: ReactNode;
+  /** 页签叫法随种类变. */
+  sourcesLabel: string;
   sourceCount: number;
   /** 收录了这部片的合集; 没有为空. */
   containers: ReactNode;
+  containersLabel: string;
   containerCount: number;
   /** 播放与评论都没有时 (弃置且隐藏了评论) 不出第一个页签. */
   playback: ReactNode;
@@ -74,7 +79,7 @@ export function FilmDetailTabs({
               sourceCount > 0 ? <CountBadge count={sourceCount} color="gray" /> : undefined
             }
           >
-            {t("detailTabs.sources")}
+            {sourcesLabel}
           </Tabs.Tab>
         )}
         {containers != null && (
@@ -82,7 +87,7 @@ export function FilmDetailTabs({
             value="containers"
             rightSection={<CountBadge count={containerCount} color="gray" />}
           >
-            {t("detailTabs.containers")}
+            {containersLabel}
           </Tabs.Tab>
         )}
         {hasWatch && <Tabs.Tab value="watch">{t(`detailTabs.${watchLabel}`)}</Tabs.Tab>}

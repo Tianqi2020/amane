@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 
 from ...concurrency.detached import Stalled, within  # (fork)
-from ...utils.path import is_any_descendant, is_literal_descendant, path_is_under  # (fork)
+from ...utils.path import is_any_descendant, is_literal_descendant, mapped_target, path_is_under  # (fork)
 from ...utils.threads import in_thread
 from ..deps import RuntimeDep
 from ..middleware import browser_source_allowed
@@ -97,18 +97,6 @@ def _drive_type(root: str) -> DriveKind:
     return _DRIVE_KINDS.get(ctypes.windll.kernel32.GetDriveTypeW(root), "other")
 
 
-def _mapped_target(letter: str) -> str | None:
-    """映射网络盘的 UNC 目标 (WNetGetConnectionW); 不是映射盘或查不到时 None."""
-    if sys.platform != "win32":
-        return None
-    import ctypes
-
-    buf = ctypes.create_unicode_buffer(1024)
-    size = ctypes.c_ulong(len(buf))
-    rc = ctypes.windll.mpr.WNetGetConnectionW(letter, buf, ctypes.byref(size))
-    return buf.value if rc == 0 and buf.value else None
-
-
 def _drive_roots() -> list[tuple[str, DriveKind, str | None]]:
     """(盘符根, 类型, UNC 目标). Windows 列出全部盘符, 其它系统只有 ``/``."""
     if os.name != "nt":
@@ -116,7 +104,7 @@ def _drive_roots() -> list[tuple[str, DriveKind, str | None]]:
     out: list[tuple[str, DriveKind, str | None]] = []
     for root in os.listdrives():
         kind = _drive_type(root)
-        remote = _mapped_target(root.rstrip("\\")) if kind == "network" else None
+        remote = mapped_target(root.rstrip("\\")) if kind == "network" else None
         out.append((root, kind, remote))
     return out
 

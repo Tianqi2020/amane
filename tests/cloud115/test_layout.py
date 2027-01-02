@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from pydantic import ValidationError
 from sqlmodel import select
 
 from amane.cloud115.classify import Classifier, match_key
@@ -143,11 +144,60 @@ def test_film_facts_prefer_library_and_drop_conflicts() -> None:
 
 def test_saved_groups_gain_the_compilation_groups_once() -> None:
     old = Cloud115Config.model_validate({"archive_groups": [{"folder": "甲"}, {"folder": "总集编/单集"}]})
-    assert [group.folder for group in old.archive_groups] == ["总集编/系列", "甲", "总集编/单集"]
+    assert [group.folder for group in old.archive_groups] == [
+        "待弃置/系列",
+        "待弃置/单集",
+        "总集编/系列",
+        "甲",
+        "总集编/单集",
+    ]
     saved = old.model_dump(mode="json")
-    saved["archive_groups"] = saved["archive_groups"][1:]
+    saved["archive_groups"] = saved["archive_groups"][3:]
     assert [group.folder for group in Cloud115Config.model_validate(saved).archive_groups] == ["甲", "总集编/单集"]
     assert Cloud115Config.model_validate({"archive_groups": []}).archive_groups == []
+
+
+def test_discard_groups_come_first() -> None:
+    layout = ArchiveLayout.from_config(Cloud115Config())
+    facts = FilmFacts(True, None, "", compilation=True, discard=True)
+    assert "/".join(layout.folders("XYZ-001", facts)) == "Amane/待弃置/单集/XYZ/XYZ-001"
+    facts = FilmFacts(True, None, "精选", compilation=None, discard=True)
+    assert "/".join(layout.folders("XYZ-001", facts)) == "Amane/待弃置/系列/精选/XYZ-001"
+    # 不知道是不是可弃置候选的不猜, 接着看后面的组.
+    facts = FilmFacts(True, None, "", compilation=True, discard=None)
+    assert "/".join(layout.folders("XYZ-001", facts)) == "Amane/总集编/单集/XYZ/XYZ-001"
+
+
+def test_saved_groups_gain_discard_groups_once() -> None:
+    with_compilations = {"archive_groups": [{"folder": "甲", "compilation": False}]}
+    without = {"archive_groups": [{"folder": "甲"}]}
+    assert [group.folder for group in Cloud115Config.model_validate(with_compilations).archive_groups] == [
+        "待弃置/系列",
+        "待弃置/单集",
+        "甲",
+    ]
+    assert [group.folder for group in Cloud115Config.model_validate(without).archive_groups] == [
+        "待弃置/系列",
+        "待弃置/单集",
+        "总集编/系列",
+        "总集编/单集",
+        "甲",
+    ]
+    removed = {"archive_groups": [{"folder": "甲", "compilation": False, "discard": False}]}
+    assert [group.folder for group in Cloud115Config.model_validate(removed).archive_groups] == ["甲"]
+
+
+def test_group_cannot_be_compilation_and_discard() -> None:
+    with pytest.raises(ValidationError, match="不能同时"):
+        Cloud115Config.model_validate({"archive_groups": [{"folder": "甲", "compilation": True, "discard": True}]})
+
+
+def test_film_facts_mark_discard_candidates() -> None:
+    def film(metadata_id: int) -> LibraryFilm:
+        return LibraryFilm(metadata_id, "XYZ-001", False, ContentType.CENSORED, "")
+
+    facts = film_facts({"a": [film(1)], "b": [film(2)], "c": [film(1), film(2)]}, (), {}, discards={1})
+    assert [facts[key].discard for key in "abc"] == [True, False, None]
 
 
 async def _catalog(

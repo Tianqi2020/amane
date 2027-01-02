@@ -6,16 +6,17 @@ import asyncio
 import json
 from collections import Counter
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
+from ..aggregate.actor_merge import site_group
 from ..aggregate.special_edition import COMPILATION_TAG, is_compilation
 from ..aggregate.stale import current_sources
 from ..db.repo_types import MetadataFacetChange
 from ..enums import SiteName, TaskType
 from .judge import judge
 from .kinds import COMPILATION_TAGS, TAG_LEVELS
-from .models import CompilationFilm, LibraryFilm, SoundResult
+from .models import CompilationFilm, LibraryFilm, ReissuePair, SoundResult
 
 if TYPE_CHECKING:
     from ..aggregate.models import AggregatedMetadata
@@ -82,6 +83,8 @@ async def load_library(repo: Repository, metadata_ids: Sequence[int] | None = No
     async for page in repo.compilation_film_pages(metadata_ids):
         library.films += await asyncio.to_thread(_convert, page)
         library.tags.update({row.id: FilmTags(row.tags, row.tags_locked) for row in page})
+    seconds = await repo.film_file_seconds(metadata_ids)
+    library.films = [replace(film, file_seconds=seconds.get(film.id)) for film in library.films]
     return library
 
 
@@ -91,13 +94,15 @@ async def recompute(
     works: Sequence[AvbaseWork],
     sounds: Sequence[SoundResult] = (),
     unchecked: Collection[str] | None = None,
+    twins: Collection[ReissuePair] = (),
+    splits: Collection[str] = (),
 ) -> RecomputeStats:
     """判定期间用户又改了收录关系就按新的再算一遍, 不让整批替换盖掉刚做的修改."""
     changed: set[int] = set()
     locked: set[int] = set()  # (fork)
     while True:
         edits = await repo.compilation_edits()
-        judgment = await asyncio.to_thread(judge, library.films, works, edits, sounds, unchecked)
+        judgment = await asyncio.to_thread(judge, library.films, works, edits, sounds, unchecked, twins, splits)
         before = {film.metadata_id: film for film in await repo.all_movie_compilations()}
         after = {film.metadata_id: film for film in judgment.films}
         # 标签先于结果写入: 中断后重跑仍能由旧结果知道「合集」是不是之前加的
@@ -179,7 +184,15 @@ def _film(row: CompilationFilmRow) -> LibraryFilm:
         series=row.series or "",
         actors=row.judging_actors,
         plots=tuple(plots),
+        release_physical=row.release_physical,
+        physical_javdb_only=_only_javdb_physical(snapshots),
+        content_type=row.content_type,
     )
+
+
+def _only_javdb_physical(snapshots: Mapping[str, Mapping[str, object]]) -> bool:
+    givers = {site_group(site) for site, snapshot in snapshots.items() if _text(snapshot.get("release_physical"))}
+    return givers == {SiteName.JAVDB}
 
 
 def _text(value: object) -> str:

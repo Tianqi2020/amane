@@ -19,6 +19,7 @@ import aiosqlite
 from ..sources.safeopen import sqlite_uri
 from ..store_backup import backup_if_columns_missing
 from .avbase import AvbaseWork, WorkRef
+from .sidecar import SidecarStore
 
 __all__ = ["ARCHIVE_CURSOR", "COMPILATION_DB_NAME", "CompilationStore", "now_iso", "read_release_dates"]
 
@@ -53,39 +54,25 @@ def now_iso() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
-class CompilationStore:
+class CompilationStore(SidecarStore):
     """会话级单连接, 首次用到才建文件."""
 
-    def __init__(self, path: Path) -> None:
-        self._path = path
-        self._conn: aiosqlite.Connection | None = None
+    _schema = _SCHEMA
 
-    async def _db(self) -> aiosqlite.Connection:
-        if self._conn is None:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            # (fork) 下面要补列: 先备份, 做不成就不打开
-            await asyncio.to_thread(backup_if_columns_missing, self._path, {"avbase_works": ("covers",)})
-            conn = await aiosqlite.connect(self._path)
-            await conn.execute("PRAGMA journal_mode=WAL")
-            for statement in _SCHEMA:
-                await conn.execute(statement)
-            async with conn.execute("SELECT 1 FROM pragma_table_info('avbase_works') WHERE name='covers'") as cur:
-                old = await cur.fetchone() is None
-            if old:  # 早先建的库没有这一列; 加上后从头再读一遍留存的网页, 里面有当时没记的封面
-                try:
-                    await conn.execute("ALTER TABLE avbase_works ADD COLUMN covers TEXT")
-                    await conn.execute("DELETE FROM state WHERE key=?", (ARCHIVE_CURSOR,))
-                except sqlite3.OperationalError as error:  # 另一个连接刚加上
-                    if "duplicate column name" not in str(error).lower():
-                        raise
-            await conn.commit()
-            self._conn = conn
-        return self._conn
+    async def _before_open(self) -> None:
+        # (fork) 下面要补列: 先备份, 做不成就不打开
+        await asyncio.to_thread(backup_if_columns_missing, self._path, {"avbase_works": ("covers",)})
 
-    async def close(self) -> None:
-        if self._conn is not None:
-            await self._conn.close()
-            self._conn = None
+    async def _upgrade(self, conn: aiosqlite.Connection) -> None:
+        async with conn.execute("SELECT 1 FROM pragma_table_info('avbase_works') WHERE name='covers'") as cur:
+            old = await cur.fetchone() is None
+        if old:  # 早先建的库没有这一列; 加上后从头再读一遍留存的网页, 里面有当时没记的封面
+            try:
+                await conn.execute("ALTER TABLE avbase_works ADD COLUMN covers TEXT")
+                await conn.execute("DELETE FROM state WHERE key=?", (ARCHIVE_CURSOR,))
+            except sqlite3.OperationalError as error:  # 另一个连接刚加上
+                if "duplicate column name" not in str(error).lower():
+                    raise
 
     async def put_works(self, works: Sequence[AvbaseWork]) -> None:
         """写入作品, 与已有的一份合并 (``_merge``)."""

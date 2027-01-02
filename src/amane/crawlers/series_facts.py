@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any
 
-from .editions import BLURAY_SUFFIXES, REISSUE_SUFFIXES, late_enough_for_reissue, parse_cid
+from .editions import BLURAY_SUFFIXES, late_enough_for_reissue, parse_cid
 from .r18dev.models import R18Product
 
 __all__ = [
@@ -18,7 +18,6 @@ __all__ = [
     "WorkFact",
     "WorkKey",
     "dmm_page_runtime",
-    "is_version_cid",
     "sort_release",
     "work_facts",
 ]
@@ -132,14 +131,7 @@ def _same_edition(key: WorkKey, found: Sequence[R18Product]) -> list[R18Product]
     ]
 
 
-_NUMBERED_REISSUE = re.compile(rf"^.+?\d(?:{'|'.join(sorted(REISSUE_SUFFIXES))})\d+$")
 _CID_IN_DETAIL_URL = re.compile(r"[?&/](?:id|cid)=([0-9a-z_]+)", re.IGNORECASE)
-
-
-def is_version_cid(content_id: str) -> bool:
-    """(fork, Q534) 版本 / 再贩条目的商品编号: 带版本后缀 (``ai`` / ``dod`` ...), 或带序号的再贩尾巴 (``rejo01``, ``parse_cid`` 拆不出)."""
-    suffix = _suffix(content_id)
-    return bool(suffix and suffix not in _PLAIN_SUFFIXES) or bool(_NUMBERED_REISSUE.match(content_id.lower()))
 
 
 def dmm_page_runtime(content_id: str, pages: Iterable[tuple[str, Mapping[str, Any]]]) -> int | None:

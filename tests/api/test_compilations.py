@@ -1,16 +1,26 @@
 """合集识别的接口: 详情、修改、手动重算、列表徽标与筛选."""
 
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
 import pytest_asyncio
 
 from amane.compilation.avbase import AvbaseWork, WorkRef
-from amane.compilation.kinds import LinkBasis
-from amane.compilation.models import Judgment, Link, SoundResult
+from amane.compilation.kinds import (
+    CompilationKind,
+    FilmForm,
+    LinkBasis,
+    LinkLevel,
+    OverlapBasis,
+    OverlapPresence,
+    OverlapRelation,
+)
+from amane.compilation.models import CompilationFilm, FormVerdict, Judgment, Link, Overlap, SoundResult
 from amane.compilation.numbers import number_key
 from amane.compilation.service import load_library, recompute
-from amane.db.models import TaskType
+from amane.db.models import Metadata, TaskType
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -77,11 +87,22 @@ async def test_detail_shows_both_directions(client: AsyncClient, films: dict[str
 
 
 async def test_detail_of_an_unrelated_or_missing_film(client: AsyncClient) -> None:
-    empty = {"badge": None, "sources": [], "candidates": [], "removed": [], "containers": [], "listening": False}
+    empty = {
+        "badge": None,
+        "sources": [],
+        "candidates": [],
+        "removed": [],
+        "containers": [],
+        "listening": False,
+        "overlaps": [],
+        "covering": [],
+        "coverage": None,
+        "form": None,
+    }
     assert (await client.get("compilations/movie/9999")).json() == empty
 
 
-async def test_edit_round_trip(client: AsyncClient, films: dict[str, int]) -> None:
+async def test_edit_round_trip(client: AsyncClient, films: dict[str, int], stop_worker: None) -> None:
     url = f"compilations/movie/{films['BAZX-268']}/links"
     body = (await client.post(url, json={"source": "ETQR-1", "decision": "remove"})).json()
     assert numbers(body["sources"]) == ["ETQR-2"]
@@ -111,6 +132,7 @@ async def test_invalid_edits(
     payload: dict[str, str],
     status: int,
     message: str | None,
+    stop_worker: None,
 ) -> None:
     response = await client.post(f"compilations/movie/{films[film] if film else 9999}/links", json=payload)
     assert response.status_code == status
@@ -236,3 +258,230 @@ async def test_candidate_links_do_not_count_as_contents(client: AsyncClient, rep
     await repo.replace_compilations(Judgment(films=(), links=links))
     counts = {name: (await client.get(f"metadata/{ids[name]}")).json()["contains"] for name in ids}
     assert counts == {"AAA-001": 0, "AAA-002": 1, "BBB-001": 1, "BBB-002": 0, "CCC-001": 0}
+
+
+async def add_films(repo: Repository, *numbers_: str) -> list[int]:
+    ids: list[int] = []
+    for number in numbers_:
+        meta = await repo.upsert_metadata(number)
+        assert meta.id is not None
+        ids.append(meta.id)
+    return ids
+
+
+async def discard(repo: Repository, metadata_id: int) -> None:
+    async with repo._write_session() as session:
+        film = await session.get(Metadata, metadata_id)
+        assert film is not None
+        film.discarded_at = datetime.now(UTC)
+        session.add(film)
+        await session.commit()
+
+
+def overlap(metadata_id: int, other_id: int, other_number: str, presence: OverlapPresence, **values: Any) -> Overlap:
+    base: dict[str, Any] = {"relation": OverlapRelation.INCLUDED_IN, "basis": OverlapBasis.SOUND}
+    return Overlap(metadata_id, other_id, other_number, presence, **(base | values))
+
+
+async def test_detail_lists_overlaps_both_ways_and_hides_discarded(client: AsyncClient, repo: Repository) -> None:
+    middle, outer, inner = await add_films(repo, "AAA-001", "BBB-001", "CCC-001")
+    rows = (
+        overlap(
+            middle,
+            outer,
+            "BBB-001",
+            OverlapPresence.CANDIDATE,
+            unmatched_seconds=30.0,
+            longest_gap_seconds=5.0,
+            covered_ratio=0.99,
+        ),
+        overlap(inner, middle, "AAA-001", OverlapPresence.POSSIBLE, basis=OverlapBasis.STATED),
+    )
+    await repo.replace_compilations(Judgment(overlaps=rows))
+    body = (await client.get(f"compilations/movie/{middle}")).json()
+    [marked] = body["overlaps"]
+    assert marked.pop("movie")["id"] == outer
+    assert marked == {
+        "number": "BBB-001",
+        "presence": "candidate",
+        "relation": "included_in",
+        "basis": "sound",
+        "unmatched_seconds": 30.0,
+        "longest_gap_seconds": 5.0,
+        "covered_ratio": 0.99,
+    }
+    [covered] = body["covering"]
+    assert (covered["number"], covered["presence"], covered["movie"]["id"]) == ("CCC-001", "possible", inner)
+
+    await discard(repo, outer)
+    body = (await client.get(f"compilations/movie/{middle}")).json()
+    assert body["overlaps"] == []
+    assert numbers(body["covering"]) == ["CCC-001"]
+    await discard(repo, inner)
+    assert (await client.get(f"compilations/movie/{middle}")).json()["covering"] == []
+
+
+async def test_detail_coverage_for_selection(client: AsyncClient, repo: Repository) -> None:
+    owner, first, second = await add_films(repo, "AAA-001", "CCC-001", "CCC-002")
+    library = await repo.create_library("片库", "/films")
+    await repo.create_media_file(
+        library.id or 0, path="/films/AAA-001.mp4", number="AAA-001", metadata_id=owner, duration=1000
+    )
+    film = CompilationFilm(owner, CompilationKind.SELECTION, total=3, in_library=2, level=LinkLevel.CONFIRMED)
+
+    def link(source: str, source_id: int, **values: Any) -> Link:
+        return Link("AAA-001", source, owner, source_id, bases=frozenset({LinkBasis.SOUND}), **values)
+
+    links = (
+        link("CCC-001", first, spans=((0, 400, 0),)),
+        link("CCC-002", second, spans=((300, 600, 0),)),
+        link("CCC-003", second, spans=((600, 1000, 0),), removed=True),
+    )
+    await repo.replace_compilations(Judgment(films=(film,), links=links))
+    body = (await client.get(f"compilations/movie/{owner}")).json()
+    assert body["coverage"] == {
+        "sources_total": 3,
+        "sources_in_library": 2,
+        "film_seconds": 1000.0,
+        "matched_ratio": 0.6,
+        "unmatched_seconds": 400.0,
+    }
+    assert (await client.get(f"compilations/movie/{first}")).json()["coverage"] is None, "不是合集"
+    await repo.replace_compilations(Judgment(films=(film,), links=(link("CCC-001", first),)))
+    assert (await client.get(f"compilations/movie/{owner}")).json()["coverage"] is None, "没有声纹分段"
+
+
+async def test_detail_form(client: AsyncClient, repo: Repository) -> None:
+    short, other = await add_films(repo, "AAA-001", "BBB-001")
+    await repo.replace_compilations(Judgment(forms=(FormVerdict(short, FilmForm.DIGITAL_SHORT, 600.0),)))
+    assert (await client.get(f"compilations/movie/{short}")).json()["form"] == "digital_short"
+    assert (await client.get(f"compilations/movie/{other}")).json()["form"] is None
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_edit_queues_offline_recompute(
+    client: AsyncClient, repo: Repository, films: dict[str, int], stop_worker: None, enabled: bool
+) -> None:
+    assert (await client.patch("config", json={"compilation": {"enabled": enabled}})).status_code == 200
+    url = f"compilations/movie/{films['BAZX-268']}/links"
+    for decision in ("remove", "clear"):  # 第二次时已有任务在排队, 照常成功
+        assert (await client.post(url, json={"source": "ETQR-1", "decision": decision})).status_code == 200
+    tasks = await repo.list_tasks(task_types=[TaskType.COMPILATION_SYNC])
+    assert [task.payload["online"] for task in tasks] == ([False] if enabled else [])
+
+
+@pytest.mark.parametrize(
+    ("params", "expected"),
+    [
+        ({"compilation_overlap": "candidate"}, {"AAA-001", "AAA-002"}),
+        ({"compilation_overlap": "possible"}, {"AAA-003"}),
+        ({"compilation_form": "digital_short"}, {"AAA-003", "AAA-005"}),
+        ({"compilation_overlap": "possible", "compilation_form": "digital_short"}, {"AAA-003"}),
+        ({"compilation_overlap": "candidate", "compilation_kind": "clips"}, {"AAA-002"}),
+        ({"compilation_overlap": "candidate", "compilation_kind": "none"}, {"AAA-001"}),
+        ({"compilation_overlap": "candidate", "discarded": "true"}, set()),
+    ],
+)
+async def test_filter_by_overlap_and_form(
+    client: AsyncClient, repo: Repository, params: dict[str, str], expected: set[str]
+) -> None:
+    ids = await add_films(repo, "AAA-001", "AAA-002", "AAA-003", "AAA-004", "AAA-005", "BBB-001", "BBB-002")
+    candidate, same, possible, hidden, plain, other, gone = ids
+    rows = (
+        overlap(candidate, other, "BBB-001", OverlapPresence.CANDIDATE),
+        overlap(same, other, "BBB-001", OverlapPresence.SAME),
+        overlap(possible, other, "BBB-001", OverlapPresence.POSSIBLE),
+        overlap(hidden, gone, "BBB-002", OverlapPresence.CANDIDATE),
+        overlap(gone, other, "BBB-001", OverlapPresence.CANDIDATE),
+    )
+    await repo.replace_compilations(
+        Judgment(
+            films=(CompilationFilm(same, CompilationKind.CLIPS, total=0, in_library=0, level=None),),
+            overlaps=rows,
+            forms=tuple(FormVerdict(i, FilmForm.DIGITAL_SHORT, 600.0) for i in (possible, plain)),
+        )
+    )
+    await discard(repo, gone)
+    body = (await client.get("metadata", params=params)).json()
+    assert set(numbers(body["items"])) == expected
+    assert body["total"] == len(expected)
+
+
+async def test_coverage_leaves_out_discarded_sources(client: AsyncClient, repo: Repository) -> None:
+    owner, first, second = await add_films(repo, "AAA-001", "CCC-001", "CCC-002")
+    library = await repo.create_library("片库", "/films")
+    await repo.create_media_file(
+        library.id or 0, path="/films/AAA-001.mp4", number="AAA-001", metadata_id=owner, duration=1000
+    )
+    film = CompilationFilm(owner, CompilationKind.SELECTION, total=2, in_library=2, level=LinkLevel.CONFIRMED)
+    links = tuple(
+        Link("AAA-001", number, owner, source, bases=frozenset({LinkBasis.SOUND}), spans=(span,))
+        for number, source, span in (("CCC-001", first, (0, 400, 0)), ("CCC-002", second, (500, 800, 0)))
+    )
+    await repo.replace_compilations(Judgment(films=(film,), links=links))
+    await discard(repo, first)
+    for url in (f"compilations/movie/{owner}", f"compilations/movie/{owner}/headline"):
+        coverage = (await client.get(url)).json()["coverage"]
+        assert (coverage["sources_in_library"], coverage["sources_total"]) == (1, 2)
+        assert (coverage["matched_ratio"], coverage["unmatched_seconds"]) == (0.3, 700.0)
+    await discard(repo, second)
+    coverage = (await client.get(f"compilations/movie/{owner}")).json()["coverage"]
+    assert (coverage["sources_in_library"], coverage["matched_ratio"]) == (0, 0.0), "原片全弃置了要看得出来"
+
+
+async def test_headline_carries_only_what_the_page_head_shows(client: AsyncClient, repo: Repository) -> None:
+    middle, outer, inner = await add_films(repo, "AAA-001", "BBB-001", "CCC-001")
+    rows = (
+        overlap(middle, outer, "BBB-001", OverlapPresence.CANDIDATE),
+        overlap(inner, middle, "AAA-001", OverlapPresence.POSSIBLE),
+    )
+    recut = Link("BBB-001", "AAA-001", outer, middle, compilation_kind=CompilationKind.RECUT)
+    await repo.replace_compilations(
+        Judgment(overlaps=rows, links=(recut,), forms=(FormVerdict(middle, FilmForm.DIGITAL_SHORT, 600.0),))
+    )
+    body = (await client.get(f"compilations/movie/{middle}/headline")).json()
+    assert body == {
+        "kind": None,
+        "containers_recut": True,
+        "overlaps": [
+            {
+                "movie_id": outer,
+                "number": "BBB-001",
+                "presence": "candidate",
+                "relation": "included_in",
+                "basis": "sound",
+            }
+        ],
+        "covering": [
+            {
+                "movie_id": inner,
+                "number": "CCC-001",
+                "presence": "possible",
+                "relation": "included_in",
+                "basis": "sound",
+            }
+        ],
+        "coverage": None,
+        "form": "digital_short",
+        "listening": False,
+    }
+    await discard(repo, outer)
+    assert (await client.get(f"compilations/movie/{middle}/headline")).json()["overlaps"] == []
+    empty = (await client.get(f"compilations/movie/{inner + 1000}/headline")).json()
+    assert (empty["containers_recut"], empty["overlaps"], empty["covering"]) == (False, [], [])
+
+
+async def test_edit_marks_a_rerun_when_one_is_already_queued(
+    client: AsyncClient, films: dict[str, int], stop_worker: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    marked: list[Path] = []
+
+    async def mark(path: Path) -> None:
+        marked.append(path)
+
+    monkeypatch.setattr("amane.api.routes.compilations._mark_rerun", mark)
+    url = f"compilations/movie/{films['BAZX-268']}/links"
+    assert (await client.post(url, json={"source": "ETQR-1", "decision": "remove"})).status_code == 200
+    assert marked == [], "新排的任务自己会读到这次改动"
+    assert (await client.post(url, json={"source": "ETQR-1", "decision": "clear"})).status_code == 200
+    assert len(marked) == 1

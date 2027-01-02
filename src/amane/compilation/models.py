@@ -5,16 +5,31 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 
+from ..parsing.file_info import ContentType
 from ..utils.name_key import match_key
-from .kinds import CompilationKind, LinkBasis, LinkLevel, SourcePresence, level_of
+from .kinds import (
+    CompilationKind,
+    FilmForm,
+    LinkBasis,
+    LinkLevel,
+    OverlapBasis,
+    OverlapPresence,
+    OverlapRelation,
+    SourcePresence,
+    level_of,
+)
 from .numbers import number_key
 
 __all__ = [
     "USER_ONLY",
     "CompilationFilm",
+    "Coverage",
+    "FormVerdict",
     "Judgment",
     "LibraryFilm",
     "Link",
+    "Overlap",
+    "ReissuePair",
     "SoundResult",
     "UserEdit",
     "is_tentative",
@@ -110,9 +125,56 @@ class SoundResult:
 
 
 @dataclass(frozen=True, slots=True)
+class ReissuePair:
+    """(fork) 系列清单里记成重发的一对, 两边都用番号的比对键."""
+
+    later: str
+    """清单里记成重发的那部."""
+    earlier: str
+    """它指向的原片."""
+
+
+@dataclass(frozen=True, slots=True)
+class Overlap:
+    """(fork) 一部片的内容在另一部片里."""
+
+    metadata_id: int
+    """被标的一部."""
+    other_id: int
+    """包含它的一部 (重发对时是另一部)."""
+    other_number: str
+    presence: OverlapPresence
+    relation: OverlapRelation
+    basis: OverlapBasis
+    unmatched_seconds: float | None = None
+    longest_gap_seconds: float | None = None
+    """中间最长的连续空档 (不含头尾)."""
+    covered_ratio: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class FormVerdict:
+    metadata_id: int
+    form: FilmForm
+    file_seconds: float | None
+
+
+@dataclass(frozen=True, slots=True)
+class Coverage:
+    """(fork) 一部片被声纹对上了多少."""
+
+    film_seconds: float | None
+    covered_seconds: float
+    unmatched_seconds: float | None
+    ratio: float | None
+
+
+@dataclass(frozen=True, slots=True)
 class Judgment:
     films: tuple[CompilationFilm, ...] = ()
     links: tuple[Link, ...] = ()
+    overlaps: tuple[Overlap, ...] = ()
+    forms: tuple[FormVerdict, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,6 +189,12 @@ class LibraryFilm:
     series: str = ""
     actors: tuple[str, ...] = ()
     plots: tuple[str, ...] = ()
+    file_seconds: float | None = None
+    """(fork) 文件实测时长: 各分集最大文件之和; 任一分集没测到为空."""
+    release_physical: str | None = None
+    physical_javdb_only: bool = False
+    """(fork) 实体发售日只有 javdb 一家给出: 单一来源, 不算有实体版的证据."""
+    content_type: ContentType | None = None
 
 
 def summarize(metadata_id: int, kind: CompilationKind, links: Iterable[Link]) -> CompilationFilm:

@@ -7,7 +7,7 @@
 
 from datetime import UTC, datetime
 
-from sqlalchemy import Boolean, Column, ForeignKey, Index, Integer, String
+from sqlalchemy import Boolean, Column, ForeignKey, Index, Integer, String, UniqueConstraint
 from sqlmodel import JSON, Field, SQLModel
 
 
@@ -63,6 +63,42 @@ class CompilationLink(SQLModel, table=True):
     """声纹对上的各段: [合集里的起点, 终点, 原片里的起点], 单位秒."""
     unheard: bool = Field(default=False, sa_column=Column(Boolean, nullable=False))
     """两部的声纹都有, 却没有对上."""
+
+
+class ContentOverlap(SQLModel, table=True):
+    """(fork) 一部片的内容在另一部片里 (``compilation.overlap``); 与合集结果同一事务整批替换. 两边任一弃置的行读的时候滤掉."""
+
+    __tablename__ = "content_overlaps"  # type: ignore[assignment]
+    __table_args__ = (
+        UniqueConstraint("metadata_id", "other_id", name="uq_content_overlaps_pair"),
+        Index("ix_content_overlaps_metadata_id", "metadata_id"),
+        Index("ix_content_overlaps_other_id", "other_id"),
+        Index("ix_content_overlaps_presence", "presence"),
+    )
+
+    id: int | None = Field(default=None, primary_key=True)
+    metadata_id: int = Field(foreign_key="metadata.id", ondelete="CASCADE")
+    """被标的一部."""
+    other_id: int = Field(foreign_key="metadata.id", ondelete="CASCADE")
+    other_number: str = Field(sa_column=Column(String, nullable=False))
+    presence: str = Field(sa_column=Column(String, nullable=False))
+    relation: str = Field(sa_column=Column(String, nullable=False))
+    basis: str = Field(sa_column=Column(String, nullable=False))
+    unmatched_seconds: float | None = None
+    longest_gap_seconds: float | None = None
+    covered_ratio: float | None = None
+    judged_at: datetime = Field(default_factory=_utcnow)
+
+
+class MovieForm(SQLModel, table=True):
+    """(fork) 影片的形态 (配信短片); 同样整批替换."""
+
+    __tablename__ = "movie_forms"  # type: ignore[assignment]
+
+    metadata_id: int = Field(foreign_key="metadata.id", primary_key=True, ondelete="CASCADE")
+    form: str = Field(sa_column=Column(String, nullable=False))
+    file_seconds: float | None = None
+    judged_at: datetime = Field(default_factory=_utcnow)
 
 
 class CompilationEdit(SQLModel, table=True):

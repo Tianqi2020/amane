@@ -110,6 +110,15 @@ export function useDiscardFilm(metadataId: number) {
   const [chosen, setChosen] = useState<string[]>([]);
   const [custom, setCustom] = useState<string[]>([]);
   const [comment, setComment] = useState("");
+  // (fork) 换了影片就丢掉草稿, 免得上一部预填的说明带过去.
+  const [draftFor, setDraftFor] = useState(metadataId);
+  if (draftFor !== metadataId) {
+    setDraftFor(metadataId);
+    setOpen(false);
+    setChosen([]);
+    setCustom([]);
+    setComment("");
+  }
 
   const task = useWatchedTask((error) => {
     refresh();
@@ -197,7 +206,15 @@ export function useDiscardFilm(metadataId: number) {
       </Stack>
     </FormModal>
   );
-  return { modal, open: () => setOpen(true), busy: task.watching || mutation.isPending };
+  // (fork) 带预填打开: 已选的原因与写过的评价保留, 仍由用户自己点确认.
+  function openWith({ reason, comment: note }: { reason: string; comment: string }) {
+    const add = (list: string[]) => (list.includes(reason) ? list : [...list, reason]);
+    if (presets.includes(reason)) setChosen(add);
+    else setCustom(add);
+    setComment((current) => (current.trim() ? current : note));
+    setOpen(true);
+  }
+  return { modal, open: () => setOpen(true), openWith, busy: task.watching || mutation.isPending };
 }
 
 /** 一个包: 文件名、是否加密 (钥匙编号)、在 / 缺失 / 连不上. */

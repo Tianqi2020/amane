@@ -1,4 +1,4 @@
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from datetime import UTC, datetime
 
 from sqlmodel import col, select
@@ -51,6 +51,22 @@ class OrganizeHistoryRepoMixin(RepositoryMixinBase):
                 .order_by(col(OrganizeHistory.id))
             )
             return list((await session.exec(stmt)).all())
+
+    async def latest_sources(self, dest_library_id: int, skip: Collection[int] = ()) -> dict[int, int]:
+        """(fork) 整理进过本库的文件 -> 沿整理记录往前最近的一个来源库; 本库与 ``skip`` 里的库只是中转, 不算."""
+        arrived = select(col(OrganizeHistory.media_file_id)).where(
+            col(OrganizeHistory.dest_library_id) == dest_library_id
+        )
+        async with self._session() as session:
+            stmt = (
+                select(col(OrganizeHistory.media_file_id), col(OrganizeHistory.source_library_id))
+                .where(
+                    col(OrganizeHistory.media_file_id).in_(arrived),
+                    col(OrganizeHistory.source_library_id).not_in({dest_library_id, *skip}),
+                )
+                .order_by(col(OrganizeHistory.id))
+            )
+            return dict((await session.exec(stmt)).all())
 
     async def list_organize_history_by_source_library(self, source_library_id: int) -> list[OrganizeHistory]:
         """某源库的全部整理记录 (含已清除的), 按 id 升序."""

@@ -130,7 +130,8 @@
       "transcodeQueue": "What and when",
       "transcodeLoad": "Resources",
       "compilationSound": "Audio fingerprints (for compilations)",
-      "taskModels": "Model per LLM task"
+      "taskModels": "Model per LLM task",
+      "compilationDiscard": "Discard folders"
     },
     "blockNotes": {
       "sourceOrder": "Which sites each content type queries, and which site's value each field uses first.",
@@ -3940,7 +3941,7 @@
       },
       "folder_kinds": {
         "label": "Kinds kept apart",
-        "description": "Only when the title or a site says so, or it is confirmed; inferred ones do not count. The 115 archive option \"Only compilations\" uses the same choice",
+        "description": "Only when the title or a site says so, or it is confirmed; inferred ones do not count. The 115 archive option \"Only compilations\" uses the same choice. Re-edits not chosen here are organized as singles or series; discard candidates go to the discard folders",
         "$": {
           "options": {
             "selection": "Best-of selection",
@@ -3985,6 +3986,14 @@
       "sound_hours_end": {
         "label": "End hour",
         "description": "Same as the start hour means all day"
+      },
+      "discard_folder": {
+        "label": "Singles to discard go to",
+        "description": "Organizing moves single films that are discard candidates (content already in library) here. For example a folder named \"Discard singles\". Only discard candidates go here; when two films have the same content both stay. Files are only moved, never deleted; discarding is still your call. Leave empty to organize them as usual. Only libraries that organize by moving are split"
+      },
+      "discard_series_folder": {
+        "label": "Series films to discard go to",
+        "description": "Discard candidates that belong to a series go here, grouped by series name. For example a folder named \"Discard series\". Leave empty to use the folder above"
       }
     },
     "facet_names": {
@@ -4534,6 +4543,10 @@
               "seller": "By FC2 seller",
               "none": "None"
             }
+          },
+          "discard": {
+            "label": "Only films to discard",
+            "description": "Takes only discard candidates (content already in library). Keep this row near the top, or another group takes them first. Cannot be combined with \"Only compilations\""
           }
         }
       },
