@@ -461,6 +461,7 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     ),
     "media_server.carry_bif": (f"{_FILE_OPS}::test_bif_follows_video",),
     "media_server.playback_page_size": ("tests/media_server/test_client.py::test_playback_page_size_setting",),
+    "media_server.refresh_after_nfo": ("tests/test_media_server_refresh.py::test_written_nfo_refreshes_the_emby_item",),
     # --- NFO ---
     "nfo.tags.*.element": (f"{_NFO_WRITE}::test_write_nfo_tag_category_by_element",),
     "nfo.write_set": (

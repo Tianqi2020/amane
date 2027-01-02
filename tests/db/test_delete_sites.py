@@ -24,6 +24,7 @@ OTHER = "other"
 
 SITES: dict[tuple[str, str], tuple[int, str]] = {
     ("cloud115/guard.py", "delete"): (1, OTHER),  # 115 接口的删除, 不是数据库语句
+    ("cloud115/staging.py", "delete_staging_orphans"): (1, OTHER),  # (fork, Q511) 115 接口的删除, 不是数据库语句
     ("compilation/sound/store.py", "answered"): (1, OTHER),
     ("compilation/sound/store.py", "ask"): (2, OTHER),
     ("compilation/sound/store.py", "judged"): (1, OTHER),

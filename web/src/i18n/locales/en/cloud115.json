@@ -699,12 +699,10 @@
     "title": "Unclaimed packs in the packing staging folder",
     "look": "Check",
     "delete": "Move to 115 recycle bin",
-    "confirm": "orphans.confirm",
-    "confirm_one": "orphans.confirm",
-    "confirm_other": "orphans.confirm",
+    "confirm_one": "Move the {{count}} pack listed ({{size}}) to the 115 recycle bin. It was uploaded by this app, and no transfer or packing task needs it any more.",
+    "confirm_other": "Move the {{count}} packs listed ({{size}}) to the 115 recycle bin. They were uploaded by this app, and no transfer or packing task needs them any more.",
     "none": "None",
-    "deleted": "orphans.deleted",
-    "deleted_one": "orphans.deleted",
-    "deleted_other": "orphans.deleted"
+    "deleted_one": "Moved to the 115 recycle bin: {{count}} pack",
+    "deleted_other": "Moved to the 115 recycle bin: {{count}} packs"
   }
 }
