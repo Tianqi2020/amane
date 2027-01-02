@@ -284,6 +284,9 @@ _VIDEO_COLS = (
 
 
 class R18Repository:
+    borrow_edition_cast = False
+    """(fork, Q338) 详情没有女优时是否带上别的版次的; 只有刮削打开, 单独查详情的地方不多查."""
+
     def __init__(self, session: AsyncSession):
         self.session = session
 
@@ -576,7 +579,26 @@ class R18Repository:
             # (fork) ↑
 
         detail = await self._build_detail(row, mono_row, edition, candidates)
-        return await fill_from_siblings(self, number, row, detail)  # (fork) 主记录空的导演 / 系列 / 厂牌
+        detail = await fill_from_siblings(self, number, row, detail)  # (fork) 主记录空的导演 / 系列 / 厂牌
+        if self.borrow_edition_cast and not detail.actresses:  # (fork, Q338)
+            await self._add_edition_cast(number, detail)
+        return detail
+
+    async def _add_edition_cast(self, number: str, detail: R18VideoDetail) -> None:
+        """(fork, Q338) 带上同一作品别的版次的女优 (``edition_cast.py``). 这步没做成不连累本体: 记任务警告, 结果打上
+        「版次没核全」, 下次重新请求."""
+        from .edition_cast import find_edition_cast  # 延迟导入: edition_cast 要用本模块的查询列
+
+        try:
+            async with self.session.begin_nested():
+                found = await find_edition_cast(self, number, detail.video.content_id)
+        except (SQLAlchemyError, OSError, TimeoutError) as exc:
+            logger.warning("edition cast lookup failed", number=number, exc_info=True)
+            report_read_failure("从 r18 取别的版次的出演者", number, exc)
+            partial.missed(partial.EDITION)
+        else:
+            if found is not None:
+                detail.edition_cast_cid, detail.edition_cast = found
 
     async def _build_detail(
         self, row: dict, mono_row: dict | None, edition: EditionRef | None, candidates: list[EditionRef]

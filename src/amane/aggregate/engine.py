@@ -898,7 +898,7 @@ async def _borrow_cast(graph: FetchGraph, state: ExecutionState, load_source_cas
     撤回过的不借回来. 借不到就空着. 每次聚合重新算, 本体来源给了名单后借来的自然退出."""
     if MetadataField.ACTORS not in graph.field_chains:
         return
-    web = {k: d for k, d in state.usable.items() if d is not None and k.split(":", 1)[0] != str(SiteName.LOCAL_NFO)}
+    web = {k: d for k, d in state.usable.items() if d is not None and k.split(":", 1)[0] not in NON_INDEPENDENT_SITES}
     if any(a.gender is not ActorGender.MALE for data in web.values() for a in data.actors):
         return
     lists: list[tuple[str, list[FilmActor]]] = [
@@ -964,7 +964,9 @@ def _hold_source_cast(
         name = next((known for known in found if matcher.same(known, actor.name)), actor.name)
         found.setdefault(name, {})[origin] = actor.name
     for name, written in found.items():
-        approved = any(matcher.same(name, known) for known in taken)
+        approved = any(matcher.same(name, known) for known in state.approved_costars)
+        if not approved and any(matcher.same(name, known) for known in taken):
+            continue  # 单人原片已经证明她参演
         extra = ExtraCostar(actor=FilmActor(name=name), written=written, groups=("compilation",))
         state.costars = [e for e in state.costars if not matcher.same(e["name"], name)]
         state.costars.append(

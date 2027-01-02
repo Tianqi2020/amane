@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from amane.compilation.numbers import number_key
 from amane.db.compilation_models import CompilationLink
 from amane.enums import ActorGender
 
@@ -29,7 +30,7 @@ async def test_q340_source_cast_needs_a_stated_link(repo: Repository) -> None:
         for number in films:
             session.add(
                 CompilationLink(
-                    compilation_key="sou001",
+                    compilation_key=number_key("SOU-001"),
                     compilation_number="SOU-001",
                     source_key=number,
                     source_number=number,
