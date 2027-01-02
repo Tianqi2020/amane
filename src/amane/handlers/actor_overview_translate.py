@@ -100,8 +100,7 @@ def overview_translate_followups(actor_id: int, overview: str | None, hot: HotSe
     if (
         not overview
         or hot.scraping.field_language.get(MetadataField.PLOT) is None
-        or not hot.llm.enabled
-        or not hot.llm.api_key
+        or not hot.llm.can_translate()  # (fork)
         or MetadataField.PLOT not in hot.llm.translate_fields
     ):
         return []

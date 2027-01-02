@@ -52,7 +52,7 @@ _OWN_TYPES = (TaskType.SCRAPE, TaskType.ACTOR_OVERVIEW_TRANSLATE)
 def plot_translation_configured(hot: HotSettings) -> bool:
     """翻译模型 (``hot.llm``) 已启用、配好, 且简介在翻译字段里: 自动重译与「要模型」的自动补算共用."""
     llm = hot.llm
-    return bool(llm.enabled and llm.api_key and MetadataField.PLOT in llm.translate_fields)
+    return llm.can_translate() and MetadataField.PLOT in llm.translate_fields
 
 
 def _aware(value: datetime) -> datetime:

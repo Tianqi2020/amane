@@ -388,7 +388,7 @@ async def rejudge_translations(
         logger.warning("plot entity repair failed", exc_info=True)
         failures.note("translation_rejudge", "简介实体修复没做成", exc, threshold=1, hint=failures.NEXT_START)
     target = hot.scraping.field_language.get(MetadataField.PLOT)
-    if target is None or not hot.llm.enabled or not hot.llm.api_key:
+    if target is None or not hot.llm.can_translate():  # (fork)
         return
     try:
         finished = {REJUDGE_ID, LANGUAGE_ID, NAME_COUNT_ID}
