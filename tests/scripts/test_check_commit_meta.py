@@ -150,6 +150,7 @@ def _push_tag(monkeypatch: pytest.MonkeyPatch, sha: str) -> int:
 def test_pre_push_checks_annotated_tagger(
     base: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """(Q575) 注释标签的标签者名与时区也在推送前查."""
     assert _push_tag(monkeypatch, _tag("good", "amane-fork", "+0000")) == 0
     assert _push_tag(monkeypatch, _tag("bad", "Someone", "+0700")) == 1
     err = capsys.readouterr().err
