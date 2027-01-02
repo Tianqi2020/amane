@@ -893,3 +893,37 @@ def test_q565_mentions_with_a_doubt_stay_pending(entity: ActorEntity, extra: dic
     )
     assert _by_name(result)["海野二葉"][0] == "pending"
     assert not result.added
+
+
+def test_q296_one_own_page_does_not_add_a_fifth_person_to_an_agreed_four() -> None:
+    """(fork, Q296, DOCP-350) 回归: 影片各来源一致写四人, 第五位只在她本人资料页 -> 不添, 演员表仍是四人."""
+    person = _page("椎名五月", ("avwiki_perfect",), costars=tuple(_FOUR[:3]))
+    result = _rule(list(_FOUR), _FILM_SOURCES, pages=[person])
+    assert not result.added and not result.removed
+
+
+def test_q324_one_entry_partly_unlike_the_agreed_cast_adds_nobody() -> None:
+    """(fork, Q324, PFES-035) 回归: 只凭一条资料页条目、与多源名单部分对不上 (漏了多源一致的人又另列无据的人) -> 不加, 新人直接不补."""
+    result = _rule(list(_FIVE), _FIVE_SOURCES, pages=[_six()])
+    assert not result.added
+    assert _by_name(result)["白石六花"] == ("withdrawn", "page_counter")
+
+
+@pytest.mark.parametrize("evidence", ["birthday", "kin"])
+def test_q561_a_similar_name_with_other_evidence_is_the_same_person(evidence: str) -> None:
+    """(fork, Q561, 用户 12-31) 名字相近、另有名字以外的证据 (同一生日 / 站点编号别名重合): 判同一人, 不再挂待审."""
+    listed = "白石ふたば"
+    identity = {listed: ActorEntity(ids=frozenset({1}), birthday="1998-03-04")}
+    extra: dict = {"birthday": "1998-03-04"} if evidence == "birthday" else {"kin": (listed,)}
+    person = _page("海野ふたば", ("javdb",), **extra)
+    result = _rule([listed], {"dmm": [listed]}, identity=identity, pages=[person])
+    assert not result.added
+    assert _by_name(result)["海野ふたば"] == ("withdrawn", "same_person")
+    assert listed in next(e["basis"] for e in result.entries if e["name"] == "海野ふたば")
+
+
+def test_q561_a_similar_name_without_other_evidence_still_waits() -> None:
+    """(fork, Q561) 只有名字相近: 照旧待审."""
+    person = _page("海野ふたば", ("javdb",))
+    result = _rule(["白石ふたば"], {"dmm": ["白石ふたば"]}, pages=[person])
+    assert _by_name(result)["海野ふたば"][0] == "pending"

@@ -13,7 +13,7 @@ DMM / MGS 只列一部分而素人百科更全时取百科). **不收或去掉�
 4. ``unverified_credit``: 官方署名是占位 / 角色名 (纯罗马字、只写名、「素人」「○○さん」) 查无其人而别的站给出真人. 署名是完整姓名的, 要两组以上
    写法一致地写成另一位才换; 否则署名保留, 别的写法进待审.
 
-用户采纳过的、带变性者标记的不动; 只有 JavLibrary 列的维持 ``reference_only`` 待审. 结案是把共演记录记成 ``withdrawn``, 不删行, 可在待审里
+用户采纳过的、带变性者标记的不动; 只有 JavLibrary 列的维持 ``reference_only`` 待审 (演员库确认过且她别的作品独立来源也署她的按单一来源判, ``rescue.judge_costar``, Q563). 结案是把共演记录记成 ``withdrawn``, 不删行, 可在待审里
 采纳翻案; 来源没变重刮不再挂待审. 影片来源都没列、演员页作品表有本片的人, 没有反证就补进名单 (``actor_pages``, 一个页面也算; 只写名的先待审; 补完超过片名人数的
 全部记 ``count_mismatch`` 待审). 页面上这条认不认得是本片看日期、时期和片商 (``aggregate/page_film.py``); 认不得的不自动补 (``page_unmatched``),
 认不出页面那条是本片的、有反证或发行早于出道的, 库里名单上有她也撤下记待审 (``page_unmatched_listed``, Q517、Q567). 自动补还要: 那一页的身份记录核对过 (``accepted`` 且 ``confirmed``, 否则 ``page_unverified``), 且没有反证
@@ -759,6 +759,17 @@ def _same_name_candidates(film: _Film, person: PagePerson, listed: Sequence[str]
     ]
 
 
+def _same_person_proof(film: _Film, person: PagePerson, listed: Sequence[str]) -> str:
+    """(fork, Q561) 名单里与她名字相近、另有名字以外的证据 (演员库的别名 / 站点编号重合, 或两边生日同一天) 的那一位, 写成依据; 没有为空."""
+    for name, _found in _same_name_candidates(film, person, listed):
+        if any(film.same(name, other) for other in person.kin):
+            return f"与名单里的 {name} 是同一人: 名字相近, 且演员库里别名或站点编号重合"
+        entity = film.entity(name)
+        if person.birthday and entity and entity.birthday == person.birthday:
+            return f"与名单里的 {name} 是同一人: 名字相近, 且生日同为 {person.birthday}"
+    return ""
+
+
 def _film_check(film: _Film, person: PagePerson, facts: PageFilmFacts, listed: Sequence[str]) -> tuple[bool, str]:
     """页面上这条认不认得是本片 (``aggregate/page_film.py``). 换了名字: 名或读音对得上名单里某位, 或别名 / 站点编号重合."""
     others = [n for n in listed if not film.same(n, person.name)]
@@ -846,6 +857,8 @@ def rule_cast(
     def basis(name: str, reason: str) -> str:
         """结案与换人、补人凭什么, 写到能让人核对."""
         listed_by = "、".join(sorted(film.groups(name))) or "无影片来源"
+        if reason == "same_person" and (proof := next((t for o, t in same_as.items() if film.same(o, name)), "")):
+            return proof
         if reason == "mirror_only" and (agreed := seated.get(name)):
             return f"官方等来源一致写着 {'、'.join(agreed)}, javbus 把其中一位换成了她; 列她的只有 {listed_by}"
         if reason == "mirror_only":
@@ -887,6 +900,7 @@ def rule_cast(
     seated: dict[str, tuple[str, ...]] = {}  # (fork) 位置有主而结案的 javbus 署名 -> 各来源一致写的那批人
     doubts: dict[str, str] = {}  # (fork) 已在名单里、依据有疑点但没查明是错的 -> 疑点
     mentioned: dict[str, str] = {}  # (fork, Q565) 凭别人条目补进的 -> 写她的人
+    same_as: dict[str, str] = {}  # (fork, Q561) 凭名字以外的证据认成名单里某人的 -> 依据
 
     def elsewhere_of(person: PagePerson) -> str:
         if any(p.same_work and film.same(p.name, person.name) for p in (*pages, person)):
@@ -1076,6 +1090,10 @@ def rule_cast(
         if any(film.has(n, listed) or film.groups(n) or film.has(n, list(suppressed)) for n in names):
             continue
         if any(film.has(n, [p.name for p in joining]) for n in names):
+            continue
+        if proof := _same_person_proof(film, person, listed):  # (fork, Q561, 用户 12-31) 名字相近且另有证据
+            same_as[person.name] = proof
+            close(person.name, "same_person")
             continue
         # 页面自己写的名字已在本片名单上: 列本片的这一页说的是名单上那位 (演员库里她采用了别人的页), 不是新人.
         # 库里本片已有她的 (``listed``) 不在此列: 这一条只管提新人, 不撤人

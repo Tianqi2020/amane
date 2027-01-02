@@ -21,6 +21,9 @@ from enum import StrEnum
 from typing import TYPE_CHECKING
 
 from ..aggregate.actor_dup import Verdict, WeakKind, birthday_conflict
+from ..aggregate.cast_counter import may_be_same_name  # (fork, Q561)
+from ..aggregate.cast_ruling import writing_key  # (fork, Q561)
+from ..aggregate.name_strength import is_given_only, is_weak_name  # (fork, Q561)
 from .actor_cast_namesake import describe_votes, votes_between  # (fork)
 
 if TYPE_CHECKING:
@@ -127,6 +130,17 @@ async def refine_group(group: DupGroup, by_id: Mapping[int, ActorDupInput], upda
             basis=basis,
         )
         return Refined(RefinedAction.MERGE, merged, [basis])
+    usable = check is not None and not check.hard and not check.second.contradictions  # (fork, Q561)
+    if usable and (basis := _similar_name_basis(group, by_id)):
+        merged = type(group)(
+            Verdict.STRONG,
+            list(group.members),
+            group.primary,
+            evidence=[*group.evidence, basis],
+            agree_groups=list(group.agree_groups),
+            basis=basis,
+        )
+        return Refined(RefinedAction.MERGE, merged, [basis])
     if kind is WeakKind.ALIAS_ONLY and check is not None:
         alias_groups = sorted({e.group for e in check.second.items if e.kind == "alias"})
         alias_sites = "、".join(sorted({e.site for e in check.second.items if e.kind == "alias"}))
@@ -154,6 +168,27 @@ async def refine_group(group: DupGroup, by_id: Mapping[int, ActorDupInput], upda
                 [f"只有 {len(alias_groups)} 个独立站点组页面互列两个名字 (至少要 {ALIAS_MERGE_GROUPS} 个)"],
             )
     return Refined(RefinedAction.PENDING, group, list(group.weak_reasons))
+
+
+def _similar_name_basis(group: DupGroup, by_id: Mapping[int, ActorDupInput]) -> str:
+    """(fork, Q561, 用户 12-31) 名字相近的一对另有名字以外的证据能确认同一人时的依据, 否则空. 证据要两样: 资料页 / 站点编号一致
+    (``agree_groups``, 链接页) 加完整生日相同. 短名、只有名的展示名不算."""
+    if len(group.members) != 2 or not group.agree_groups:
+        return ""
+    a, b = (by_id[m] for m in group.members)
+    if not a.birthday or a.birthday != b.birthday or len(a.birthday) != 10:
+        return ""
+    if any(is_weak_name(x.name) or is_given_only(x.name) for x in (a, b)):
+        return ""
+    similar = any(e.startswith("展示名只差一个字") for e in group.evidence) or bool(
+        may_be_same_name(a.name, (), b.name, (), writing_key)
+    )
+    if not similar:
+        return ""
+    return (
+        f"名字相近 ({a.name} / {b.name}), 另有名字以外的证据: 站点编号一致 ({'、'.join(sorted(group.agree_groups))}) "
+        f"且生日都是 {a.birthday} (清单 B-10)"
+    )
 
 
 def weak_of(group: DupGroup, reasons: list[str]) -> DupGroup:
