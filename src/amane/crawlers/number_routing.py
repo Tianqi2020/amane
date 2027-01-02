@@ -11,7 +11,11 @@ import re
 from collections.abc import Collection, Iterable
 from functools import lru_cache
 
+import structlog
+
 from .number_prefix_data import MGSTAGE_PREFIXES
+
+logger = structlog.get_logger(__name__)
 
 #: 开头数字段 + 字母部分: ``200GANA-123`` / ``MIDE-824`` / ``TKTABW-125`` 的字母部分.
 _LETTERS = re.compile(r"^\d*([A-Z]+)")
@@ -53,7 +57,8 @@ def number_prefixes(number: str) -> tuple[str, ...]:
 def _compile(pattern: str) -> re.Pattern[str] | None:
     try:
         return re.compile(pattern)
-    except re.error:
+    except re.error as exc:
+        logger.warning("invalid number prefix regex, ignored", pattern=pattern, error=str(exc))  # (fork)
         return None
 
 

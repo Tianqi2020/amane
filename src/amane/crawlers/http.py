@@ -579,10 +579,6 @@ class HttpClient:
             self._session.suspend(resolve_suspend_until(found.until, now), now)
         raise SourceError(FailureReason.ACCOUNT_SUSPENDED, url=url, detail="suspended")
 
-    def issue_seq(self) -> int:
-        """领一个请求序号 (发出前调用): 重置 / 解除熔断之前发出的请求, 结果到了也不再触发熔断."""
-        return self._sessions.next_seq() if self._sessions is not None else 0
-
     def trip_login_circuit(self, detail: str | None = None, *, strong: bool = True, seq: int | None = None) -> None:
         """判定登录失效: 进入熔断并通知界面; 没配登录 cookie 的来源不受影响. 弱信号的规则见 ``SiteSession.trip_login``."""
         if self._sessions is not None and self._source is not None:
@@ -1003,6 +999,7 @@ class HttpClient:
             raise SourceError(
                 FailureReason.CRAWLER_UNAVAILABLE, url=url, detail="browser backend disabled: form POST needs a solver"
             )
+        self._reject_halted(url)  # (fork) 与渲染 GET 同一口径
         async with self._render_slot(url):
             with self._render_exit(url):  # (fork, Q485)
                 await self._web.acquire(url)
@@ -1097,17 +1094,7 @@ class HttpClient:
                     reason=FailureReason.CLOUDFLARE_CHALLENGE,
                 ),
             )
-        # (fork) 几个 IP 接连被限而整站暂停的主机: 浏览器与 solver 不走出口路由, 这里一并挡住
-        router = getattr(self._web, "exit_router", None)
-        if isinstance(router, ExitRouter) and (left := router.halted_for(urlparse(url).hostname)) > 0:
-            failure = RequestFailure(
-                kind=FailureKind.HTTP_STATUS,
-                status=429,
-                message="exits_cooling",
-                reason=FailureReason.RATE_LIMITED,
-                retry_after=left,
-            )
-            raise ExitsUnavailable(url, failure)
+        self._reject_halted(url)  # (fork)
         # (fork) 只走过盾服务的来源不看后端顺序, 也就不需要按账号跳过 bsk
         options: dict[str, Any] = {"solver_only": True} if self._solver_only else self._skipped_backends(url)
         # 并发名额先于限速许可 (同直连请求); 渲染也受站点 max_concurrency 约束.
@@ -1184,6 +1171,19 @@ class HttpClient:
         finally:
             pause_bypass.reset(token)
         return ConnectivityOutcome.ok(url, None)
+
+    def _reject_halted(self, url: str) -> None:
+        """(fork) 几个 IP 接连被限而整站暂停的主机: 浏览器与 solver 不走出口路由, 发出前在这里挡住."""
+        router = getattr(self._web, "exit_router", None)
+        if isinstance(router, ExitRouter) and (left := router.halted_for(urlparse(url).hostname)) > 0:
+            failure = RequestFailure(
+                kind=FailureKind.HTTP_STATUS,
+                status=429,
+                message="exits_cooling",
+                reason=FailureReason.RATE_LIMITED,
+                retry_after=left,
+            )
+            raise ExitsUnavailable(url, failure)
 
     def _render_exit(self, url: str) -> AbstractContextManager[None]:
         """(fork, Q485) 限速许可按这一页实际走的出口归桶."""
