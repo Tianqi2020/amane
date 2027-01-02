@@ -30,7 +30,6 @@ import { useLocalEnumPref } from "@/lib/ui-prefs";
 import { extractErrorMessage } from "@/lib/api-error";
 import { javlibraryFailureLabel } from "@/lib/javlibrary-failure";
 import { notificationColor, toneColor } from "@/lib/ui-colors";
-import { UtcCronInput } from "@/components/forum/utc-cron-input";
 
 const VIEWS = ["active", "ended"] as const;
 type View = (typeof VIEWS)[number];
@@ -80,17 +79,23 @@ function StateBadge({ item }: { item: DownloadItem }) {
 function EnableForumModal({
   opened,
   cron,
+  cronLocal,
   onClose,
   onEnabled,
 }: {
   opened: boolean;
   cron: string;
+  cronLocal: boolean;
   onClose: () => void;
   onEnabled: () => void;
 }) {
   const { t } = useTranslation(["forum", "common"]);
   const queryClient = useQueryClient();
-  const [value, setValue] = useState(cron); // (fork) UTC, 见 UtcCronInput
+  // (fork) 每天 / 每周的用选择器按本机时间改, 其它写法手填; 按 UTC 存的 (cronLocal 关) 前后换算.
+  const picker = ["daily", "weekly"].includes(parseCron(cron).kind);
+  const [value, setValue] = useState(() =>
+    picker && !cronLocal ? utcExpressionToLocal(cron) : cron,
+  );
   const save = useMutation({
     ...updateConfigMutation(),
     onSuccess: () => {
@@ -113,12 +118,32 @@ function EnableForumModal({
       submitDisabled={value.trim() === ""}
       submitLabel={t("forum:download.enable.confirm")}
       onSubmit={() => {
-        save.mutate({ body: { forum: { enabled: true, cron: value.trim() } } });
+        const stored = picker && !cronLocal ? localExpressionToUtc(value) : value.trim();
+        save.mutate({ body: { forum: { enabled: true, cron: stored } } });
       }}
     >
       <Stack gap="sm">
         <Text size="sm">{t("forum:download.enable.body")}</Text>
-        <UtcCronInput value={value} onChange={setValue} />
+        {picker ? (
+          <CronPicker
+            label={t("forum:download.enable.timeLabel")}
+            value={value}
+            onChange={setValue}
+            kinds={["daily", "weekly"]}
+          />
+        ) : (
+          <TextInput
+            label={t(
+              cronLocal ? "forum:download.enable.timeLabel" : "forum:download.enable.cronLabel",
+            )}
+            description={t(
+              cronLocal ? "forum:download.enable.localCronHint" : "forum:download.enable.cronHint",
+            )}
+            value={value}
+            onChange={(event) => setValue(event.currentTarget.value)}
+            data-autofocus
+          />
+        )}
       </Stack>
     </FormModal>
   );
@@ -355,6 +380,7 @@ export function ForumDownloadsTab() {
           key={pendingStart.numbers.join(",")}
           opened
           cron={data.forum.cron}
+          cronLocal={data.forum.cron_local}
           onClose={() => setPendingStart(null)}
           onEnabled={() => {
             const next = pendingStart;

@@ -287,7 +287,7 @@ def is_own_output(found: LegacyNfoFile) -> bool:
     if found.is_backup:
         return False
     try:
-        return outputs.is_recorded_file(found.path, found.sha256)
+        return outputs.is_own_file(found.path, found.sha256)  # (fork, Q554)
     except DatabaseUnavailable:
         return False
 

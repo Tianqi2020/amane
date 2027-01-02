@@ -189,7 +189,7 @@ class GFriendsActorCrawler(ActorCrawler):
             mtime = cache.stat().st_mtime
             raw = json.loads(cache.read_text(encoding="utf-8"))
         except OSError, ValueError:  # ValueError 覆盖 JSONDecodeError 与非 UTF-8 内容
-            self.logger.warning("gfriends cache unreadable", path=str(cache))
+            self.logger.warning("gfriends cache unreadable", path=str(cache), exc_info=True)
             return None
         if not isinstance(raw, dict):
             return None
@@ -218,7 +218,7 @@ class GFriendsActorCrawler(ActorCrawler):
                 json.dump(payload, handle, ensure_ascii=False)
             Path(tmp_name).replace(path)
         except OSError:
-            self.logger.warning("gfriends write failed", path=str(path))
+            self.logger.warning("gfriends write failed", path=str(path), exc_info=True)
             with contextlib.suppress(OSError):
                 Path(tmp_name).unlink(missing_ok=True)
             return False
@@ -232,7 +232,7 @@ class GFriendsActorCrawler(ActorCrawler):
         try:
             os.utime(cache)
         except OSError:
-            self.logger.warning("gfriends cache touch failed", path=str(cache))
+            self.logger.warning("gfriends cache touch failed", path=str(cache), exc_info=True)
 
     def _etag_record(self) -> dict[str, Any] | None:
         path = self._etag_path()

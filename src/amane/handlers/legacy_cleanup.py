@@ -603,12 +603,12 @@ class LegacyCleanupHandler(TaskHandler[LegacyCleanupPayload, LegacyCleanupResult
         self._data_dir = data_dir
         self._library_locks = library_locks if library_locks is not None else LibraryTaskLocks()
         self._hot_source = hot_source
-        # (fork, Q610) 按预览编号记做到哪了, 取消或崩溃时 ``failure_result`` 取走
-        self._reports: dict[str, tuple[RunSummary, int]] = {}
+        # (fork, Q610) 按载荷对象记做到哪了 (同一预览可能提交两次), 取消或崩溃时 ``failure_result`` 取走
+        self._reports: dict[int, tuple[RunSummary, int]] = {}
 
     def failure_result(self, payload: LegacyCleanupPayload) -> LegacyCleanupResult | None:
         """取消或崩溃时留下已清的部分."""
-        report = self._reports.pop(payload.preview_id, None)
+        report = self._reports.pop(id(payload), None)
         return None if report is None else _run_result(payload.library_id, *report)
 
     def _hot(self) -> HotSettings:
@@ -701,7 +701,7 @@ class LegacyCleanupHandler(TaskHandler[LegacyCleanupPayload, LegacyCleanupResult
             batch = TrashBatch.start(TrashBatchKind.LEGACY_CLEANUP)
             await self.report_progress(0, len(plans), "legacy_cleanup")
             summary = RunSummary(skips=list(replan_skips))
-            self._reports[payload.preview_id] = (summary, excluded)
+            self._reports[id(payload)] = (summary, excluded)
 
             async def finish(_summary: RunSummary) -> None:
                 if preview.clean_history_ids:
@@ -718,7 +718,7 @@ class LegacyCleanupHandler(TaskHandler[LegacyCleanupPayload, LegacyCleanupResult
                 summary=summary,
                 finish=finish,
             )
-            self._reports.pop(payload.preview_id, None)
+            self._reports.pop(id(payload), None)
 
         logger.info(
             "legacy cleanup completed",
@@ -733,7 +733,6 @@ class LegacyCleanupHandler(TaskHandler[LegacyCleanupPayload, LegacyCleanupResult
             batches=summary.batches,
             trash=str(preview.library_root / TRASH_DIRNAME),
         )
-        self._reports.pop(payload.preview_id, None)
         return TaskResult(True, result=_run_result(library.id, summary, excluded))
 
 

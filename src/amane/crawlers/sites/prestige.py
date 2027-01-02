@@ -302,13 +302,11 @@ class PrestigeCrawler(Crawler):
         for via, lookup in (("index", self._from_index), ("direct", self._from_direct), ("search", self._from_search)):
             hit = await lookup(number)
             if hit is not None:
-                self.logger.debug(
-                    "search hit", number=number, sku_id=hit.sku_id, product_uuid=hit.product_uuid, via=via
-                )
+                self.logger.info("search hit", number=number, sku_id=hit.sku_id, product_uuid=hit.product_uuid, via=via)
                 # 检索得到的是取详情用的 API 地址, 商品页地址在 _scrape 里由 SKU 组装.
                 return self._product_api_url(hit.product_uuid)
 
-        self.logger.debug("search miss", number=number)
+        self.logger.info("search miss", number=number)
         return None
 
     async def _from_index(self, number: str) -> SkuHit | None:

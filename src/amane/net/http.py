@@ -138,8 +138,6 @@ _MAX_RESUMES = 3
 _HEAD_OK_STATUSES = frozenset(range(400, 600))
 """HEAD 探测对任何应答码都不当失败: 状态码本身就是要判的信息."""
 
-_DOWNLOAD_NOT_FOUND_STATUSES = frozenset({404, 410})  # (fork) 下载失败日志里按「预期结果」降级的状态码 (Q220)
-
 _HEAD_405_LIMIT = 3
 """(fork) 同一主机连续这么多次 HEAD 都回 405 (期间没有成功) 才记下「不支持 HEAD」(Q221). awsimgsrc 只有约 70% 回 405, 一次不能定论."""
 _HEAD_SKIP_SECONDS = 6 * 3600.0
@@ -396,7 +394,7 @@ class _FingerprintPicker:
         try:
             write_via_unique_tmp(self._path, json.dumps(data, ensure_ascii=False, indent=1).encode("utf-8"))  # (fork)
         except OSError:
-            logger.warning("fingerprint state not saved", path=str(self._path))
+            logger.warning("fingerprint state not saved", path=str(self._path), exc_info=True)
 
 
 class SpacedLimiter:
@@ -1796,9 +1794,8 @@ class WebClient:
                 )
             except RequestError as e:
                 status = e.failure.status if e.failure else None
-                # (fork) 404 / 410 是上游下架或没有这个文件 (如 DMM 预告片的某档画质), 是预期结果, 不记 ERROR (Q220); 429 等真失败照旧.
-                log = logger.warning if status in _DOWNLOAD_NOT_FOUND_STATUSES else logger.error
-                log("download failed", url=url, status=status, reason=e.reason, error=e.message)
+                # (fork, Q492) 下载失败只影响这一个资源, 任务照常做完, 记 WARNING (429、断网、403、上游下架都一样)
+                logger.warning("download failed", url=url, status=status, reason=e.reason, error=e.message)
                 if status_out is not None and e.failure is not None and e.failure.status is not None:
                     status_out.append(e.failure.status)
                 # (fork)
@@ -1876,7 +1873,7 @@ class WebClient:
                         failure_out.append(FAILURE_LOCAL_WRITE)  # (fork)
                     return None
                 except Exception as e:
-                    logger.error("download stream failed", url=url, error=f"{type(e).__name__}: {e}")
+                    logger.warning("download stream failed", url=url, error=f"{type(e).__name__}: {e}", exc_info=True)
                     return None
             finally:
                 await self._close(resp)
@@ -1894,7 +1891,7 @@ class WebClient:
             resumes += 1
             reason = f"{type(interrupted).__name__}: {interrupted}" if interrupted else "short body"
             if resumes > _MAX_RESUMES:
-                logger.error("download stream failed", url=url, written=written, expected=expected, error=reason)
+                logger.warning("download stream failed", url=url, written=written, expected=expected, error=reason)
                 if failure_out is not None and interrupted is None:
                     failure_out.append(FAILURE_LENGTH)  # (fork) 每次都正常收完却不够长
                 return None

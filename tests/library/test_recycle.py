@@ -964,7 +964,7 @@ class TestBatchDirectoryThatIsALink:
         removed: list[Path] = []
 
         with pytest.raises(ValueError, match="链接"):
-            remove_batch(link, removed.append)
+            remove_batch(link, removed.append, check_child=lambda _p: None)
 
         assert removed == []
         assert os.path.lexists(link)
@@ -980,7 +980,7 @@ class TestBatchDirectoryThatIsALink:
             pytest.skip("不能建符号链接")
 
         with pytest.raises(ValueError, match="链接"):
-            remove_batch(link, lambda _p: None)
+            remove_batch(link, lambda _p: None, check_child=lambda _p: None)
 
         assert (target / "x.bin").is_file()
 

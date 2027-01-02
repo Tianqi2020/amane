@@ -218,3 +218,8 @@ def test_main_compares_the_registry_with_the_merge_base(tmp_path: Path, monkeypa
     run("commit", "-qam", "main registers")
     run("checkout", "-q", "feature")
     assert check.main(["x", "main"]) == 0
+
+
+def test_a_newly_added_site_has_no_old_values_to_miss() -> None:
+    new, old = "src/amane/crawlers/sites/javten.py", "src/amane/crawlers/sites/nagae.py"
+    assert check.unreachable_sites([new, old], "", reparsable=set(), refetched=set(), added=[new]) == ["nagae"]

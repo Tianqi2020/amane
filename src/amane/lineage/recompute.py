@@ -610,7 +610,7 @@ def site_states(outcome: Any) -> dict[str, dict[str, Any]]:
     ``reason`` / ``conflicts_with``); ``rescue`` 兜底站这次的结果 (``accepted`` 被采用 / ``unused`` / ``discarded`` / ``not_found`` /
     ``failed`` / ``skipped`` / ``timeout``, 带 ``reason``), ``rescue_adopted`` 是否被采用, ``rescue_fields`` 它补上的字段 (没补上为空表);
     ``same_number`` 同号多部片的挑片结果 (``status`` 为 ``picked`` 带 ``file_minutes`` / ``url``, 或 ``undecided``); ``not_aggregated``
-    有快照却没进聚合的原因 (``identity:<state>`` / ``stale:<reason>``)."""
+    有快照却没进聚合的原因 (``identity:<state>`` / ``stale:<reason>``); ``remaster_dropped`` 文件不是重制版, 这个重制版快照的链接与编号不记."""
     out: dict[str, dict[str, Any]] = {}
 
     def entry(site: str) -> dict[str, Any]:
@@ -630,6 +630,8 @@ def site_states(outcome: Any) -> dict[str, dict[str, Any]]:
         entry(key)["same_number"] = dict(state)
     for key, reason in (getattr(outcome, "not_aggregated", None) or {}).items():
         entry(key)["not_aggregated"] = reason
+    for key in getattr(outcome, "remaster_dropped", None) or ():  # (fork, Q559)
+        entry(key)["remaster_dropped"] = True
     accepted = set(outcome.rescue_accepted)
     for report in outcome.rescue_report:
         key = str(report.get("key") or report.get("site"))

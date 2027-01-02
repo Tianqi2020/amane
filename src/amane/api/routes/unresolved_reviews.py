@@ -24,6 +24,7 @@ from ...db.models import (
 from ...db.repo_types import FacetChange, FacetRename, MetadataFacetChange, WriteMode
 from ...db.repos import (
     ActorFieldAlreadyResolved,
+    ActorScrapeRunning,
     ImageAlreadyResolved,
     ImageReviewChanged,
     ImageReviewGroupRows,
@@ -229,6 +230,8 @@ async def resolve_actor_field_review(review_id: int, repo: RepoDep) -> ActorFiel
     """确认演员字段待审「保留库里现值」: 结案并记下时间; 之后的演员刮削候选没变就不重开这一行."""
     try:
         row = await repo.resolve_actor_field_review(review_id)
+    except ActorScrapeRunning as e:  # (fork)
+        raise HTTPException(status_code=409, detail=str(e)) from e
     except ActorFieldAlreadyResolved as e:
         raise HTTPException(status_code=409, detail="这条演员字段待审已处理") from e
     if row is None:
@@ -243,6 +246,8 @@ async def adopt_actor_field_review(review_id: int, repo: RepoDep) -> ActorFieldR
     batch = new_batch()  # (fork) 确认和之后刮削并进的别名记在同一批, 撤销确认时一起退
     try:
         row = await repo.adopt_actor_source(review_id, batch=batch)
+    except ActorScrapeRunning as e:  # (fork)
+        raise HTTPException(status_code=409, detail=str(e)) from e
     except ActorFieldAlreadyResolved as e:
         raise HTTPException(status_code=409, detail="这条演员字段待审已处理") from e
     except ValueError as e:

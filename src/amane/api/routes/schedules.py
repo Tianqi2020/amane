@@ -3,7 +3,7 @@ from typing import TYPE_CHECKING, cast
 
 import structlog
 from croniter import croniter
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, HTTPException, Request, Response  # (fork)
 from pydantic import TypeAdapter
 
 from ...db.models import RoutineType
@@ -79,7 +79,7 @@ async def get_schedule(schedule_id: int, repo: RepoDep) -> ScheduleResponse:
 
 
 @router.patch("/{schedule_id}")
-async def update_schedule(
+async def update_schedule(  # (fork)
     request: Request, schedule_id: int, req: ScheduleUpdateRequest, repo: RepoDep
 ) -> ScheduleResponse:
     """修改名称、cron、启用状态与任务参数 (`submission`); 修改任务类型须删除后重建.
@@ -107,7 +107,7 @@ async def update_schedule(
     if updated is None:
         raise HTTPException(status_code=404, detail="定时任务不存在")
     logger.info("schedule updated", schedule_id=schedule_id, fields=list(updates.keys()))
-    return to_resp(ScheduleResponse, updated)
+    return to_resp(ScheduleResponse, updated)  # (fork)
 
 
 @router.delete("/{schedule_id}", status_code=204)
@@ -120,7 +120,7 @@ async def delete_schedule(schedule_id: int, repo: RepoDep):
 
 
 @router.post("/{schedule_id}/trigger")
-async def trigger_schedule(request: Request, schedule_id: int, repo: RepoDep) -> ScheduleResponse:
+async def trigger_schedule(request: Request, schedule_id: int, repo: RepoDep) -> ScheduleResponse:  # (fork)
     """将 next_run 设置为当前时间, 由 cron 在下一个 tick 执行."""
     schedule = await repo.get_schedule(schedule_id)
     if schedule is None:

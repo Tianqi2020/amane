@@ -24,6 +24,7 @@ import { NetworkCheckPage } from "@/components/network-check/network-check-page"
 import { PluginsPanel } from "@/components/plugins/plugins-panel"; // (fork)
 import { useUnsavedGuard } from "@/hooks/use-unsaved-guard"; // (fork)
 import type { JSONSchemaObject } from "@/components/schema-form/schema"; // (fork)
+import type { SaveError } from "@/components/schema-form/save-error"; // (fork)
 import { SchemaForm } from "@/components/schema-form/schema-form";
 import { AccessCard } from "@/components/auth/access-card"; // (fork)
 import { TestModeCard } from "@/components/test-mode/test-mode-card";
@@ -67,6 +68,7 @@ interface FormSource {
   onSave: (section: string, patch: Record<string, unknown>, onSaved?: () => void) => void;
   saving: boolean;
   serverErrors: Record<string, string>;
+  saveError?: SaveError;
 }
 
 /** (fork) 交给 PAGE_SHELLS 的内容. */
@@ -237,7 +239,7 @@ function BlockForm({
   onDirtyChange?: (dirty: boolean) => void;
 }) {
   const label = useLabels();
-  const { values, onSave, saving, serverErrors } = source;
+  const { values, onSave, saving, serverErrors, saveError } = source;
   const note = block.title
     ? label.blockNote(block.title)
     : block.primary
@@ -268,6 +270,7 @@ function BlockForm({
           onSave={(patch, onSaved) => onSave(block.section, patch, onSaved)}
           saving={saving}
           serverErrors={serverErrors}
+          saveError={saveError}
           deepPatch
           advancedKeys={block.advanced}
           advancedLabel={label.advanced}

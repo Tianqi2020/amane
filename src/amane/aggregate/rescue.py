@@ -556,6 +556,14 @@ def _same_film(a: SiteView, b: SiteView, known_male: Collection[str]) -> bool:
     return bool(pair.agree) and pair.relation is not Relation.DIFFERENT
 
 
+_TITLE_HOURS = re.compile(r"全\s*([0-9０-９]{1,2})\s*時間")
+
+
+def _runtime_from_title(view: SiteView) -> bool:
+    found = _TITLE_HOURS.search(view.title_text or "")
+    return bool(found) and view.runtime == int(found.group(1)) * 60
+
+
 def judge_rescue(
     site: str,
     meta: MediaMetadata,
@@ -625,6 +633,14 @@ def judge_rescue(
             withhold_dates=True,
             reissue=True,
         )
+    # (fork, Q325) 唯一冲突是片长, 而这一页的片长正是片名里写的总时数 (「全4時間」→240), 标题与日期都对得上: 是站点照片名填的, 不算冲突.
+    if (
+        conflict == (Dimension.RUNTIME,)
+        and {Dimension.TITLE, Dimension.DATE} <= set(agree)
+        and _runtime_from_title(views[0])
+    ):
+        softened.setdefault(site, []).append("runtime:title_hours")
+        conflict = ()
     soft: tuple[Dimension, ...] = ()
     if conflict == (Dimension.ACTORS,):
         # 只有演员不一致: 其余维度 (日期 / 片长 / 标题 / 片商) 有足够多项正面一致时不排除, 演员名单只是旁证 (HUNTA-010: 参照只列了一个人; 素人 / 官方短名).

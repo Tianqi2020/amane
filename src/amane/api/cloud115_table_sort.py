@@ -15,10 +15,11 @@ from ..db.models import SortOrder
 from .models.cloud115 import Cloud115PlanReason
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Mapping, Sequence
 
     from ..cloud115.plan import Blocked, Plan
     from ..cloud115.source_folders import SourceFolder
+    from ..config.manager import Cloud115FolderRule
 
     type _Step = DeleteStep | MoveStep | Blocked
 
@@ -73,11 +74,21 @@ def sort_plan(plan: Plan, sort: Cloud115PlanSortField | None, order: SortOrder |
 
 
 def sort_sources(
-    folders: list[SourceFolder], parent: str | None, sort: Cloud115SourceSortField | None, order: SortOrder | None
+    folders: list[SourceFolder],
+    parent: str | None,
+    sort: Cloud115SourceSortField | None,
+    order: SortOrder | None,
+    rules: Mapping[str, Cloud115FolderRule],
 ) -> list[SourceFolder]:
     """``parent`` 自己那一行 (直接放在里面的文件) 不显示文件夹名: 按名称排时当作空值."""
     if sort is None:
         return folders
     if sort is Cloud115SourceSortField.FILES:
         return _sorted(folders, lambda folder: folder.files, order)
+    if sort is Cloud115SourceSortField.RECOGNIZED:  # (fork, Q589) 认出最多的版本名, 再按文件数
+        return _sorted(folders, lambda folder: next(iter(folder.versions.most_common(1)), None), order)
+    if sort is Cloud115SourceSortField.SOURCE:
+        return _sorted(folders, lambda f: (rule.version or None) if (rule := rules.get(f.path)) else None, order)
+    if sort is Cloud115SourceSortField.TRANSCODED:
+        return _sorted(folders, lambda f: bool((rule := rules.get(f.path)) and rule.transcoded), order)
     return _sorted(folders, lambda folder: None if folder.path == parent else folder.name.casefold(), order)

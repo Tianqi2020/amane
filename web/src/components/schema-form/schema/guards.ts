@@ -72,11 +72,6 @@ export function isModelPicker(schema: JSONSchemaObject): schema is TextJSONSchem
   return isText(schema) && schema["x-widget"] === "ModelPicker";
 }
 
-/** (fork) 按 UTC 存的定时 (x-widget: "UtcCron"): 界面按本机时间选 */
-export function isUtcCron(schema: JSONSchemaObject): schema is TextJSONSchema {
-  return isText(schema) && schema["x-widget"] === "UtcCron";
-}
-
 /** (fork) 各项大模型任务用的模型 (x-widget: "TaskModelTable"): 任务 -> 覆盖项的字典, 行是固定的 */
 export function isTaskModelTable(schema: JSONSchemaObject): schema is ObjectJSONSchema {
   return schema.type === "object" && schema["x-widget"] === "TaskModelTable";

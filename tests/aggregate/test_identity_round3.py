@@ -1,11 +1,15 @@
 """身份核对第三轮: 纳入要求至少一个正面维度 (BUG-004 / QBD-002); 再贩页是同片不同发行 (URFD); 文件不像任何商品时不断定特典版 (ABP-539);
 AI 重制版页不进外部编号 / 评分 (NSPS-543)."""
 
+from types import SimpleNamespace
+
 import pytest
 
 from amane.aggregate.edition_decision import EditionFacts, decide
 from amane.aggregate.identity import NO_POSITIVE_DIMENSION, FileWitness, build_views, judge_sites
 from amane.crawlers.models import MediaMetadata
+from amane.handlers.rule_rerun import lost_refs
+from amane.lineage.recompute import site_states
 from tests.aggregate.moon_data import NUMBER, file_duration
 
 TITLE = "作品アルファのタイトルがここに入ります"
@@ -136,3 +140,56 @@ async def test_ai_remaster_page_stays_out_of_ids_scores_and_links() -> None:
     meta = result.metadata
     assert "javdb" not in meta.source_urls and "javdb" not in meta.external_ids
     assert {item.site for item in meta.scores} == {"javlibrary", "javbus"}
+    # (fork, Q559) 去掉是有意的: 记下来, 重算的「链接变少」检查认得出, 不扣下
+    assert result.remaster_dropped == ["javdb"]
+    outcome = SimpleNamespace(
+        excluded=[],
+        held=[],
+        disputed=[],
+        demoted=[],
+        rescue_accepted=[],
+        rescue_report=[],
+        remaster_dropped=result.remaster_dropped,
+    )
+    detail = {
+        "source_urls": {
+            "stored": {"javdb": "http://db/x", "javbus": "http://bus/x"},
+            "candidate": {"javbus": "http://bus/x"},
+        }
+    }
+    assert lost_refs(detail, ["source_urls"], site_states(outcome)) == []
+
+
+def test_remaster_refs_recorded_early_are_dropped_at_the_end() -> None:
+    """(fork, Q325) 兜底站装配前记下的重制版链接, 收尾时按同一口径去掉; 只有重制版一条时保留."""
+    from amane.aggregate.engine import _drop_remaster_refs
+    from amane.crawlers.editions import EditionKind
+
+    edition = SimpleNamespace(target=None, kinds={"javdb": EditionKind.REMASTER})
+    links = {"javdb": "http://db/x", "javbus": "http://bus/x"}
+    result = SimpleNamespace(external_ids={"javdb": "db1"}, source_urls=dict(links))
+    _drop_remaster_refs(SimpleNamespace(edition=edition, result=result))  # type: ignore[arg-type]
+    assert result.source_urls == {"javbus": "http://bus/x"}
+    assert result.external_ids == {"javdb": "db1"}
+
+
+@pytest.mark.parametrize(
+    ("title", "runtime", "dmm_tags", "dropped"),
+    [
+        ("ど田舎の夏 隣の美人奥さん", 116, ["単体作品", "巨乳"], True),
+        ("ど田舎の夏 BEST", 116, ["単体作品"], False),
+        ("ど田舎の夏 隣の美人奥さん", 283, ["単体作品"], False),
+        ("ど田舎の夏 隣の美人奥さん", 116, ["ベスト・総集編"], False),
+        ("ど田舎の夏 隣の美人奥さん", 116, [], False),
+    ],
+)
+def test_compilation_tag_from_the_official_site_alone(
+    title: str, runtime: int, dmm_tags: list[str], dropped: bool
+) -> None:
+    """(fork, Q603) SSNI-987: 只有官网标了总集编, DMM 的分类里没有."""
+    from amane.aggregate.engine import _without_lone_compilation
+
+    official = MediaMetadata(number="SSNI-987", title=title, runtime=runtime, tags=["ベスト・総集編", "巨乳"])
+    dmm = MediaMetadata(number="SSNI-987", title=title, tags=dmm_tags)
+    out = _without_lone_compilation(official, "official", {"official": official, "dmm": dmm})
+    assert out.tags == (["巨乳"] if dropped else ["ベスト・総集編", "巨乳"])

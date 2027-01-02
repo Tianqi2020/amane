@@ -10,6 +10,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from amane.config import HotSettings
 from amane.crawlers.models import MediaMetadata
+from amane.enums import MetadataField
 from amane.parsing import ContentType
 
 READ_PREFIXES = ("get_", "list_", "has_", "count_", "find_", "load_")
@@ -96,5 +97,6 @@ class CountingModel:
 
 def hot(routes: list[str]) -> HotSettings:
     cfg = HotSettings()
+    cfg.llm.translate_fields = [MetadataField.TITLE, MetadataField.PLOT]  # 用例要翻标题
     cfg.scraping.content_routes = {ContentType.CENSORED: routes}
     return cfg

@@ -33,7 +33,7 @@ def _alias(kind: FacetKind, source: str, target: str) -> RulesByKind:
             "旧系列", "新系列", None, _alias(FacetKind.SERIES, "旧系列", "新系列"), None, id="别名规则指向当前系列"
         ),
         pytest.param(
-            "旧片商", "系列", "新片商", _alias(FacetKind.STUDIO, "旧片商", "新片商"), None, id="别名规则指向当前片商"
+            "旧片商", "系列", "新片商", _alias(FacetKind.STUDIO, "旧片商", "新片商"), "旧片商", id="片商别名不算一致"
         ),
         pytest.param(
             "旧系列", "别的系列", None, _alias(FacetKind.SERIES, "旧系列", "新系列"), "旧系列", id="别名目标不是当前值"

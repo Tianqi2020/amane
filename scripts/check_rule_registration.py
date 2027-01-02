@@ -137,12 +137,16 @@ def added_refetch(base: str, head: str) -> set[str]:
     return {site for rule, sites in table(head).items() if rule not in old for site in sites}
 
 
-def unreachable_sites(changed: Sequence[str], body: str, *, reparsable: set[str], refetched: set[str]) -> list[str]:
-    """解析改了、旧快照却改不到的站."""
+def unreachable_sites(
+    changed: Sequence[str], body: str, *, reparsable: set[str], refetched: set[str], added: Sequence[str] = ()
+) -> list[str]:
+    """解析改了、旧快照却改不到的站. ``added``: 这次新增的文件, 新加的站没有按旧解析取到的值."""
     if any((w.group("kind") or "site").lower() in ("site", "movie") for w in WAIVER.finditer(body)):
         return []
     stems = (
-        f.removeprefix(SITE_DIR).removesuffix(".py") for f in changed if f.startswith(SITE_DIR) and f.endswith(".py")
+        f.removeprefix(SITE_DIR).removesuffix(".py")
+        for f in changed
+        if f.startswith(SITE_DIR) and f.endswith(".py") and f not in added
     )
     sites = {SITE_FILES.get(s, s) for s in stems if "/" not in s and not s.startswith("_")}
     return sorted(sites - reparsable - refetched)
@@ -157,6 +161,13 @@ def main(argv: Sequence[str]) -> int:
         ["git", "diff", "--name-only", f"{argv[1]}...HEAD"], capture_output=True, text=True, check=True, cwd=root
     )
     changed, body = diff.stdout.split(), os.environ.get("PR_BODY", "")
+    added = subprocess.run(
+        ["git", "diff", "--name-only", "--no-renames", "--diff-filter=A", f"{argv[1]}...HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+        cwd=root,
+    ).stdout.split()
     registry_diff = subprocess.run(
         ["git", "diff", f"{argv[1]}...HEAD", "--", ACTOR_REGISTRY],
         capture_output=True,
@@ -192,7 +203,7 @@ def main(argv: Sequence[str]) -> int:
     for ok, message in results:
         print(message if ok else f"::error::{message}")  # noqa: T201
     refetched = added_refetch(source_at_base(REGISTRY), (root / REGISTRY).read_text(encoding="utf-8"))
-    if stale := unreachable_sites(changed, body, reparsable=load_reparsable(root), refetched=refetched):
+    if stale := unreachable_sites(changed, body, reparsable=load_reparsable(root), refetched=refetched, added=added):
         print(  # noqa: T201
             f"::warning::这些站的解析文件改了, 旧快照既不能重新解析、这次也没登记补取: {', '.join(stale)}. "
             "改到了取值的在 MOVIE_RULES_REFETCH 登记补取; 不影响已有值的在 PR 正文写 `rule-change(site): none <理由>`."

@@ -278,7 +278,7 @@ def _embed_batch(encoder: ImageEncoder, paths: Sequence[Path]) -> tuple[np.ndarr
             except Exception as exc:
                 task_issues.warn("图片向量化", str(path), exc)
                 # 资源目录中存在下载不完整的图片 (后缀为 .jpg 但字节不可识别), 跳过该图而不使整批失败.
-                logger.warning("embedding image decode failed", path=str(path))
+                logger.warning("embedding image decode failed", path=str(path), exc_info=True)
                 continue
             kept.append(index)
         if not images:

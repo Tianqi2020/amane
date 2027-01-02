@@ -199,7 +199,7 @@ class MGStageCrawler(Crawler):
         if picked is None:
             self.logger.debug("catalog index: several entries share the tail", number=number, entries=found)
             return IndexResult(ambiguous=True)
-        self.logger.debug("search hit", number=number, via="index", entry=found[picked])
+        self.logger.info("search hit", number=number, via="index", entry=found[picked])
         return IndexResult(hit=self._detail_url(found[picked]))
 
     async def _search_number(self, number: str, query_number: str) -> str | None:

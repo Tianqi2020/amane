@@ -6,8 +6,9 @@
 ``SetWindowPlacement`` + ``SW_SHOWNOACTIVATE``, 不激活) 把它放在设置里的角落与大小, 过了验证就关窗.
 
 2026-12-21: NAS 的 trawl 升到 2.0.1 并开 ``BROWSER_VIRTUAL_DISPLAY`` (虚拟显示里的有界面浏览器, 有 WebGL) 后能过 JavLibrary, 所以小窗改为兜底:
-``BrowserPool`` 先用小窗手里的凭证直连 (``fetch(allow_window=False)``), 没有就先让 solver 过盾 (链里有 solver 且配了地址), solver 过不了才开小窗;
-solver 过不了盾的来源 30 分钟内不再先试 solver (``CORNER_SOLVER_SKIP_S``; 连不上、过载等别的失败只隔 5 分钟), 免得每次开窗前都白等一趟 solver.
+``BrowserPool`` 先用小窗手里的凭证直连 (``fetch(allow_window=False)``), 没有就先让 solver 过盾 (链里有 solver 且配了地址).
+只有远端 solver 服务连不上 (连接失败 / 传输超时, ``RequestFailure.solver_unreachable``) 才转本机小窗 (R-57); 连得上但没取到页 (没过盾、
+它自己回报超时、目标站连不上) 不开窗, 按失败排队. 每次都先试 solver.
 本机开不了窗时不先试 solver, 照用户设的后端顺序走.
 
 开窗前先问 (设置 ``confirm``, 默认开): 后台任务需要开窗时不直接开, 记下该来源「等你确认」(``on_pending(来源, True)`` -> 告警栏横幅),

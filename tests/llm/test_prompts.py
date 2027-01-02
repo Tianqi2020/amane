@@ -148,7 +148,7 @@ def test_llm_config_accepts_max_length_prompt() -> None:
 @pytest.mark.parametrize(
     ("payload", "expected"),
     [
-        pytest.param({}, [MetadataField.TITLE, MetadataField.PLOT], id="默认只翻标题与简介"),
+        pytest.param({}, [MetadataField.PLOT, MetadataField.TAGS], id="默认只翻简介与标签"),
         pytest.param({"translate_fields": ["title", "tags"]}, [MetadataField.TITLE, MetadataField.TAGS], id="可选标签"),
         pytest.param({"translate_fields": ["tags", "tags"]}, [MetadataField.TAGS], id="重复去掉"),
     ],

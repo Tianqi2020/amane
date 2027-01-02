@@ -438,6 +438,7 @@
     "deleteWorkDir": "Delete containing folder",
     "scanning": "Scanning…",
     "scanningHint": "You can close this panel; the scan keeps running",
+    "scanHeld": "The scan is queued but held back: resume the queue or release this task type on the Tasks page",
     "scanFailed": "Last scan failed",
     "symlink": "Link",
     "symlinkHint": "Deletes the link inside the library, not the file it points to",

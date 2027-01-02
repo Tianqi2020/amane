@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+import time
 from collections.abc import Sequence
 from contextlib import closing
 from dataclasses import replace
@@ -233,6 +234,8 @@ async def test_costar_history_and_old_record_summary(lineage: LineageStore, repo
     assert changed.costar is not None
     assert (changed.costar.status_before, changed.costar.status_after) == ("pending", "adopted")
     assert changed.reason is cc.Reason.COSTAR_DECIDED and changed.occurred_after == "2026-12-15T00:00:00+00:00"
+    assert changed.reason_text.startswith("共演待审里定的：pending → adopted（在 ")  # 状态后面直接接时间段
+    assert "approved" not in changed.reason_text
     summary = rows["丙子"]
     assert summary.costar is not None and "javbus" in (summary.costar.basis or "")
     assert (await runner.run(tmp_path / "lineage.db")).rows_written == 0
@@ -281,3 +284,20 @@ async def test_with_the_real_reader_the_task_result_comes_from_a_backup(
     assert row.person == "乙子" and row.certainty is cc.Certainty.RECORDED
     assert f"task_result:{task.id}@{backup.name}" in row.evidence_from
     assert summary.backups_read == [backup.name]
+
+
+@pytest.mark.asyncio
+async def test_reader_is_closed_before_run_returns(lineage: LineageStore, tmp_path: Path, repo: Repository) -> None:
+    """关读取端慢时, ``run`` 返回那一刻也已经关完."""
+
+    class SlowToClose(FakeReader):
+        def close(self) -> None:
+            time.sleep(0.2)
+            super().close()
+
+    meta = await repo.upsert_metadata("BBB-003", actors=[])
+    assert meta.id is not None
+    await _scrape(lineage, meta.id, "BBB-003", 1, ["甲子"])  # 建出第二层的表
+    reader = SlowToClose()
+    await backfill.CastBackfill(tmp_path, reader_factory=lambda _: reader, hooks=_hooks()).run(tmp_path / "lineage.db")
+    assert reader.closed

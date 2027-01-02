@@ -376,7 +376,7 @@ def read_archive_rows(archive_dir: Path) -> Generator[tuple[str, int, dict[str, 
                 try:
                     row = json.loads(text.decode("utf-8", errors="replace"))
                 except ValueError:
-                    logger.warning("sources backfill: bad archive line", file=path.name, line=number)
+                    logger.warning("sources backfill: bad archive line", file=path.name, line=number, exc_info=True)
                     continue
                 if isinstance(row, dict):
                     yield path.name, number, row

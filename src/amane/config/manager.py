@@ -1127,7 +1127,8 @@ class SiteConfig(SettingsModel):
 _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
     # seesaawiki.jp 对抓取很敏感. (fork) 实际发出间隔由主机门定: 每个 IP 5 秒.
     SiteName.SOUGOUWIKI: {"rate_limit": 0.33},
-    # (fork) xslist 只经过盾服务 (solver) 取页, 不退回本机浏览器 (与 javlibrary 一样连同一个服务): 同时一个请求、约每 3 秒一次 (用户 12-27 定).
+    # (fork) xslist 默认后端只有过盾服务 (solver, 与 javlibrary 连同一个服务), 连不上服务时同 javlibrary 走角落小窗.
+    # 同时一个请求、约每 3 秒一次 (用户 12-27 定).
     # (fork, Q391) waap 现行值 (与类默认相同); 没有站点、账号或 IP 限速的依据要降 (未核实), 用户 12-31 定保持.
     SiteName.WAAP: {"rate_limit": 2.0},
     SiteName.XSLIST: {"rate_limit": 0.34, "max_concurrency": 1, "browser_backend": [BrowserBackendName.SOLVER]},
@@ -1921,20 +1922,23 @@ def _require_browser_engine(
     return backend
 
 
-_DEFAULT_CORNER_SITES: tuple[str, ...] = ("javlibrary", "javten")
-"""(fork) 默认归角落小窗管的来源; javten 连接方式同 javlibrary (用户 12-27)."""
+_DEFAULT_CORNER_SITES: tuple[str, ...] = ("javlibrary", "javten", "xslist")
+"""(fork) 默认归角落小窗管的来源; javten、xslist 连接方式同 javlibrary (用户 12-27、12-25)."""
+
+_OLD_CORNER_SITES: tuple[str, ...] = ("javlibrary", "javten")
+"""(fork) 加 xslist 之前的默认名单: 已保存的名单与它一字不差才补上 xslist."""
 
 
 class CornerWindowConfig(SettingsModel):
     """(fork) 「角落小窗」: 站点的 Cloudflare 验证后台过不去 (无头浏览器、solver 都被识破) 时, 程序在屏幕角落临时开一个小浏览器窗口 (不抢焦点、不激活),
-    让验证自己通过, 拿到过盾凭证后关窗, 之后同一来源用凭证直连取页. 配了 solver 时先让 solver 过盾, solver 过不了才开窗 (过不了的来源 30 分钟内直接开窗).
-    只在 Windows 上生效, 窗口用该站「登录窗口」的同一份浏览器资料.
-    声明了 ``solver_only`` 的来源 (如 xslist) 只在远端过盾服务过验证, 不用角落小窗, 列进 ``sites`` 也不开窗."""
+    让验证自己通过, 拿到过盾凭证后关窗, 之后同一来源用凭证直连取页. 配了 solver 时先让 solver 过盾, 只有连不上 solver (连接失败 / 超时) 才开窗;
+    连得上但没过盾不开窗. 只在 Windows 上生效, 窗口用该站「登录窗口」的同一份浏览器资料.
+    声明了 ``solver_only`` 的来源只在远端过盾服务过验证, 不用角落小窗, 列进 ``sites`` 也不开窗."""
 
     enabled: bool = True
     """总开关; 关闭后 ``sites`` 里的来源照旧走 solver / 本地引擎."""
     sites: list[str] = Field(default_factory=lambda: list(_DEFAULT_CORNER_SITES))
-    """哪些来源用角落小窗过盾 (来源名, 如 javlibrary); 只走过盾服务的来源 (如 xslist) 列了也不用."""
+    """哪些来源用角落小窗过盾 (来源名, 如 javlibrary); 只走过盾服务的来源列了也不用."""
     anchor: CornerAnchor = CornerAnchor.BOTTOM_RIGHT
     """窗口贴主屏工作区的哪个角."""
     width: int = Field(default=680, ge=360, le=1600)
@@ -2683,7 +2687,7 @@ class BackupConfig(SettingsModel):
         le=1_000_000,
         allow_inf_nan=False,
         description=(
-            "默认 0 = 关. 设成大于 0 后, 主库以外不超过这么大 (GB) 的库 (sources.db 等) 也每天备份, 每天新增的量约等于"
+            "默认 0 = 关 (译文、合集、声纹三个库不受这项管, 总是每天备份). 设成大于 0 后, 主库以外不超过这么大 (GB) 的库 (sources.db 等) 也每天备份, 每天新增的量约等于"
             "这些库的大小之和 (设 2 时大约 1~4 GB). 不管这项怎么设, 升级结构前都会备份"
         ),
     )
@@ -2692,7 +2696,7 @@ class BackupConfig(SettingsModel):
         ge=0,
         le=100,
         description=(
-            "默认 0 = 不删, 其它库的每日备份只增不删. 设成 N 后每个库只留最近 N 份, 更早的每日备份直接删除 "
+            "默认 0 = 不删, 其它库的每日备份只增不删 (译文、合集、声纹三个库例外: 和主库一套分层保留, 最近 3 份、前 4 天每天 1 份、前 3 周每周 1 份, 超备份总量上限时只留最近 3 份). 设成 N 后每个库只留最近 N 份, 更早的每日备份直接删除 "
             "(只删这项功能做的每日副本, 不碰主库的备份和升级前备份)"
         ),
     )
@@ -2736,7 +2740,7 @@ class BackupConfig(SettingsModel):
         default=2,
         ge=0,
         le=366,
-        description="超过总量上限要减主库备份时, 最近这么多份每日备份不删",
+        description="超过总量上限要减主库备份时, 最近这么多份每日备份不删 (最多到按天保留的份数)",
         json_schema_extra={"x-hidden": True},
     )
     over_keep_weeks: int = Field(
@@ -2857,7 +2861,8 @@ type TranslatableField = Literal[MetadataField.TITLE, MetadataField.PLOT, Metada
 
 
 def _default_translate_fields() -> list[TranslatableField]:
-    return [MetadataField.TITLE, MetadataField.PLOT]
+    # (fork) 默认不翻标题: NFO 标题写番号加日文原名 (要求清单 A-01)
+    return [MetadataField.PLOT, MetadataField.TAGS]
 
 
 _ENV_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -3214,10 +3219,7 @@ class NfoConfig(SettingsModel):
     )
     series_folder_check: bool = Field(
         default=False,
-        description=(
-            "整理前检查视频所在的「系列文件夹\\番号文件夹」: 文件夹名与系列 (或制作商、发行商) 都不一致时暂不整理, "
-            "转入待处理; 「(自定义)」开头的文件夹不检查"
-        ),
+        description=("整理前检查视频所在的「系列文件夹\\番号文件夹」: 文件夹名与系列不一致时暂不整理, 转入待处理"),
     )
     duplicate_check: bool = Field(
         default=True,
@@ -4650,6 +4652,12 @@ class PerformerFlagConfig(SettingsModel):
         le=1440,
         description="刮削 / 改别名之后重算标记的最短间隔 (分钟): 期间的变动只记「待重算」, 到点合成一次全量重算",
     )
+    recompute_max_wait_hours: int = Field(
+        default=72,
+        ge=1,
+        le=720,
+        description="有刮削在排队或运行时重算先等着; 等超过这么多小时就照样重算",
+    )
     min_common_works: int = Field(
         default=2,
         ge=1,
@@ -4872,8 +4880,11 @@ class ForumConfig(SettingsModel):
     )
     cron: str = Field(
         default="10 16 * * *",
-        description="定时搜索的 cron (UTC, 5 段); 默认 UTC 16:10 = 北京时间每天 0:10 (站方每日次数 0 点重置, 晚 10 分钟). 总开关关闭时不触发",
-        json_schema_extra={"x-widget": "UtcCron"},  # (fork, Q452) 界面按本机时间选
+        description="定时搜索的 cron (5 段); 按本机时间还是 UTC 看 cron_local. 总开关关闭时不触发",
+    )
+    cron_local: bool = Field(
+        default=False,
+        description="定时搜索的 cron 按本机时间写 (跟随夏令时); 关 = 按 UTC. 新装默认开, 每天 04:00",
     )
     request_gap_min_s: int = Field(default=15, ge=5, le=3600, description="两次页面请求之间间隔的下限 (秒, 随机取值)")
     request_gap_max_s: int = Field(default=30, ge=5, le=3600, description="两次页面请求之间间隔的上限 (秒, 随机取值)")
@@ -4942,10 +4953,25 @@ class ForumConfig(SettingsModel):
         description="后台任务的浏览器窗口: offscreen = 有窗口但放在屏幕外 (站点的人机验证在无头模式下过不去); visible = 显示在屏幕上; headless = 无头",
     )
     idle_minutes: int = Field(
-        default=10,
+        default=0,  # (fork, Q588) 搜索由点击 / 定时触发, 不按「离开电脑」
         ge=0,
         le=240,
-        description="Windows 上「屏外」模式的后台任务只在你离开电脑这么多分钟之后才启动浏览器 (启动与过人机验证的十几秒里窗口会出现在屏幕右下角并抢走前台); 没到就推迟, 15 分钟后自动再试 (手动「立即搜索」也一样). 0 = 不要求离开多久 (锁屏或全屏时仍然推迟)",
+        description="Windows 上「屏外」模式的后台任务只在你离开电脑这么多分钟之后才启动浏览器 (启动与过人机验证的十几秒里窗口会出现在屏幕右下角并抢走前台); 默认 0 = 搜索由点击或定时触发, 不要求离开电脑 (锁屏或全屏时仍然推迟). 大于 0 时没到就推迟, 15 分钟后自动再试 (手动「立即搜索」也一样)",
+    )
+    keepalive_hours: int = Field(
+        default=24,
+        ge=0,
+        le=720,
+        description="保持登录: 登录着、超过这么多小时没用过论坛时, 开一次会员页续期 (不搜不下). 0 = 不续期",
+    )
+    keepalive_idle_minutes: int = Field(
+        default=10,
+        ge=1,
+        le=240,
+        description="保持登录续期只在你离开电脑这么多分钟之后才做 (续期会开浏览器窗口); 与上面「离开电脑多久后才跑」取较长者, 锁屏或全屏时照常推迟; 屏幕上可见的窗口模式下续期也改用屏外窗口",
+    )
+    keepalive_retry_minutes: int = Field(
+        default=60, ge=5, le=1440, description="保持登录续期没做成时, 隔这么多分钟再试"
     )
     proxy: str | None = Field(
         default=None,
@@ -5880,6 +5906,7 @@ def _merge_javten_like_javlibrary(data: dict[str, Any]) -> None:
     - ``browser_backend`` 与旧默认完全一样 (只有 solver) 的去掉, 回到默认后端链; 别的取值是用户改的, 不动.
       之后用户自己再选「只用 solver」时, 保存会记下 ``scraping.javten_solver_only_kept``, 不再去掉.
     - 角落小窗名单里有 javlibrary、而用户没见过 javten 这个默认项时并入 javten.
+    - 名单与旧默认 ``[javlibrary, javten]`` 一字不差、而用户没见过 xslist 时并入 xslist; 改过的名单不动 (设置页提示可自己加).
     """
     scraping = data.get("scraping")
     if isinstance(scraping, dict) and not scraping.get("javten_solver_only_kept"):
@@ -5897,6 +5924,9 @@ def _merge_javten_like_javlibrary(data: dict[str, Any]) -> None:
     javten = str(SiteName.JAVTEN)
     if javten not in seen and "javlibrary" in corner["sites"] and javten not in corner["sites"]:
         corner["sites"] = [*corner["sites"], javten]
+    xslist = str(SiteName.XSLIST)
+    if xslist not in seen and corner["sites"] == list(_OLD_CORNER_SITES):
+        corner["sites"] = [*corner["sites"], xslist]
     corner["sites_seen"] = list(dict.fromkeys([*seen, *_DEFAULT_CORNER_SITES]))
 
 
@@ -6102,6 +6132,13 @@ class ConfigSnapshot:
     file_bytes: bytes | None
 
 
+_NEW_INSTALL_SETTINGS: dict[str, Any] = {
+    "worker": {"held_types": [TaskType.ORGANIZE.value]},  # 整理只由用户本人在软件里发起 (放行)
+    "forum": {"cron": "0 4 * * *", "cron_local": True},  # 论坛每天当地 04:00 搜
+}
+"""(fork) 只在新装 (还没有配置文件) 时明写进去的设置. 不改字段默认值: 已有的配置文件里与默认相同的项是省略的, 改默认值会改变它们的含义."""
+
+
 class ConfigManager:
     """热重载配置. 加载优先级: TOML 文件值 > 代码默认值."""
 
@@ -6148,7 +6185,9 @@ class ConfigManager:
             toml_data = {}
             config_path.parent.mkdir(parents=True, exist_ok=True)
             default_content = HotSettings().model_dump(mode="json", exclude_none=True, exclude_defaults=True)
+            default_content |= _NEW_INSTALL_SETTINGS
             cls._write_toml(config_path, default_content)
+            toml_data = default_content
 
         hot = HotSettings.load_lenient(toml_data)
 

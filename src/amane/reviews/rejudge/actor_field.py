@@ -49,9 +49,9 @@ from ...aggregate.actor_unverified import (
     evidence_digest,
     rules_out,
 )
-from ...aggregate.actor_vote import STORED_SITE
+from ...aggregate.actor_vote import STORED_SITE, heights_apart
 from ...aggregate.birthday_precision import PlaceholderTable, lone_new_year, new_year_reduced, shift_survivors
-from ...aggregate.birthday_slip import SHIFTED_SITES, slipped_placeholders, unshifted_birthday
+from ...aggregate.birthday_slip import slipped_placeholders, unshifted_birthday
 from ...crawlers.actor import ActorMetadata
 from ...db.actor_person import locked_fields_of
 from ...db.alias_films import ALIAS_REVIEW_PREFIX
@@ -255,6 +255,8 @@ class ActorFieldRejudger(RowRejudger):
             return RejudgeOutcome.WITHDRAW, "给出候选取值的站点快照都已不在演员资料里", {}
         if row.field in locked_fields_of(actor):
             return RejudgeOutcome.WITHDRAW, "这个字段已被人工锁定, 以锁定值为准", {}
+        if row.field == "height" and heights_apart(row.candidates, self._hot.actor_scraping.height_review_gap_cm):
+            return RejudgeOutcome.KEEP, "各来源给出的身高差到了进审核的门槛, 只能人工定", {}  # (fork, Q587)
         contradiction = (  # (fork) 胜出值出自维基这组时留给人工, 下面两处自动结案前各看一次
             self._group_contradiction(raw, records, placeholders) if row.field == "birthday" else None
         )
@@ -365,7 +367,7 @@ class ActorFieldRejudger(RowRejudger):
             if site in unused or not isinstance(snapshot, dict):
                 continue
             meta = _parse_snapshot(site, snapshot)
-            if meta is not None and not (placeholders and meta.birthday and placeholders.demote(site, meta.birthday)):
+            if meta is not None and not (placeholders and placeholders.demote(site, meta.birthday) != meta.birthday):
                 metas[site] = meta
         found = group_birthday_conflict(metas)
         return found[0] if found else None
@@ -407,12 +409,11 @@ class ActorFieldRejudger(RowRejudger):
             demoted[site] = (value, reduced)
             metas[site] = metas[site].model_copy(update={"birthday": reduced})
         evidence = {r.site: Evidence(r.evidence) for r in records if r.evidence}
-        # (fork, Q538) xslist 写着别站占位日期的前一天: 与刮削一样降精度, 不能挪成那个占位日期
+        # (fork, Q538) 写着别站占位日期前一天的 (哪个站都算): 与刮削一样降精度; xslist 的也不能再挪成那个占位日期
         confirmed = {site for site, found in evidence.items() if found is Evidence.CONFIRMED}
         for site, (value, reduced) in slipped_placeholders(written, demoted, source_group, confirmed).items():
-            if site in SHIFTED_SITES:
-                demoted[site] = (value, reduced)
-                metas[site] = metas[site].model_copy(update={"birthday": reduced})
+            demoted[site] = (value, reduced)
+            metas[site] = metas[site].model_copy(update={"birthday": reduced})
         for site, day in shift_survivors(written, demoted, source_group).items():  # (fork, Q538)
             metas[site] = metas[site].model_copy(update={"birthday": day})
         return settle_conflict(

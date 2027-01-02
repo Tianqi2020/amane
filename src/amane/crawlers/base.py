@@ -350,7 +350,10 @@ class Crawler(ABC):
             return None
         elapsed = round(time.monotonic() - t0, 2)
         if result is None:
-            self.logger.warning("scrape failed", number=number, url=url, duration_s=elapsed)
+            # (fork, Q492) 走到这里是详情页取到了但没解析出内容; 查无与请求失败另有记录
+            self.logger.warning(
+                "scrape failed", number=number, url=url, duration_s=elapsed, reason="detail page yielded nothing"
+            )
         else:
             self.logger.info("scrape ok", number=number, title=result.title, duration_s=elapsed)
         return result
@@ -376,6 +379,7 @@ class Crawler(ABC):
         fd = query.file_duration
         pages: dict[str, MediaMetadata] = {}
         broken: BrokenDetailError | None = None  # (fork)
+        skipped: dict[str, int] = {}  # (fork, Q492) 没用上的条目按原因计数
         for index, url in enumerate(urls):
             # (fork, Q374) 到上限时还没有片长与文件吻合的条目就接着抓: 对的那部可能排在后面
             if index >= self.SAME_NUMBER_PROBE_LIMIT and any(fd.matches(p.runtime) is True for p in pages.values()):
@@ -385,15 +389,20 @@ class Crawler(ABC):
                     page = await self._scrape_hit(url, options)
                 except BrokenDetailError as exc:  # (fork) 某一条长期残缺时, 别的条目照样能用
                     broken = exc
+                    skipped["broken detail page"] = skipped.get("broken detail page", 0) + 1
                     continue
                 except SourceError as exc:
                     if exc.reason is FailureReason.NOT_FOUND:
+                        skipped["not found"] = skipped.get("not found", 0) + 1
                         continue
                     raise
             if page is not None and self._matches_number(page, query):
                 pages[url] = page
+            else:
+                why = "detail page yielded nothing" if page is None else "number mismatch"
+                skipped[why] = skipped.get(why, 0) + 1
         if not pages:
-            self.logger.warning("scrape failed", number=query.number, url=urls[0])
+            self.logger.warning("scrape failed", number=query.number, url=urls[0], reason=skipped)
             if broken is not None:
                 raise broken
             return None

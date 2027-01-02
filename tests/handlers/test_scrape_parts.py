@@ -139,7 +139,9 @@ def _env(repo: Repository, store: ResourceStore, monkeypatch: pytest.MonkeyPatch
             repo=repo,
             factory=factory,
             resource_store=store,
-            pipeline_config=HotSettings(),
+            pipeline_config=HotSettings.model_validate(
+                {"llm": {"translate_fields": ["title", "plot"]}}
+            ),  # 用例要翻标题
             web_client=object(),  # type: ignore[arg-type]
             translator=translator,  # type: ignore[arg-type]
         ),

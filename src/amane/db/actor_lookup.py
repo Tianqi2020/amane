@@ -46,6 +46,10 @@ RELINK_NAMES_KEY = "relink_actor_names"
 #: 「用已存快照重算身份」的离线演员刮削 (``ActorScrapePayload.offline``).
 IDENTITY_RECHECK_KEY = "identity_recheck_actor_ids"
 
+#: (fork, Q601) 写会话 ``info`` 里「这部片的网上出演名单这次多出来的名字」(影片 id -> 名字集合); 提交前钩子据此给名字对得上、
+#: 而那一页还只填空或身份没定的演员排同一种离线复核.
+CAST_CREDITS_KEY = "identity_recheck_cast_credits"
+
 
 @event.listens_for(Session, "after_soft_rollback")
 def _forget_created_actors(session: Session, previous_transaction: SessionTransaction) -> None:
@@ -54,6 +58,7 @@ def _forget_created_actors(session: Session, previous_transaction: SessionTransa
         session.info.pop(CREATED_ACTORS_KEY, None)
         session.info.pop(RELINK_NAMES_KEY, None)
         session.info.pop(IDENTITY_RECHECK_KEY, None)
+        session.info.pop(CAST_CREDITS_KEY, None)
 
 
 @event.listens_for(Session, "after_rollback")
@@ -64,6 +69,7 @@ def _forget_created_actors_on_db_rollback(session: Session) -> None:
     session.info.pop(CREATED_ACTORS_KEY, None)
     session.info.pop(RELINK_NAMES_KEY, None)
     session.info.pop(IDENTITY_RECHECK_KEY, None)
+    session.info.pop(CAST_CREDITS_KEY, None)
 
 
 @event.listens_for(Actor, "after_insert")

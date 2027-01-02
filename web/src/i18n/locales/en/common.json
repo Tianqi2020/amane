@@ -554,7 +554,7 @@
     "foreverWarning": "It stays on until you turn it off, even across restarts.",
     "badgeLeft": "Unattended · {{left}} left",
     "badgeForever": "Unattended · always on",
-    "hours_one": "unattended.hours",
-    "hours_other": "unattended.hours"
+    "hours_one": "{{count}} hour",
+    "hours_other": "{{count}} hours"
   }
 }

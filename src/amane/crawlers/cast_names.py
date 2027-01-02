@@ -35,6 +35,7 @@ from types import MappingProxyType
 
 import structlog
 
+from ..observability import get_task_id
 from ..parsing.actor_name import split_outside_brackets
 from ..utils.name_key import match_key
 
@@ -134,6 +135,21 @@ _KATAKANA = re.compile(r"[\u30a1-\u30fa\u30fc]")
 _HIRAGANA = re.compile(r"[\u3040-\u309f]")
 
 logger = structlog.get_logger(__name__)
+_LOG_ONCE_LIMIT = 4096
+_logged: set[tuple[int, str]] = set()  # (fork, Q492) 这些 (任务, 原名) 已经记过
+
+
+def _first_in_task(raw: str) -> bool:
+    """(fork, Q492) 同一个任务里同一个原名只记一次日志: 清洗在多处反复调用, 一个任务能记几千条一样的. 不在任务里时照记."""
+    task_id = get_task_id()
+    if task_id is None:
+        return True
+    if (task_id, raw) in _logged:
+        return False
+    if len(_logged) >= _LOG_ONCE_LIMIT:
+        _logged.clear()
+    _logged.add((task_id, raw))
+    return True
 
 
 @dataclass(frozen=True)
@@ -345,8 +361,9 @@ def clean_cast_names(raw: str, known: Iterable[str] = ()) -> list[str]:
     """``parse_cast_name`` 只要名字. 被丢掉的括号内容 (役名等) 与整个被丢掉的名字都记一条日志 (以后补规则用)."""
     parsed = parse_cast_name(raw, known)
     if not parsed:
-        logger.info("cast name dropped", raw=raw)
-    elif parsed[0].dropped:
+        if _first_in_task(raw):
+            logger.info("cast name dropped", raw=raw)
+    elif parsed[0].dropped and _first_in_task(raw):
         logger.info(
             "cast name brackets dropped", raw=raw, names=[item.name for item in parsed], dropped=list(parsed[0].dropped)
         )

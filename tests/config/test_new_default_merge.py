@@ -9,7 +9,7 @@ import pytest
 
 from amane.config import manager as config_manager
 from amane.config.manager import ColdSettings, ConfigManager, HotSettings
-from amane.enums import SiteName
+from amane.enums import SiteName, TaskType
 from amane.parsing import ContentType
 
 
@@ -108,3 +108,28 @@ def test_xslist_defaults_to_solver_backend_and_old_entries_get_it() -> None:  # 
     old = HotSettings.load_lenient({"scraping": {"site_config": {"xslist": {"rate_limit": 1.0}}}})
     entry = old.scraping.site_config["xslist"]
     assert [str(b) for b in entry.browser_backend] == ["solver"] and entry.rate_limit == 1.0
+
+
+def test_new_install_holds_organize_and_searches_forum_at_local_4am(tmp_path: Path) -> None:
+    """D-01 / Q583 ④: 只对新装; 已有的配置文件照旧."""
+    cold = ColdSettings(data_dir=tmp_path / "new", log_dir=tmp_path / "logs")
+    for hot in (ConfigManager.with_cold(cold).hot, ConfigManager.with_cold(cold).hot):  # 首次写入与之后读回一致
+        assert hot.worker.held_types == [TaskType.ORGANIZE]
+        assert (hot.forum.cron, hot.forum.cron_local) == ("0 4 * * *", True)
+
+
+@pytest.mark.parametrize(
+    ("stored", "held"),
+    [
+        pytest.param("", [], id="default-omitted"),
+        pytest.param('[worker]\nheld_types = ["scrape"]\n', [TaskType.SCRAPE], id="stored-list"),
+        pytest.param("[worker]\nheld_types = []\n", [], id="released"),
+    ],
+)
+def test_existing_config_keeps_its_own_values(tmp_path: Path, stored: str, held: list[TaskType]) -> None:
+    cold = ColdSettings(data_dir=tmp_path / "old", log_dir=tmp_path / "logs")
+    cold.config_path.parent.mkdir(parents=True)
+    cold.config_path.write_text(stored, encoding="utf-8")
+    hot = ConfigManager.with_cold(cold).hot
+    assert hot.worker.held_types == held
+    assert (hot.forum.cron, hot.forum.cron_local) == ("10 16 * * *", False)

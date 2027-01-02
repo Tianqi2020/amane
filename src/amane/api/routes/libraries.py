@@ -2,9 +2,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 import structlog
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request  # (fork)
 
-from ...app.runtime import AppRuntime
+from ...app.runtime import AppRuntime  # (fork)
 from ...db.models import Library, TaskGroupKind, TaskType
 from ...db.repos.libraries import LibraryBusy, LibraryDeleteBlockers
 from ...db.repository import Repository
@@ -24,7 +24,7 @@ from ..models import (
     PathTemplateSchemaResponse,
     path_template_schema,
 )
-from ..support.path_validation import check_creatable_directory_path, validate_directory_path
+from ..support.path_validation import check_creatable_directory_path, validate_directory_path  # (fork)
 
 if TYPE_CHECKING:
     from ...db.repo_types import LibraryUpdates
@@ -34,7 +34,7 @@ logger = structlog.get_logger()
 router = APIRouter(prefix="/libraries", tags=["libraries"])
 
 
-async def _library_responses(repo: Repository, libs: list[Library]) -> list[LibraryResponse]:
+async def _library_responses(repo: Repository, libs: list[Library]) -> list[LibraryResponse]:  # (fork)
     """响应里的去向路径来自去向库的根目录, 要连同全部库一起查."""
     paths = {lib.id: lib.path for lib in await repo.list_libraries()}
     items: list[LibraryResponse] = []
@@ -67,7 +67,7 @@ async def get_path_template_schema() -> PathTemplateSchemaResponse:
 
 @router.get("")
 async def list_libraries(repo: RepoDep) -> LibraryListResponse:
-    return LibraryListResponse(items=await _library_responses(repo, await repo.list_libraries()))
+    return LibraryListResponse(items=await _library_responses(repo, await repo.list_libraries()))  # (fork)
 
 
 @router.post("", status_code=201)
@@ -76,7 +76,7 @@ async def create_library(req: LibraryCreateRequest, repo: RepoDep, runtime: Runt
         refuse_unattended_organize()
     # 校验路径: 须存在、是目录、位于 safe_dirs 内
     await validate_directory_path(req.path, runtime.safe_dirs)
-    for extra in req.extra_paths:
+    for extra in req.extra_paths:  # (fork)
         if extra.strip():
             await validate_directory_path(extra, runtime.safe_dirs)
     await _check_target_paths(runtime, req.organize_target_path, req.misfit_target_path)
@@ -87,7 +87,7 @@ async def create_library(req: LibraryCreateRequest, repo: RepoDep, runtime: Runt
         lib = await repo.create_library(
             name=name,
             path=req.path,
-            extra_paths=req.extra_paths,
+            extra_paths=req.extra_paths,  # (fork)
             automation=req.automation,
             auto_organize=req.auto_organize,
             ingest=req.ingest,
@@ -113,7 +113,7 @@ async def create_library(req: LibraryCreateRequest, repo: RepoDep, runtime: Runt
             trailer_pattern=req.trailer_pattern,
             blacklist_patterns=req.blacklist_patterns,
             min_file_size=req.min_file_size,
-            series_kind=req.series_kind,
+            series_kind=req.series_kind,  # (fork)
             organize_target_id=req.organize_target_id,
             misfit_target_id=req.misfit_target_id,
             organize_target_path=req.organize_target_path,
@@ -122,7 +122,7 @@ async def create_library(req: LibraryCreateRequest, repo: RepoDep, runtime: Runt
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     assert lib.id is not None
-    await refresh_library_registry(repo)
+    await refresh_library_registry(repo)  # (fork)
 
     logger.info(
         "library created",
@@ -138,6 +138,7 @@ async def create_library(req: LibraryCreateRequest, repo: RepoDep, runtime: Runt
 
     # 提交初始 Refresh 任务
     if req.scan:
+        # (fork)
         group = await repo.create_task_group(TaskGroupKind.SCAN, lib.name, {"library_id": lib.id, "path": lib.path})
         # 额外文件夹由这次整库扫描以后继任务各扫一次 (RefreshHandler).
         await repo.create_task(
@@ -151,10 +152,10 @@ async def create_library(req: LibraryCreateRequest, repo: RepoDep, runtime: Runt
                 scan={ScanMode.add},
                 scrape=set(),
             ),
-            group_id=group.id,
+            group_id=group.id,  # (fork)
         )
 
-    return (await _library_responses(repo, [lib]))[0]
+    return (await _library_responses(repo, [lib]))[0]  # (fork)
 
 
 @router.get("/{library_id}")
@@ -162,7 +163,7 @@ async def get_library(library_id: int, repo: RepoDep) -> LibraryResponse:
     lib = await repo.get_library(library_id)
     if lib is None:
         raise HTTPException(status_code=404, detail="媒体库不存在")
-    return (await _library_responses(repo, [lib]))[0]
+    return (await _library_responses(repo, [lib]))[0]  # (fork)
 
 
 @router.patch("/{library_id}")
@@ -171,7 +172,7 @@ async def update_library(
     req: LibraryUpdateRequest,
     repo: RepoDep,
     runtime: RuntimeDep,
-    request: Request,
+    request: Request,  # (fork)
 ) -> LibraryResponse:
     updates = cast("LibraryUpdates", req.model_dump(exclude_unset=True))
     if not updates:
@@ -182,12 +183,12 @@ async def update_library(
     # 仅 path 被显式更新时才校验
     if "path" in updates and updates["path"] is not None:
         await validate_directory_path(updates["path"], runtime.safe_dirs)
-    for extra in updates.get("extra_paths") or []:
+    for extra in updates.get("extra_paths") or []:  # (fork)
         if extra.strip():
             await validate_directory_path(extra, runtime.safe_dirs)
     await _check_target_paths(runtime, updates.get("organize_target_path"), updates.get("misfit_target_path"))
 
-    before = await repo.get_library(library_id)
+    before = await repo.get_library(library_id)  # (fork)
     try:
         lib = await repo.update_library(library_id, **updates)
     except ValueError as exc:
@@ -195,7 +196,7 @@ async def update_library(
     if lib is None:
         raise HTTPException(status_code=404, detail="媒体库不存在")
     logger.info("library updated", library_id=library_id, fields=list(updates.keys()))
-    if updates.keys() & {"path", "extra_paths"}:
+    if updates.keys() & {"path", "extra_paths"}:  # (fork)
         await refresh_library_registry(repo)
 
     watch_fields = {
@@ -203,7 +204,7 @@ async def update_library(
         "ingest",
         "cloud_path",
         "path",
-        "extra_paths",
+        "extra_paths",  # (fork)
         "recursive",
         "patterns",
         "trailer_pattern",
@@ -233,7 +234,7 @@ def _refuse_delete(blockers: LibraryDeleteBlockers) -> None:
         )
 
 
-@router.delete("/{library_id}", responses={409: {"description": "本库或指向它的源库有整理任务在排队或运行"}})
+@router.delete("/{library_id}", responses={409: {"description": "本库或指向它的源库有整理任务在排队或运行"}})  # (fork)
 async def delete_library(library_id: int, repo: RepoDep, runtime: RuntimeDep) -> LibraryDeleteResponse:
     """级联删除该库 MediaFile (library_id 非空 FK). 仅删除数据库索引, 不动磁盘文件.
 
@@ -243,7 +244,7 @@ async def delete_library(library_id: int, repo: RepoDep, runtime: RuntimeDep) ->
     existing = await repo.list_libraries()
     if not any(lib.id == library_id for lib in existing):
         raise HTTPException(status_code=404, detail="媒体库不存在")
-    _refuse_delete(await repo.library_delete_blockers(library_id))
+    _refuse_delete(await repo.library_delete_blockers(library_id))  # (fork)
 
     # 先停止监控, 避免删库后 watcher 仍为已删库 id 创建悬空 MediaFile
     if runtime.watcher_service:
@@ -258,7 +259,7 @@ async def delete_library(library_id: int, repo: RepoDep, runtime: RuntimeDep) ->
         raise
     await refresh_library_registry(repo)
     runtime.inventory_store.drop_library(library_id)
-    runtime.legacy_cleanup_store.drop_library(library_id)
+    runtime.legacy_cleanup_store.drop_library(library_id)  # (fork)
     library_changed(repo, runtime.alerts, library_id, deleted=True)  # 清它自己的告警, 别的库的在后台重算
     logger.info(
         "library deleted",
