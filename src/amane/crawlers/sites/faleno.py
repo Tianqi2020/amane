@@ -17,4 +17,5 @@ class FalenoCrawler(WordPressWorksCrawler):
 
     @classmethod
     def profile(cls) -> CrawlerProfile:
+        # (fork)
         return CrawlerProfile(name=SiteName.FALENO, base_url="https://faleno.jp", number_prefixes=FALENO_PREFIXES)

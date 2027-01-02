@@ -99,7 +99,7 @@ class D2PassCrawler(Crawler):
     @override
     async def fetch(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
         # 详情阶段截取 (见 ``crawlers.http.capture_detail``).
-        with capture_detail():
+        with capture_detail():  # (fork)
             return await self._fetch_detail(query, options)
 
     async def _fetch_detail(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
@@ -161,6 +161,7 @@ class D2PassCrawler(Crawler):
         return movie.HasGallery and not movie.Gallery
 
     async def _gallery(self, number: str, *, legacy: bool) -> list[str]:
+        # (fork)
         """公开剧照. 剧照是附加资源: 取不到不让整条刮削失败 (超时、限流等另记在结果的 ``partial`` 上, 下次再取).
 
         两个标志都为 false 的条目没有该接口, 调用方已跳过; 其余失败同一口径.
@@ -301,7 +302,7 @@ def minutes_from_seconds(seconds: int | None) -> int | None:
 
 def trailer_urls(samples: list[D2PassSample]) -> list[str]:
     by_name = {sample.FileName: sample.URL for sample in samples if sample.URL}
-    if ordered := [url for name in _SAMPLE_ORDER if (url := by_name.get(name))]:
+    if ordered := [url for name in _SAMPLE_ORDER if (url := by_name.get(name))]:  # (fork)
         return ordered
     # 站点新增档位时按列出的第一项兜底, 不比大小.
     return [next(iter(by_name.values()))] if by_name else []

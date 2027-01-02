@@ -51,7 +51,7 @@ class H4610Crawler(Crawler):
     @override
     async def fetch(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
         # 详情阶段截取 (见 ``crawlers.http.capture_detail``).
-        with capture_detail():
+        with capture_detail():  # (fork)
             return await self._fetch_detail(query, options)
 
     async def _fetch_detail(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:

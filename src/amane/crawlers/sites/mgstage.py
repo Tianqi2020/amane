@@ -151,7 +151,7 @@ class MGStageCrawler(Crawler):
 
     @classmethod
     def profile(cls) -> CrawlerProfile:
-        return CrawlerProfile(
+        return CrawlerProfile(  # (fork)
             name=SiteName.MGSTAGE,
             studio_official=True,
             base_url="https://www.mgstage.com",
@@ -199,7 +199,7 @@ class MGStageCrawler(Crawler):
         if picked is None:
             self.logger.debug("catalog index: several entries share the tail", number=number, entries=found)
             return IndexResult(ambiguous=True)
-        self.logger.info("search hit", number=number, via="index", entry=found[picked])
+        self.logger.info("search hit", number=number, via="index", entry=found[picked])  # (fork)
         return IndexResult(hit=self._detail_url(found[picked]))
 
     async def _search_number(self, number: str, query_number: str) -> str | None:
@@ -272,15 +272,15 @@ class MGStageCrawler(Crawler):
         text = await self.client.get_html(url, cookies=self.cookies)
         if not text:
             return None
-        return parse_detail_page(text, url)
+        return parse_detail_page(text, url)  # (fork)
 
 
-def parse_detail_page(text: str, url: str) -> MediaMetadata | None:
+def parse_detail_page(text: str, url: str) -> MediaMetadata | None:  # (fork)
     """详情页 HTML → 元数据; 页面没有标题 (年龄确认页 / 下架后的跳转页) 返回 ``None``. 网页存档里的同构旧页 (``wayback_mgstage``) 共用."""
     html = Selector(text=text)
 
     # 旧版页面 (网页存档) 的 h1 带 ``<span class="btn_qnew">``, 第一个文本节点是空白: 不能取 text()[1], 用 normalize-space 取整个标题.
-    title = extract_text(
+    title = extract_text(  # (fork)
         html,
         'normalize-space(//*[@id="center_column"]/div[1]/h1)',
         'normalize-space(//div[@class="common_detail_cover"]/h1)',

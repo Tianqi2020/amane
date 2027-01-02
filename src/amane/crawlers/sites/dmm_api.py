@@ -45,7 +45,7 @@ class _NameItem(ResponseModel):
     name: str = ""
 
 
-class _PersonItem(ResponseModel):
+class _PersonItem(ResponseModel):  # (fork)
     """带站点人物编号的名字 (DMM 女优编号, 同名分人与认改名的硬依据)."""
 
     id: str | None = None
@@ -69,7 +69,7 @@ class _ReviewSummary(ResponseModel):
     # 缺评分以 None 表示; 0.0 会被聚合当作真实评分.
     averagePoint: float | None = None
     # 评分人数; FANZA TV 与 DMM TV 的字段名, 数字版另见 ``_DigitalReviewSummary.total``.
-    reviewerCount: int | None = None
+    reviewerCount: int | None = None  # (fork)
 
 
 class _PlayInfo(ResponseModel):
@@ -227,7 +227,7 @@ class _DigitalSampleMovie(ResponseModel):
 class _DigitalReviewSummary(ResponseModel):
     # 缺评分以 None 表示; 0.0 会被聚合当作真实评分.
     average: float | None = None
-    total: int | None = None
+    total: int | None = None  # (fork)
 
 
 class DigitalContent(ResponseModel):
@@ -235,9 +235,9 @@ class DigitalContent(ResponseModel):
     description: str = ""
     deliveryStartDate: str = ""
     duration: int = 0
-    actresses: list[_PersonItem] = Field(default_factory=list)
+    actresses: list[_PersonItem] = Field(default_factory=list)  # (fork)
     directors: list[_NameItem] = Field(default_factory=list)
-    series: _SeriesRef | None = None
+    series: _SeriesRef | None = None  # (fork)
     maker: _NameItem | None = None
     label: _NameItem | None = None
     genres: list[_NameItem] = Field(default_factory=list)
@@ -261,6 +261,7 @@ class DigitalResponse(ResponseModel):
 
 # --- 系列清单 (video.dmm.co.jp) ---
 
+# (fork)
 SERIES_OF_CONTENT_QUERY = """query FetchContentSeries($id: ID!) {
   ppvContent(id: $id) {
     series { id name }

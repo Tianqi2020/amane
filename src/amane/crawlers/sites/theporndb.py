@@ -73,7 +73,7 @@ class ThePornDBCrawler(Crawler):
 
     async def fetch(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
         # 详情阶段截取 (见 ``crawlers.http.capture_detail``).
-        with capture_detail():
+        with capture_detail():  # (fork)
             return await self._fetch_detail(query, options)
 
     async def _fetch_detail(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
@@ -119,7 +119,7 @@ class ThePornDBCrawler(Crawler):
     ) -> list[SceneRecord]:
         """`field` 指定检索参数 (parse / external_id); 结构不符按未命中处理, 但把丢弃原因记下来."""
         query = urlencode({field: number, "per_page": _PER_PAGE})
-        try:
+        try:  # (fork)
             payload = await self.client.get_json(f"{self.base_url}/{endpoint}?{query}", headers=headers)
         except SourceError as exc:
             note_key_failure(str(SiteName.THEPORNDB), exc)

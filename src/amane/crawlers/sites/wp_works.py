@@ -90,7 +90,7 @@ def split_actors(value: str | None) -> list[str]:
     """出演女優字段由 ``/``、 ``、`` 或空白分隔, 允许整段为空."""
     if not value:
         return []
-    return [name for name in (part.strip() for part in split_outside_brackets(value, _ACTORS)) if name]
+    return [name for name in (part.strip() for part in split_outside_brackets(value, _ACTORS)) if name]  # (fork)
 
 
 def strip_actor_suffix(title: str, actors: list[str]) -> str:
@@ -177,7 +177,7 @@ class WordPressWorksCrawler(Crawler):
             actors=film_actors(actors),
             studio=self.studio or None,
             publisher=self._publisher(post.slug),
-            release=acf.release or acf.digital,
+            release=acf.release or acf.digital,  # (fork)
             release_physical=acf.release,
             release_digital=acf.digital,
             runtime=parse_minutes(acf.runtime),

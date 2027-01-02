@@ -242,7 +242,7 @@ def number_match(found: str, query: str) -> NumberMatch:
     return NumberMatch.NONE
 
 
-_PREFIX_DIGITS = re.compile(r"^(?:\d+)?([A-Za-z]+)[\s_-]*(\d+)$")
+_PREFIX_DIGITS = re.compile(r"^(?:\d+)?([A-Za-z]+)[\s_-]*(\d+)$")  # (fork)
 
 
 def prefix_digits(number: str) -> tuple[str, int] | None:

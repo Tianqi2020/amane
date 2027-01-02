@@ -81,6 +81,7 @@ class ConnectivityChecker:
 
     def _configured_ids(self) -> list[str]:
         chain_ids: list[str] = []
+        # (fork)
         for sites in (*self._hot.scraping.content_routes.values(), *self._hot.scraping.rescue_routes.values()):
             chain_ids.extend(sites)
         chain_ids.extend(str(site) for site in self._hot.actor_scraping.profile_sites)

@@ -127,7 +127,7 @@ _CATEGORY_PRIORITY: dict[Category, int] = {
 }
 
 
-def _mono_url(cid: str) -> str:
+def _mono_url(cid: str) -> str:  # (fork)
     """通販 DVD 详情页地址."""
     return f"https://www.dmm.co.jp/mono/dvd/-/detail/=/cid={cid}/"
 
@@ -341,7 +341,7 @@ def _dmm_release_date(value: str) -> str | None:
 
 
 # 通販与レンタル页的评价人数 (「総評価数」), 类名前缀随页面代际为 d- 或 dcd-.
-_REVIEW_COUNT_XPATH = "//p[contains(@class,'d-review__evaluates')]/strong/text()"
+_REVIEW_COUNT_XPATH = "//p[contains(@class,'d-review__evaluates')]/strong/text()"  # (fork)
 
 # 样品图块三代布局的地址位置: 通販的旧块在 a/@href, 新块与月額在 img/@src, レンタル在 img/@src.
 _EXTRAFANART_SELECTORS = (
@@ -433,7 +433,7 @@ class DmmCrawler(Crawler):
         )
 
     #: 自己的 ``fetch`` 里按文件时长在同号的几个商品家族之间挑 (``_pick_by_duration``).
-    picks_by_file_evidence = True
+    picks_by_file_evidence = True  # (fork)
 
     async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
         urls = await self._search_urls(query)
@@ -762,7 +762,7 @@ class DmmCrawler(Crawler):
         (fork) 镜像给的候选都取回 (都对不上才试推导的), 按 ``select_by_evidence`` 挑 (与主路径同一套): 返回片长与文件吻合的那部的 (网址, 页面, 是否推导所得);
         没有吻合的返回 None; 几部不同的片里有吻合的但分不出哪一部时报未定 (``_UndecidedPages``)."""
         number = query.number
-        candidates = [(_mono_url(cid), False) for cid in await self._r18_mono_cids(number)]
+        candidates = [(_mono_url(cid), False) for cid in await self._r18_mono_cids(number)]  # (fork)
         derived_url = self._physical_url(number)
         if derived_url is not None and all(url != derived_url for url, _ in candidates):
             candidates.append((derived_url, True))
@@ -1081,7 +1081,7 @@ class DmmCrawler(Crawler):
             if isinstance(primary, BaseException):
                 raise primary
             return None
-        if partner_usable is None:
+        if partner_usable is None:  # (fork)
             self._note_partial(
                 "mono page failed, digital only", partner_url, partner if isinstance(partner, BaseException) else None
             )
@@ -1182,7 +1182,7 @@ class DmmCrawler(Crawler):
         number_no_00 = f"{prefix}{digits}"
 
         search_urls = [
-            f"{self.base_url}/search/=/searchstr={number_00}/sort=ranking/",
+            f"{self.base_url}/search/=/searchstr={number_00}/sort=ranking/",  # (fork)
             f"{self.base_url}/search/=/searchstr={number_no_00}/sort=ranking/",
         ]
 
@@ -1205,11 +1205,11 @@ class DmmCrawler(Crawler):
         if not all_urls:
             if not any_ok and last_error is not None:
                 raise last_error
-            return []
+            return []  # (fork)
 
         # 选择键依次为分类优先级、与规范化检索番号完全相等、URL 字典序, 末位键消除 set 迭代顺序的影响.
         exact_ids = frozenset({number_00, number_no_00})
-        return sorted(all_urls, key=lambda u: self._selection_key(u, exact_ids), reverse=True)
+        return sorted(all_urls, key=lambda u: self._selection_key(u, exact_ids), reverse=True)  # (fork)
 
     def _parse_search_results(self, html: Selector, prefix: str, digits: str) -> list[str]:
         # 详情 URL 嵌在 script 里, 同时试转义与非转义两种 JSON 写法.
@@ -1229,7 +1229,7 @@ class DmmCrawler(Crawler):
                 url = raw_url.encode("utf-8").decode("unicode_escape")
             except UnicodeDecodeError, ValueError:
                 url = raw_url
-            if (
+            if (  # (fork)
                 re.search(rf"[^a-z]{re.escape(n_padded)}[^0-9]", url)
                 or re.search(rf"[^a-z]{re.escape(n_short)}[^0-9]", url)
                 # 通販 cid 的零填充不止五位 / 去填充两种 (``muge0003``): 数字前允许任意个 0.
@@ -1251,7 +1251,7 @@ class DmmCrawler(Crawler):
         """
         priority = _CATEGORY_PRIORITY.get(_parse_category(url), 0)
         content_id = DmmCrawler._url_content_id(url)
-        exact = 1 if content_id is not None and _same_number_cid(content_id, exact_ids) else 0
+        exact = 1 if content_id is not None and _same_number_cid(content_id, exact_ids) else 0  # (fork)
         return (exact, 0 if _format_edition(url) is not None else 1, priority, url)
 
     @staticmethod
@@ -1334,27 +1334,27 @@ class DmmCrawler(Crawler):
         poster_urls = [package_image.mediumUrl] if package_image and package_image.mediumUrl else []
 
         number = self._cid_to_number(cid, retail=False)
-        release = _dmm_release_date(data.deliveryStartDate)
+        release = _dmm_release_date(data.deliveryStartDate)  # (fork)
 
         return MediaMetadata(
             number=number,
             title=data.title or None,
-            actors=film_actors_with_ids((a.name, a.id) for a in data.actresses if a.name),
+            actors=film_actors_with_ids((a.name, a.id) for a in data.actresses if a.name),  # (fork)
             studio=data.maker.name if data.maker else None,
             publisher=data.label.name if data.label else None,
-            release=release,
+            release=release,  # (fork)
             release_digital=release,
             runtime=runtime,
             tags=[g.name for g in data.genres if g.name],
             series=data.series.name if data.series else None,
-            series_id=data.series.id if data.series else None,
+            series_id=data.series.id if data.series else None,  # (fork)
             plot=data.description or None,
             thumb_urls=thumb_urls,
             poster_urls=poster_urls,
             trailer_urls=trailer_urls,
             score=resp.data.reviewSummary.average if resp.data.reviewSummary else None,
             score_max=_SCORE_MAX,
-            score_count=resp.data.reviewSummary.total if resp.data.reviewSummary else None,
+            score_count=resp.data.reviewSummary.total if resp.data.reviewSummary else None,  # (fork)
             directors=[d.name for d in data.directors if d.name],
             extrafanart=extrafanart,
             source_url=url,
@@ -1395,11 +1395,11 @@ class DmmCrawler(Crawler):
                     pass
 
         # 通販柜台的「発売日」是实体版发售日; 月額 / プレミアム 页的「配信開始日」是配信日.
-        digital_raw = extract_text(
+        digital_raw = extract_text(  # (fork)
             html,
             f"{_multi}//dt[contains(text(),'配信開始日')]/{_dd_span}",
             f"{_single}//dt[contains(text(),'配信開始日')]/{_dd_span}",
-            "//td[contains(text(),'配信開始日')]/following-sibling::td/text()",
+            "//td[contains(text(),'配信開始日')]/following-sibling::td/text()",  # (fork)
         )
         sale_raw = extract_text(
             html,
@@ -1408,7 +1408,7 @@ class DmmCrawler(Crawler):
             "//td[contains(text(),'発売日')]/following-sibling::td/text()",
             "//th[contains(text(),'発売日')]/following-sibling::td/text()",
         )
-        digital = self._parse_release(digital_raw)
+        digital = self._parse_release(digital_raw)  # (fork)
         sale = self._parse_release(sale_raw)
         release_reissue: str | None = None
         if _parse_category(url) is Category.MONO:
@@ -1523,7 +1523,7 @@ class DmmCrawler(Crawler):
             '//script[@type="application/ld+json"]/text()',
         )
         score = self._parse_score(score_text)
-        score_count = self._parse_count(extract_text(html, _REVIEW_COUNT_XPATH))
+        score_count = self._parse_count(extract_text(html, _REVIEW_COUNT_XPATH))  # (fork)
         if score is None and json_ld_text:
             try:
                 ld = json.loads(json_ld_text)
@@ -1537,11 +1537,11 @@ class DmmCrawler(Crawler):
             number=number,
             title=title or None,
             actors=film_actors(actors),
-            partial=[partial.CAST] if cast_missing else [],
+            partial=[partial.CAST] if cast_missing else [],  # (fork)
             studio=studio or None,
             publisher=publisher or None,
             release=release,
-            release_physical=release_physical,
+            release_physical=release_physical,  # (fork)
             release_digital=release_digital,
             release_reissue=release_reissue,
             runtime=runtime,
@@ -1553,7 +1553,7 @@ class DmmCrawler(Crawler):
             poster_urls=poster_urls,
             score=score,
             score_max=_SCORE_MAX,
-            score_count=score_count,
+            score_count=score_count,  # (fork)
             directors=directors,
             extrafanart=extrafanart,
             source_url=url,
@@ -1583,7 +1583,7 @@ class DmmCrawler(Crawler):
         actors = extract_all_texts(
             html, "//span[@id='performer']/a/text()", "//td[contains(text(),'出演者')]/following-sibling::td/a/text()"
         )
-        actors = drop_ui_labels(actors)
+        actors = drop_ui_labels(actors)  # (fork)
         tags = extract_all_texts(html, "//td[contains(text(),'ジャンル')]/following-sibling::td/a/text()")
 
         # 页面只引用标准 CDN, 高清副本由 dmm_cdn 推导; 竖版海报取 ps 形态.
@@ -1595,7 +1595,7 @@ class DmmCrawler(Crawler):
         plot = extract_text(html, CSSSelector(".clear p::text"))
         score_text = extract_text(html, "//p[contains(@class,'d-review__average')]/strong/text()")
         score = self._parse_score(score_text)
-        score_count = self._parse_count(extract_text(html, _REVIEW_COUNT_XPATH))
+        score_count = self._parse_count(extract_text(html, _REVIEW_COUNT_XPATH))  # (fork)
 
         return MediaMetadata(
             number=number,
@@ -1613,7 +1613,7 @@ class DmmCrawler(Crawler):
             poster_urls=poster_urls,
             score=score,
             score_max=_SCORE_MAX,
-            score_count=score_count,
+            score_count=score_count,  # (fork)
             directors=directors,
             extrafanart=extrafanart,
             source_url=url,
@@ -1642,9 +1642,9 @@ class DmmCrawler(Crawler):
         if data is None or not data.title:
             return None
 
-        release = _dmm_release_date(data.startDeliveryAt)
+        release = _dmm_release_date(data.startDeliveryAt)  # (fork)
         sample_movie = data.sampleMovie
-        trailer_urls = self._derive_fanza_trailers(sample_movie.url) if sample_movie else []
+        trailer_urls = self._derive_fanza_trailers(sample_movie.url) if sample_movie else []  # (fork)
 
         play_info = data.playInfo
         runtime = int(play_info.duration / 60) if play_info and play_info.duration else None
@@ -1657,7 +1657,7 @@ class DmmCrawler(Crawler):
             actors=film_actors(a.name for a in data.actresses if a.name),
             studio=data.maker.name if data.maker else None,
             publisher=data.label.name if data.label else None,
-            release=release,
+            release=release,  # (fork)
             release_digital=release,
             runtime=runtime,
             tags=[g.name for g in data.genres if g.name],
@@ -1665,10 +1665,10 @@ class DmmCrawler(Crawler):
             plot=data.description or None,
             poster_urls=[data.packageImage] if data.packageImage else [],
             thumb_urls=[data.packageLargeImage] if data.packageLargeImage else [],
-            trailer_urls=trailer_urls,
+            trailer_urls=trailer_urls,  # (fork)
             score=data.reviewSummary.averagePoint if data.reviewSummary else None,
             score_max=_SCORE_MAX,
-            score_count=data.reviewSummary.reviewerCount if data.reviewSummary else None,
+            score_count=data.reviewSummary.reviewerCount if data.reviewSummary else None,  # (fork)
             directors=[d.name for d in data.directors if d.name],
             extrafanart=extrafanart,
             source_url=url,
@@ -1693,7 +1693,7 @@ class DmmCrawler(Crawler):
         if data is None or not data.titleName:
             return None
 
-        release = _dmm_release_date(data.startPublicAt)
+        release = _dmm_release_date(data.startPublicAt)  # (fork)
         directors = [s.staffName for s in data.staffs if s.roleName == "監督"]
         studio_candidates = [
             s.staffName for s in data.staffs if s.roleName in ("制作プロダクション", "制作", "制作著作")
@@ -1706,7 +1706,7 @@ class DmmCrawler(Crawler):
             actors=film_actors((c.actorName for c in data.casts if c.actorName), gender=ActorGender.UNKNOWN),
             studio=studio,
             publisher=studio,
-            release=release,
+            release=release,  # (fork)
             release_digital=release,
             runtime=None,
             tags=[g.name for g in data.genres if g.name],
@@ -1715,7 +1715,7 @@ class DmmCrawler(Crawler):
             thumb_urls=[data.packageImage] if data.packageImage else [],
             score=data.reviewSummary.averagePoint if data.reviewSummary else None,
             score_max=_SCORE_MAX,
-            score_count=data.reviewSummary.reviewerCount if data.reviewSummary else None,
+            score_count=data.reviewSummary.reviewerCount if data.reviewSummary else None,  # (fork)
             directors=directors,
             source_url=url,
             external_id=url,
@@ -1835,7 +1835,7 @@ class DmmCrawler(Crawler):
         cleaned = re.sub(r"^(?:d\d+|\d+)", "", cid)
         return cleaned if cleaned[:1].isalpha() else cid
 
-    @staticmethod
+    @staticmethod  # (fork)
     def _align_number(result: MediaMetadata | None, number: str) -> MediaMetadata | None:
         """通販 cid 推不出前缀里的数字 (``t2800595`` 无从知道是 T28-595); 候选页已按检索番号的 cid 形态筛过, 拼起来的 cid 与检索番号一致而前缀拆法不同时
         直接用检索时的番号."""
@@ -1864,7 +1864,7 @@ class DmmCrawler(Crawler):
         cleaned = re.sub(r"^[a-z]_\d+", "", cleaned)
         cleaned = re.sub(r"(so|sp|tk|hd|hhb|hib)$", "", cleaned)
 
-        if not retail:
+        if not retail:  # (fork)
             # 配信: 数字段超过 5 位时前面的数字并进前缀 (t2800595 → T28-595), 编号去补零.
             parts = split_digital_cid(cleaned)
             if parts is None:
@@ -1875,7 +1875,7 @@ class DmmCrawler(Crawler):
         if not match:
             return cid.upper()
         prefix, zeros, digits = match.groups()
-        return f"{prefix.upper()}-{zeros + digits}"
+        return f"{prefix.upper()}-{zeros + digits}"  # (fork)
 
     @staticmethod
     def _parse_runtime(text: str) -> int | None:
@@ -1892,7 +1892,7 @@ class DmmCrawler(Crawler):
         match = re.search(r"(\d{4}-\d{1,2}-\d{1,2})", text)
         return match.group(1) if match else None
 
-    @staticmethod
+    @staticmethod  # (fork)
     def _parse_count(text: str) -> int | None:
         """评分人数: 非整数或非正数视为没有."""
         try:
@@ -1920,6 +1920,6 @@ class DmmCrawler(Crawler):
         mp4_url = hls_url.replace("hlsvideo", "litevideo")
         cid_match = re.search(r"/([^/]+)/playlist\.m3u8", mp4_url)
         if not cid_match:
-            return []
+            return []  # (fork)
         cid = cid_match.group(1)
-        return [mp4_url.replace("playlist.m3u8", f"{cid}_{tier}_w.mp4") for tier in DMM_WIDE_TIERS]
+        return [mp4_url.replace("playlist.m3u8", f"{cid}_{tier}_w.mp4") for tier in DMM_WIDE_TIERS]  # (fork)

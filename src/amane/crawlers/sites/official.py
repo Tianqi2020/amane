@@ -149,7 +149,7 @@ MANUFACTURER_SERIES: dict[Manufacturer, list[str]] = {
         "mdfd",
         "rmwd",
         "miab",
-        "mida",
+        "mida",  # (fork)
     ],
     Manufacturer.MADONNA: [
         "juvr",
@@ -168,7 +168,7 @@ MANUFACTURER_SERIES: dict[Manufacturer, list[str]] = {
         "mdon",
         "obe",
         "jums",
-        "jur",
+        "jur",  # (fork)
     ],
     Manufacturer.WANZ_FACTORY: ["wavr", "waaa", "bmw", "wanz"],
     Manufacturer.IDEA_POCKET: [
@@ -191,11 +191,11 @@ MANUFACTURER_SERIES: dict[Manufacturer, list[str]] = {
         "kipx",
     ],
     Manufacturer.KIRAKIRA: ["kivr", "blk", "kibd", "kifd", "kird", "kisd", "set"],
-    Manufacturer.EBODY: ["ebvr", "ebod", "mkck", "eyan", "ebwh"],
+    Manufacturer.EBODY: ["ebvr", "ebod", "mkck", "eyan", "ebwh"],  # (fork)
     Manufacturer.BI: ["cjvr", "cjod", "bbi", "bib", "cjob", "beb", "bid", "bist", "bwb"],
-    Manufacturer.PREMIUM_BEAUTY: ["prvr", "pgd", "pred", "pbd", "pjd", "prtd", "pxd", "pid", "ptv", "prst"],
+    Manufacturer.PREMIUM_BEAUTY: ["prvr", "pgd", "pred", "pbd", "pjd", "prtd", "pxd", "pid", "ptv", "prst"],  # (fork)
     Manufacturer.MIMAN: ["mmvr", "mmnd", "mmxd", "aom"],
-    Manufacturer.TAMEIKEGORO: ["mevr", "meyd", "mbyd", "mdyd", "mnyd", "mfyd"],
+    Manufacturer.TAMEIKEGORO: ["mevr", "meyd", "mbyd", "mdyd", "mnyd", "mfyd"],  # (fork)
     Manufacturer.FITCH: ["fcvr", "jufe", "jufd", "jfb", "juny", "nyb", "finh", "gcf", "nima", "fpre"],
     Manufacturer.KAWAII: ["kavr", "cawd", "kwbd", "kawd", "kwsr", "kwsd", "kane"],
     Manufacturer.BEFREE: ["bf"],
@@ -213,7 +213,7 @@ MANUFACTURER_SERIES: dict[Manufacturer, list[str]] = {
         "sspd",
         "atad",
         "azsd",
-        "yuj",
+        "yuj",  # (fork)
     ],
     Manufacturer.MKO_LABO: ["mvr", "mism", "emlb"],
     Manufacturer.DAS: ["dsvr", "dass", "dazd", "dasd", "pla"],
@@ -223,11 +223,11 @@ MANUFACTURER_SERIES: dict[Manufacturer, list[str]] = {
     Manufacturer.V: ["vvvd", "vicd", "vizd", "vspd"],
     Manufacturer.TOSATSU: ["clvr", "stol", "club"],
     Manufacturer.BIBIAN: ["bbvr", "bban"],
-    Manufacturer.HONNAKA: ["hnvr", "hmn", "hndb", "hnd", "krnd", "hnky", "hnjc", "hnse", "hnds"],
+    Manufacturer.HONNAKA: ["hnvr", "hmn", "hndb", "hnd", "krnd", "hnky", "hnjc", "hnse", "hnds"],  # (fork)
     Manufacturer.ROOKIE: ["rvr", "rbb", "rki"],
-    Manufacturer.NANPA_JAPAN: ["njvr", "nnpj", "npjb", "npjs"],
+    Manufacturer.NANPA_JAPAN: ["njvr", "nnpj", "npjb", "npjs"],  # (fork)
     Manufacturer.HAJIME_KIKAKU: ["hjbb", "hjmo", "avgl"],
-    Manufacturer.HUNTER: ["huntb", "hunta", "hunt", "hunbl", "royd", "tysf", "hublk", "huntc", "hhkl"],
+    Manufacturer.HUNTER: ["huntb", "hunta", "hunt", "hunbl", "royd", "tysf", "hublk", "huntc", "hhkl"],  # (fork)
 }
 
 
@@ -256,7 +256,7 @@ MANUFACTURER_ALIASES: dict[Manufacturer, list[str]] = {
     Manufacturer.OPERA: ["OPERA", "Opera"],
     Manufacturer.PREMIUM_BEAUTY: ["プレミアム", "Premium Beauty", "PREMIUM", "Premium"],
     Manufacturer.ROOKIE: ["Rookie"],
-    Manufacturer.S1: ["S1 NO.1 STYLE", "S1", "エスワン", "S1 No.1 Style", "エスワンナンバーワンスタイル"],
+    Manufacturer.S1: ["S1 NO.1 STYLE", "S1", "エスワン", "S1 No.1 Style", "エスワンナンバーワンスタイル"],  # (fork)
     Manufacturer.TAMEIKEGORO: ["溜池ゴロー", "溜池五郎", "溜池GORO", "Tameikegoro", "TAMEIKE"],
     Manufacturer.TOSATSU: ["変態紳士倶楽部", "变态绅士俱乐部"],
     Manufacturer.V: ["ヴィ", "V"],
@@ -342,7 +342,7 @@ def _poster_urls(thumb_url: str | None) -> list[str]:
     return []
 
 
-_SOFT_404_TITLE = re.compile(r"^\s*404\s*[|｜]")
+_SOFT_404_TITLE = re.compile(r"^\s*404\s*[|｜]")  # (fork)
 _SOFT_404_TEXT = "お探しのページは、移動または削除された可能性があります"
 
 
@@ -365,7 +365,7 @@ class OfficialCrawler(Crawler):
     def profile(cls) -> CrawlerProfile:
         return CrawlerProfile(
             name=SiteName.OFFICIAL,
-            studio_official=True,
+            studio_official=True,  # (fork)
             base_url="",
             urls=[f"https://{d}" for d in MANUFACTURER_DOMAINS.values()],
             traits=frozenset({SourceTrait.NEEDS_PARTIAL}),
@@ -382,7 +382,7 @@ class OfficialCrawler(Crawler):
         domain = MANUFACTURER_DOMAINS[configured] if configured else next(iter(MANUFACTURER_DOMAINS.values()))
         return await probe_get(self.client.web_client, f"https://{domain}", cookies=self.cookies, headers=self.headers)
 
-    @override
+    @override  # (fork)
     def accepts(self, query: SearchQuery) -> bool:
         """能解析出制作商官网才查; 解析不出本来就不发请求, 在引擎处跳过省掉每部一条的 search miss 日志.
 
@@ -401,7 +401,7 @@ class OfficialCrawler(Crawler):
     @override
     async def _scrape(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:
         text = await self.client.get_html(url)
-        if is_soft_404(text):
+        if is_soft_404(text):  # (fork)
             # 官网撤下的旧作: 状态码 200 的「404」页, 是确定的「站内没有」, 不是解析失败 (Q45); 存档兜底据此放行.
             self.logger.info("official page not found (soft 404)", url=url)
             raise SourceError(FailureReason.NOT_FOUND, detail=url)
@@ -410,7 +410,7 @@ class OfficialCrawler(Crawler):
             self.logger.warning("extract number failed", url=url)
         return result
 
-    @classmethod
+    @classmethod  # (fork)
     def parse_detail_page(cls, text: str, url: str) -> MediaMetadata | None:
         """官网详情页 HTML → 元数据; 解析不出品番返回 ``None``. 网页存档里的同构旧页 (``wayback_official``) 共用."""
         html = Selector(text=text)
@@ -439,7 +439,7 @@ class OfficialCrawler(Crawler):
         runtime_text = extract_text(
             html, '//div[@class="th"][contains(text(),"収録時間")]/following-sibling::div[@class="td"]//p/text()'
         )
-        runtime = cls._parse_minutes(runtime_text) if runtime_text else None
+        runtime = cls._parse_minutes(runtime_text) if runtime_text else None  # (fork)
 
         tags = extract_all_texts(
             html,
@@ -471,7 +471,7 @@ class OfficialCrawler(Crawler):
             html, '//div[@class="th"][contains(text(),"シリーズ")]/following-sibling::div[@class="item"]//a/text()'
         )
 
-        studio = cls._row_value(html, "メーカー") or cls._extract_studio(html)
+        studio = cls._row_value(html, "メーカー") or cls._extract_studio(html)  # (fork)
         publisher = cls._row_value(html, "レーベル")
 
         return MediaMetadata(
@@ -479,9 +479,9 @@ class OfficialCrawler(Crawler):
             title=title or None,
             actors=film_actors(actors),
             studio=studio or None,
-            publisher=publisher or None,
+            publisher=publisher or None,  # (fork)
             release=release or None,
-            release_physical=release or None,
+            release_physical=release or None,  # (fork)
             runtime=runtime,
             tags=tags,
             series=series or None,

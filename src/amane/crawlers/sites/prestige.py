@@ -60,7 +60,7 @@ class SkuPrefix(StrEnum):
     PTKT = "PTKT"
     WTKT = "WTKT"
     JTKT = "JTKT"
-    SHA = "SHA"
+    SHA = "SHA"  # (fork)
 
 
 #: 剥离顺序按前缀长度降序. 现有前缀互不为前缀, 顺序不影响结果; 按长度排是给「新前缀包含旧前缀」留出正确性,
@@ -240,7 +240,7 @@ class PrestigeCrawler(Crawler):
 
     @classmethod
     def profile(cls) -> CrawlerProfile:
-        return CrawlerProfile(
+        return CrawlerProfile(  # (fork)
             name=SiteName.PRESTIGE,
             studio_official=True,
             base_url="https://www.prestige-av.com",
@@ -302,11 +302,12 @@ class PrestigeCrawler(Crawler):
         for via, lookup in (("index", self._from_index), ("direct", self._from_direct), ("search", self._from_search)):
             hit = await lookup(number)
             if hit is not None:
+                # (fork)
                 self.logger.info("search hit", number=number, sku_id=hit.sku_id, product_uuid=hit.product_uuid, via=via)
                 # 检索得到的是取详情用的 API 地址, 商品页地址在 _scrape 里由 SKU 组装.
                 return self._product_api_url(hit.product_uuid)
 
-        self.logger.info("search miss", number=number)
+        self.logger.info("search miss", number=number)  # (fork)
         return None
 
     async def _from_index(self, number: str) -> SkuHit | None:
@@ -483,9 +484,9 @@ class PrestigeCrawler(Crawler):
             number=number,
             title=title or None,
             actors=film_actors(actors),
-            studio=maker_name or "プレステージ",
+            studio=maker_name or "プレステージ",  # (fork)
             publisher=label_name or maker_name or None,
-            release=release_physical,
+            release=release_physical,  # (fork)
             release_physical=release_physical,
             runtime=runtime,
             tags=tags,

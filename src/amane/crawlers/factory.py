@@ -33,7 +33,7 @@ if TYPE_CHECKING:
 logger = structlog.get_logger()
 
 
-def _profile_urls(cls: type[Crawler] | type[ActorCrawler]) -> list[str]:
+def _profile_urls(cls: type[Crawler] | type[ActorCrawler]) -> list[str]:  # (fork)
     profile = cls.profile()
     return [profile.base_url, *profile.urls]
 
@@ -105,13 +105,13 @@ class CrawlerFactory:
         self._gfriends_repo = gfriends_repo
         self._plugin_manager = plugin_manager
         self._plugin_configs = plugin_configs or {}
-        self._nfo_tag_rules = nfo_tag_rules
+        self._nfo_tag_rules = nfo_tag_rules  # (fork)
         self._minnano_reuse = minnano_reuse
         self._catalog_mono_cids = catalog_mono_cids
         self._instances: dict[str, Crawler | FilmSourceProvider] = {}
         self._actor_instances: dict[str, ActorCrawler] = {}
 
-    @property
+    @property  # (fork)
     def r18_db(self) -> R18Database | None:
         """r18dev 本地库 (未配置为 None); 给查重取人名读音."""
         return self._r18_db
@@ -125,7 +125,7 @@ class CrawlerFactory:
         cls = registry.get(name)
         if cls is not None:
             site_config = self._site_configs.get(name)
-            profile = cls.profile()
+            profile = cls.profile()  # (fork)
             client = self._http.for_source(
                 name,
                 site_config,
@@ -221,7 +221,7 @@ class CrawlerFactory:
         site_config = self._site_configs.get(name)
         # 与影片爬虫同一套: profile 声明的已知过盾 (needs_browser) 与登录探测一并带上, 遇盾升级浏览器后端、
         # 年龄确认 / 登录 cookie 的处理都复用 HttpClient, 演员路径不另写一套.
-        profile = cls.profile()
+        profile = cls.profile()  # (fork)
         client = self._http.for_source(
             name,
             site_config,

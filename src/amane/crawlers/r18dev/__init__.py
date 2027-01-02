@@ -12,7 +12,7 @@ __all__ = [
     "R18Unavailable",  # (fork)
     "RemoteMeta",
     "content_id_candidates",
-    "is_connection_error",
+    "is_connection_error",  # (fork)
     "read_failure",
     "report_read_failure",
     "to_metadata",

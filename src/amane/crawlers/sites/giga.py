@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 # 站点把搜索结果放在 ``div.thumBox`` 内, 条目的商品链接固定指向商品页; 锚点顺序不固定, 按前缀过滤.
 _PRODUCT_PATH = "/product/index.php"
 #: 结果卡片文字 / 图片地址里的品番 (``THPA-17`` / ``thpa_017``).
-_CARD_NUMBER = re.compile(r"(?<![A-Za-z0-9])([A-Za-z]{2,6})[-_ ]?(\d{2,5})(?!\d)")
+_CARD_NUMBER = re.compile(r"(?<![A-Za-z0-9])([A-Za-z]{2,6})[-_ ]?(\d{2,5})(?!\d)")  # (fork)
 # 年龄确认入口: 没领到它的会话时, 检索与商品页都换成年龄页 (状态码仍是 200).
 _AGE_GATE_PATH = "/cookie_set.php"
 _SESSION_COOKIE = "PHPSESSID"
@@ -73,6 +73,7 @@ class GigaCrawler(Crawler):
 
     @classmethod
     def profile(cls) -> CrawlerProfile:
+        # (fork)
         return CrawlerProfile(name=SiteName.GIGA, base_url="https://www.giga-web.jp", number_prefixes=GIGA_PREFIXES)
 
     async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
@@ -133,13 +134,13 @@ class GigaCrawler(Crawler):
             )
         )
 
-        release = extract_text(html, self._work_field("DVDリリース日")) or None
+        release = extract_text(html, self._work_field("DVDリリース日")) or None  # (fork)
         return MediaMetadata(
             number=extract_text(html, self._work_field("作品番号")),
             title=title,
             actors=film_actors(actors),
             studio="GIGA",
-            release=release,
+            release=release,  # (fork)
             release_physical=release,
             runtime=self._parse_runtime(extract_text(html, self._work_field("収録時間"))),
             tags=tags,
@@ -172,7 +173,7 @@ class GigaCrawler(Crawler):
         (fork) 这一步不转浏览器 / 过盾: 要读应答头里的 Set-Cookie 放进直连通道, 渲染结果给不出; solver 也不转发 Referer
         (缺了它检索与商品页回首页, 会被当成「没有」). 被质询时按取页失败抛出 (可重试).
         """
-        resp = await self.client.request(
+        resp = await self.client.request(  # (fork)
             "GET", f"{self.base_url}{_AGE_GATE_PATH}", headers=self._referer(), allow_redirects=False
         )
         return _issued_session(resp.headers)

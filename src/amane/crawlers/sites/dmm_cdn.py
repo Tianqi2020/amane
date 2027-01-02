@@ -78,6 +78,7 @@ def poster_image_candidates(poster_url: str) -> list[str]:
 
 
 def poster_candidates(cover_url: str) -> list[str]:
+    # (fork)
     """封面地址 (pl 形态) → 竖版海报候选; 不是 pl 形态时返回空. 只给高清图床的 ps, 不给 pics 的小预览图 (见 ``_is_preview_thumb``)."""
     url = _strip_transform(cover_url)
     if not url.endswith(_THUMB_SUFFIX):

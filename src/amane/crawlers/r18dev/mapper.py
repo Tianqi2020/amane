@@ -41,7 +41,7 @@ def _generate_gallery(first: str | None, last: str | None) -> list[str]:
     return [f"{PICS_CDN}/{base}-{n}.jpg" for n in range(first_num, last_num + 1)]
 
 
-def _covers(v: R18Video) -> tuple[list[str], list[str]]:
+def _covers(v: R18Video) -> tuple[list[str], list[str]]:  # (fork)
     """(封面候选, 海报候选): jacket_full 作封面, jacket_thumb 作海报; dump 不存域名与扩展名, 这里补全."""
     poster_urls = poster_image_candidates(f"{PICS_CDN}/{v.jacket_thumb_url}.jpg") if v.jacket_thumb_url else []
     jacket_path = v.jacket_full_url or v.jacket_thumb_url
@@ -77,7 +77,7 @@ def to_metadata(detail: R18VideoDetail, number: str, language: Language | None =
         plot = v.comment_ja or v.comment_en
 
     actors = [
-        *[
+        *[  # (fork)
             FilmActor(name=n, gender=ActorGender.FEMALE, source_person_id=str(p.id) if p.id is not None else None)
             for p in detail.actresses
             if (n := p.best(language))
@@ -92,7 +92,7 @@ def to_metadata(detail: R18VideoDetail, number: str, language: Language | None =
     series = detail.series.best(language) if detail.series else None
 
     # 同号的配信行与通販行都取: 主行 (配信优先) 给文字与关联表, 通販行给实体发售日, 封面通販的排前.
-    mono = v if v.service_code == "mono" else detail.mono_video
+    mono = v if v.service_code == "mono" else detail.mono_video  # (fork)
     digital = v if v.service_code == "digital" else None
     release_physical = mono.release_date.isoformat() if mono and mono.release_date else None
     release_digital = digital.release_date.isoformat() if digital and digital.release_date else None
@@ -113,15 +113,15 @@ def to_metadata(detail: R18VideoDetail, number: str, language: Language | None =
         actors=actors,
         studio=studio,
         publisher=publisher,
-        maker_id=detail.maker.id if detail.maker else None,
+        maker_id=detail.maker.id if detail.maker else None,  # (fork)
         label_id=detail.label.id if detail.label else None,
         release=release,
-        release_physical=release_physical,
+        release_physical=release_physical,  # (fork)
         release_digital=release_digital,
         runtime=v.runtime_mins or (mono.runtime_mins if mono is not None else None),
         tags=tags,
         series=series,
-        series_id=str(detail.series.id) if detail.series and detail.series.id is not None else None,
+        series_id=str(detail.series.id) if detail.series and detail.series.id is not None else None,  # (fork)
         plot=plot or None,
         poster_urls=poster_urls,
         thumb_urls=thumb_urls,
@@ -131,6 +131,6 @@ def to_metadata(detail: R18VideoDetail, number: str, language: Language | None =
         source_url=None,
         directors=directors,
         extrafanart=extrafanart,
-        edition=detail.edition,
+        edition=detail.edition,  # (fork)
         edition_candidates=detail.edition_candidates,
     )

@@ -57,10 +57,10 @@ class JavBusCrawler(Crawler):
             same_origin_referer=True,
         )
 
-    picks_by_file_evidence = True
+    picks_by_file_evidence = True  # (fork)
 
     async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
-        urls = await self._search_all(query, options)
+        urls = await self._search_all(query, options)  # (fork)
         return urls[0] if urls else None
 
     async def _search_all(self, query: SearchQuery, options: FetchOptions | None = None) -> list[str]:
@@ -68,17 +68,17 @@ class JavBusCrawler(Crawler):
         last_error: RequestError | None = None
         for number in number_variants(query.number):
             try:
-                urls = await self._search_number(number, query.number)
+                urls = await self._search_number(number, query.number)  # (fork)
             except RequestError as exc:
                 last_error = exc
                 continue
-            if urls:
+            if urls:  # (fork)
                 return urls
         if last_error is not None:
             raise last_error
-        return []
+        return []  # (fork)
 
-    async def _search_number(self, number: str, query_number: str) -> list[str]:
+    async def _search_number(self, number: str, query_number: str) -> list[str]:  # (fork)
         # 先尝试直接访问详情页. 同号有好几部片时站点给每部另起 ``番号_日期`` 的地址, 直达地址多半 404, 回退检索时全部列出.
         direct_url = f"{self.base_url}/{number}"
         try:
@@ -89,7 +89,7 @@ class JavBusCrawler(Crawler):
             html = Selector(text=text)
             title = extract_text(html, "//h3/text()")
             if title:
-                return [direct_url]
+                return [direct_url]  # (fork)
 
         # 未命中则回退搜索. 站内检索为模糊匹配, 会返回番号相近的条目, 因此逐条比对结果 <date> 中的
         # 番号, 不取首条.
@@ -100,7 +100,7 @@ class JavBusCrawler(Crawler):
             # 检索词一条也匹配不上时站点直接 404, 与直达 404 同义, 判无此番号; 其余失败照旧上报.
             if exc.http_status != 404:
                 raise
-            return []
+            return []  # (fork)
         html = Selector(text=text)
         candidates = [
             (urljoin(self.base_url, href), found)
@@ -111,7 +111,7 @@ class JavBusCrawler(Crawler):
         if not candidates and _STRICT.get():  # (fork) 真没有时站点回 404
             raise broken_detail_error(text, search_url)
         index = select_number_index([found for _, found in candidates], query_number)
-        if index is None:
+        if index is None:  # (fork)
             return []
         # 与选中条目同一个番号写法的全部条目 (同号的另一部片), 站内排序.
         same = [url for url, found in candidates if select_number_index([found], candidates[index][1]) is not None]
@@ -123,13 +123,13 @@ class JavBusCrawler(Crawler):
 
         title = extract_text(html, "//h3/text()")
         if not title:
-            return self._unreadable(text, url)
+            return self._unreadable(text, url)  # (fork)
 
         number = extract_text(
             html, '//span[@class="header"][contains(text(), "識別碼:")]/following-sibling::span/text()'
         )
         if not number:
-            return self._unreadable(text, url)
+            return self._unreadable(text, url)  # (fork)
 
         actors = extract_all_texts(html, '//div[@class="star-name"]/a/text()')
 
@@ -162,7 +162,7 @@ class JavBusCrawler(Crawler):
             release=release,
             runtime=runtime,
             tags=tags,
-            series=None
+            series=None  # (fork)
             if is_single_latin_letter(series)
             else (series or None),  # 单字母系列名是 javbus 的占位 (NHDTB-702 的 ``B``)
             directors=directors,

@@ -421,19 +421,20 @@ _NETWORK_IDLE_TIMEOUT_MS = 3000.0
 
 @dataclass
 class RenderPolicy:
+    # (fork)
     """按来源的浏览器策略; 派生视图共享同一份 ``memory`` (已确认被质询挡住的来源, 带过期与 cookie 签名)."""
 
     mode: BrowserMode
-    memory: ChallengeMemory
+    memory: ChallengeMemory  # (fork)
     available: Callable[[], bool]
 
-    def should_render(self, scope: str, signature: str = "", *, preset: bool = False) -> bool:
+    def should_render(self, scope: str, signature: str = "", *, preset: bool = False) -> bool:  # (fork)
         """``preset``: 视图自己的「已知必须过盾」, 不进共享记忆."""
         if self.mode is BrowserMode.ALWAYS:
             return True
-        return self.mode is BrowserMode.AUTO and (preset or self.memory.active(scope, signature))
+        return self.mode is BrowserMode.AUTO and (preset or self.memory.active(scope, signature))  # (fork)
 
-    def can_escalate(self) -> bool:
+    def can_escalate(self) -> bool:  # (fork)
         """直连遇质询时调用方是否能转浏览器: 只有 auto 且有可用后端才能, 此时直连层可以对质询快速失败."""
         return self.mode is BrowserMode.AUTO and self.available()
 
@@ -441,7 +442,7 @@ class RenderPolicy:
         """直连结果命中 Cloudflare 挑战且策略允许时, 记下该 scope (与当前 cookie 签名) 并返回 True."""
         if reason is not FailureReason.CLOUDFLARE_CHALLENGE or not self.can_escalate():
             return False
-        self.memory.add(scope, signature)
+        self.memory.add(scope, signature)  # (fork)
         return True
 
 
@@ -455,9 +456,9 @@ class HttpClient:
         *,
         source: str | None = None,
         browser_mode: BrowserMode = BrowserMode.AUTO,
-        browser_backend: Sequence[BrowserBackendName] | None = None,
+        browser_backend: Sequence[BrowserBackendName] | None = None,  # (fork)
         browser_timeout: float = 30000.0,
-        browser_required: ChallengeMemory | None = None,
+        browser_required: ChallengeMemory | None = None,  # (fork)
         needs_browser: bool = False,
         solver_only: bool = False,
         default_cookies: Mapping[str, str] | None = None,
@@ -469,7 +470,7 @@ class HttpClient:
         session: SiteSession | None = None,
     ):
         self._web = web
-        self._sessions = sessions
+        self._sessions = sessions  # (fork)
         # 当前有效的 cookie 与登录熔断状态: 配了会话仓库的站点与仓库共享 (服务器下发的新值回写在这里), 否则只是构造时的一份快照.
         self._own_session = session or SiteSession(source or "", default_cookies, default_cookie_expires)
         if login_probe is not None and login_probe.login_cookie_names:
@@ -481,11 +482,11 @@ class HttpClient:
         self._browser_proxy = browser_proxy
         self._browser = browser
         self._source = source
-        self._browser_backend = tuple(browser_backend) if browser_backend else None
+        self._browser_backend = tuple(browser_backend) if browser_backend else None  # (fork)
         self._browser_timeout = browser_timeout
-        self._own_policy = RenderPolicy(
+        self._own_policy = RenderPolicy(  # (fork)
             mode=browser_mode,
-            memory=browser_required if browser_required is not None else ChallengeMemory(),
+            memory=browser_required if browser_required is not None else ChallengeMemory(),  # (fork)
             available=lambda: browser is not None and browser.has_usable_backend(browser_backend),
         )
         self._needs_browser = needs_browser
@@ -616,7 +617,7 @@ class HttpClient:
         (fork) ``solver_only`` (``CrawlerProfile.solver_only``): 视图取 HTML 只经过盾服务; 没有来源配置也照样锁住 (按默认站点配置派生).
         """
         if config is None:
-            if not solver_only:
+            if not solver_only:  # (fork)
                 return self
             from ..config import SiteConfig  # noqa: PLC0415  # 成环: config 依赖回本模块
 
@@ -628,7 +629,7 @@ class HttpClient:
             browser_mode=config.use_browser,
             browser_backend=config.browser_backend,
             browser_timeout=self._browser_timeout,
-            browser_required=self._own_policy.memory,
+            browser_required=self._own_policy.memory,  # (fork)
             needs_browser=needs_browser,
             solver_only=solver_only,
             default_cookies=config.cookie,
@@ -821,7 +822,7 @@ class HttpClient:
         cookies: dict[str, str] | None = None,
         encoding: str = "utf-8",
     ) -> str:
-        self._reject_solver_only(url)
+        self._reject_solver_only(url)  # (fork)
         return await self._web.get_text(
             url, headers=headers, cookies=self._cookie_source(url, cookies), encoding=encoding
         )
@@ -863,7 +864,7 @@ class HttpClient:
         if self._solver_only:  # (fork) 不直连, 不看质询记忆与 cookie
             return await self._render(url, headers=headers, cookies=cookies, wait_for=wait_for)
         scope = self._scope(url)
-        signature = self._signature()
+        signature = self._signature()  # (fork)
         if self._policy.mode is BrowserMode.ALWAYS or self._preset():
             return await self._render(url, headers=headers, cookies=cookies, wait_for=wait_for)
         if self._policy.memory.active(scope, signature) and self._policy.mode is BrowserMode.AUTO:
@@ -948,13 +949,13 @@ class HttpClient:
         if reason is not None:
             _drop_captured_since(mark)
         if reason is None:
-            if probe:
+            if probe:  # (fork)
                 self._policy.memory.discard(scope)
                 logger.info("challenge memory cleared by direct probe", scope=scope)
             if wait_for is not None:
                 logger.debug("wait_for ignored on direct response", url=url, selector=wait_for)
             return text
-        if may_escalate and self._policy.escalate(scope, reason, signature):
+        if may_escalate and self._policy.escalate(scope, reason, signature):  # (fork)
             return await self._render(url, headers=headers, cookies=cookies, wait_for=wait_for)
         raise SourceError(reason, detail=url)
 
@@ -968,14 +969,14 @@ class HttpClient:
         encoding: str = "utf-8",
     ) -> str:
         """表单 POST 取 HTML. 浏览器渲染只提供 GET, 该路径一律直连, 拦截判定与 ``get_html`` 相同."""
-        self._reject_solver_only(url)
+        self._reject_solver_only(url)  # (fork)
         mark = _captured_count()
         text = await self._web.post_text(
             url, data=data, headers=headers, cookies=self._cookie_source(url, cookies), encoding=encoding
         )
         reason = classify_block(text)
         if reason is not None:
-            _drop_captured_since(mark)
+            _drop_captured_since(mark)  # (fork)
             raise SourceError(reason, detail=url)
         return text
 
@@ -1027,16 +1028,16 @@ class HttpClient:
         *,
         headers: dict[str, str] | None = None,
         cookies: dict[str, str] | None = None,
-        fail_fast_statuses: frozenset[int] | None = None,
+        fail_fast_statuses: frozenset[int] | None = None,  # (fork)
     ) -> Any:
-        self._reject_solver_only(url)
+        self._reject_solver_only(url)  # (fork)
         if fail_fast_statuses is None:
             return await self._web.get_json(url, headers=headers, cookies=self._cookie_source(url, cookies))
         return await self._web.get_json(
             url, headers=headers, cookies=self._cookie_source(url, cookies), fail_fast_statuses=fail_fast_statuses
         )
 
-    async def get_bytes(
+    async def get_bytes(  # (fork)
         self,
         url: str,
         *,
@@ -1057,9 +1058,9 @@ class HttpClient:
         *,
         json: Any,
         headers: dict[str, str] | None = None,
-        cookies: dict[str, str] | None = None,
+        cookies: dict[str, str] | None = None,  # (fork)
     ) -> Any:
-        self._reject_solver_only(url)
+        self._reject_solver_only(url)  # (fork)
         return await self._web.post_json(url, json=json, headers=headers, cookies=self._cookie_source(url, cookies))
 
     async def _render(
@@ -1121,10 +1122,10 @@ class HttpClient:
             raise RequestError(
                 url, failure or RequestFailure(kind=FailureKind.UNEXPECTED, message="browser fetch failed")
             )
-        reason = _page_block(html)
+        reason = _page_block(html)  # (fork)
         if reason is not None:
             raise SourceError(reason, detail=url)
-        capture = _detail_sink()
+        capture = _detail_sink()  # (fork)
         if capture is not None:
             capture(
                 method="GET",
@@ -1147,9 +1148,9 @@ class HttpClient:
     ) -> ConnectivityOutcome:
         """按本视图的请求形态探测: 渲染视图经浏览器, 否则单次 HTTP GET; auto 命中挑战后切换."""
         scope = self._scope(url)
-        if self._solver_only or (not direct and self._should_render(scope)):
+        if self._solver_only or (not direct and self._should_render(scope)):  # (fork)
             return await self._check_rendered(url, headers=headers, cookies=cookies)
-        outcome = await probe_get(
+        outcome = await probe_get(  # (fork)
             self._web,
             url,
             cookies=self._merge_cookies(url, cookies),
@@ -1168,7 +1169,7 @@ class HttpClient:
             await self._render(url, headers=headers, cookies=cookies, network_idle=False)
         except SourceError as exc:
             return ConnectivityOutcome.failed(exc.reason, url=exc.url or url, http_status=exc.http_status)
-        finally:
+        finally:  # (fork)
             pause_bypass.reset(token)
         return ConnectivityOutcome.ok(url, None)
 

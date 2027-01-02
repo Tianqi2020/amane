@@ -63,7 +63,7 @@ class AvbaseCrawler(Crawler):
     def profile(cls) -> CrawlerProfile:
         # 兜底来源 (第三段): 补演员与厂牌 (publisher, 商品的 label: 主链站都没有时, 比旧 NFO 可靠). 站点的标题 / 简介是聚合站的二手改写,
         # 不拿来补主链上已有的缺口.
-        return CrawlerProfile(
+        return CrawlerProfile(  # (fork)
             name=SiteName.AVBASE,
             base_url="https://www.avbase.net",
             traits=frozenset({SourceTrait.RESCUE}),
@@ -83,7 +83,7 @@ class AvbaseCrawler(Crawler):
                 if url:
                     return url
         # 搜不到 = 站内查无此片, 不是请求出错.
-        raise SourceError(FailureReason.NOT_FOUND, detail=number)
+        raise SourceError(FailureReason.NOT_FOUND, detail=number)  # (fork)
 
     async def _search_form(self, term: str, key: str) -> str | None:
         text = await self.client.get_html(f"{self.base_url}/works?q={quote(term)}", cookies=self.cookies)
@@ -228,6 +228,7 @@ def _build_images(products: list[dict[str, Any]]) -> tuple[list[str], list[str],
         cover = _text(product.get("image_url"))
         poster = _text(product.get("thumbnail_url"))
         thumb_urls.extend(image_candidates(cover) if cover else [])
+        # (fork)
         poster_urls.extend(poster_image_candidates(poster) if poster else (poster_candidates(cover) if cover else []))
     return (
         list(dict.fromkeys(poster_urls)),
@@ -437,6 +438,7 @@ def _iteminfo(product: dict[str, Any], key: str) -> str:
 
 
 def parse_runtime(value: str) -> int | None:
+    # (fork)
     """``"143"`` / ``"143分"`` 取分钟数; ``"1:49:00"`` 按时钟串换算; 其它形态不猜."""
     if not value:
         return None

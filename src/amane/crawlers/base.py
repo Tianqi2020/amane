@@ -172,7 +172,7 @@ class CrawlerProfile:
     same_origin_referer: bool = False
     # 该站图片所在的独立图床域 (不在 urls 里, 例如 javdb 的 jdbstatic.com): 域本身与全部子域跟站点走同一个站点级代理.
     # 图床常和站点一样按出口地区放行, 不跟上就会走全局代理被拒 (Q46). 不参与限速, 也不注入 Referer.
-    asset_domains: frozenset[str] = field(default_factory=frozenset)
+    asset_domains: frozenset[str] = field(default_factory=frozenset)  # (fork)
     # 空则影片爬虫视为 film_metadata; 演员爬虫必须显式声明 profile / image.
     capabilities: frozenset[SourceCapability] = field(default_factory=frozenset)
     # 行为开关: 引擎读到某个取值就改变调度或调用方式 (排段 / 多语言 / 文件指纹), 取值见 ``SourceTrait``.
@@ -232,7 +232,7 @@ class CrawlerProfile:
             capabilities=frozenset(self.effective_capabilities()),
             urls=(*self.urls, self.base_url),
             traits=frozenset(str(trait) for trait in self.traits),
-            rescue_fields=frozenset(str(field) for field in self.rescue_fields or ()),
+            rescue_fields=frozenset(str(field) for field in self.rescue_fields or ()),  # (fork)
         )
 
 
@@ -273,7 +273,7 @@ class Crawler(ABC):
         if self.config.base_url:
             self.base_url = self.config.base_url.rstrip("/")
 
-        for k, v in live_cookies(self.config.cookie, self.config.cookie_expires, time.time()).items():
+        for k, v in live_cookies(self.config.cookie, self.config.cookie_expires, time.time()).items():  # (fork)
             self.cookies[k] = v
 
     @property
@@ -323,7 +323,7 @@ class Crawler(ABC):
         lang = options.language if options else None
         t0 = time.monotonic()
 
-        known = await self._fetch_known(query, options)
+        known = await self._fetch_known(query, options)  # (fork)
         if known is not None:
             self.logger.info("known detail url reused", number=number, url=known.source_url, language=lang)
             return known
@@ -336,7 +336,7 @@ class Crawler(ABC):
         else:
             url = await self._search(query, options)
         if not url:
-            self.logger.info("search miss", number=number, language=lang)
+            self.logger.info("search miss", number=number, language=lang)  # (fork)
             return None
         self.logger.info("search hit", number=number, url=url, language=lang)
 

@@ -73,7 +73,7 @@ class SearchQuery:
     file_hash: str | None = None
     content_type: ContentType | None = None
     # 同号有兄弟条目时才有; 没有时为 None, 来源与聚合的行为与没有这个字段时完全一致.
-    hint: SearchHint | None = None
+    hint: SearchHint | None = None  # (fork)
     # 前序聚合结果 (已定值单源标量 + 第一段已抓到的图片地址), 只读; 仅 ``SourceTrait.NEEDS_PARTIAL`` 来源非空.
     # 为 ``None`` 当且仅当本次来源不在第二段; 单源路由下是空对象而非 ``None``.
     partial_result: AggregatedMetadata | None = None
@@ -94,7 +94,7 @@ class SearchQuery:
 @dataclass
 class FetchOptions:
     language: Language | None = None
-    known_url: str | None = None
+    known_url: str | None = None  # (fork)
     """库里已有该站快照、并记着详情页地址时由引擎给出; 声明 ``reuse_known_url`` 的来源直接请求它 (一部片 1 次请求), 404 或番号对不上再退回搜索."""
     known_fields: tuple[str, ...] = ()
     """旧快照里有值的关键字段 (标题 / 演员 / 片商); 已知地址取回的结果缺其中任何一个 (旧快照有、新结果没有) 才退回搜索.
@@ -164,7 +164,7 @@ class FilmActor(BaseModel):
         return normalize_actor_name(value)
 
 
-def film_actors_with_ids(
+def film_actors_with_ids(  # (fork)
     items: Iterable[tuple[str, str | int | None]], *, gender: ActorGender = ActorGender.FEMALE
 ) -> list[FilmActor]:
     """同 ``film_actors``, 但带来源站给的人物编号 (DMM / r18dev 的女优编号, 记进 ``source_person_id``); 编号缺省为空."""
@@ -199,7 +199,7 @@ def normalize_score(score: float, score_max: float | None) -> float:
     return score * DEFAULT_SCORE_MAX / score_max
 
 
-class ArchiveRef(BaseModel):
+class ArchiveRef(BaseModel):  # (fork)
     """来源页是网页存档里的旧快照: 记存档页网址与存档时间 (数据三层的第一层: 外部原始, 标来源与时间)."""
 
     service: str
@@ -263,7 +263,7 @@ class MediaMetadata(BaseModel):
     # 评分满分: 来源量表不同 (5 / 10), 聚合据此归一为十分制. 缺省按 10 计.
     score_max: float | None = None
     # 评分人数: None 表示来源不提供; 非正数视为没有, 聚合据此给各站加权.
-    score_count: int | None = None
+    score_count: int | None = None  # (fork)
     external_id: str | None = None
     source_url: str | None = None
     directors: list[str] = Field(default_factory=list)

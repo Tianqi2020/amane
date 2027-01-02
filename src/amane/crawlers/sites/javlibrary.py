@@ -62,7 +62,7 @@ _DETAIL_PAGE_KEEP = 8
 
 
 class JavLibraryCrawler(Crawler):
-    @property
+    @property  # (fork)
     def _detail_pages(self) -> dict[str, str]:
         pages: dict[str, str] | None = vars(self).get("_detail_pages_store")
         if pages is None:
@@ -72,7 +72,7 @@ class JavLibraryCrawler(Crawler):
 
     @classmethod
     def profile(cls) -> CrawlerProfile:
-        return CrawlerProfile(
+        return CrawlerProfile(  # (fork)
             name=SiteName.JAVLIBRARY,
             base_url="https://www.javlibrary.com",
             login_probe=JAVLIBRARY_LOGIN_PROBE,
@@ -97,7 +97,7 @@ class JavLibraryCrawler(Crawler):
     picks_by_file_evidence = True
 
     async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
-        urls = await self._search_all(query, options)
+        urls = await self._search_all(query, options)  # (fork)
         return urls[0] if urls else None
 
     async def _search_all(self, query: SearchQuery, options: FetchOptions | None = None) -> list[str]:
@@ -127,19 +127,19 @@ class JavLibraryCrawler(Crawler):
 
         # 每个结果只有一个带 href 的链接, 其余 "我想要" 之类没有 href;
         # 链接相对检索页的 /cn/ 目录, 必须按检索 URL 解析, 按基址解析会落到 404.
-        entries: list[tuple[str, str]] = []
+        entries: list[tuple[str, str]] = []  # (fork)
         for item in html.xpath('//div[@class="video"]'):
             href = item.xpath(".//a[@href]/@href").get()
             if not href:
                 continue
             title = item.xpath(".//a[@href]/@title").get() or ""
-            listed = extract_text(item, './/div[@class="id"]/text()') or leading_token(title)
+            listed = extract_text(item, './/div[@class="id"]/text()') or leading_token(title)  # (fork)
             entries.append((listed, urljoin(url, href)))
 
-        matched = matching_number_indexes([listed for listed, _ in entries], number)
+        matched = matching_number_indexes([listed for listed, _ in entries], number)  # (fork)
         return list(dict.fromkeys(entries[i][1] for i in matched))
 
-    async def _scrape_hit(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:
+    async def _scrape_hit(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:  # (fork)
         return await self._scrape(url, options, from_search=True)
 
     async def _scrape(
@@ -171,7 +171,7 @@ class JavLibraryCrawler(Crawler):
         publisher = extract_text(html, '//div[@id="video_label"]//td[@class="text"]//a/text()')
         actors = extract_all_texts(html, '//span[@class="cast"]/span[@class="star"]/a/text()')
         tags = extract_all_texts(html, '//div[@id="video_genres"]//td[@class="text"]/span[@class="genre"]/a/text()')
-        genre_codes = self._parse_genre_codes(html)
+        genre_codes = self._parse_genre_codes(html)  # (fork)
         cover = extract_text(html, '//img[@id="video_jacket_img"]/@src')
         score = self._parse_score(extract_text(html, '//span[@class="score"]/text()'))
 
@@ -184,10 +184,10 @@ class JavLibraryCrawler(Crawler):
             studio=studio or None,
             publisher=publisher or None,
             release=release or None,
-            release_physical=release or None,
+            release_physical=release or None,  # (fork)
             runtime=runtime,
             tags=tags,
-            genre_codes=genre_codes,
+            genre_codes=genre_codes,  # (fork)
             ajax_id=parse_ajax_id(text),
             directors=directors,
             thumb_urls=[cover] if cover else [],
@@ -197,7 +197,7 @@ class JavLibraryCrawler(Crawler):
             source_url=url,
         )
 
-    @staticmethod
+    @staticmethod  # (fork)
     def _parse_genre_codes(html: Selector) -> list[list[str]]:
         """作品页类别链接 ``vl_genre.php?g=<代码>`` 的 (代码, 名字); 同代码只留一次."""
         out: dict[str, str] = {}

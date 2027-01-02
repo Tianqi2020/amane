@@ -151,13 +151,14 @@ class R18Importer:
         if not url:
             return None
 
-        actual_url: str | None = None
+        actual_url: str | None = None  # (fork)
         source = "entry"
         try:
+            # (fork)
             resp = await self.client.request("HEAD", url, headers={"User-Agent": PROGRAM_UA}, allow_redirects=False)
         except RequestError as exc:
             logger.warning("r18 download HEAD failed", error=exc.message)
-        else:
+        else:  # (fork)
             location = resp.headers.get("Location")
             if location:
                 actual_url = urljoin(url, location)
@@ -172,7 +173,7 @@ class R18Importer:
                 return None
 
         try:
-            s3_resp = await self.client.request("HEAD", actual_url, headers={"User-Agent": PROGRAM_UA})
+            s3_resp = await self.client.request("HEAD", actual_url, headers={"User-Agent": PROGRAM_UA})  # (fork)
         except RequestError as exc:
             logger.warning("r18 dump HEAD failed", url=actual_url, error=exc.message)
             return None
@@ -181,11 +182,11 @@ class R18Importer:
         filename = urlsplit(actual_url).path.split("/")[-1] or "r18.sql.gz"  # (fork) 不带查询串
         last_modified = headers.get("last-modified") or None
         return RemoteMeta(
-            filename=filename,
+            filename=filename,  # (fork)
             size=int(headers.get("content-length", 0) or 0),
             etag=(headers.get("etag", "") or "").strip('"') or None,
             file_url=actual_url,
-            last_modified=last_modified,
+            last_modified=last_modified,  # (fork)
             dump_date=dump_date_of(filename, last_modified),
             source=source,
         )
@@ -695,7 +696,7 @@ class R18Importer:
             "-U",
             url.username or "postgres",
             "-d",
-            _psql_dbname_arg(db_name),
+            _psql_dbname_arg(db_name),  # (fork)
             "-f",
             str(sql_file),
         ]
@@ -706,7 +707,7 @@ class R18Importer:
         proc = await asyncio.create_subprocess_exec(
             *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=env
         )
-        try:
+        try:  # (fork)
             _, stderr = await proc.communicate()
         except asyncio.CancelledError:
             # 导入任务被取消 (Q23): psql 不能留在后台继续往临时库写.
@@ -719,7 +720,7 @@ class R18Importer:
     async def _validate(self, db_name: str) -> tuple[bool, str]:
         # 任一探针失败即不兼容, 拒绝换名.
         logger.debug("r18 import validating schema", db=db_name, probes=len(R18Repository.schema_probes()))
-        engine = create_async_engine(self.config.admin_url(db_name), hide_parameters=True)
+        engine = create_async_engine(self.config.admin_url(db_name), hide_parameters=True)  # (fork)
         try:
             async with engine.connect() as conn:
                 for probe in R18Repository.schema_probes():
@@ -798,7 +799,7 @@ class R18Importer:
                     logger.warning("r18 import role password not updated", error=str(hidden))
             await conn.execute(text(f"ALTER ROLE {role} SET statement_timeout = {self.config.read_timeout * 1000}"))
 
-        db_engine = create_async_engine(
+        db_engine = create_async_engine(  # (fork)
             self.config.admin_url(self.config.db_name), isolation_level="AUTOCOMMIT", hide_parameters=True
         )
         try:
@@ -889,7 +890,7 @@ async def _quote_literal(conn: AsyncConnection, literal: str) -> str:
     return (await conn.execute(text("SELECT quote_literal(:l)"), {"l": literal})).scalar() or ""
 
 
-def _psql_dbname_arg(db_name: str) -> str:
+def _psql_dbname_arg(db_name: str) -> str:  # (fork)
     """``psql -d`` 的值里只要含 ``=`` 或以 ``postgresql://`` 开头, 就会被当作连接串展开 (能改主机、用户等).
     统一写成 ``dbname='...'`` 形式并转义 ``\\`` 与 ``'``, 库名只会被当作库名."""
     escaped = db_name.replace("\\", "\\\\").replace("'", "\\'")

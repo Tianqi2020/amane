@@ -42,7 +42,7 @@ class R18Named(BaseModel):
 
 class R18Video(BaseModel):
     content_id: str
-    service_code: str | None = None
+    service_code: str | None = None  # (fork)
     dvd_id: str | None = None
     title_en: str | None = None
     title_ja: str | None = None
@@ -100,7 +100,7 @@ class R18VideoDetail(BaseModel):
     # 主行: 有配信行取配信行, 否则取通販行 / 其它; 关联表 (演员 / 分类 / 预告片) 按主行 content_id 查.
     video: R18Video
     # 同号的通販 (mono) 行, 仅当主行是配信行且库里另有通販行时给出: 实体发售日与实体封面来自它.
-    mono_video: R18Video | None = None
+    mono_video: R18Video | None = None  # (fork)
     maker: R18Named | None = None
     label: R18Named | None = None
     series: R18Named | None = None
@@ -110,6 +110,6 @@ class R18VideoDetail(BaseModel):
     categories: list[R18Named] = []
     trailer_url: str | None = None
     # 主行是按文件片长换到的商品 (特典版 / 分割版 / 另一个普通商品) 时给出; 没换为 None.
-    edition: EditionRef | None = None
+    edition: EditionRef | None = None  # (fork)
     # 片长对不上而查过同号商品时, 其中内容不同的商品 (特典版 / 分割版) 的记录.
     edition_candidates: list[EditionRef] = []

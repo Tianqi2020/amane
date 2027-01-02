@@ -12,4 +12,5 @@ class DahliaCrawler(WordPressWorksCrawler):
 
     @classmethod
     def profile(cls) -> CrawlerProfile:
+        # (fork)
         return CrawlerProfile(name=SiteName.DAHLIA, base_url="https://dahlia-av.jp", number_prefixes=DAHLIA_PREFIXES)

@@ -68,7 +68,7 @@ __all__ = [
     "CaribbeanComCrawler",
     "D2PassCrawler",
     "DahliaCrawler",
-    "DeepsCrawler",
+    "DeepsCrawler",  # (fork)
     "DmmCrawler",
     "FC2ClubCrawler",
     "FC2Crawler",
@@ -77,7 +77,7 @@ __all__ = [
     "FreejavbtCrawler",
     "GetchuCrawler",
     "GigaCrawler",
-    "GloryQuestCrawler",
+    "GloryQuestCrawler",  # (fork)
     "H0930Crawler",
     "H4610Crawler",
     "HeyzoCrawler",
@@ -95,10 +95,10 @@ __all__ = [
     "Kin8Crawler",
     "LocalNfoCrawler",
     "MGStageCrawler",
-    "MinnanoFilmCrawler",
+    "MinnanoFilmCrawler",  # (fork)
     "MousouzokuCrawler",
     "MuramuraCrawler",
-    "NagaeCrawler",
+    "NagaeCrawler",  # (fork)
     "OfficialCrawler",
     "OnePondoCrawler",
     "PacoPacoMamaCrawler",
@@ -110,7 +110,7 @@ __all__ = [
     "SurugayaCrawler",  # (fork) surugaya
     "TenMusumeCrawler",
     "ThePornDBCrawler",
-    "WaapCrawler",
+    "WaapCrawler",  # (fork)
     "WaybackDmmCrawler",
     "WaybackMgstageCrawler",
     "WaybackOfficialCrawler",

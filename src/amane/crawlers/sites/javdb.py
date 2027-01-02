@@ -24,10 +24,11 @@ from ..models import FetchOptions, FilmActor, MediaMetadata, SearchQuery
 from ..parsing import extract_all_texts, extract_text, parse_western_number, select_number_index
 from ..series_page import kept_series_works, note_series_page_failure, wants_series_page
 
-logger = structlog.get_logger(__name__)
+logger = structlog.get_logger(__name__)  # (fork)
 
 
 def _parse_actors(html: Selector) -> list[FilmActor]:
+    # (fork)
     """演員栏: ``a.actor-female`` 为女优; 同栏无该 class 的 ``a`` 为男优.
 
     风险: 没有 ``actor-female`` 就一律记为男. 站点改版换了 class 名时, 整批演员会被标成男; 这里的男性标注是
@@ -49,7 +50,7 @@ def _parse_actors(html: Selector) -> list[FilmActor]:
 
 
 #: 评分文本里的人数: 中文 ``由1074人評價`` 与英文 ``by 1074 users`` 两种界面语言.
-_SCORE_COUNT_PATTERN = re.compile(r"(?:由\s*|by\s+)(\d[\d,]*)\s*(?:人|users?)", re.IGNORECASE)
+_SCORE_COUNT_PATTERN = re.compile(r"(?:由\s*|by\s+)(\d[\d,]*)\s*(?:人|users?)", re.IGNORECASE)  # (fork)
 
 #: 登录面板整页渲染时的表单. 其余页面把同一份表单放进导航的模态框, 两处都带密码框, 只有模态框祖先能区分.
 _LOGIN_FORM = (
@@ -57,7 +58,7 @@ _LOGIN_FORM = (
 )
 
 
-def reject_login_page(html: Selector, *, url: str, page: str = "detail") -> None:
+def reject_login_page(html: Selector, *, url: str, page: str = "detail") -> None:  # (fork)
     """站点要求登录的页面: 无码条目、无码演员档案, 以及按 IP 限次期间的搜索.
 
     受限时整页渲染登录面板, 状态码与正常页同为 200. 判据取面板自身 (整页渲染的表单), 不取「登入」文案:
@@ -151,7 +152,7 @@ class JavDBCrawler(Crawler):
     @classmethod
     def profile(cls) -> CrawlerProfile:
         # 图片在 c0.jdbstatic.com 等独立图床上, 它和站点一样拒日本出口: 跟站点代理走 (Q46).
-        return CrawlerProfile(
+        return CrawlerProfile(  # (fork)
             name=SiteName.JAVDB,
             base_url="https://javdb.com",
             login_probe=JAVDB_LOGIN_PROBE,
@@ -189,7 +190,7 @@ class JavDBCrawler(Crawler):
     picks_by_file_evidence = True
 
     async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
-        urls = await self._search_all(query, options)
+        urls = await self._search_all(query, options)  # (fork)
         return urls[0] if urls else None
 
     async def _search_all(self, query: SearchQuery, options: FetchOptions | None = None) -> list[str]:
@@ -205,16 +206,16 @@ class JavDBCrawler(Crawler):
             terms.append(western.alternate)
 
         for term in terms:
-            urls = await self._search_term(term, number)
+            urls = await self._search_term(term, number)  # (fork)
             if urls:
                 return urls
         return []
 
-    async def _search_term(self, term: str, number: str) -> list[str]:
+    async def _search_term(self, term: str, number: str) -> list[str]:  # (fork)
         search_url = f"{self.base_url}/search?q={quote(term)}&locale=zh"
         text = await self.client.get_html(search_url, cookies=self.cookies)
         html = Selector(text=text)
-        reject_login_page(html, url=search_url, page="search")
+        reject_login_page(html, url=search_url, page="search")  # (fork)
         note_search_page_ok(self.client)
 
         candidates = [
@@ -224,7 +225,7 @@ class JavDBCrawler(Crawler):
             and (found := extract_text(item, "div[@class='video-title']/strong/text()"))
         ]
         index = select_number_index([found for _, found in candidates], number)
-        if index is None:
+        if index is None:  # (fork)
             return []
         same = [href for href, found in candidates if select_number_index([found], candidates[index][1]) is not None]
         return list(dict.fromkeys(urljoin(self.base_url, href) for href in [candidates[index][0], *same]))
@@ -232,7 +233,7 @@ class JavDBCrawler(Crawler):
     async def _scrape_hit(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:
         return await self._scrape(url, options, from_search=True)
 
-    async def _scrape(
+    async def _scrape(  # (fork)
         self, url: str, options: FetchOptions | None = None, *, from_search: bool = False
     ) -> MediaMetadata | None:
         text = await self.client.get_html(url, cookies=self.cookies)
@@ -323,17 +324,17 @@ class JavDBCrawler(Crawler):
             studio=studio or None,
             publisher=publisher or None,
             release=release or None,
-            release_physical=release or None,
+            release_physical=release or None,  # (fork)
             runtime=runtime,
             tags=tags,
             series=series or None,
-            series_page=series_page or None,
+            series_page=series_page or None,  # (fork)
             series_works=series_works,
             directors=directors,
             thumb_urls=[thumb_url] if thumb_url else [],
             score=score,
             score_max=5.0,
-            score_count=score_count,
+            score_count=score_count,  # (fork)
             extrafanart=extrafanart,
             trailer_urls=[trailer_url] if trailer_url else [],
             source_url=url,
@@ -419,7 +420,7 @@ class JavDBCrawler(Crawler):
         match = re.search(r"(\d+)", text)
         return int(match.group(1)) if match else None
 
-    @staticmethod
+    @staticmethod  # (fork)
     def _parse_score_count(text: str) -> int | None:
         """评分人数: 中文界面形如 ``由1074人評價``, 英文界面形如 ``by 1074 users``; 认不出返回 None."""
         match = _SCORE_COUNT_PATTERN.search(text)

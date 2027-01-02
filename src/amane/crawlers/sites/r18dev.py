@@ -36,7 +36,7 @@ class R18DevCrawler(Crawler):
             name=SiteName.R18DEV, base_url="https://r18.dev", traits=frozenset({SourceTrait.MULTI_LANGUAGE})
         )
 
-    def __init__(
+    def __init__(  # (fork)
         self,
         client: HttpClient,
         config: SiteConfig | None = None,
@@ -45,7 +45,7 @@ class R18DevCrawler(Crawler):
     ):
         super().__init__(client, config=config)
         self._db = db
-        self._data_dir = data_dir
+        self._data_dir = data_dir  # (fork)
 
     #: 镜像里同号的全部行都拿来比 (``R18Repository.get_detail`` 的 ``select_row_film``).
     picks_by_file_evidence = True
@@ -60,7 +60,7 @@ class R18DevCrawler(Crawler):
     @override
     async def fetch(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
         # 详情阶段截取 (见 ``crawlers.http.capture_detail``).
-        with capture_detail():
+        with capture_detail():  # (fork)
             return await self._fetch_detail(query, options)
 
     async def _fetch_detail(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
@@ -111,12 +111,12 @@ class R18DevCrawler(Crawler):
             directors=len(detail.directors),
             categories=len(detail.categories),
             has_trailer=detail.trailer_url is not None,
-            edition=detail.edition.model_dump(mode="json") if detail.edition is not None else None,
+            edition=detail.edition.model_dump(mode="json") if detail.edition is not None else None,  # (fork)
         )
         self.logger.info("hit", content_id=detail.video.content_id, title=result.title, duration_s=elapsed)
         return result
 
-    async def _record_row(self, detail: R18VideoDetail, language: Language | None) -> None:
+    async def _record_row(self, detail: R18VideoDetail, language: Language | None) -> None:  # (fork)
         """镜像库里取到的这一行记进第一层 (``db`` 页面): 正文是原始行的规范 JSON (改了 ``to_metadata`` 也能重解析), 带库版本与导入时间.
         连接串与库名不写 (``origin_detail`` 只放白名单键)."""
         if self._db is None:

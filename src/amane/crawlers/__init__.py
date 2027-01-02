@@ -95,7 +95,7 @@ registry.register(AvbaseCrawler)
 registry.register(XCityCrawler)
 registry.register(DahliaCrawler)
 registry.register(FalenoCrawler)
-registry.register(DeepsCrawler)
+registry.register(DeepsCrawler)  # (fork)
 registry.register(GloryQuestCrawler)
 registry.register(NagaeCrawler)
 registry.register(WaapCrawler)
@@ -110,7 +110,7 @@ registry.register(IqqtvCrawler)
 registry.register(PrestigeCrawler)
 registry.register(R18DevCrawler)
 registry.register(ThePornDBCrawler)
-registry.register(LocalNfoCrawler)
+registry.register(LocalNfoCrawler)  # (fork)
 registry.register(OfficialCrawler)
 registry.register(H4610Crawler)
 registry.register(HeyzoCrawler)
@@ -151,7 +151,7 @@ __all__ = [
     "CaribbeanComCrawler",
     "Crawler",
     "DahliaCrawler",
-    "DeepsCrawler",
+    "DeepsCrawler",  # (fork)
     "DmmCrawler",
     "FC2ClubCrawler",
     "FC2Crawler",
@@ -163,7 +163,7 @@ __all__ = [
     "GFriendsActorCrawler",
     "GetchuCrawler",
     "GigaCrawler",
-    "GloryQuestCrawler",
+    "GloryQuestCrawler",  # (fork)
     "H0930Crawler",
     "H4610Crawler",
     "HeyzoCrawler",
@@ -186,10 +186,10 @@ __all__ = [
     "MediaMetadata",
     "MetadataField",
     "MinnanoActorCrawler",
-    "MinnanoFilmCrawler",
+    "MinnanoFilmCrawler",  # (fork)
     "MousouzokuCrawler",
     "MuramuraCrawler",
-    "NagaeCrawler",
+    "NagaeCrawler",  # (fork)
     "OfficialCrawler",
     "OnePondoCrawler",
     "PacoPacoMamaCrawler",
@@ -204,7 +204,7 @@ __all__ = [
     "TenMusumeCrawler",
     "ThePornDBActorCrawler",
     "ThePornDBCrawler",
-    "WaapCrawler",
+    "WaapCrawler",  # (fork)
     "WaybackDmmCrawler",
     "WaybackMgstageCrawler",
     "WaybackOfficialCrawler",

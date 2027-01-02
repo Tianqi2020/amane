@@ -287,14 +287,14 @@ class R18Repository:
     def __init__(self, session: AsyncSession):
         self.session = session
 
-    async def find_video_rows(self, number: str) -> list[dict]:
+    async def find_video_rows(self, number: str) -> list[dict]:  # (fork)
         # dvd_id 精确 (大小写不敏感) 或 content_id 落在零填充变体集合内; 配信行常无 dvd_id, 靠 content_id 命中.
         # 排序只为让结果确定: 最早发行的在前 (原版先于再发), 日期相同按 content_id.
         candidates = content_id_candidates(number)
         stmt = text(
             f"SELECT {_VIDEO_COLS} FROM derived_video "
             "WHERE upper(dvd_id) = upper(:number) OR content_id = ANY(:cids) "
-            "ORDER BY release_date ASC NULLS LAST, content_id LIMIT 50"
+            "ORDER BY release_date ASC NULLS LAST, content_id LIMIT 50"  # (fork)
         )
         result = await self.session.execute(stmt, {"number": number, "cids": candidates})
         rows = [dict(row) for row in result.mappings().all()]
@@ -327,7 +327,7 @@ class R18Repository:
         """同一部片的全部商品行 (见 ``EditionLookup.find_rows``)."""
         from .edition_lookup import EditionLookup  # noqa: PLC0415  # 成环: crawlers.r18dev.edition_lookup 依赖回本模块
 
-        return await EditionLookup(self.session).find_rows(number, anchor=anchor, anchor_cid=anchor_cid)
+        return await EditionLookup(self.session).find_rows(number, anchor=anchor, anchor_cid=anchor_cid)  # (fork)
 
     async def find_series(self, number: str) -> R18Named | None:
         """番号所在的系列; 配信与通販两种行任一带 ``series_id`` 即可, 都没有 (或系列表缺行) 返回 None."""
@@ -596,7 +596,7 @@ class R18Repository:
 
         return R18VideoDetail(
             video=video,
-            mono_video=R18Video.model_validate(mono_row) if mono_row is not None else None,
+            mono_video=R18Video.model_validate(mono_row) if mono_row is not None else None,  # (fork)
             maker=maker,
             label=label,
             series=series,
@@ -605,11 +605,11 @@ class R18Repository:
             directors=directors,
             categories=categories,
             trailer_url=trailer or video.sample_url,
-            edition=edition,
+            edition=edition,  # (fork)
             edition_candidates=candidates,
         )
 
-    async def clue_names(self, rows: Sequence[dict]) -> dict[str, list[str]]:
+    async def clue_names(self, rows: Sequence[dict]) -> dict[str, list[str]]:  # (fork)
         """各行 (键 ``content_id|service``) 在镜像里登记的片商 / 厂牌 / 系列名 (日文与英文) 和女优名 (汉字 / 假名 / 罗马字), 给路径线索比对用.
         只在同号有不同的片时查 (每行几次小查询)."""
         out: dict[str, list[str]] = {}
