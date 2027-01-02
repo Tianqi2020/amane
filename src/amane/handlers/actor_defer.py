@@ -76,18 +76,38 @@ def cap_for(site: str, *, enabled: bool, seconds: int, retry: bool) -> float | N
     return float(seconds)
 
 
-def alias_followups(actor_id: int, missed: Collection[str], learned: Collection[str]) -> list[FollowupTask]:
+def alias_followups(
+    actor_id: int,
+    missed: Collection[str],
+    learned: Collection[str],
+    rejected: Mapping[str, str] | None = None,
+    earlier: Mapping[str, list[str]] | None = None,
+) -> list[FollowupTask]:
     """(fork, Q315) 这次学到了新的查找名 (``learned``): 答「没有」的按名字查人的站 (``missed``) 带着新名字再问一次.
 
-    只在名字真的多了时排; 补问里没有再学到新名字就到此为止. 按编号查人的站与新名字无关, 不排."""
-    sites = sorted(set(missed) - ID_LOOKUP_SITES)
-    if not sites or not learned:
+    只在名字真的多了时排; 补问里没有再学到新名字就到此为止. 按编号查人的站与新名字无关, 不排.
+
+    ``rejected`` (站 → 这次取到、身份核对判成另一个人的页面网址): 同一个站换别的名字再查, 跳过这些页面 (连同 ``earlier``
+    记过的). 每补一次至少多排除一个页面, 页面有限, 不会一直排下去."""
+    rejected = {site: url for site, url in (rejected or {}).items() if site not in ID_LOOKUP_SITES}
+    asked = set(missed) - ID_LOOKUP_SITES if learned else set()
+    sites = sorted(asked | set(rejected))
+    if not sites:
         return []
+    pages = {site: list(urls) for site, urls in (earlier or {}).items()}
+    for site, url in rejected.items():
+        pages.setdefault(site, []).append(url)
     return [
         FollowupTask(
             key=f"actor-alias:{actor_id}",
             task_type=TaskType.ACTOR_SCRAPE,
-            payload=ActorScrapePayload(actor_id=actor_id, no_organize=True, only_sites=sites).model_dump(mode="json"),
+            payload=ActorScrapePayload(
+                actor_id=actor_id,
+                no_organize=True,
+                only_sites=sites,
+                refresh_sites=sorted(rejected),  # 库里存着的是被拒的那页: 要真的重新请求
+                rejected_pages=pages,
+            ).model_dump(mode="json"),
             priority=FOLLOWUP_PRIORITY,
         )
     ]

@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from amane.crawlers.actor import ActorMetadata
-from amane.db.models import TaskType
+from amane.db.models import ActorIdentityRecord, TaskType
 from amane.db.repository import Repository
 from amane.enums import ActorGender
 from amane.handlers.actor_scrape import ActorScrapeHandler
@@ -58,4 +58,60 @@ async def test_q315_sites_that_missed_are_asked_again_with_a_newly_learned_alias
     assert again.success
     assert "ありす" in javdb.asked
     # 名字没再增加: 不再排
+    assert not [f for f in again.followups if f.task_type is TaskType.ACTOR_SCRAPE]
+
+
+class _ByName(_Fake):
+    """不同的查找名命中不同的页面."""
+
+    def __init__(self, pages: dict[str, ActorMetadata]):
+        super().__init__(None)
+        self.pages = pages
+        self.asked: list[str] = []
+
+    async def fetch(self, name: str) -> ActorMetadata | None:
+        self.asked.append(name)
+        return self.pages.get(name)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_q315_a_rejected_page_makes_the_same_site_try_the_next_name(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    actor_id = await _actor(repo, "Alice")
+    wrong = ActorMetadata(name="Alice", source_url="https://javdb.example/actors/wrong")
+    right = ActorMetadata(name="ありす", source_url="https://javdb.example/actors/right")
+    minnano = _Named(
+        ActorMetadata(name="Alice", aliases=["ありす"], gender=ActorGender.FEMALE, birthday="2000-03-01"), "Alice"
+    )
+    javdb = _ByName({"Alice": wrong, "ありす": right})
+    hot = _hot(defer_slow_sites=False, cache_max_age_days=30)
+    handler = ActorScrapeHandler(
+        repo, _Factory({"minnano": minnano, "javdb": javdb, "gfriends": _Fake(None)}), AsyncMock(), hot
+    )
+    listed = repo.list_actor_identity_records
+
+    async def judged(actor: int | None = None) -> list[ActorIdentityRecord]:
+        """身份核对把 ``wrong`` 页判成另一个人."""
+        rows = [r for r in await listed(actor) if r.site != "javdb"]
+        saved = await repo.get_actor(actor_id)
+        page = ((saved.raw if saved else None) or {}).get("javdb") or {}
+        status = "foreign" if page.get("source_url") == wrong.source_url else "accepted"
+        return [*rows, ActorIdentityRecord(actor_id=actor_id, site="javdb", evidence=status, status=status)]
+
+    monkeypatch.setattr(repo, "list_actor_identity_records", judged)
+
+    first = await _run(handler, ActorScrapePayload(actor_id=actor_id), hot, tmp_path)
+    follow = [f for f in first.followups if f.task_type is TaskType.ACTOR_SCRAPE]
+    assert len(follow) == 1
+    payload = ActorScrapePayload.model_validate(follow[0].payload)
+    assert "javdb" in payload.only_sites
+
+    javdb.asked.clear()
+    again = await _run(handler, payload, hot, tmp_path)
+    assert again.success
+    assert "ありす" in javdb.asked
+    saved = await repo.get_actor(actor_id)
+    assert saved is not None
+    assert (saved.raw or {})["javdb"]["source_url"] == right.source_url
     assert not [f for f in again.followups if f.task_type is TaskType.ACTOR_SCRAPE]

@@ -1900,6 +1900,8 @@ class ActorScrapePayload(BaseModel):
         default_factory=dict,
         description="(fork, Q230) 站名 → 已搜到的详情页网址: 排队放弃的站在补抓任务里直接取该页, 不重新搜索",
     )
+    rejected_pages: dict[str, list[str]] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    """(fork, Q315) 站名 → 身份核对判成另一个人的详情页网址: 这个站查到这些页面时当没命中, 换下一个查找名."""
     recheck_misses: bool = Field(default=False, exclude_if=lambda v: not v)
     """(fork) 用户手动提交的重刮: 不沿用「查无」记忆 (``sources/actor_answers.py``), 上次说没有的站重新问. 默认关, 不序列化."""
     resume_since: str | None = Field(default=None, exclude_if=lambda v: not v)

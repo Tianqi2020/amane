@@ -1043,6 +1043,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                         ),
                         remembered=remembered,  # (fork)
                         resumed=resumed,  # (fork)
+                        rejected=payload.rejected_pages.get(str(site), ()),  # (fork, Q315)
                     )
                 finally:
                     if resumed is None:  # (fork) 沿用的快照已在第一层, 不重复写
@@ -1583,6 +1584,20 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         missed_sites = {a.key for a in attempts if a.outcome == "miss"} | {
             str(row.site) for row in current().site_outcomes() if row.detail == REMEMBERED_MISS
         }
+        rejected_now: dict[str, str] = {}  # (fork, Q315) 这次取到、判成另一个人的页面: 换名字再查
+        if (
+            pushed_actor_id == payload.actor_id
+            and not payload.offline
+            and len(await self._repo.get_actor_lookup_names(payload.actor_id)) > 1
+        ):
+            foreign = {
+                r.site for r in await self._repo.list_actor_identity_records(payload.actor_id) if r.status == "foreign"
+            }
+            rejected_now = {
+                o.key: o.detail_url
+                for o in observations
+                if o.key in foreign and o.detail_url and o.detail_url not in payload.rejected_pages.get(o.key, [])
+            }
         return TaskResult(
             success=True,
             retry=site_failures.actor_retry(payload, current().site_outcomes()),  # (fork)
@@ -1611,7 +1626,9 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                     sorted(deferred_by_queue),
                     found_urls if pushed_actor_id == payload.actor_id else None,
                 ),
-                *alias_followups(pushed_actor_id, missed_sites, learned_names),  # (fork, Q315)
+                *alias_followups(  # (fork, Q315)
+                    pushed_actor_id, missed_sites, learned_names, rejected_now, payload.rejected_pages
+                ),
             ],
         )
 
@@ -2579,6 +2596,7 @@ async def _fetch_site(
     expired: bool = False,
     remembered: bool = False,  # (fork) 期限内 / 本任务里答过「没有」: 不请求
     resumed: ActorMetadata | None = None,  # (fork) 本任务打断前取到的: 当作这次取到, 不请求
+    rejected: Collection[str] = (),  # (fork, Q315) 判成另一个人的页面网址: 查到它当没命中
 ) -> tuple[ActorMetadata | None, bool]:
     """单站获取. 缓存命中与爬虫缺失都不发请求; 其余按查找名逐个尝试. 返回结果与是否命中缓存.
 
@@ -2741,7 +2759,9 @@ async def _fetch_site(
     async def _by_known_url() -> ActorMetadata | None:
         """(fork) 库里已记有这位演员在本站的详情页网址且身份判定通过 (``known_url``): 直接取页, 跳过搜索. 取到的名字 / 别名与查找名
         都对不上 (或页面取不到) 时当作没用上, 退回按名字搜索, 这次取到的页面也不留."""
-        if known_url is None or not (isinstance(crawler, ActorCrawler) and crawler.accepts_known_url):
+        if known_url is None or known_url in rejected:  # (fork, Q315)
+            return None
+        if not (isinstance(crawler, ActorCrawler) and crawler.accepts_known_url):
             return None
         try:
             meta = await crawler.fetch_known(known_url)
@@ -2779,6 +2799,9 @@ async def _fetch_site(
                 if exc.reason not in _LOOKUP_MISS_REASONS:
                     raise
                 last_error = exc
+                continue
+            if meta is not None and meta.source_url and normalize_detail_url(meta.source_url) in rejected:
+                rec.info("actor rejected page skipped", site=site, url=meta.source_url, lookup_name=name)
                 continue
             if meta is not None:
                 rec.info("actor site hit", site=site, lookup_name=name)
