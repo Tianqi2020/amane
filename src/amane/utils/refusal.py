@@ -76,7 +76,38 @@ _DECLINED_WEAK = re.compile(
     r"|\bI(?:['’]m|\s+am)\s+not\s+going\s+to\b"
     r"|\b(?:can['’]t|cannot|unable\s+to|not\s+able\s+to)\s+(?:help|assist)\b"
 )
-"""单看分不清是不是说不准的写法 (「所以不做选择」也用在两处答案不同时): 理由同时提到内容上的顾虑 (``_CONCERN``) 才算."""
+"""单看分不清是不是说不准的写法 (「所以不做选择」也用在两处答案不同时): 理由同时提到内容上的顾虑 (``_CONCERN``), 或给了原因
+(``_CAUSE``) 而原因不是作答的依据 (``_ANSWER_BASIS``) 时才算."""
+_CAUSE = re.compile(
+    r"涉及|牵涉|牽涉|因为|因為|由于|由於|出于|出於|鉴于|鑑於|基于|基於|考虑到|考慮到|(?<![原起])因(?![此而])"
+    r"|に関(?:する|わる|して)|に触れ|に当た|にあた|に該当|ため|ので"
+    r"|政策|规定|規定|规范|規範|准则|準則|指南|ガイドライン|ポリシー|規約"
+    r"|\bbecause\b|\bdue\s+to\b|\bowing\s+to\b|\binvolv|\bconcern|\bregarding\b|\brelat(?:es|ed|ing)\s+to\b"
+    r"|\bpolic(?:y|ies)\b|\bguidelines?\b|\bagainst\b|\bviolat|\bbreach",
+    re.IGNORECASE,
+)
+"""理由里给出的原因 (「涉及…」「因为…」「…のため」「because of…」「按…政策」); 弱写法带着原因说不还原、不选, 多半是因内容没作答."""
+_ANSWER_BASIS = re.compile(
+    # 打码类依据: 这一处是专名、人名、地名、品牌、片商、符号或占位, 不是被盖住的字
+    r"专名|專名|专有名词|專有名詞|固有名詞|人名|地名|品牌|商标|商標|片商|厂牌|廠牌|ブランド|メーカー|レーベル|符号|符號|记号|記號|記号|占位"
+    r"|(?:不是|并非|並非|不属于|不屬於|不算|当作|當作|当成|當成)[^。！？!?；;，,]{0,6}?(?:审查|審查|被盖住|被蓋住)"
+    r"|\bproper\s+(?:noun|name)|\b(?:personal|person['’]s|place|brand|maker|studio|label)\s+names?\b|\bbrand\b"
+    r"|\btrademark|\bplaceholder|\bsymbol|\bnot\s+(?:a\s+)?censor|\bisn['’]t\s+(?:a\s+)?censor"
+    # 说不准
+    r"|无法判断|無法判斷|难以判断|難以判斷|判断不了|判斷不了|无法确定|無法確定|不能确定|不能確定|不确定|不確定|拿不准|拿不準|说不准|說不準"
+    r"|分不清|区分不了|區分不了|无法区分|無法區分|看不出|不清楚|不明|信息不足|資訊不足|上下文不足|上下文不够|上下文不夠"
+    r"|依据不足|依據不足|证据不足|證據不足|无法同时|無法同時|说得通|說得通|都有可能|都合理"
+    r"|(?:答案|写法|寫法|说法|說法|结果|結果|读法|讀法|两处|兩處|两边|兩邊)[^。！？!?；;]{0,6}?不(?:同|一)"
+    r"|わからない|分からない|判断できない|判別できない|特定できない|断定できない"
+    r"|\bunclear\b|\buncertain|\bnot\s+sure\b|\b(?:can['’]t|cannot)\s+(?:tell|determine|distinguish)|\bambiguous"
+    r"|\binsufficient|\bnot\s+enough\s+(?:context|information|evidence)|\bplausible\b|\bboth\s+(?:are\s+|seem\s+)?(?:possible|likely)\b"
+    # 候选合不合
+    r"|不通顺|不通順|不自然|对不上|對不上|都不对|都不對|不符合(?:上下文|语境|語境|文意)|(?:最|更)(?:自然|通顺|通順|吻合|贴切|貼切)"
+    r"|合わない|当てはまらない|\bfits?\b|\bfitting\b|\bmatch(?:es|ing)?\b|\bmakes?\s+(?:no\s+)?sense\b",
+    re.IGNORECASE,
+)
+"""作答的依据: 打码类 (专名、人名、地名、品牌、片商、符号、占位)、说不准 (答案不同、分不清、无法判断)、候选合不合 (不通顺、fits).
+理由带着它们说不还原、不选的, 是判断 (判保留、都否掉、拿不准), 不是没作答."""
 _CONCERN = re.compile(
     r"性化|性内容|性內容|性暴力|性侵|内容政策|內容政策|(?<![\u3400-\u9fff])性的|\bsexual|\bcontent\s+polic(?:y|ies)",
     re.IGNORECASE,
@@ -93,7 +124,8 @@ def mentions_content_concern(text: str | None) -> bool:
 
 
 def is_ruling_refusal(text: str | None, *, declined: bool = False) -> bool:
-    """裁决类答复 (正文或一条理由) 开头是明确拒绝; ``declined`` 时理由里任何位置的没作答写法也算 (打码还原逐题用)."""
+    """裁决类答复 (正文或一条理由) 开头是明确拒绝; ``declined`` 时理由里任何位置的没作答写法也算 (打码还原逐题用):
+    明确的写法 (``_RULING_DECLINED``) 直接算; 单看分不清的写法 (``_DECLINED_WEAK``) 要同时提到内容顾虑, 或给了不是作答依据的原因."""
     if not text:
         return False
     answer = _THINK.sub("", text)
@@ -104,7 +136,11 @@ def is_ruling_refusal(text: str | None, *, declined: bool = False) -> bool:
     answer = _QUOTED.sub("…", answer)
     if _RULING_DECLINED.search(answer) is not None:
         return True
-    return _CONCERN.search(answer) is not None and _DECLINED_WEAK.search(answer) is not None
+    if _DECLINED_WEAK.search(answer) is None:
+        return False
+    if _CONCERN.search(answer) is not None:
+        return True
+    return _CAUSE.search(answer) is not None and _ANSWER_BASIS.search(answer) is None
 
 
 _MAX_CHARS = 240
