@@ -857,8 +857,8 @@ class TestConfigManagerLoad:
         with open(config_path, "rb") as f:
             data = tomllib.load(f)
 
-        # 默认值不写入 TOML, 因此文件内容应为空
-        assert data == {}
+        # 默认值不写入 TOML; 只有新装专用的两项明写 (D-01, Q583 ④)
+        assert data == {"worker": {"held_types": ["organize"]}, "forum": {"cron": "0 4 * * *", "cron_local": True}}
 
     def test_reads_existing_toml(self, tmp_path: Path):
         """从已有 TOML 文件读取配置值"""
@@ -971,7 +971,7 @@ class TestLLMConfig:
         with open(mgr.cold.config_path, "rb") as f:
             data = tomllib.load(f)
 
-        assert data == {}
+        assert "llm" not in data
         assert mgr.hot.llm.system_prompt is None
         assert mgr.hot.llm.field_prompts == {}
 
@@ -984,9 +984,9 @@ class TestLLMConfig:
         reloaded = ConfigManager.with_cold(mgr.cold)
         assert reloaded.hot.llm.translate_fields == [MetadataField.PLOT]
 
-        reloaded.update({"llm": {"translate_fields": ["plot", "tags"]}})
+        reloaded.update({"llm": {"translate_fields": ["title", "tags"]}})
         with open(mgr.cold.config_path, "rb") as f:
-            assert tomllib.load(f)["llm"]["translate_fields"] == ["plot", "tags"]
+            assert tomllib.load(f)["llm"]["translate_fields"] == ["title", "tags"]
 
     def test_api_type_default_and_round_trip(self, mgr: ConfigManager):
         """默认 chat 与原先固定走 Chat Completions 的语义一致; 未知协议拒绝."""

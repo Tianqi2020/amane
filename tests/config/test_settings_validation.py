@@ -275,3 +275,8 @@ class TestTitleNoisePatterns:
     def test_rejects_invalid_regex(self, pattern: str):
         with pytest.raises(ValidationError, match="正则不合法"):
             ScrapingConfig(title_noise_patterns=[pattern])
+
+
+def test_default_translate_fields_leave_title_in_japanese() -> None:
+    """(fork) 默认只翻简介与标签: 标题被译会写进 NFO (要求清单 A-01)."""
+    assert LLMConfig().translate_fields == [MetadataField.PLOT, MetadataField.TAGS]

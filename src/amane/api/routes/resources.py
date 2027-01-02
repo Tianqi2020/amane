@@ -30,13 +30,13 @@ logger = structlog.get_logger()
 
 router = APIRouter(prefix="/resources", tags=["resources"])
 
-_PROXY_EGRESS = IMAGE_FETCH_EGRESS
+_PROXY_EGRESS = IMAGE_FETCH_EGRESS  # (fork)
 """代理端点的下载目标不接受内网地址: URL 来自外站元数据, 内网地址即 SSRF 入口, 重定向逐跳复查. 与批量超分取回原图共用."""
 
-_PROXY_MAX_BYTES = IMAGE_FETCH_MAX_BYTES
+_PROXY_MAX_BYTES = IMAGE_FETCH_MAX_BYTES  # (fork)
 """代理图片的正文上限. 超过即中止下载, 不把上游自称的长度当作可信边界."""
 
-#: 上游只给占位图时代理的应答说明 (界面显示「未找到图片」).
+# (fork): 上游只给占位图时代理的应答说明 (界面显示「未找到图片」).
 _PLACEHOLDER_DETAIL = "上游只有占位图, 没有这张图"
 
 _GONE_DETAIL = "上游没有这张图"
@@ -99,14 +99,14 @@ async def proxy_image(
         logger.warning("proxy image host unreachable", url=url, reason=e.message)
         raise HTTPException(status_code=502, detail="上游图片获取失败") from e
 
-    # 本次运行里已判为上游占位图 (NOW PRINTING 等) 的网址: 直接回「没有图」, 不再去上游取 (Q201).
+    # (fork) 本次运行里已判为上游占位图 (NOW PRINTING 等) 的网址: 直接回「没有图」, 不再去上游取 (Q201).
     if store.is_upstream_placeholder(url):
         raise HTTPException(status_code=404, detail=_PLACEHOLDER_DETAIL)
 
     # 负缓存命中则直接 502
     failures = runtime.proxy_failure_cache
     if failures.is_blocked(url):
-        if failures.is_gone(url):
+        if failures.is_gone(url):  # (fork)
             raise HTTPException(status_code=404, detail=_GONE_DETAIL)
         raise HTTPException(status_code=502, detail="上游图片获取失败")
 
@@ -117,7 +117,7 @@ async def proxy_image(
     async def _acquire() -> tuple[pathlib.Path | None, bool]:
         verdicts: list[str] = []
         async with runtime.proxy_downloads:
-            path = await store.acquire(
+            path = await store.acquire(  # (fork)
                 url,
                 runtime.web_client,
                 egress=_PROXY_EGRESS,
@@ -125,12 +125,12 @@ async def proxy_image(
                 image_only=True,
                 verdict_out=verdicts,
             )
-        # 与 stills_round.classify 同口径: 上游明确答复「没有」且没有瞬时失败标记才算已下架
+        # (fork) 与 stills_round.classify 同口径: 上游明确答复「没有」且没有瞬时失败标记才算已下架
         return path, path is None and CHECK_SOURCE_GONE in verdicts and VERDICT_TRANSIENT not in verdicts
 
-    local_path, gone = await failures.coalesce(url, _acquire)
+    local_path, gone = await failures.coalesce(url, _acquire)  # (fork)
     if local_path is None:
-        if store.is_upstream_placeholder(url):
+        if store.is_upstream_placeholder(url):  # (fork)
             logger.info("proxy image is upstream placeholder", url=url)
             raise HTTPException(status_code=404, detail=_PLACEHOLDER_DETAIL)
         # 上游明确答复「没有」(404 / 410 等) 是图不存在, 不是网关故障: 回 404 (界面显示「未找到图片」), 同样进负缓存.
@@ -144,7 +144,7 @@ async def proxy_image(
     failures.forget(url)
 
     record = await store.get_by_url(url)
-    return _image_response(request, url, *_served(store, record, local_path))
+    return _image_response(request, url, *_served(store, record, local_path))  # (fork)
 
 
 def _served(store: ResourceStore, record: Resource | None, original: pathlib.Path) -> tuple[pathlib.Path, str | None]:
@@ -165,15 +165,15 @@ async def serve_resource(
     found = await runtime.resource_store.get_by_url_hash(url_hash)
     if found is None:
         raise HTTPException(status_code=404, detail="资源不存在")
-    record, _ = found
+    record, _ = found  # (fork)
     path, content_hash = runtime.resource_store.served(record)
 
-    not_modified = maybe_not_modified(request, content_hash)
+    not_modified = maybe_not_modified(request, content_hash)  # (fork)
     if not_modified is not None:
         return not_modified
 
     media_type, headers = media_type_and_headers(path)
     headers.update(RESOURCE_CACHE_HEADERS)
-    if content_hash:
+    if content_hash:  # (fork)
         headers["ETag"] = format_etag(content_hash)
     return FileResponse(path=path, media_type=media_type, headers=headers)

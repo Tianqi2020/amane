@@ -10,7 +10,7 @@ import pytest
 from structlog.testing import capture_logs
 
 from amane.config import HotSettings
-from amane.db.models import TaskType
+from amane.db.models import TaskStatus, TaskType
 from amane.enums import MetadataField
 from amane.lineage import recompute as store_api
 from amane.llm.availability import Pause, translation_gate
@@ -257,3 +257,38 @@ async def test_unmask_attempts_restart_when_the_adjudication_models_change(
     assert await restarted().tick() is None
     hot.unmask.fallback_model = ""
     assert await restarted().tick() is not None
+
+
+def _adopt(number: str, run_id: str) -> dict[str, object]:
+    return {"number": number, "offline": True, "no_organize": True, "adopt_run_id": run_id}
+
+
+async def _running_task(repo: Repository) -> int:
+    task = await repo.create_task(TaskType.RECOMPUTE, {})
+    claimed = await repo.claim_next_task()
+    assert claimed is not None and claimed.id == task.id and task.id is not None
+    return task.id
+
+
+@pytest.mark.asyncio
+async def test_a_film_with_a_queued_adopt_scrape_is_not_queued_again(repo: Repository) -> None:
+    """Q337: 两组重算都要采用同一部片时只排一次; 在排队的不做完, 补模型重算也不开始."""
+    first = await _running_task(repo)
+    (one,) = await repo.complete_task_with_followups(first, {}, [("adopt:1", TaskType.SCRAPE, _adopt("AB-1", "r1"), 0)])
+    assert await _rerun(repo).tick() is None  # 上一组的采用还没做完
+
+    second = await repo.create_task(TaskType.RECOMPUTE, {})
+    claimed = await repo.claim_next_task(only_types=[TaskType.RECOMPUTE])
+    assert claimed is not None and claimed.id is not None and claimed.id == second.id
+    children = await repo.complete_task_with_followups(
+        claimed.id,
+        {},
+        [
+            ("adopt:1", TaskType.SCRAPE, _adopt("AB-1", "r2"), 5),
+            ("adopt:2", TaskType.SCRAPE, _adopt("AB-2", "r2"), 0),
+        ],
+    )
+
+    assert children[0].id == one.id and children[1].id != one.id
+    scrapes = await repo.find_tasks(task_types=[TaskType.SCRAPE], statuses=[TaskStatus.QUEUED])
+    assert sorted(t.payload["number"] for t in scrapes) == ["AB-1", "AB-2"]

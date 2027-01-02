@@ -21,7 +21,7 @@ import shutil
 import time
 from abc import ABC, abstractmethod
 from contextlib import AsyncExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import TYPE_CHECKING, Any, Literal, NotRequired, Protocol, TypedDict
@@ -82,16 +82,6 @@ def _queue_wait() -> AbstractContextManager[None]:
     return queue_wait()
 
 
-def _solver_blocked(block: FailureReason | None, failure: RequestFailure | None) -> bool:
-    """(fork) solver 确实过不了盾: 拿回的仍是质询/拦截页, 或失败原因是 Cloudflare 质询/拦截."""
-    if block is not None:
-        return True
-    return failure is not None and failure.reason in (
-        FailureReason.CLOUDFLARE_CHALLENGE,
-        FailureReason.CLOUDFLARE_BLOCKED,
-    )
-
-
 def _queued(semaphore: asyncio.Semaphore) -> AbstractAsyncContextManager[None]:
     """(fork) ``async with semaphore`` 的替身, 取得之前的等待记入排队时间."""
     from ..crawlers.queue_clock import queued_semaphore
@@ -145,12 +135,10 @@ _CLEARANCE_429_DEFAULT_WAIT_S = 5.0
 _CLEARANCE_429_MAX_WAIT_S = 30.0
 # solver 的错误应答也是 JSON 信封 (FlareSolverr 用 500, trawl 用 400 / 429), 一律读信封里的 message.
 _SOLVER_ENVELOPE_STATUSES = frozenset(range(400, 600))
+# (fork) R-57: 这些状态码且应答不是 solver 的 JSON 信封 = 前面的网关够不着过盾服务.
+_SOLVER_GATEWAY_STATUSES = frozenset({502, 503, 504})
 # 建会话命令回这些状态码表示服务不认该命令 (如 trawl 1.x 回 400): 永久不带会话. 其余拒绝只影响本次.
 _SOLVER_NO_SESSION_STATUSES = frozenset({400, 404, 405, 501})
-# (fork) 角落小窗管的来源先让 solver 过盾; solver 确实过不了盾 (拿回质询/拦截页) 的来源这么久 (秒) 内不再先试 solver, 直接开小窗 (免得每次都白等一趟 solver).
-CORNER_SOLVER_SKIP_S = 1800.0
-# (fork) solver 因别的原因没成 (连不上、过载、超时等, 不一定是过不了盾): 只隔这么久 (秒) 再先试 solver.
-CORNER_SOLVER_RETRY_S = 300.0
 # 渲染拿到正文但仍是这些拦截页时换下一个后端: 换一个引擎或出口可能过得去.
 # 登录、年龄确认、地区限制等与引擎无关, 换后端也一样, 不切换.
 # 选择器等待超时: 页面已渲染但元素没出现, 换后端结果一样, 不切换.
@@ -459,7 +447,6 @@ class BrowserPool:
         self._pause_max_s = failure_pause_max_s
         self._pause_states: dict[str, _PauseState] = {}
         self._corner_solver_locks: dict[str, asyncio.Lock] = {}  # (fork) 来源 -> 先试 solver 的锁 (同来源一次只一个)
-        self._corner_solver_skip_until: dict[str, float] = {}  # (fork) 来源 -> 到这个时刻 (monotonic) 前不先试 solver
         self._solver_concurrency = solver_concurrency
         self._solver_reuse_clearance = solver_reuse_clearance
         self._solver_reuse_proxy = solver_reuse_proxy
@@ -716,6 +703,8 @@ class BrowserPool:
         effective_timeout = timeout if timeout is not None else self._timeout_ms
         if not solver_only and self._corner is not None and self._corner.handles(scope):
             # (fork) 角落小窗管的来源: 小窗凭证直连 -> solver 过盾 -> 屏幕角落开小窗; 本机开不了窗 (非 Windows 等) 时照常走后端链.
+            # R-57: 只有远端过盾服务连不上 (连接失败 / 传输超时) 才转本机; 服务连得上但目标页没取到 (没过盾、目标站连不上),
+            # 这一页照失败交回, 排队等补抓. 每次都先试服务.
             corner = self._corner
             early = await corner.fetch(
                 url, scope=scope, cookies=cookies, timeout_ms=effective_timeout, proxy=proxy, allow_window=False
@@ -724,7 +713,7 @@ class BrowserPool:
                 return self._corner_outcome(early, failed_backends)
             solver_tried = False
             if corner.can_open_window() and self._corner_solver_first(order):
-                # 同来源只让一个请求先试 solver, 其余排队 (记入排队时间): 轮到时先看小窗凭证与跳过期, 不白等一趟 solver
+                # 同来源只让一个请求先试 solver, 其余排队 (记入排队时间): 轮到时先看小窗凭证, 有了就不再去试
                 lock = self._corner_solver_locks.setdefault(scope, asyncio.Lock())
                 with _queue_wait():
                     await lock.acquire()
@@ -736,41 +725,37 @@ class BrowserPool:
                         return self._corner_outcome(early, failed_backends)
                     if self._closed:
                         return None, RequestFailure(kind=FailureKind.UNEXPECTED, message="browser pool closed")
-                    if self._corner_solver_due(scope):
-                        solver_tried = True
-                        html, failure = await self._call_backend(
-                            BrowserBackendName.SOLVER,
-                            url,
-                            scope=scope,
-                            cookies=cookies,
-                            headers=headers,
-                            wait_for=wait_for,
-                            timeout=effective_timeout,
-                            network_idle_timeout=network_idle_timeout,
-                            proxy=proxy,
-                        )
-                        if is_selector_timeout(failure):
-                            return html, failure
-                        block = classify_block(html) if html is not None else None
-                        if html is not None and block not in _FAILOVER_BLOCKS:
-                            self._corner_solver_skip_until.pop(scope, None)
-                            corner.resolved(scope)  # 不用开窗了: 清掉「等你确认」的横幅
-                            return html, None
-                        skip_s = CORNER_SOLVER_SKIP_S if _solver_blocked(block, failure) else CORNER_SOLVER_RETRY_S
-                        self._corner_solver_skip_until[scope] = time.monotonic() + skip_s
-                        logger.info(
-                            "solver did not pass; falling back to corner window",
-                            scope=scope,
-                            reason=str(block) if block is not None else None,
-                            error=failure.message if failure is not None else None,
-                            skip_solver_s=round(skip_s),
-                        )
-                        if failed_backends is not None:
-                            failed_backends.append(str(BrowserBackendName.SOLVER))
-                        if html is not None:
-                            blocked_html = html
-                        else:
-                            last_failure = failure
+                    solver_tried = True
+                    html, failure = await self._call_backend(
+                        BrowserBackendName.SOLVER,
+                        url,
+                        scope=scope,
+                        cookies=cookies,
+                        headers=headers,
+                        wait_for=wait_for,
+                        timeout=effective_timeout,
+                        network_idle_timeout=network_idle_timeout,
+                        proxy=proxy,
+                    )
+                    if is_selector_timeout(failure):
+                        return html, failure
+                    block = classify_block(html) if html is not None else None
+                    if html is not None and block not in _FAILOVER_BLOCKS:
+                        corner.resolved(scope)  # 不用开窗了: 清掉「等你确认」的横幅
+                        return html, None
+                    if failed_backends is not None:
+                        failed_backends.append(str(BrowserBackendName.SOLVER))
+                    unreachable = failure is not None and failure.solver_unreachable
+                    logger.info(
+                        "solver unreachable; falling back to corner window" if unreachable else "solver did not pass",
+                        scope=scope,
+                        reason=str(block) if block is not None else None,
+                        error=failure.message if failure is not None else None,
+                    )
+                    if not unreachable:
+                        corner.resolved(scope)  # 服务连得上: 撤掉「转本机」的提示
+                        return html, failure
+                    last_failure = failure
                 finally:
                     lock.release()
             corner_result = await corner.fetch(
@@ -896,12 +881,12 @@ class BrowserPool:
         except SourceError as exc:  # (fork) Q412: 账号停用 / 预算用完是「跳过」, 不当引擎出错
             if exc.detail in SKIP_DETAILS:
                 raise
-            logger.error("browser backend raised", scope=scope, backend=str(name), error=str(exc))
+            logger.error("browser backend raised", scope=scope, backend=str(name), error=str(exc), exc_info=True)
             return None, RequestFailure(
                 kind=FailureKind.UNEXPECTED, message=f"browser backend error: {type(exc).__name__}: {exc}"
             )
         except Exception as exc:
-            logger.error("browser backend raised", scope=scope, backend=str(name), error=str(exc))
+            logger.error("browser backend raised", scope=scope, backend=str(name), error=str(exc), exc_info=True)
             return None, RequestFailure(
                 kind=FailureKind.UNEXPECTED, message=f"browser backend error: {type(exc).__name__}: {exc}"
             )
@@ -909,10 +894,6 @@ class BrowserPool:
     def _corner_solver_first(self, order: Sequence[BrowserBackendName]) -> bool:
         """(fork) 小窗管的来源开窗前要不要先试 solver: 链里有 solver 且配了地址."""
         return BrowserBackendName.SOLVER in order and bool(self._solver_url)
-
-    def _corner_solver_due(self, scope: str) -> bool:
-        """(fork) 不在 solver 没过后的跳过期里."""
-        return time.monotonic() >= self._corner_solver_skip_until.get(scope, 0.0)
 
     @staticmethod
     def _corner_outcome(
@@ -1168,7 +1149,7 @@ class _LocalBackend(ABC):
         except Exception as exc:
             if _is_timeout(exc):
                 return None, RequestFailure(kind=FailureKind.TIMEOUT, message=f"browser timeout: {url}")
-            logger.error("browser page fetch failed", url=url, error=str(exc))
+            logger.error("browser page fetch failed", url=url, error=str(exc), exc_info=True)
             return None, RequestFailure(
                 kind=FailureKind.UNEXPECTED,
                 message=f"browser error: {type(exc).__name__}: {exc}",
@@ -2116,16 +2097,21 @@ class SolverBackend:
         web = self._web_provider()
         # solver 响应内嵌目标页 HTML, 只记 meta 避免任务记录膨胀.
         with skip_body_recording():
-            resp = await web.request(
-                # (fork)
-                "POST",
-                f"{self._url}/v1",
-                json=payload,
-                use_proxy=False,
-                timeout=timeout_s,
-                max_attempts=1,
-                ok_statuses=_SOLVER_ENVELOPE_STATUSES,
-            )
+            try:
+                resp = await web.request(
+                    # (fork)
+                    "POST",
+                    f"{self._url}/v1",
+                    json=payload,
+                    use_proxy=False,
+                    timeout=timeout_s,
+                    max_attempts=1,
+                    ok_statuses=_SOLVER_ENVELOPE_STATUSES,
+                )
+            except RequestError as exc:  # (fork) R-57: 连接失败 / 超时 = 够不着过盾服务
+                if exc.failure is None or exc.failure.kind not in (FailureKind.CURL, FailureKind.TIMEOUT):
+                    raise
+                raise RequestError(exc.url or self._url, replace(exc.failure, solver_unreachable=True)) from exc
         status = int(resp.status_code)
         try:
             data = response_json(resp)  # (fork)
@@ -2148,7 +2134,13 @@ class SolverBackend:
 
     def _status_error(self, status: int) -> RequestError:
         return RequestError(
-            self._url, RequestFailure(kind=FailureKind.HTTP_STATUS, status=status, message=f"HTTP {status}")
+            self._url,
+            RequestFailure(
+                kind=FailureKind.HTTP_STATUS,
+                status=status,
+                message=f"HTTP {status}",
+                solver_unreachable=status in _SOLVER_GATEWAY_STATUSES,  # (fork) R-57
+            ),
         )
 
     async def close(self) -> None:

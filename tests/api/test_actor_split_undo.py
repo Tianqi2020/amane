@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from amane.db.models import TaskType
+from amane.db.models import ActorFieldReviewStatus, TaskType
 from amane.db.repos.actor_field_reviews import ActorCorrectionDraft
 from amane.db.repos.actor_split import SplitPlan
 from tests.db.test_actor_split import _seed
@@ -42,9 +42,13 @@ async def test_split_returns_the_batch_that_reverts_it(
     app.state.runtime.config.hot.facet_dedup.sync_nfo = enabled
     actor_id, films, batch = await _split(client, repo)
     assert batch.startswith(f"split-{actor_id}-")
+    (review,) = await repo.list_actor_field_reviews()
+    assert (review.status, review.resolution) == (ActorFieldReviewStatus.RESOLVED, "split")
 
     reverted = await client.post(f"actors/withdraw-batches/{batch}/revert")
     assert reverted.json()["reverted"] == 1
+    (review,) = await repo.list_actor_field_reviews()  # Q592②B: 撤回以后回到待审
+    assert (review.status, review.resolution, review.resolved_at) == (ActorFieldReviewStatus.PENDING, None, None)
     assert await repo.get_actor_aliases(actor_id) == ["甲野みみ", "こうのみみ"]
     split = ([("MIMI", "甲野みみ")], [films[2]])
     back = ([("甲野みみ", "MIMI")], [films[2]])

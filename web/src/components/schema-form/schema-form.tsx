@@ -27,6 +27,7 @@ import { encodeFormBody, markRemovedEntries } from "./encode";
 import { deepEqual, minimalPatch, rebase, valueAt } from "./rebase"; // (fork)
 import { FieldRouter } from "./fields";
 import { ServerErrorsContext } from "./fields/server-errors";
+import type { SaveError } from "./save-error"; // (fork)
 import { useFieldPathLabel } from "./hooks/use-field-path-label"; // (fork)
 import { focusWithin, useSettingsFocus } from "@/components/settings-layout/settings-focus"; // (fork)
 import type { JSONSchemaObject } from "./schema";
@@ -164,6 +165,8 @@ interface SchemaFormProps {
    * 显示在对应字段下; 只用来显示 (不参与校验, 不锁保存按钮); 表单里任何值一变就整体清掉. 表单里找不到的字段忽略 (调用方另行提示).
    */
   serverErrors?: Record<string, string>;
+  /** (fork) 上一次保存失败的那一段与原因; 是本表单那一段时显示在保存栏里. */
+  saveError?: SaveError;
   /**
    * (fork) 保存接口对补丁做深度合并 (`PATCH /config`): 只提交改了的条目与子字段. 别的接口整字段替换, 不给.
    */
@@ -216,6 +219,7 @@ export function SchemaForm({
   requireOneOf,
   fieldLayout = "stack",
   serverErrors,
+  saveError,
   deepPatch = false,
   advancedKeys,
   formId: formIdProp,
@@ -400,14 +404,20 @@ export function SchemaForm({
   // 表单里任何一个值变了就整体清掉 (错误是针对上一次提交的内容).
   const [dismissed, setDismissed] = useState<Record<string, string> | undefined>();
   const shownErrors = serverErrors && serverErrors !== dismissed ? serverErrors : NO_ERRORS;
+  // (fork) 保存栏里的失败原因同样处理
+  const [dismissedSave, setDismissedSave] = useState<SaveError>();
+  const ownError = saveError?.section === prefix ? saveError : undefined;
+  const barError = ownError !== dismissedSave ? ownError?.message : undefined;
   useEffect(() => {
-    if (!serverErrors || Object.keys(serverErrors).length === 0) return;
+    if (!ownError && (!serverErrors || Object.keys(serverErrors).length === 0)) return;
     const base = JSON.stringify(form.state.values);
     const sub = form.store.subscribe(() => {
-      if (JSON.stringify(form.state.values) !== base) setDismissed(serverErrors);
+      if (JSON.stringify(form.state.values) === base) return;
+      setDismissed(serverErrors);
+      setDismissedSave(ownError);
     });
     return () => sub.unsubscribe();
-  }, [form, serverErrors]);
+  }, [form, serverErrors, ownError]);
 
   const handleReset = useCallback(() => {
     form.reset(defaultValues);
@@ -463,6 +473,7 @@ export function SchemaForm({
               formId={formId}
               onDiscard={handleReset}
               submitLabel={submitLabel}
+              error={barError}
               placement={actionsPlacement === "affix" ? "affix" : "sticky"}
             />
           </>

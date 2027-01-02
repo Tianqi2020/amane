@@ -44,7 +44,7 @@ class RetryCounts:
         except FileNotFoundError:
             pass
         except ValueError, KeyError, TypeError, AttributeError, OSError:
-            logger.warning("retry counts unreadable, starting over", path=str(path))
+            logger.warning("retry counts unreadable, starting over", path=str(path), exc_info=True)
 
     def get(self, key: str) -> RetryState:
         return self._items.get(key, RetryState())

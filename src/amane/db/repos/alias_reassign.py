@@ -43,7 +43,7 @@ from ..models import (
     MetadataActor,
 )
 from ..repo_types import FacetChange, FacetRename, MetadataFacetChange
-from .actor_field_reviews import NO_LONGER_CONFLICT, ActorFieldReviewsRepoMixin
+from .actor_field_reviews import NO_LONGER_CONFLICT, ActorFieldReviewsRepoMixin, reopen_review
 from .base import acquire_write_lock
 from .unresolved import ActorFieldAlreadyResolved
 
@@ -534,28 +534,28 @@ async def revert_alias_films_in_session(
             marked.reason = f"改认已撤销 | {marked.reason}"
             marked.decided_at = datetime.now(UTC)
             session.add(marked)
-    # (fork, Q592) 在待审上点「不是她的」挪的 (记的是操作者, 不一定是 "user"): 那条待审退回待处理
+    # (fork) 不是程序自动改认的 (用户在待审上点「不是她的」; 落库时这一列记的是操作者名): 撤销后那条待审回到待审
     if row.applied_by != "actor_scrape.alias_reassign":
-        await _reopen_rejected(session, actor.id, row)
+        await _reopen_rejected_review(session, row, actor.id)
     return None, missed
 
 
-async def _reopen_rejected(session: AsyncSession, actor_id: int, correction: ActorCorrection) -> None:
-    numbers = set((correction.evidence or {}).get("numbers") or [])
-    stmt = (
-        select(ActorFieldReview)
-        .where(
-            col(ActorFieldReview.actor_id) == actor_id,
-            col(ActorFieldReview.field).startswith(ALIAS_REVIEW_PREFIX),
-            col(ActorFieldReview.status) == ActorFieldReviewStatus.RESOLVED,
-            col(ActorFieldReview.resolution) == REJECTED_RESOLUTION,
+async def _reopen_rejected_review(session: AsyncSession, row: ActorCorrection, holder_id: int) -> None:
+    moved = {fold_number(str(n)) for n in (row.evidence or {}).get("numbers", [])}
+    rows = (
+        await session.exec(
+            select(ActorFieldReview).where(
+                col(ActorFieldReview.actor_id) == holder_id,
+                col(ActorFieldReview.field).startswith(ALIAS_REVIEW_PREFIX + row.target, autoescape=True),
+                col(ActorFieldReview.status) == ActorFieldReviewStatus.RESOLVED,
+                col(ActorFieldReview.resolution) == REJECTED_RESOLUTION,
+            )
         )
-        .order_by(col(ActorFieldReview.resolved_at).desc())
-    )
-    for review in (await session.exec(stmt)).all():
-        if numbers and numbers <= set(review.candidates.get(correction.target, [])):
-            review.status = ActorFieldReviewStatus.PENDING
-            review.resolution = review.resolved_at = None
-            review.updated_at = datetime.now(UTC)
-            session.add(review)
-            return
+    ).all()
+    matching = [
+        r
+        for r in rows
+        if review_alias(r.field) == row.target and moved <= {fold_number(n) for n in r.candidates.get(row.target, [])}
+    ]
+    if matching:
+        reopen_review(session, max(matching, key=lambda r: r.id or 0))

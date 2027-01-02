@@ -5,7 +5,7 @@ from typing import Annotated
 from fastapi import APIRouter, HTTPException, Path, Request, Response
 from fastapi.responses import JSONResponse
 
-from ...db.models import Library
+from ...db.models import Library  # (fork)
 from ...net.errors import SourceError
 from ...playback.factory import SOURCE_ID_MAX_LEN, ListedSource, PlaybackFactory
 from ...playback.file_response import IndexedFileResponse
@@ -51,15 +51,15 @@ async def _load_query(
         raise HTTPException(status_code=404, detail="影片不存在")
     files = await repo.get_media_by_metadata_id(metadata_id)
     library_paths: dict[int, str] = {}
-    file_roots: dict[int, str] = {}
+    file_roots: dict[int, str] = {}  # (fork)
     libraries: dict[int, Library | None] = {}
     for item in files:
-        if item.library_id not in libraries:
+        if item.library_id not in libraries:  # (fork)
             libraries[item.library_id] = await repo.get_library(item.library_id)
         library = libraries[item.library_id]
         if library is not None:
             library_paths[item.library_id] = library.path
-            if item.id is not None:
+            if item.id is not None:  # (fork)
                 file_roots[item.id] = library.root_for(item.path)
     return playback_query(
         metadata, files, selected_key=selected_key, library_paths=library_paths, file_roots=file_roots

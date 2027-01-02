@@ -70,6 +70,8 @@ class InventorySummaryResponse(BaseModel):
     """判定为候选但因子树里有无法识别的文件而未登记的目录数, 与「读不到」的 skipped 分开计."""
     scan_running: bool = False
     """该库是否有扫描无效文件任务在跑, 避免重复触发."""
+    scan_held: bool = False
+    """(fork) 扫描只是排着队、现在认领不了."""
     last_scan_error: str | None = None
     """最近一次扫描的失败原因; 面板在无清单时据此显示错误."""
 

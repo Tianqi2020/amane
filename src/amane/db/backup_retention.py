@@ -378,6 +378,8 @@ def select_keep(
             selection.drop[item.path] = DropReason.OVER_LIMIT
             total -= item.size
         selection.over_limit = not selection.main_over and total + other_bytes > limit
+        if selection.over_limit:  # (Q618) 停下时还占着的全部才是「至少需要」: 坏备份等顶超时好备份不会减到下限
+            selection.floor_bytes = total + other_bytes
     return selection
 
 

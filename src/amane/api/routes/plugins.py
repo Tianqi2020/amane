@@ -4,7 +4,7 @@ from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile
 from pydantic import ValidationError
 
 from ...config import ConfigManager, PluginConfig
-from ...config.secrets import collect_by_key_secrets, redact_by_key, restore_by_key, scrub_with
+from ...config.secrets import collect_by_key_secrets, redact_by_key, restore_by_key, scrub_with  # (fork)
 from ...plugins.manager import PluginManager
 from ...secret_scrub import collect_secret_values
 from ..deps import ConfigDep, PluginManagerDep, RuntimeDep
@@ -22,7 +22,7 @@ def _plugin_response(manager: PluginManager, config: PluginConfig, plugin_id: st
         raise HTTPException(status_code=404, detail="插件不存在")
     return PluginResponse(
         descriptor=descriptor,
-        config=PluginConfig(enabled=config.enabled, config=redact_by_key(config.config)),
+        config=PluginConfig(enabled=config.enabled, config=redact_by_key(config.config)),  # (fork)
         config_schema=manager.plugin_config_schema(plugin_id),
         path=origin.path if origin is not None else None,
     )
@@ -64,7 +64,7 @@ async def install_plugin(
     except HTTPException:
         raise
     except (ValueError, TypeError, OSError) as exc:
-        raise HTTPException(status_code=422, detail=scrub_with(str(exc), [])) from exc
+        raise HTTPException(status_code=422, detail=scrub_with(str(exc), [])) from exc  # (fork)
     return _plugin_list(manager, config)
 
 
@@ -120,5 +120,5 @@ async def uninstall_plugin(plugin_id: str, runtime: RuntimeDep, manager: PluginM
     except KeyError:
         raise HTTPException(status_code=404, detail="插件不存在") from None
     except (ValueError, OSError) as exc:
-        raise HTTPException(status_code=422, detail=scrub_with(str(exc), [])) from exc
+        raise HTTPException(status_code=422, detail=scrub_with(str(exc), [])) from exc  # (fork)
     return Response(status_code=204)

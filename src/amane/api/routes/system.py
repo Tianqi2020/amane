@@ -3,18 +3,18 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack  # (fork)
 
 from fastapi import APIRouter, BackgroundTasks, FastAPI, HTTPException, Request, Response
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict  # (fork)
 
-from ... import failures
+from ... import failures  # (fork)
 from ...app.alerts import CODE_MANUAL_OPS_RECOVERED, raise_recovery_alert
 from ...handlers.op_recovery import RecoveryReport, offline_count, retry_offline_ops
 from ...library import op_intents
 from ...release import is_newer
 from ...version import get_version
-from ..deps import ConfigDep, RepoDep, RuntimeDep
+from ..deps import ConfigDep, RepoDep, RuntimeDep  # (fork)
 from ..models import DesktopResponse, ReleaseResponse, SystemAlertResponse, SystemAlertsResponse
 from ..support.seen import STALE
 

@@ -1,4 +1,4 @@
-from collections import Counter
+from collections import Counter  # (fork)
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime
@@ -9,7 +9,7 @@ import structlog
 from fastapi import APIRouter, HTTPException, Query, Response
 
 from ...db.models import MediaFile, MediaFileStatus, MediaSortField, SortOrder
-from ...handlers.duration_review import recheck_after_removal
+from ...handlers.duration_review import recheck_after_removal  # (fork)
 from ...handlers.file_marks import FileMarksImageOutcome, update_file_marks
 from ...handlers.nfo_rating import update_nfo_rating
 from ...media.nfo_backup import NfoVersion, RestoreOutcome, nfo_backup_times, restore_nfo_backup
@@ -17,13 +17,13 @@ from ...media.nfo_marks import FileMarksNfoOutcome, NfoRatingOutcome
 from ...media.watermarks import user_watermark_dir
 from ...parsing import ContentType, Mosaic
 from ...utils.path import nfc_path
-from ..deps import ConfigDep, RepoDep, RuntimeDep
+from ..deps import ConfigDep, RepoDep, RuntimeDep  # (fork)
 from ..models import (
-    FileMarksImageCounts,
+    FileMarksImageCounts,  # (fork)
     FileMarksNfoCounts,
     MediaBatchDeleteRequest,
     MediaBatchDeleteResponse,
-    MediaBatchNfoBackupsResponse,
+    MediaBatchNfoBackupsResponse,  # (fork)
     MediaBatchRestoreNfoRequest,
     MediaBatchRestoreNfoResponse,
     MediaBatchStereoFormatRequest,
@@ -35,15 +35,15 @@ from ..models import (
     MediaFileResponse,
     MediaFileUpdateRequest,
     MediaListResponse,
-    NfoBackupDates,
+    NfoBackupDates,  # (fork)
     NfoRatingCounts,
     to_media_file_response,
 )
 from ..support.metadata_filters import require_known_definition
-from ..support.search_text import SearchText
+from ..support.search_text import SearchText  # (fork)
 
 if TYPE_CHECKING:
-    from ...app.runtime import AppRuntime
+    from ...app.runtime import AppRuntime  # (fork)
     from ...db.repo_types import MediaFileUpdates
     from ...db.repository import Repository
 
@@ -54,7 +54,7 @@ router = APIRouter(prefix="/media", tags=["media"])
 
 async def _phase_responses(repo: Repository, items: Sequence[MediaFile]) -> list[MediaFileResponse]:
     """文件行的有码 / 无码取自所属条目类型, 因此要批量补一次条目类型."""
-    ids = [m.metadata_id for m in items if m.metadata_id is not None]
+    ids = [m.metadata_id for m in items if m.metadata_id is not None]  # (fork)
     types = await repo.content_types_by_metadata_ids(ids)
     vr = await repo.vr_by_metadata_ids(ids)
     return [
@@ -71,7 +71,7 @@ async def _phase_responses(repo: Repository, items: Sequence[MediaFile]) -> list
 async def list_media(
     repo: RepoDep,
     status: Annotated[MediaFileStatus | None, Query(description="Filter by media file status")] = None,
-    search: Annotated[SearchText, Query(description="Search by path or number")] = None,
+    search: Annotated[SearchText, Query(description="Search by path or number")] = None,  # (fork)
     library_id: Annotated[int | None, Query(description="Filter by owning library")] = None,
     has_subtitle: Annotated[bool | None, Query(description="Filter by subtitle marker")] = None,
     mosaic: Annotated[Mosaic | None, Query(description="Filter by mosaic marker")] = None,
@@ -284,9 +284,9 @@ async def update_media(media_id: int, req: MediaFileUpdateRequest, repo: RepoDep
         if original is None:
             raise HTTPException(status_code=404, detail="媒体文件不存在")
         if nfc_path(updates["path"]) != original.path:
-            # 换了文件: 旧文件的大小与实测值作废, 下次扫描 / 更新文件标记再读.
+            # (fork) 换了文件: 旧文件的大小与实测值作废, 下次扫描 / 更新文件标记再读.
             updates["size"] = None
-            updates["video_width"] = None
+            updates["video_width"] = None  # (fork)
             updates["video_height"] = None
             updates["video_frame_rate"] = None
     media = await repo.update_media_file(media_id, **updates)
@@ -297,10 +297,10 @@ async def update_media(media_id: int, req: MediaFileUpdateRequest, repo: RepoDep
 
 
 @router.delete("/{media_id}", status_code=204)
-async def delete_media(media_id: int, repo: RepoDep, config: ConfigDep):
+async def delete_media(media_id: int, repo: RepoDep, config: ConfigDep) -> Response:  # (fork)
     deleted = await repo.delete_media_file(media_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="媒体文件不存在")
-    await recheck_after_removal(repo, config.hot.video_info, deleted)
+    await recheck_after_removal(repo, config.hot.video_info, deleted)  # (fork)
     logger.info("media file deleted", media_id=media_id)
     return Response(status_code=204)

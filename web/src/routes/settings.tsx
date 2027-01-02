@@ -255,6 +255,16 @@ function SettingsPage() {
     }
     return out;
   }, [saveMutation.error]);
+  // (fork) 保存栏里显示失败原因 (含说不出是哪一项的整句说明); 409 要确认清空的走弹窗, 不算
+  const { error: failure, variables: sent } = saveMutation;
+  const saveError = useMemo(() => {
+    const section = Object.keys(sent?.body ?? {}).find((name) => !name.startsWith("_"));
+    if (!failure || !section || extractClearConfirm(failure).length > 0) return undefined;
+    return {
+      section,
+      message: extractErrorMessage(failure, t("toast.operationFailed", { ns: "common" })),
+    };
+  }, [failure, sent, t]);
 
   const resolvedSchema = useMemo(() => (schema ? resolveSchema(schema, schema) : null), [schema]);
 
@@ -410,6 +420,7 @@ function SettingsPage() {
                 onSave={save}
                 saving={saveMutation.isPending}
                 serverErrors={serverErrors}
+                saveError={saveError}
               />
             </Box>
           </Box>

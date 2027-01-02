@@ -11,8 +11,9 @@ from typing import TYPE_CHECKING
 import structlog
 
 from ..forum.browser import ForumBrowser
-from ..forum.errors import StopReason
+from ..forum.errors import ForumStopped, ItemFailed, StopReason
 from ..forum.executor import ForumExecutor, ForumReport
+from ..forum.offscreen import keepalive_config
 from .models import ForumBoardQuota, ForumSearchPayload, ForumSearchResult
 from .protocol import TaskHandler, TaskResult
 
@@ -133,6 +134,8 @@ class ForumSearchHandler(TaskHandler[ForumSearchPayload, ForumSearchResult]):
         hub = self._hub
         if hub is None:
             return TaskResult(False, error="论坛下载未初始化")
+        if payload.keepalive:  # (fork, Q588) 排队之后用户可能回来了: 开浏览器前还要按续登录的离开时长查一次
+            return await self._keep_session(self._gateway(keepalive_config(cfg), hub), hub)
         gateway = self._gateway(cfg, hub)
         executor = ForumExecutor(
             self._repo,
@@ -161,6 +164,24 @@ class ForumSearchHandler(TaskHandler[ForumSearchPayload, ForumSearchResult]):
         if stopped is not None and stopped in _FAILING_STOPS:
             return TaskResult(False, result=result, error=_STOP_TEXT[stopped])
         return TaskResult(True, result=result)
+
+    @staticmethod
+    async def _keep_session(gateway: ForumGateway, hub: ForumHub) -> TaskResult[ForumSearchResult]:
+        """(fork, Q588) 开一次会员页 (次数页) 续登录; 不顺利只记状态, 下次到点再试."""
+        try:
+            await gateway.fetch_wallet()
+        except ForumStopped as exc:
+            if exc.reason is StopReason.LOGIN_REQUIRED:
+                hub.mark_login_required()
+            elif exc.reason is StopReason.CHALLENGE_REQUIRED:
+                hub.mark_challenge_required()
+            return TaskResult(True, result=ForumSearchResult(skipped="保持登录: 这次没成", stopped=exc.reason.value))
+        except ItemFailed as exc:
+            return TaskResult(True, result=ForumSearchResult(skipped=f"保持登录: 这次没成 ({exc.category})"))
+        finally:
+            await gateway.aclose()
+        hub.mark_working()
+        return TaskResult(True, result=ForumSearchResult(skipped="保持登录: 已访问论坛, 没有搜索"))
 
     @staticmethod
     def _report_state(hub: ForumHub, report: ForumReport) -> None:

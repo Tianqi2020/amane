@@ -16,6 +16,7 @@ from ..aggregate.actor_identity import (
     Evidence,
     Resolution,
     SiteStatus,
+    identity_key,
     weak_sites,
 )
 from ..aggregate.actor_profile_fix import PROFILE_KEYS, unfit_value
@@ -69,6 +70,14 @@ def _snapshot(page: object) -> ActorMetadata | None:
     if isinstance(page, ActorMetadata):
         return page
     return ActorMetadata.model_validate(page) if isinstance(page, dict) else None
+
+
+def _lists_borrowed(resolution: Resolution, results: Mapping[str, ActorMetadata | None], site: str, name: str) -> bool:
+    """(fork, Q320) 这一页只靠影片侧佐证认给另一位 (``borrowed_name``), 页面自己却列着本演员的展示名."""
+    found, page = resolution.assessments.get(site), results.get(site)
+    if found is None or page is None or not found.detail.get("borrowed_name"):
+        return False
+    return identity_key(name) in {identity_key(n) for n in (page.name, *page.aliases) if n}
 
 
 async def _names_her(repo: Repository, actor: Actor, pages: list[ActorMetadata]) -> bool:
@@ -164,7 +173,9 @@ async def fix_profile(
             urls.pop(site, None)
         elif site in others and (site, old) not in restored.source_urls and _same_page(old, results.get(site)):
             urls.pop(site, None)
-            why = "合并审核未结的共有页归对方, 等审核结案" if site in disputed else "这一页判为别人的"
+            # (fork, Q320) 靠合并审核未结的那一位认走、页面又列着本人展示名的页, 也是两位共有的页
+            shared = site in disputed or _lists_borrowed(resolution, results, site, actor.name)
+            why = "合并审核未结的共有页归对方, 等审核结案" if shared else "这一页判为别人的"
             removed("source_url", site, old, why)
         else:
             urls[site] = old  # 依据不够, 或库里存的是另一页: 原值不动
@@ -187,7 +198,11 @@ async def fix_profile(
         if images != list(merged.image_urls):
             update["image_urls"] = images
         if actor.id is not None and strip & set(have):
-            why = "合并审核未结的共有页判给另一位" if theirs & set(have) else "判为别人的页面"
+            # (fork, Q320) 两种来路的图一起撤时两条理由都写
+            whys = ["合并审核未结的共有页判给另一位"] if theirs & set(have) else []
+            if (strip - theirs) & set(have) or not whys:
+                whys.append("判为别人的页面")
+            why = ", ".join(whys)
             drafts.append(
                 ActorCorrectionDraft(
                     kind="field",

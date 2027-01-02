@@ -48,6 +48,7 @@ async def test_status_reflects_journal_and_switch(client: AsyncClient, safe_path
         "entries": 0,
         "libraries": [],
         "storage_bytes": 0,
+        "undo_held": False,
         "undo_running": False,
         "residues": [],
         "through_seq": 0,

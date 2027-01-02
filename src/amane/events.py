@@ -68,7 +68,7 @@ class EventBus:
             # 失败则丢弃该 event, 保留所有连接
             json.dumps(payload)
         except TypeError, ValueError:
-            logger.warning("dropping non-serializable event", event_type=str(event.type))
+            logger.warning("dropping non-serializable event", event_type=str(event.type), exc_info=True)
             return
 
         dead: list[WebSocket] = []

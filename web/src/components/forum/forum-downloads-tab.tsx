@@ -92,19 +92,23 @@ function StateBadge({ item }: { item: DownloadItem }) {
 function EnableForumModal({
   opened,
   cron,
+  cronLocal,
   onClose,
   onEnabled,
 }: {
   opened: boolean;
   cron: string;
+  cronLocal: boolean;
   onClose: () => void;
   onEnabled: () => void;
 }) {
   const { t } = useTranslation(["forum", "common"]);
   const queryClient = useQueryClient();
-  // (fork) 设置里按 UTC 存; 每天 / 每周的换成本机时间用选择器改, 其它写法仍按 UTC 手填.
+  // (fork) 每天 / 每周的用选择器按本机时间改, 其它写法手填; 按 UTC 存的 (cronLocal 关) 前后换算.
   const picker = ["daily", "weekly"].includes(parseCron(cron).kind);
-  const [value, setValue] = useState(() => (picker ? utcExpressionToLocal(cron) : cron));
+  const [value, setValue] = useState(() =>
+    picker && !cronLocal ? utcExpressionToLocal(cron) : cron,
+  );
   const save = useMutation({
     ...updateConfigMutation(),
     onSuccess: () => {
@@ -127,7 +131,7 @@ function EnableForumModal({
       submitDisabled={value.trim() === ""}
       submitLabel={t("forum:download.enable.confirm")}
       onSubmit={() => {
-        const stored = picker ? localExpressionToUtc(value) : value.trim();
+        const stored = picker && !cronLocal ? localExpressionToUtc(value) : value.trim();
         save.mutate({ body: { forum: { enabled: true, cron: stored } } });
       }}
     >
@@ -142,8 +146,12 @@ function EnableForumModal({
           />
         ) : (
           <TextInput
-            label={t("forum:download.enable.cronLabel")}
-            description={t("forum:download.enable.cronHint")}
+            label={t(
+              cronLocal ? "forum:download.enable.timeLabel" : "forum:download.enable.cronLabel",
+            )}
+            description={t(
+              cronLocal ? "forum:download.enable.localCronHint" : "forum:download.enable.cronHint",
+            )}
             value={value}
             onChange={(event) => setValue(event.currentTarget.value)}
             data-autofocus
@@ -385,6 +393,7 @@ export function ForumDownloadsTab() {
           key={pendingStart.numbers.join(",")}
           opened
           cron={data.forum.cron}
+          cronLocal={data.forum.cron_local}
           onClose={() => setPendingStart(null)}
           onEnabled={() => {
             const next = pendingStart;
