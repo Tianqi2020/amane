@@ -25,7 +25,7 @@ import structlog
 
 from ..crawlers.editions import image_cid, url_names_number
 from ..db.models import ImageReviewKind
-from ..db.repos.image_reviews import ImageFinding
+from ..db.repos.image_reviews import SELF_IDENTIFIED_NOTE, ImageFinding
 from ..media.cover_hash import (
     LOW_RESOLUTION_SHORT_SIDE,
     MISMATCH_DISTANCE,
@@ -62,9 +62,6 @@ POSTER_LOW_KEY = "poster_source_low"
 
 
 WATERMARKED_LOCAL_NOTE = "本地封面是带水印的 javdb 图, 新主选是干净的图, 整理换成它, 自动结案"
-
-
-SELF_IDENTIFIED_NOTE = "主选封面网址就是本片的商品图, 别的站 / 本地图对不上是版本或设计不同, 自动结案"
 
 
 NOT_COMPARABLE_NOTE = "与主选封面同类 (横 / 竖 / 方) 的别站封面不足, 无从比对, 自动结案"

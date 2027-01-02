@@ -211,12 +211,10 @@ def test_migration_creates_table_and_downgrades(alembic_cfg) -> None:
         assert "resolution" not in {c["name"] for c in inspect(conn).get_columns("actor_field_reviews")}
 
 
-def _duga_finding(primary: str = "a", *, unverified: bool = True) -> ImageFinding:
+def _duga_finding(primary: str = "a") -> ImageFinding:
     duga, own = "https://pic.duga.jp/unsecure/x/jacket.jpg", "https://pics.dmm.co.jp/mono/movie/abc001/abc001pl.jpg"
     first, second = (duga, own) if primary == "a" else (own, duga)
     candidates = [{"url": first, "role": "primary"}, {"url": second, "role": "other"}]
-    if unverified and first == duga:
-        candidates[0]["unverified"] = True
     return ImageFinding(ImageReviewKind.LOCAL_DIFFERS, "差别很大", candidates)
 
 
