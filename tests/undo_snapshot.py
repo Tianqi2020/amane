@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import text
 
 if TYPE_CHECKING:
-    from collections.abc import Collection
+    from collections.abc import Collection, Mapping
 
     from amane.db.repository import Repository
 
@@ -46,12 +46,26 @@ def _row(table: str, row: dict[str, Any], paths: dict[int, str]) -> str:
 
 
 def assert_restored(
-    before: dict[str, list[str]], after: dict[str, list[str]], *, allowed: Collection[str] = ()
+    before: dict[str, list[str]],
+    after: dict[str, list[str]],
+    *,
+    allowed: Collection[str] = (),
+    columns: Mapping[str, Collection[str]] | None = None,
 ) -> None:
-    """``allowed``: 按设计不复原的表."""
+    """``allowed``: 按设计不复原的表; ``columns``: 某表里按设计会不同的列."""
+    skip = columns or {}
+    before, after = (
+        {name: sorted(_without(row, skip.get(name, ())) for row in rows) for name, rows in side.items()}
+        for side in (before, after)
+    )
     changed = {
         name: {"少了": sorted(set(old) - set(after.get(name, []))), "多了": sorted(set(after.get(name, [])) - set(old))}
         for name, old in before.items()
         if name not in allowed and old != after.get(name, [])
     }
-    assert changed == {}
+    assert changed == {}, json.dumps(changed, ensure_ascii=False)
+
+
+def _without(row: str, columns: Collection[str]) -> str:
+    kept = {key: value for key, value in json.loads(row).items() if key not in columns}
+    return json.dumps(kept, ensure_ascii=False, sort_keys=True)

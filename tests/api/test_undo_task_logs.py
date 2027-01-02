@@ -30,6 +30,7 @@ async def _done_with_log(app: FastAPI, repo: Repository, group_id: int | None = 
     return task.id, log
 
 
+@pytest.mark.usefixtures("retain_nothing")  # 清除请求默认保留刮削类任务
 @pytest.mark.parametrize("via", ["batch", "group"])
 async def test_restoring_a_deleted_task_brings_its_log_back(
     app: FastAPI, client: AsyncClient, repo: Repository, stop_worker: None, via: str

@@ -49,7 +49,9 @@ async def test_discard_then_cancel_keeps_every_table(repo: Repository, tmp_path:
     assert (await case.discard().handle(case.payload())).success is True
     assert (await case.restore().handle(DiscardRestorePayload(metadata_id=case.metadata.id))).success is True
 
-    assert_restored(before, await snapshot(repo), allowed={"discard_packs"})
+    # 重新登记时按磁盘上的文件填上大小和外挂字幕判定 (造数据时没扫描过).
+    derived = {"size", "has_external_subtitle", "chinese_subtitle", "subtitle_judgement"}
+    assert_restored(before, await snapshot(repo), allowed={"discard_packs"}, columns={"media_files": derived})
     back = await repo.get_media_file_by_path(str(case.videos[0]))
     assert back is not None and back.id is not None
     assert [h.source_path for h in await repo.list_organize_history(media_file_id=back.id)]
