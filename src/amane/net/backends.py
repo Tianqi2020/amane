@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import importlib.util
-import sys
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit  # (fork)
@@ -161,18 +160,6 @@ async def probe_backends(*, solver_url: str, bsk_path: str | None = None) -> tup
 
 BROWSER_EXTRA_FIX = "uv sync --all-extras (或 just sync; 不带参数的 uv sync 会把 browser extra 删掉)"
 """缺本地浏览器引擎时的修复命令 (源码运行)."""
-PACKAGED_EXTRA_FIX = "打包版不带这个组件, 不能补装; 请在设置里改用过盾服务 (solver) 或已连接的浏览器 (bsk)"
-"""(fork, Q630) 打包版里没有命令可跑."""
-
-
-def is_packaged() -> bool:
-    """(fork) 是不是打包版 (PyInstaller 设 ``sys.frozen``)."""
-    return bool(getattr(sys, "frozen", False))
-
-
-def browser_extra_fix() -> str:
-    """(fork, Q630) 缺本地浏览器引擎时给用户的说法."""
-    return PACKAGED_EXTRA_FIX if is_packaged() else BROWSER_EXTRA_FIX
 
 
 def configured_engine_backends(hot: HotSettings) -> frozenset[BrowserBackendName]:
