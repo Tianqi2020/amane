@@ -65,6 +65,7 @@ async def _old_sources(tmp_path: Path) -> Path:
 
 @pytest.mark.asyncio
 async def test_sources_db_is_backed_up_before_upgrade(tmp_path: Path) -> None:
+    """Q482."""
     path = await _old_sources(tmp_path)
     opened = store.SourcesStore(path)
     await opened.connection()
@@ -76,6 +77,7 @@ async def test_sources_db_is_backed_up_before_upgrade(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_no_upgrade_when_backup_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Q482."""
     path = await _old_sources(tmp_path)
 
     def full(*_args: object, **_kwargs: object) -> None:
@@ -91,6 +93,7 @@ async def test_no_upgrade_when_backup_fails(tmp_path: Path, monkeypatch: pytest.
 
 @pytest.mark.asyncio
 async def test_outputs_and_translations_are_backed_up(tmp_path: Path) -> None:
+    """Q482."""
     translations = tmp_path / "translations.db"
     _make(
         translations,
@@ -116,6 +119,7 @@ async def test_outputs_and_translations_are_backed_up(tmp_path: Path) -> None:
 
 
 def test_missing_columns_are_backed_up_once(tmp_path: Path) -> None:
+    """Q482."""
     path = tmp_path / "compilations.db"
     _make(path, "CREATE TABLE avbase_works (id INTEGER)")
     assert store_backup.backup_if_columns_missing(path, {"avbase_works": ("covers",)}) is not None
@@ -126,6 +130,7 @@ def test_missing_columns_are_backed_up_once(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_rulings_are_backed_up_before_new_columns(tmp_path: Path) -> None:
+    """Q482."""
     path = tmp_path / "llm_rulings.db"
     opened = RulingStore(path)
     await opened._ensure()
@@ -160,6 +165,7 @@ class _Writes(TaskHandler[_Empty, _Empty]):
 
 @pytest.mark.asyncio
 async def test_newer_database_fails_the_task(tmp_path: Path) -> None:
+    """Q482."""
     path = await _old_sources(tmp_path)
     _make(path, f"PRAGMA user_version = {store.SCHEMA_VERSION + 1}")
     opened = store.SourcesStore(path)

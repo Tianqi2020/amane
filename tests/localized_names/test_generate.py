@@ -228,7 +228,7 @@ async def test_recognized_survives_missing_source(
 async def test_manual_filled_during_machine_translation_stays(
     repo: Repository, lineage: LineageStore, data_dir: Path, output: str | None
 ) -> None:
-    """机翻进行中用户手动填了中文名: 机翻落库时手动值保留, 也不记机翻的留痕."""
+    """Q463: 机翻进行中用户手动填了中文名: 机翻落库时手动值保留, 也不记机翻的留痕."""
     await _seed(repo)
 
     class ManualMeanwhile(FakeTranslator):
@@ -253,7 +253,7 @@ def _named(name: str, value: str, origin: NameOrigin) -> LocalizedName:
 
 @pytest.mark.asyncio
 async def test_save_never_lets_a_lower_origin_overwrite(repo: Repository) -> None:
-    """写入按来历等级比现值: 低的不盖高的, 同级与更高的照旧更新."""
+    """Q463: 写入按来历等级比现值: 低的不盖高的, 同级与更高的照旧更新."""
     order = [NameOrigin.MACHINE, NameOrigin.RULE, NameOrigin.RECOGNIZED, NameOrigin.MANUAL]
     for i, held in enumerate(order):
         for j, incoming in enumerate(order):
@@ -270,7 +270,7 @@ async def test_save_never_lets_a_lower_origin_overwrite(repo: Repository) -> Non
 async def test_manual_filled_before_stale_row_cleanup_stays(
     repo: Repository, lineage: LineageStore, data_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """规则段读过现值、还没删过期字形行时用户手动填了名字: 手动值保留, 也不记删除留痕."""
+    """Q463: 规则段读过现值、还没删过期字形行时用户手动填了名字: 手动值保留, 也不记删除留痕."""
     await _seed(repo)
     name = "BAZOOKA（バズーカ）"
 
