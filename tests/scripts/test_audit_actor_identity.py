@@ -247,3 +247,11 @@ def test_apply_backs_up_and_records_the_operator(tmp_path: Path) -> None:
     assert (operator, status, approval) == ("api:测试", 200, "测试用的同意原话")
     assert path.startswith("scripts/audit_actor_identity.py --apply [完成; 备份 amane.db.pre-migrate-script-")
     assert "批次 " in path
+
+
+def test_q468_apply_without_the_gate_arguments_writes_nothing(tmp_path: Path) -> None:
+    db = _db(tmp_path)
+    before = _bytes(db)
+    with pytest.raises(SystemExit):
+        audit.main(["--db", str(db), "--out-dir", str(tmp_path / "o"), "--apply", "--include-suspect"])
+    assert _bytes(db) == before
