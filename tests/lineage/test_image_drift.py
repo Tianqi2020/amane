@@ -323,3 +323,30 @@ def test_a_kept_extra_cover_does_not_drift_again_from_the_same_candidates() -> N
     assert "thumb_urls" in image_drift(stored, candidate, materialized=stale)
     preferred = AggregatedMetadata(number="X-1", thumb_urls=[PICS], duga_covers=[duga], edition_covers=[official])
     assert "thumb_urls" in image_drift(stored, preferred, materialized=record)
+
+
+@pytest.mark.parametrize("result", ["unavailable", "not_larger:800x536:vs:800x538:ab"])
+@pytest.mark.asyncio
+async def test_a_rule_upgrade_does_not_report_covers_that_were_never_comparable(tmp_path: Path, result: str) -> None:
+    """(fork, Q307) 结论是「不够大」「取不到」的旧比对记录, 比对规则升版后仍算比过: 重算不报封面差异、不重做图片."""
+    duga = "https://pic.duga.jp/unsecure/maker/0001/noauth/jacket.jpg"
+    store = LineageStore(tmp_path / "lineage.db")
+    meta = _meta(_raw(), field_sources={})
+    meta.thumb_urls = [PICS]
+    candidate = AggregatedMetadata(number=meta.number, thumb_urls=[PICS], duga_covers=[duga])
+    before = json.dumps([[PICS], [duga]], ensure_ascii=False).encode()
+    try:
+        await record_scrape(
+            store,
+            meta=meta,
+            result=_result(field_notes={"thumb_urls": [f"duga_cover:rejected:{result}"]}),
+            snapshots=meta.raw,
+            task_id=1,
+            media_file_id=None,
+            file_duration=None,
+        )
+        await record_materialized(store, meta, "old", task_id=1, covers=hashlib.sha256(before).hexdigest())
+        found = await last_materialized(store, meta.number, "")
+        assert "thumb_urls" not in image_drift(meta, candidate, materialized=found)
+    finally:
+        await store.close()
