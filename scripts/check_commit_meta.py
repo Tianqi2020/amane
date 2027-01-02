@@ -62,6 +62,28 @@ def violations(revs: list[str]) -> list[str]:
     return found
 
 
+def tag_violations(sha: str) -> list[str]:
+    """注释标签另带标签者名与时间, 提交那一套查不到. 轻量标签和指向上游提交的标签不查."""
+    if _git("cat-file", "-t", sha).strip() != "tag":
+        return []
+    if _git("for-each-ref", "--count=1", f"--contains={sha}^{{commit}}", "refs/remotes/upstream").strip():
+        return []
+    head, _, message = _git("cat-file", "tag", sha).partition("\n\n")
+    wrong = []
+    for line in head.splitlines():
+        if not line.startswith("tagger "):
+            continue
+        if not line.startswith(f"tagger {NAME} <"):
+            wrong.append("标签者名")
+        if not line.endswith(" +0000"):
+            wrong.append("标签时区")
+    if _SESSION_LINK.search(message):
+        wrong.append("会话链接行")
+    if _SIGNATURE.search(message):
+        wrong.append("署名行")
+    return [f"{sha[:9]}: {'、'.join(wrong)}"] if wrong else []
+
+
 def _pushed(remote: str, lines: list[str]) -> list[str]:
     """标准输入每行: 本地引用、本地 sha、远端引用、远端 sha. 推 main 时只排除目标分支上已有的 (别的远端分支上有不算)."""
     found: list[str] = []
@@ -70,6 +92,8 @@ def _pushed(remote: str, lines: list[str]) -> list[str]:
         if len(parts) != 4 or set(parts[1]) == {"0"}:
             continue
         _, local, target, there = parts
+        if target.startswith("refs/tags/"):
+            found += tag_violations(local)
         if target == "refs/heads/main" and set(there) != {"0"}:
             found += violations([local, "--not", there, "--remotes=upstream"])
         else:

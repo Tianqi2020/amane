@@ -30,5 +30,4 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    # 回退不清哈希: 上一步回退时整列随之删掉.
-    pass
+    """(fork) 回退不清哈希 (上一步回退时整列随之删掉); 要原值, 停掉程序用升级前备份换回 (docs/dev/database.md「退回旧版」)."""

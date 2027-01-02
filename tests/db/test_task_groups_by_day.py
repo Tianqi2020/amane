@@ -15,7 +15,7 @@ from tests.helpers import alembic_config
 if TYPE_CHECKING:
     from amane.db.repository import Repository
 
-_TZ = timezone(timedelta(hours=-4))
+_TZ = timezone(timedelta(hours=9))
 
 
 def _freeze(monkeypatch: pytest.MonkeyPatch, *stamps: datetime) -> list[datetime]:
