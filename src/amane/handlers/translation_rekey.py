@@ -53,6 +53,17 @@ def _forms(text: str, required: Sequence[str], aliases: Sequence[str], hashes: s
     return [(text, guard) for guard in out.values()]
 
 
+def _listed_names(meta: Metadata) -> tuple[list[str], list[str]]:
+    """现行的演员与导演, 加各站快照里记着的: 写旧行时在术语表里、后来合并或改名去掉的名字靠快照认回."""
+    out: tuple[list[str], list[str]] = ([*meta.actors], [*meta.directors])
+    for snapshot in (meta.raw or {}).values():
+        if isinstance(snapshot, dict):
+            for names, key in zip(out, ("actors", "directors"), strict=True):
+                if isinstance(listed := snapshot.get(key), list):
+                    names.extend(n for n in listed if isinstance(n, str))
+    return list(dict.fromkeys(out[0])), list(dict.fromkeys(out[1]))
+
+
 def _film_forms(
     films: Iterable[tuple[Metadata, list[tuple[str, str]], list[str]]], hashes: set[str]
 ) -> dict[str, list[GuardedText]]:
@@ -67,7 +78,8 @@ def _film_forms(
                     text = text.replace(original, restored)
                 texts.append(text)
         for text in dict.fromkeys(t.strip() for t in texts if t):
-            required, optional, _ = film_terms([*meta.actors], [*meta.directors], aliases, [], text)
+            actors, directors = _listed_names(meta)
+            required, optional, _ = film_terms(actors, directors, aliases, [], text)
             for original, guard in _forms(text, required, optional, hashes):
                 out.setdefault(original, []).append(guard)
     return out

@@ -7,7 +7,7 @@ import asyncio
 import hashlib
 import re
 import time
-from collections.abc import Awaitable, Callable, Generator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Generator, Iterator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -49,6 +49,8 @@ from .cache import (
     TranslationCache,
     basis_rank,
 )
+from .claude_cli import ClaudeCliClient
+from .cli_model import cli_translate_model
 from .coalescer import TranslationCoalescer
 from .date_hold import hold_dates, release_dates
 from .failures import (
@@ -82,6 +84,7 @@ from .term_guard import (
     PLACEHOLDER_NOTE,
     GuardedText,
     SentText,
+    fewer_term_guards,
     glossary_note,
     has_placeholders,
 )
@@ -570,6 +573,37 @@ def _as_sent(plain: str, guard: GuardedText) -> str:
     return form if guard.restore(form) == plain else plain
 
 
+def _older_writings(text: str) -> Iterator[GuardedText]:
+    """(fork, Q570) 这份原文以前可能的送翻译写法: 术语表后来才加了名字时, 旧缓存行与第二层记录按少换几个名字的写法记着."""
+    if not isinstance(text, SentText):
+        return
+    terms, optional = text.guard.terms, text.guard.optional
+    required = [t for i, t in enumerate(terms) if i not in optional]
+    aliases = [t for i, t in enumerate(terms) if i in optional]
+    for guard in fewer_term_guards(text.original, required, aliases):
+        if str(guard.text).strip() != text:
+            yield guard
+
+
+def _rewritten_as(translation: str, older: GuardedText, guard: GuardedText) -> str | None:
+    """(fork, Q570) 旧写法下的译文换成现在的占位符写法; 旧占位符还原不了的为 ``None``."""
+    plain = older.restore_whole(translation)
+    return None if plain is None else _as_sent(plain, guard)
+
+
+def _prior_for(text: str, field: MetadataField) -> PriorTranslation | None:
+    """(fork) 第二层里同一份原文的译文记录; 按现在的写法查不到时认旧写法 (Q570)."""
+    prior = _PRIOR.get() or {}
+    if (found := prior.get((str(field), _sha256(text)))) is not None or not prior or not isinstance(text, SentText):
+        return found
+    for older in _older_writings(text):
+        if (found := prior.get((str(field), _sha256(str(older.text).strip())))) is not None:
+            output = _rewritten_as(found.output, older, text.guard)
+            if output is not None:
+                return replace(found, output=output)
+    return None
+
+
 class LLMTranslator:
     def __init__(
         self,
@@ -755,7 +789,7 @@ class LLMTranslator:
                     and rejection_reason(cached.translation, text, system, target, field) is None
                 ):
                     return True
-        prior = (_PRIOR.get() or {}).get((str(field), _sha256(text)))
+        prior = _prior_for(text, field)
         return (
             prior is not None
             and not is_garbled(prior.output)
@@ -779,7 +813,7 @@ class LLMTranslator:
                     and rejection_reason(cached.translation, text, system, target, field) is None
                 ):
                     return KnownTranslation(basis_rank(cached.model_basis), False, cached.translated_at)
-        prior = (_PRIOR.get() or {}).get((str(field), _sha256(text)))
+        prior = _prior_for(text, field)
         if (
             prior is not None
             and not is_garbled(prior.output)
@@ -946,10 +980,26 @@ class LLMTranslator:
             return legacy
         keyed = await self._cache.candidates(text.original, target, field)
         found = [*(replace(c, translation=_as_sent(c.translation, text.guard)) for c in keyed), *legacy]
+        if not found:
+            found = await self._older_rows(text, target, field)
         if _FIRST_METHOD.get() == 0:
             return found
         # 排队重译: 有名字被改写的缓存译文不再沿用 (按原文做键后它总能命中, 会永远换不掉)
         return [c for c in found if not _names_wrong(c.translation, text.guard)]
+
+    async def _older_rows(self, text: SentText, target: Language, field: MetadataField) -> list[CachedTranslation]:
+        """(fork, Q570, A-04) 没补到原文键的旧行: 术语表加名字前按另一种占位符写法存的."""
+        assert self._cache is not None
+        for older in _older_writings(text):
+            rows = await self._cache.candidates(str(older.text).strip(), target, field)
+            usable = [
+                replace(c, translation=rewritten)
+                for c in rows
+                if (rewritten := _rewritten_as(c.translation, older, text.guard)) is not None
+            ]
+            if usable:
+                return usable
+        return []
 
     async def _store(
         self,
@@ -1015,7 +1065,7 @@ class LLMTranslator:
                         model=cached.model,  # (fork)
                         fallback_from=cached.fallback_from,
                     )
-        prior = (_PRIOR.get() or {}).get((str(field), _sha256(text))) if use_cache else None
+        prior = _prior_for(text, field) if use_cache else None
         # 缓存里没有, 但第二层记着这部片这个字段用同一份原文译过: 原文没变, 沿用 (译文要过同样的质量检查).
         if (
             prior is not None
@@ -1488,11 +1538,28 @@ def build_translator(
     english_model: str = "",
     fallback_model: str = "",
     on_fallback: FallbackSink | None = None,
+    cli_client: ClaudeCliClient | None = None,
+    cli_model: str = "",
 ) -> LLMTranslator | None:
     """未启用或缺密钥时返回 ``None``. ``cache`` 与 ``coalescer`` 热重载时复用同一实例.
     ``english_model``: (fork) 原文是罗马字时用的模型 (同一服务地址与密钥); 空或与 ``model`` 相同时不另建.
     ``fallback_model``: (fork) 备用型号 (设置 ``llm.fallback_model`` 的写法), 空 = 不用备用; 两个主用模型各按自己的型号算.
     ``on_fallback``: (fork) 走了备用的调用记录交给它."""
+    if cli_client is not None:  # (fork, Q586) 订阅方式: 不需要接口密钥, 走 Claude Code
+        return _build_cli_translator(
+            enabled=enabled,
+            client=cli_client,
+            model=cli_model,
+            fallback_model=fallback_model,
+            cache=cache,
+            coalescer=coalescer,
+            rate_limit=rate_limit,
+            max_concurrency=max_concurrency,
+            system_prompt=system_prompt,
+            field_prompts=field_prompts,
+            gate=gate,
+            on_fallback=on_fallback,
+        )
     if not enabled or not api_key:
         return None
     # 翻译路径自建传输客户端 (proxy + 超时) 并交给 provider; 助理不传, 由 pydantic-ai 构造默认客户端.
@@ -1537,4 +1604,42 @@ def build_translator(
         on_fallback=on_fallback,
         primary_setting=model,
         english_setting=english,
+    )
+
+
+def _build_cli_translator(
+    *,
+    enabled: bool,
+    client: ClaudeCliClient,
+    model: str,
+    fallback_model: str,
+    cache: TranslationCache | None,
+    coalescer: TranslationCoalescer | None,
+    rate_limit: float,
+    max_concurrency: int,
+    system_prompt: str | None,
+    field_prompts: Mapping[MetadataField, str] | None,
+    gate: TranslationGate | None,
+    on_fallback: FallbackSink | None,
+) -> LLMTranslator | None:
+    """(fork, Q586) 走订阅的翻译器: 备用型号照 ``llm.fallback_model`` (认不出具体型号时不用备用)."""
+    if not enabled or not model:
+        return None
+    plan = plan_backup(model, fallback_model, ModelSightings())
+    backup = None
+    if plan is not None and plan.model is not None:
+        backup = Backup(cli_translate_model(client, plan.model), plan.name)
+    return LLMTranslator(
+        cli_translate_model(client, model),
+        cache,
+        coalescer=coalescer,
+        rate_limit=rate_limit,
+        max_concurrency=max_concurrency,
+        system_prompt=system_prompt,
+        field_prompts=field_prompts,
+        endpoint="claude_cli",
+        gate=gate,
+        backup=backup,
+        on_fallback=on_fallback,
+        primary_setting=model,
     )
