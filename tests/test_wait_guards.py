@@ -29,6 +29,83 @@ def _function(rel: str, name: str) -> ast.FunctionDef | ast.AsyncFunctionDef:
     return found[0]
 
 
+_ASYNC_SLEEP = "asyncio.sleep"
+_BLOCKING_SLEEPS = ("time.sleep", "sleep")
+_DEADLINE_WORDS = ("monotonic", "deadline")
+
+
+def _calls(node: ast.AST, names: tuple[str, ...]) -> bool:
+    return any(isinstance(c, ast.Call) and ast.unparse(c.func) in names for c in ast.walk(node))
+
+
+def _unbounded_sleep_loops(tree: ast.Module) -> list[int]:
+    """带 sleep 又没有时限的 ``while`` 的行号.
+
+    时限认两种: 循环里自己比截止时刻; 或本函数内套着 ``async with asyncio.timeout(...)`` (只对让出事件循环的
+    循环有效, 里面是 ``time.sleep`` 的取消不掉). ``while True`` 且没有 ``break`` / ``return`` 的是陪跑的计时协程,
+    不在等什么, 不算.
+    """
+    parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    found = []
+    for loop in ast.walk(tree):
+        if not isinstance(loop, ast.While) or not _calls(loop, (_ASYNC_SLEEP, *_BLOCKING_SLEEPS)):
+            continue
+        forever = isinstance(loop.test, ast.Constant) and bool(loop.test.value)
+        if forever and not any(isinstance(n, ast.Break | ast.Return) for n in ast.walk(loop)):
+            continue
+        if any(word in ast.unparse(loop) for word in _DEADLINE_WORDS):
+            continue
+        node: ast.AST = loop
+        cancelled_in_time = False
+        while node in parents and not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            node = parents[node]
+            if isinstance(node, ast.AsyncWith):
+                cancelled_in_time |= any(
+                    ast.unparse(item.context_expr).startswith("asyncio.timeout(") for item in node.items
+                )
+        if not cancelled_in_time or _calls(loop, _BLOCKING_SLEEPS):
+            found.append(loop.lineno)
+    return sorted(found)
+
+
+def test_q475_no_sleep_loop_without_a_limit() -> None:
+    """Q475: 带 sleep 的等待循环一律有时限, 超时能报出是哪条 (优先用 ``tests.helpers.wait_until``)."""
+    found = [
+        f"{path.relative_to(ROOT).as_posix()}:{line}"
+        for path in sorted((ROOT / "tests").rglob("*.py"))
+        for line in _unbounded_sleep_loops(_tree(path))
+    ]
+    assert found == []
+
+
+_POLL = "while not done():\n            await asyncio.sleep(0)"
+_RULE_SAMPLES = {
+    "bare": (f"async def f():\n    if True:\n        {_POLL}\n", True),
+    "timeout-context": (f"async def f():\n    async with asyncio.timeout(5):\n        {_POLL}\n", False),
+    "nested-function": (
+        "async def f():\n    async with asyncio.timeout(5):\n        async def g():\n"
+        "            while not done():\n                await asyncio.sleep(0)\n",
+        True,
+    ),
+    "blocking-sleep": (
+        "async def f():\n    async with asyncio.timeout(5):\n        while not done():\n            time.sleep(1)\n",
+        True,
+    ),
+    "deadline": ("def f():\n    while time.monotonic() < end:\n        time.sleep(1)\n", False),
+    "ticker": ("async def f():\n    while True:\n        await asyncio.sleep(0)\n", False),
+    "while-true-break": (
+        "async def f():\n    while True:\n        await asyncio.sleep(0)\n        if done():\n            break\n",
+        True,
+    ),
+}
+
+
+@pytest.mark.parametrize(("source", "flagged"), _RULE_SAMPLES.values(), ids=_RULE_SAMPLES.keys())
+def test_q475_the_limit_rule_tells_loops_apart(source: str, flagged: bool) -> None:
+    """Q475: 上面那条规则认得出哪种循环没有时限."""
+    assert bool(_unbounded_sleep_loops(ast.parse(source))) is flagged
+
+
 # Q475 点名的各处: 用例 -> 现在应有的写法
 _SITES = [
     ("api/test_auto_file_marks.py", "test_task_rereads_library_after_getting_lock", "wait_until("),
