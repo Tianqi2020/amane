@@ -43,4 +43,4 @@ def test_q383_actor_profile_field_list_is_not_copied() -> None:
 
 
 def test_q363_avbase_backfill_queueing_is_written_once() -> None:
-    assert _source("handlers/actor_site_backfill.py").count("ActorScrapePayload(actor_id=i, only_sites") == 1
+    assert _source("handlers/actor_site_backfill.py").count('refresh_sites=["avbase"], no_organize=True)') == 1

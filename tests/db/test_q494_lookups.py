@@ -44,10 +44,10 @@ async def _execute(repo: Repository, sql: str) -> None:
 
 
 _REVIEW = (
-    "INSERT INTO facet_dedup_reviews (kind, names, reason, source, status, confidence, affected, created_at, decided_at) "
+    "INSERT INTO facet_dedup_reviews (kind, names, reason, source, status, confidence, affected, created_at, decided_at, counts) "
     "VALUES ('ACTOR', '[]', '', 'LLM', 'MERGED', 1, "
     '\'{"canonical": "甲", "sources": ["乙"], "changes": [{"metadata_id": 7, "before": ["乙"], "after": ["甲"]}]}\', '
-    "'2027-01-01', '2027-01-01')"
+    "'2027-01-01', '2027-01-01', '{}')"
 )
 
 
