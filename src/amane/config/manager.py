@@ -2047,9 +2047,9 @@ class SurfsharkConfig(SettingsModel):
         default=["av_league"],
         description="哪些网站使用这些节点",
     )
-    node_count: int = Field(default=4, ge=1, le=16, description="同时使用几个节点")
+    node_count: int = Field(default=10, ge=1, le=16, description="同时使用几个节点")  # (fork, Q486) 用户定 10
     total_multiple: float = Field(
-        default=3.0,
+        default=10.0,  # (fork, Q486) 用户定 10
         ge=1.0,
         le=10.0,
         description="一个网站的合计访问频率最多是单个 IP 的几倍, 原线路也计算在内. 每个 IP 自己的频率不变. 有些网站的上限更低 (みんなのAV 最多 4 倍)",
