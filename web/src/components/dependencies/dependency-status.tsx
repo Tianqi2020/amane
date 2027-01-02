@@ -241,7 +241,7 @@ function DependencyCard({
                 {t(`action.${action}`, { version: action === "update" ? latest : probe.previous })}
               </Button>
             ))}
-            {latest && row.auto_update == null && check?.url && (
+            {latest && row.auto_update == null && row.kind !== "managed" && check?.url && (
               <Button
                 component="a"
                 href={check.url}
@@ -259,7 +259,7 @@ function DependencyCard({
             </Button>
           </Group>
           <Group gap="sm" justify="flex-end">
-            {latest && row.auto_update != null && check?.url && (
+            {latest && (row.auto_update != null || row.kind === "managed") && check?.url && (
               <Anchor href={check.url} target="_blank" rel="noreferrer" size="xs">
                 {t("releaseNotes")}
               </Anchor>
@@ -268,7 +268,11 @@ function DependencyCard({
               <AutoUpdateSwitch name={row.name} checked={row.auto_update} />
             ) : (
               <Text size="xs" c="dimmed">
-                {row.kind === "bundled" ? t("bundled") : check ? t("remindOnly") : ""}
+                {row.kind === "bundled"
+                  ? t("bundled")
+                  : check && row.kind !== "managed"
+                    ? t("remindOnly")
+                    : ""}
               </Text>
             )}
           </Group>

@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, cast
 
 from ...net import camoufox_program
 from ...net.backends import module_available
-from ..base import Dependency, DependencyAction, DependencyKind, DependencyState, Probe, TrialError
+from ..base import Dependency, DependencyAction, DependencyKind, DependencyState, Latest, Probe, TrialError
 from ..programs import install, sweep_leftovers
 from ..records import Choice
 from .managed import folder_size
@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from playwright.async_api import Browser
 
     from ..base import Report
+    from ..records import Check
 
 _TRIAL_S = 180.0
 
@@ -57,6 +58,18 @@ def _own_install() -> _Own | None:
 class CamoufoxBrowser(Dependency):
     name = "camoufox"
     kind = DependencyKind.MANAGED
+    latest_label = "本版本配套的浏览器是"
+
+    async def latest(self) -> Latest | None:
+        """与随本程序安装的 camoufox 包配套的浏览器. 不查官方最新版: 别的版本不保证能用; 只提醒, 换不换由用户点."""
+        program = camoufox_program.CAMOUFOX
+        if not program.supported:
+            return None
+        return Latest(program.version, f"https://github.com/{program.repo}/releases/tag/v{program.version}")
+
+    def outdated(self, probe: Probe, check: Check) -> bool:
+        """装着的不是配套的那一版就提醒. 程序刚升级、记录里还是旧的配套版本时, 等下次检查."""
+        return check.latest == camoufox_program.CAMOUFOX.version and probe.version not in (None, check.latest)
 
     async def trial(self, path: Path) -> str:
         return await launch_once(path)

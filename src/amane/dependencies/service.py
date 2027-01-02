@@ -14,7 +14,6 @@ from pydantic import BaseModel
 from .. import failures  # (fork)
 from .base import DependencyAction, DependencyError, DependencyKind, DependencyState, Probe, TrialError
 from .fetch import FetchError
-from .programs import is_newer
 from .records import Check, Choice, Records
 
 if TYPE_CHECKING:
@@ -143,7 +142,7 @@ class DependencyService:
     async def _row(self, item: Dependency, records: Records) -> DependencyRow:
         probe = await self._probe(item)
         check, running = records.checks.get(item.name), self._operations.get(item.name)
-        newer = _is_outdated(probe, check)
+        newer = _is_outdated(item, probe, check)
         busy = running is not None and running.operation.finished_at is None
         if newer and item.updates and not busy:
             probe.actions = [DependencyAction.UPDATE, *probe.actions]
@@ -205,7 +204,7 @@ class DependencyService:
             return Check(checked_at=self.now(), problem=problem)
         if latest is None:
             return None
-        await asyncio.to_thread(self.journal.write, item.name, f"官方最新版是 {latest.version}")
+        await asyncio.to_thread(self.journal.write, item.name, f"{item.latest_label} {latest.version}")
         return Check(checked_at=self.now(), latest=latest.version, url=latest.url)
 
     # ------------------------------------------------------------------ 操作
@@ -335,13 +334,13 @@ class DependencyService:
         last = self._operations.get(item.name)
         if last is not None and last.operation.ok is not True and last.operation.started_at >= check.checked_at:
             return  # 正在做, 或这次检查之后已经试过一次没成: 等下次检查
-        if not _is_outdated(await self._probe(item), check):
+        if not _is_outdated(item, await self._probe(item), check):
             return
         with suppress(DependencyBusy):
             await self.run(item.name, DependencyAction.UPDATE)
 
 
-def _is_outdated(probe: Probe, check: Check | None) -> bool:
-    if check is None or check.latest is None or probe.version is None or probe.state is DependencyState.MISSING:
+def _is_outdated(item: Dependency, probe: Probe, check: Check | None) -> bool:
+    if check is None or probe.state is DependencyState.MISSING:
         return False
-    return is_newer(check.latest, probe.version)
+    return item.outdated(probe, check)

@@ -64,6 +64,12 @@ def module_available(module: str) -> bool:
 
 def _module_probe(backend: BrowserBackendName, module: str) -> BackendProbe:
     if module_available(module):
+        if backend is BrowserBackendName.CAMOUFOX:  # (fork, Q630) 打包版还要下载过浏览器本体
+            from .camoufox_program import browser_ready
+
+            if not browser_ready():
+                detail = "camoufox 浏览器本体还没下载, 请到「依赖项」页下载"
+                return BackendProbe(backend=backend, available=False, detail=detail)
         return BackendProbe(backend=backend, available=True, detail=f"已包含 {module}")
     return BackendProbe(backend=backend, available=False, detail=f"当前分发未包含 {module}")
 
