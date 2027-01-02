@@ -381,7 +381,7 @@ _POSTER_KINDS = (DownloadableResource.thumb, DownloadableResource.poster)
 async def test_rescued_images_survive_a_round_that_gets_nothing(
     repo: Repository, resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch, listed: bool, kept: bool
 ) -> None:
-    """CLO-292: 现用的图是兜底回合补来的; 之后重做图片时主来源的地址下不到、兜底回合又没给东西, 不能清掉."""
+    """Q572: CLO-292: 现用的图是兜底回合补来的; 之后重做图片时主来源的地址下不到、兜底回合又没给东西, 不能清掉."""
     jptt = MockCrawler(_cover_only(["試験花子"]))
     assert (await _scrape(repo, resource_store, jptt, _CoverWeb(), kinds=_POSTER_KINDS)).success
     before = await repo.get_metadata_by_number(NUMBER, "")

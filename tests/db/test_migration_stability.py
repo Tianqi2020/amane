@@ -43,6 +43,7 @@ _FORK_WORDLIST_ONLY = {
 
 
 def test_no_new_migration_imports_app_code() -> None:
+    """Q367."""
     found: dict[str, set[str]] = {}
     for path in _VERSIONS.glob("*.py"):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
@@ -85,6 +86,7 @@ def _version(engine: Engine) -> str:
 
 
 def test_lineage_pointer_round_trip_keeps_schema(alembic_cfg: Config) -> None:
+    """Q367."""
     previous, target = "666eb4005246", "e1f4a9c7b3d2"
     engine = _engine(alembic_cfg)
     command.upgrade(alembic_cfg, previous)
@@ -102,6 +104,7 @@ def test_lineage_pointer_round_trip_keeps_schema(alembic_cfg: Config) -> None:
 
 
 def test_series_merge_downgrade_refuses_when_works_exist(alembic_cfg: Config) -> None:
+    """Q367."""
     previous, target = "e7c2a9d41b58", "c4b12e7a9d35"
     engine = _engine(alembic_cfg)
     command.upgrade(alembic_cfg, previous)
@@ -139,6 +142,7 @@ _TEMPLATE_FIELDS = "id, video_template, nfo_template, poster_template, cd_suffix
 
 
 def test_path_template_downgrade_restores_templates(alembic_cfg: Config) -> None:
+    """Q367."""
     previous, target = "099436e749d6", "c3d8f95d2198"
     engine = _engine(alembic_cfg)
     command.upgrade(alembic_cfg, previous)

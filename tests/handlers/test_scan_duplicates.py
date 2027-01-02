@@ -17,6 +17,7 @@ from amane.organize import duplicates as duplicates_module
 from amane.parsing import ContentType
 from amane.parsing.nfo_files import is_nfo_backup
 from amane.scheduler.service import WatcherService
+from tests.helpers import wait_until
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -622,8 +623,7 @@ async def test_startup_rebuild_shares_single_flight_with_library_changes(
 
     monkeypatch.setattr(scan_duplicates, "refresh_scan_only_alerts", slow)
     startup = asyncio.create_task(bootstrap._rebuild_scan_alerts(repo, board))
-    while calls == 0:
-        await asyncio.sleep(0)
+    await wait_until(lambda: calls, interval=0)
     scan_duplicates.library_changed(repo, board, 999, deleted=True)
     gate.set()
     await asyncio.wait_for(startup, 30)

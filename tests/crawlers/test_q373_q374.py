@@ -356,6 +356,7 @@ def _importer(monkeypatch: pytest.MonkeyPatch, admin: _Admin, *, psql: BaseExcep
 
 @pytest.mark.asyncio
 async def test_a_failed_import_drops_the_temp_database(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Q373."""
     admin = _Admin()
     ok, _, _ = await _importer(monkeypatch, admin, psql=RuntimeError("psql")).run()
     assert not ok and admin.databases == {"r18dev"}
@@ -363,6 +364,7 @@ async def test_a_failed_import_drops_the_temp_database(monkeypatch: pytest.Monke
 
 @pytest.mark.asyncio
 async def test_a_cancelled_import_drops_the_temp_database(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Q373."""
     admin = _Admin()
     with pytest.raises(asyncio.CancelledError):
         await _importer(monkeypatch, admin, psql=asyncio.CancelledError()).run()
@@ -371,6 +373,7 @@ async def test_a_cancelled_import_drops_the_temp_database(monkeypatch: pytest.Mo
 
 @pytest.mark.asyncio
 async def test_an_unexpected_error_before_the_meta_is_known_is_a_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Q373."""
     importer = _importer(monkeypatch, _Admin())
     monkeypatch.setattr(importer, "fetch_remote_meta", AsyncMock(side_effect=ValueError("bad length")))
     ok, message, meta = await importer.run()
@@ -473,3 +476,23 @@ async def test_the_readonly_login_is_tried_with_the_configured_password(monkeypa
         config = R18Config(dsn=_DSN, read_password=password)
         assert await R18Importer(config, MagicMock())._readonly_login_works() is works
     assert "r18dev_readonly:FAKE-good@" in asked[0]
+
+
+@pytest.mark.asyncio
+async def test_waap_default_settings_send_at_the_agreed_interval(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Q391: 默认设置下 WAAP 两次请求隔 0.5 秒 (每秒 2 次, 用户 12-31 定保持), 由主机门排队."""
+    monkeypatch.setattr(host_gate, "INTERVAL_SCALE", 1.0)
+    used: list[float] = []
+
+    async def run(_self: object, interval: float, call: Any, **_: object) -> Any:
+        used.append(interval)
+        return await call()
+
+    monkeypatch.setattr(archive.ArchiveGate, "run", run)
+    web = AsyncMock()
+    web.get_text.return_value = (Path(__file__).parent / "fixtures" / "waap" / "search_ecb173.html").read_text(
+        encoding="utf-8"
+    )
+    crawler = WaapCrawler(HttpClient(web=web), HotSettings().scraping.site_config["waap"])
+    assert await crawler.fetch(SearchQuery(number="ECB-999")) is None
+    assert used == [0.5]
