@@ -24,6 +24,7 @@ from amane.lineage import runtime as lineage_runtime
 from amane.lineage.store import LOCALIZED_NAMES, LineageStore
 from amane.llm.failures import TranslationFailureKind, record_failure
 from amane.localized_names.auto import NameLocalizeAuto
+from amane.localized_names.generate import decide
 from amane.localized_names.nfo import nfo_actor_name, nfo_renames, nfo_view
 from amane.localized_names.sources import MDCX_FILE, load_mdcx
 
@@ -609,3 +610,18 @@ async def test_machine_failure_records_why_not_empty(repo: Repository, data_dir:
     assert result.result is not None and result.result.failures == ["ナンパ連れ込みSEX: timeout"]
     row = (await repo.localized_names(NameKind.SERIES, ZH))["ナンパ連れ込みSEX"]
     assert row.evidence["error"] == "timeout"
+
+
+def test_q399_recognized_row_is_neither_dropped_nor_machine_translated() -> None:
+    """Q399: 公认来源这一轮缺席时, 已有公认行不删、不送机翻."""
+    existing = LocalizedName(
+        kind=NameKind.ACTOR,
+        source_key="",
+        source_text="あおい",
+        target=ZH,
+        value="葵",
+        origin=NameOrigin.RECOGNIZED,
+        status=LocalizedNameStatus.OK,
+    )
+    decision = decide(NameKind.ACTOR, "あおい", ZH, existing=existing, recognized=None, machine_allowed=True)
+    assert decision.draft is None and not decision.needs_machine and not decision.drop

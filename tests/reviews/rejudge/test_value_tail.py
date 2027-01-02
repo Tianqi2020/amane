@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import pytest
+from structlog.testing import capture_logs
 
 from amane import task_issues
 from amane.config import HotSettings
@@ -119,3 +120,26 @@ def test_unreadable_actor_snapshot_is_skipped() -> None:
 def test_combined_row_id_out_of_range_is_rejected(row_id: int) -> None:
     with pytest.raises(ValueError, match="超出组合编码范围"):
         unresolved._encode(1, row_id)
+
+
+def test_q401_unreadable_actor_snapshot_leaves_a_log() -> None:
+    """Q401 (G04c-08): 快照读不出不计票时要留记录."""
+    with capture_logs() as logs:
+        assert actor_field._parse_snapshot("site", {"name": []}) is None
+    assert [entry["log_level"] for entry in logs] == ["warning"]
+
+
+@pytest.mark.asyncio
+async def test_q400_identity_rejudge_names_the_unreadable_site(repo: Repository) -> None:
+    """Q400 (G04c-13): 快照解析失败不报成「库里没有快照」."""
+    meta = await repo.upsert_metadata("VT-013", raw={"javdb": {"runtime": "不是数字"}})
+    assert meta.id is not None
+    row = IdentityReview(
+        media_file_id=1,
+        metadata_id=meta.id,
+        status=IdentityReviewStatus.PENDING,
+        differences=[{"field": "title", "site": "javdb"}],
+        difference_reasons=["other"],
+    )
+    verdict = await IdentityRejudger(repo, HotSettings())._judge_site_doubt(row)
+    assert verdict is not None and "没有" not in verdict[1]

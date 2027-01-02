@@ -68,3 +68,14 @@ def test_successor_row_hashes_the_current_text() -> None:
 def test_candidate_digest_covers_stale_hashes() -> None:
     plain = Comparison(status="differs")
     assert candidate_digest(plain) != candidate_digest(Comparison(status="differs", stale_hashes=["a"]))
+
+
+@pytest.mark.asyncio
+async def test_q400_next_write_after_a_failed_one_commits_only_itself(store: LineageStore) -> None:
+    """Q400 (G04c-04): 写入抛错回滚, 后来成功的写入不把残留行带进库."""
+    with pytest.raises(Exception, match=r"."):
+        await store.record_changes(
+            "AAA-009", "", [_val("title"), _val("plot", object())], fields=["title", "plot"], source="manual"
+        )
+    await store.record_changes("AAA-010", "", [_val("title")], fields=["title"], source="manual")
+    assert await _count(store, VALUES) == 1

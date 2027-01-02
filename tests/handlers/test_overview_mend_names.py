@@ -53,3 +53,12 @@ async def test_sentence_stays_original_when_the_name_is_lost_twice(repo: Reposit
     assert [use_cache for _, use_cache in translator.calls] == [True, False]
     shown = await _shown(repo, actor_id)
     assert shown is not None and NAME in shown and "皋月惠奈" not in shown
+
+
+@pytest.mark.asyncio
+async def test_q453_mended_sentence_is_sent_with_a_placeholder(repo: Repository) -> None:
+    """Q453 (G02a-06): 补译整句日文时本人名字换成占位符送出."""
+    actor_id = await _actor(repo, NAME, TEXT, url=WIKI_ZH)
+    translator = Rewriting({})
+    await _run(repo, translator, ActorOverviewTranslatePayload(actor_ids=[actor_id]))
+    assert "⟦T1⟧" in translator.calls[0][0]

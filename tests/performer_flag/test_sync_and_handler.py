@@ -584,3 +584,21 @@ async def test_unreadable_listing_says_the_page_is_not_recognized(store: ListSto
     with pytest.raises(SyncStopped):
         await sync_av_somurie(HostFetcher(Html(), "stop-reason.invalid", interval=0), store, report, min_kept_ratio=0.5)  # type: ignore[arg-type]
     assert report.stopped is not None and "页面认不出" in report.stopped
+
+
+async def test_q397_categories_404_never_calls_retire_missing_works(
+    store: ListStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Q397: 分类接口第 1 页 404, 对账轮不标移除, 运行记失败."""
+    await seeded_before_reconcile(store)
+    retired: list[object] = []
+
+    async def retire(*args: object) -> None:
+        retired.append(args)
+
+    monkeypatch.setattr(store, "retire_missing_works", retire)
+    fetcher = FakeFetcher(work_routes() | {CATEGORIES_URL: PageMissing("u")})
+    await sync_av_somurie(fetcher, store, SyncReport(), min_kept_ratio=0.5)  # type: ignore[arg-type]
+
+    assert retired == []
+    assert (await store.last_runs(ListSource.AV_SOMURIE, 1))[0].status == "failed"

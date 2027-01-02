@@ -1324,3 +1324,43 @@ async def test_flawed_retries_wait_before_running_again(repo: Repository) -> Non
     actor_overview_backoff.record(True)
     assert not hold.active()
     assert await repo.claim_next_task(skip_translation_retries=hold.active()) is not None
+
+
+@pytest.mark.asyncio
+async def test_q597_english_submitted_first_still_waits_for_japanese(repo: Repository) -> None:
+    """Q597: 点名顺序英文在前、并发 1, 仍是日文先做."""
+    english = await _actor(repo, "En", EN, url=None)
+    japanese = await _actor(repo, "Ja", JA, url=None)
+    translator = FakeTranslator()
+    hot = _hot()
+    hot.llm.max_concurrency = 1
+
+    await ActorOverviewTranslateHandler(repo, hot, translator).handle(
+        ActorOverviewTranslatePayload(actor_ids=[english, japanese])
+    )
+
+    assert [is_romanized(text) for text, _ in translator.calls] == [False, True]
+
+
+@pytest.mark.asyncio
+async def test_q599_consecutive_flawed_actors_hold_the_retry(repo: Repository) -> None:
+    """Q599: 两位连着不合格, 重译任务暂缓出队 (R-25)."""
+    texts = [f"女優{i}は東京都出身。多くの作品に出演した。" for i in range(2)]
+    ids = [await _actor(repo, f"Bad{i}", text, url=None) for i, text in enumerate(texts)]
+    assert not TranslationHold().active()
+
+    await _run(repo, FakeTranslator({t: t for t in texts}), ActorOverviewTranslatePayload(actor_ids=ids))
+
+    assert TranslationHold().active()
+
+
+@pytest.mark.asyncio
+async def test_q361_mending_error_keeps_the_batch_result_successful(repo: Repository) -> None:
+    """Q361: 一位补译抛错, 任务仍成功, 失败只记这一位."""
+    bad = await _actor(repo, "Bad", "她是一名演员。彼女はとてもかわいいです。", url=WIKI_ZH)
+    translator = FakeTranslator({})
+    translator.raises = RuntimeError("boom")
+
+    res = await _run(repo, translator, ActorOverviewTranslatePayload(actor_ids=[bad]))
+
+    assert res.success and res.result is not None and res.result.failed == 1

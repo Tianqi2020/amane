@@ -2,6 +2,7 @@
 
 import pytest
 
+from amane.crawlers.actor.minnano_overview import cleaned_lines
 from amane.parsing.bio_template import drop_empty_bio
 from amane.parsing.bio_text import drop_other_birth_year, drop_other_birthday
 
@@ -48,3 +49,7 @@ def test_q527_figures_are_not_a_biography(text: str) -> None:
 @pytest.mark.parametrize("text", ["2016年にデビューした。身長160cm、体重45kg。", "2015年12月青空一花に改名再デビュー"])
 def test_q527_prose_stays(text: str) -> None:
     assert drop_empty_bio(text) == text
+
+
+def test_q527_minnano_pure_guess_is_dropped() -> None:
+    assert cleaned_lines("アングラな作品に出演していた可能性がある。") == []
