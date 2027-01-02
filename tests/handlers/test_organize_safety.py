@@ -1072,8 +1072,8 @@ async def test_pending_file_organized_clears_marker(
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_deleting_media_rows_drops_their_intents(repo: Repository, tmp_path: Path) -> None:
-    """删影片记录 (单删 / 批量删) 同事务删意图记录, 不留给 id 复用后的对账."""
+async def test_deleting_media_rows_keeps_their_intents(repo: Repository, tmp_path: Path) -> None:
+    """(fork, Q626) 删影片记录 (单删 / 批量删) 不删意图记录."""
     lib, media, src, dest = await _setup(repo, tmp_path)
     assert lib.id is not None and media.id is not None
     other = await repo.create_media_file(lib.id, path=str(src.parent / "ABC-001.mp4"), number="ABC-001")
@@ -1083,10 +1083,10 @@ async def test_deleting_media_rows_drops_their_intents(repo: Repository, tmp_pat
             mid, source_path=str(path), dest_path=str(dest), library_root=lib.path, dest_library_id=None
         )
     assert await repo.delete_media_file(media.id)
-    assert [i.media_file_id for i in await repo.list_organize_intents()] == [other.id]
+    assert [i.media_file_id for i in await repo.list_organize_intents()] == [media.id, other.id]
     removed, missing = await repo.batch_delete_media_files([other.id])
     assert removed.count == 1 and missing == 0
-    assert await repo.list_organize_intents() == []
+    assert [i.media_file_id for i in await repo.list_organize_intents()] == [media.id, other.id]
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -1327,8 +1327,8 @@ async def test_test_mode_undo_of_media_path_drops_intent(repo: Repository, tmp_p
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_discard_and_library_delete_drop_intents(repo: Repository, tmp_path: Path) -> None:
-    """弃置影片、删库删掉 MediaFile 行时, 同事务删意图记录."""
+async def test_discard_and_library_delete_keep_intents(repo: Repository, tmp_path: Path) -> None:
+    """(fork, Q626) 弃置影片、删库删掉 MediaFile 行时, 意图记录留着."""
     from amane.db.discard import DiscardRecord
 
     lib, media, src, dest = await _setup(repo, tmp_path)
@@ -1340,9 +1340,9 @@ async def test_discard_and_library_delete_drop_intents(repo: Repository, tmp_pat
             mid, source_path=str(src), dest_path=str(dest), library_root=lib.path, dest_library_id=None
         )
     assert await repo.apply_metadata_discard(media.metadata_id, DiscardRecord(reasons=["x"]), [media.id])
-    assert [i.media_file_id for i in await repo.list_organize_intents()] == [other.id]
+    assert [i.media_file_id for i in await repo.list_organize_intents()] == [media.id, other.id]
     await repo.delete_library(lib.id)
-    assert await repo.list_organize_intents() == []
+    assert [i.media_file_id for i in await repo.list_organize_intents()] == [media.id, other.id]
 
 
 # --- PR 100 复审遗留 (Q97 Q98 Q99) ---

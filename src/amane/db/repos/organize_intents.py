@@ -1,12 +1,25 @@
 from sqlalchemy import delete as sqla_delete
 from sqlalchemy import func
 from sqlmodel import col, select
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..models import INTENT_SIDECARS_PENDING, MediaFile, OrganizeIntent
 from ..removal_log import record_media
 from ..repo_types import RemovedMediaFiles
 from ..transcode_models import TranscodeJob
 from .base import RepositoryMixinBase, acquire_write_lock
+
+
+async def reserved_media_id(session: AsyncSession) -> int | None:
+    """(fork, Q626) 新的文件行该显式取的编号; None 表示照常自动编号. 在写锁内调.
+
+    删行不删整理意图, 而 ``media_files`` 删掉的末尾编号会被复用: 意图占着的编号不能给别的文件.
+    """
+    held = (await session.exec(select(func.max(OrganizeIntent.media_file_id)))).one()
+    if held is None:
+        return None
+    top = (await session.exec(select(func.max(MediaFile.id)))).one() or 0
+    return held + 1 if held > top else None
 
 
 class OrganizeIntentsRepoMixin(RepositoryMixinBase):

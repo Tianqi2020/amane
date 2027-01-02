@@ -1155,3 +1155,26 @@ async def test_claim_logs_each_row_once(stores) -> None:
         ("AAA-001", "dmm", first[0], 1)
     ]
     await store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("archive")
+async def test_write_during_film_delete_leaves_no_orphan_seen_rows(stores) -> None:
+    """(fork, Q464) 删片备份期间同号又写进来: 删完不能留下指着已删快照的行."""
+    store, _ = stores
+    await _record(store, [_obs(title="甲")], metadata_id=2)
+    writes: list[asyncio.Task] = []
+
+    async def keep(_rows: object) -> None:
+        writes.append(asyncio.create_task(_record(store, [_obs(title="甲")], metadata_id=2)))
+        await asyncio.wait(writes, timeout=1)
+
+    await _delete(store, [2], alive=(), siblings=(), keep=keep)
+    await writes[0]
+
+    snapshots = {r["id"] for r in await _all(store, "snapshots")}
+    conn = await store.connection()
+    async with conn.execute("SELECT snapshot_id FROM snapshot_seen") as cur:
+        orphans = [r[0] async for r in cur if r[0] not in snapshots]
+    assert orphans == []
+    await store.close()

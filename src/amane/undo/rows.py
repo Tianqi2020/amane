@@ -24,6 +24,10 @@ SOFT_REFERENCES: Mapping[str, str] = {
 """没声明外键但按列名指向别的表的列."""
 
 
+_DETACHED = frozenset({"organize_intents"})
+"""(fork, Q626) 按编号指向文件行但不随它删: 不算子表. 旧留档里记下的删除照样能放回 (编号经 ``references`` 换)."""
+
+
 def table_of(name: str) -> Table:
     return SQLModel.metadata.tables[name]
 
@@ -61,7 +65,11 @@ def references(name: str) -> tuple[tuple[str, str], ...]:
 def referencing(name: str) -> list[tuple[str, str]]:
     """引用 ``name`` 表的 ``(子表, 列)``: 删它时可能被连带删掉或解绑的行. 从表定义枚举, 不手写清单."""
     return sorted(
-        (table, column) for table in SQLModel.metadata.tables for column, target in references(table) if target == name
+        (table, column)
+        for table in SQLModel.metadata.tables
+        if table not in _DETACHED
+        for column, target in references(table)
+        if target == name
     )
 
 

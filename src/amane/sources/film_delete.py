@@ -211,104 +211,108 @@ async def delete_film_sources(
     ids = [film_id for film_id, _number in films]
     alive = set(films_alive) - set(ids)
     owners = {key: film_id for film_id, n in films if n.upper() not in siblings for key in (n, n.upper())}
-    found: dict[str, dict[int, dict[str, Any]]] = {}
-    # 先读、备份 (在线程里, 不占写锁), 再在写锁里删; 影片已删, 这期间不会再有它的新行.
-    for table in (SNAPSHOTS, FETCH_ATTEMPTS, RESOURCE_FETCHES):
-        mine: dict[int, dict[str, Any]] = {}
-        for chunk in _chunks(ids):
-            sql = f"SELECT * FROM {table} WHERE subject_kind = 'movie' AND metadata_id IN ({_marks(len(chunk))})"
-            for row in await _select(conn, sql, chunk):
-                if _not_after(row, cutoffs, int(row["metadata_id"])):
-                    mine[int(row["id"])] = row
-        for chunk in _chunks(sorted(owners)):
-            sql = (
-                f"SELECT * FROM {table} WHERE subject_kind = 'movie' AND metadata_id IS NULL "
-                f"AND subject_key IN ({_marks(len(chunk))})"
-            )
-            for row in await _select(conn, sql, chunk):
-                if _not_after(row, cutoffs, owners[str(row["subject_key"])]):
-                    mine[int(row["id"])] = row
-        found[table] = mine
-    used_shas = set(lineage_shas)
-    snapshots = {i: r for i, r in found[SNAPSHOTS].items() if r["payload_sha256"] not in used_shas}
-    attempts = found[FETCH_ATTEMPTS]
-    resources = {
-        i: r
-        for i, r in found[RESOURCE_FETCHES].items()
-        if r["url"] not in used and f"{RESOURCE_URL_PREFIX}/{ResourceStore.url_hash(str(r['url']))}" not in used
-    }
-    seen: list[dict[str, Any]] = []
-    fetches: dict[int, dict[str, Any]] = {}
-    for chunk in _chunks(list(snapshots)):
-        seen += await _select(conn, f"SELECT * FROM {SNAPSHOT_SEEN} WHERE snapshot_id IN ({_marks(len(chunk))})", chunk)
-    for column, owned in (
-        ("snapshot_id", list(snapshots)),
-        ("seen_id", [r["id"] for r in seen]),
-        ("attempt_id", list(attempts)),
-    ):
-        for chunk in _chunks(owned):
-            rows = await _select(conn, f"SELECT * FROM {PAGE_FETCHES} WHERE {column} IN ({_marks(len(chunk))})", chunk)
-            fetches.update({int(r["id"]): r for r in rows})
-
-    shas: set[str] = {r["page_sha256"] for r in fetches.values() if r.get("page_sha256")}
-    for row in (*snapshots.values(), *seen, *attempts.values()):
-        shas.update(str(s) for s in json.loads(row.get("page_shas") or "[]"))
-
-    async def orphaned() -> list[str]:
-        if not shas or pages is None:
-            return []
-        referenced = await _referenced_outside(
-            conn,
-            sorted(shas),
-            snapshots=list(snapshots),
-            seen=[r["id"] for r in seen],
-            fetches=list(fetches),
-            attempts=list(attempts),
-        )
-        return sorted(shas - referenced)
-
-    orphan = await orphaned()
-    now = datetime.now(UTC).isoformat()
-    backup: list[dict[str, Any]] = [
-        {"archived_at": now, "kind": f"discard_delete:{table}", "reason": "discard_delete", "row": _plain(row)}
-        for table, rows in (
-            (SNAPSHOTS, list(snapshots.values())),
-            (SNAPSHOT_SEEN, seen),
-            (PAGE_FETCHES, list(fetches.values())),
-            (FETCH_ATTEMPTS, list(attempts.values())),
-            (RESOURCE_FETCHES, list(resources.values())),
-        )
-        for row in rows
-    ]
-    if orphan and pages is not None:
-        backup.extend(
-            {
-                "archived_at": now,
-                "kind": "discard_delete:pages",
-                "reason": "discard_delete",
-                "row": {k: base64.b64encode(v).decode() if isinstance(v, bytes) else v for k, v in row.items()},
-            }
-            for row in await pages.stored_rows(orphan)
-        )
-    if not await asyncio.to_thread(raw_archive.archive_rows, backup):
-        raise BackupFailed("第一层备份写入失败, 第一层没有删任何数据")
-    if keep is not None and backup:  # (fork) 修改记录: 原样行与所在的库, 删之前记
-        undo_tables = {
-            SNAPSHOTS: list(snapshots.values()),
-            SNAPSHOT_SEEN: seen,
-            PAGE_FETCHES: list(fetches.values()),
-            FETCH_ATTEMPTS: list(attempts.values()),
-            RESOURCE_FETCHES: list(resources.values()),
-        }
-        if links := await _plan_relink(conn, snapshots, owners, alive):
-            undo_tables["snapshot_links"] = links  # 不是表: 撤销时按它把指针改回 (``undo.discard``)
-        undo_rows = [(store.path, {table: rows for table, rows in undo_tables.items() if rows})]
-        if orphan and pages is not None:
-            undo_rows.append((pages.path, {"pages": await pages.stored_rows(orphan)}))
-        await keep(undo_rows)
+    # (fork, Q464) 读、备份、删全在写锁内: 同号别的片这期间再写会给要删的快照挂上新行, 锁外读到的编号漏删它.
     async with store.write_lock:
+        found: dict[str, dict[int, dict[str, Any]]] = {}
+        for table in (SNAPSHOTS, FETCH_ATTEMPTS, RESOURCE_FETCHES):
+            mine: dict[int, dict[str, Any]] = {}
+            for chunk in _chunks(ids):
+                sql = f"SELECT * FROM {table} WHERE subject_kind = 'movie' AND metadata_id IN ({_marks(len(chunk))})"
+                for row in await _select(conn, sql, chunk):
+                    if _not_after(row, cutoffs, int(row["metadata_id"])):
+                        mine[int(row["id"])] = row
+            for chunk in _chunks(sorted(owners)):
+                sql = (
+                    f"SELECT * FROM {table} WHERE subject_kind = 'movie' AND metadata_id IS NULL "
+                    f"AND subject_key IN ({_marks(len(chunk))})"
+                )
+                for row in await _select(conn, sql, chunk):
+                    if _not_after(row, cutoffs, owners[str(row["subject_key"])]):
+                        mine[int(row["id"])] = row
+            found[table] = mine
+        used_shas = set(lineage_shas)
+        snapshots = {i: r for i, r in found[SNAPSHOTS].items() if r["payload_sha256"] not in used_shas}
+        attempts = found[FETCH_ATTEMPTS]
+        resources = {
+            i: r
+            for i, r in found[RESOURCE_FETCHES].items()
+            if r["url"] not in used and f"{RESOURCE_URL_PREFIX}/{ResourceStore.url_hash(str(r['url']))}" not in used
+        }
+        seen: list[dict[str, Any]] = []
+        fetches: dict[int, dict[str, Any]] = {}
+        for chunk in _chunks(list(snapshots)):
+            seen += await _select(
+                conn, f"SELECT * FROM {SNAPSHOT_SEEN} WHERE snapshot_id IN ({_marks(len(chunk))})", chunk
+            )
+        for column, owned in (
+            ("snapshot_id", list(snapshots)),
+            ("seen_id", [r["id"] for r in seen]),
+            ("attempt_id", list(attempts)),
+        ):
+            for chunk in _chunks(owned):
+                rows = await _select(
+                    conn, f"SELECT * FROM {PAGE_FETCHES} WHERE {column} IN ({_marks(len(chunk))})", chunk
+                )
+                fetches.update({int(r["id"]): r for r in rows})
+
+        shas: set[str] = {r["page_sha256"] for r in fetches.values() if r.get("page_sha256")}
+        for row in (*snapshots.values(), *seen, *attempts.values()):
+            shas.update(str(s) for s in json.loads(row.get("page_shas") or "[]"))
+
+        async def orphaned() -> list[str]:
+            if not shas or pages is None:
+                return []
+            referenced = await _referenced_outside(
+                conn,
+                sorted(shas),
+                snapshots=list(snapshots),
+                seen=[r["id"] for r in seen],
+                fetches=list(fetches),
+                attempts=list(attempts),
+            )
+            return sorted(shas - referenced)
+
+        orphan = await orphaned()
+        now = datetime.now(UTC).isoformat()
+        backup: list[dict[str, Any]] = [
+            {"archived_at": now, "kind": f"discard_delete:{table}", "reason": "discard_delete", "row": _plain(row)}
+            for table, rows in (
+                (SNAPSHOTS, list(snapshots.values())),
+                (SNAPSHOT_SEEN, seen),
+                (PAGE_FETCHES, list(fetches.values())),
+                (FETCH_ATTEMPTS, list(attempts.values())),
+                (RESOURCE_FETCHES, list(resources.values())),
+            )
+            for row in rows
+        ]
+        if orphan and pages is not None:
+            backup.extend(
+                {
+                    "archived_at": now,
+                    "kind": "discard_delete:pages",
+                    "reason": "discard_delete",
+                    "row": {k: base64.b64encode(v).decode() if isinstance(v, bytes) else v for k, v in row.items()},
+                }
+                for row in await pages.stored_rows(orphan)
+            )
+        if not await asyncio.to_thread(raw_archive.archive_rows, backup):
+            raise BackupFailed("第一层备份写入失败, 第一层没有删任何数据")
+        if keep is not None and backup:  # (fork) 修改记录: 原样行与所在的库, 删之前记
+            undo_tables = {
+                SNAPSHOTS: list(snapshots.values()),
+                SNAPSHOT_SEEN: seen,
+                PAGE_FETCHES: list(fetches.values()),
+                FETCH_ATTEMPTS: list(attempts.values()),
+                RESOURCE_FETCHES: list(resources.values()),
+            }
+            if links := await _plan_relink(conn, snapshots, owners, alive):
+                undo_tables["snapshot_links"] = links  # 不是表: 撤销时按它把指针改回 (``undo.discard``)
+            undo_rows = [(store.path, {table: rows for table, rows in undo_tables.items() if rows})]
+            if orphan and pages is not None:
+                undo_rows.append((pages.path, {"pages": await pages.stored_rows(orphan)}))
+            await keep(undo_rows)
         try:
-            links = await _plan_relink(conn, snapshots, owners, alive)  # 锁内按现值重算 (备份期间可能又写过)
+            links = await _plan_relink(conn, snapshots, owners, alive)
             await _apply_relink(conn, links)
             await delete_by_ids(
                 conn,

@@ -583,7 +583,7 @@ async def reconcile_organize_intent(
     - 两边都在: 「移动」方式下大小与修改时间一致 (只差最后删源) 就补删源 (直接 unlink) 再提交, 对不上记 error
       并保留; 复制 / 链接方式两边都在是正常状态, 大小一致就提交路径, 对不上同样记 error 保留.
     - 目标不在、源在: 没挪, 清记录. 两边都不在: 记 error, 清记录.
-    - 库内行已不存在: 记 error (源 / 目标路径一并写进工作文件), 清记录.
+    - (fork, Q626) 库内行已不存在 (删了文件记录 / 媒体库): 源 / 目标写进工作文件, 记录保留, 撤销放回后照常对账.
     - 库内行的路径既不是记录的源也不是目标: 记录已过期 (行被删后 id 复用、文件被另行挪走), 清记录, 不按它改行.
     补提交成功后 (记录在提交前已改为 ``sidecars_pending``) 一律给该行所在库排一个只含这个文件的 ORGANIZE,
     补写 NFO / 链接 / 字幕, 不看 ``enqueue``: 这是这部片第一次补提交, 调用方 (清点步骤) 不会再处理它; 下次对账它已是待补记录,
@@ -614,7 +614,9 @@ async def reconcile_organize_intent(
     await _unlink_quiet(fsops.part_path(dest))
 
     if media is None:
-        logger.error("organize intent has no database row", media_file_id=media_id, source=str(source), dest=str(dest))
+        logger.warning(
+            "organize intent kept, no database row", media_file_id=media_id, source=str(source), dest=str(dest)
+        )
         await _note_intent_problem(
             intent,
             safe_dirs,
@@ -624,8 +626,7 @@ async def reconcile_organize_intent(
             always=True,
             data_dir=data_dir,
         )
-        await repo.clear_organize_intent(media_id)
-        return IntentOutcome.CLEARED
+        return IntentOutcome.KEPT
     if path_key(media.path) not in (path_key(source), path_key(dest)):
         logger.error(
             "organize intent does not match the database row, cleared as stale",
