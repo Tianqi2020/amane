@@ -215,7 +215,15 @@ from ..llm.translator import (
 )
 from ..media import MaterializedImages, RatioGate, materialize_images
 from ..media.cover_hash import CoverFacts
-from ..media.cover_orient import has_real_poster, poster_crop_origin, sample_jacket, settled_hd_covers
+from ..media.cover_orient import (
+    Orientation,
+    cached_sizes,
+    has_real_poster,
+    orientation_of,
+    poster_crop_origin,
+    sample_jacket,
+    settled_hd_covers,
+)
 from ..media.dmm_dvd_cover import (
     PROBED_SOURCE,
     DvdCoverMemory,
@@ -4610,6 +4618,15 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 )
             ):
                 jacket[str(MetadataField.THUMB_URLS)] = [picked[0]]
+            if (
+                not jacket
+                and candidate.duga_covers
+                and not prior.thumb_urls
+                and str(MetadataField.THUMB_URLS) not in (prior.locked_fields or [])
+                and DownloadableResource.thumb in self._hot().scraping.download_resources
+                and (filler := await self._duga_filler(prior, candidate)) is not None
+            ):
+                jacket[str(MetadataField.THUMB_URLS)] = [filler]
             found = await restored_images(
                 self._resource_store,
                 lineage_runtime.get_store(),
@@ -4624,6 +4641,22 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         return jacket | {
             str(field): urls for field, urls in found.items() if str(field) not in (prior.locked_fields or [])
         }
+
+    async def _duga_filler(self, prior: Metadata, candidate: AggregatedMetadata) -> str | None:
+        """(fork, Q46) 能补空封套的 DUGA 图: 缓存里核对通过的; 有竖版封面可核对而图还没下过的 (下了才知道). 只读缓存."""
+        fronts = [*(prior.poster_urls or []), *candidate.thumb_urls]
+        picked = await sample_jacket(
+            self._resource_store, candidate.duga_covers, fronts, front_ratio=self._hot().scraping.poster_ratio
+        )
+        if picked is not None:
+            return picked[0]
+        sizes = await cached_sizes(self._resource_store, fronts)
+        if not any(orientation_of(size) is Orientation.PORTRAIT for size in sizes.values()):
+            return None
+        for url in candidate.duga_covers:
+            if await self._resource_store.resolve(url) is None and not self._resource_store.not_adopted(url):
+                return url
+        return None
 
     async def settled_covers(self, prior: Metadata, candidate: AggregatedMetadata) -> set[str]:
         """(fork) 缓存里就能断定不会换掉现用封面的候选 (``cover_orient.settled_hd_covers``); 出错当没有."""
