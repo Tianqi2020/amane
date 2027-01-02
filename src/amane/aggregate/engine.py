@@ -5881,11 +5881,13 @@ def _front_sources(graph: FetchGraph, state: ExecutionState) -> list[tuple[Sourc
     """前两段里给了演员名单的来源, 按路由顺序: 只用演员字段链上的节点 (``field_blacklist[actors]`` 排除的站不在链上, 不投票); 兜底来源不在内."""
     rescue = _rescue_keys(state)
     usable = state.usable
-    return [
+    found = [
         (node.cache_key, list(data.actors))
         for node in graph.field_chains[MetadataField.ACTORS]
         if node.cache_key not in rescue and (data := usable.get(node.cache_key)) is not None and data.actors
     ]
+    # (fork, Q364) 网上有名单时旧 NFO 的不算共演佐证或缺口
+    return [(k, a) for k, a in found if k.split(":", 1)[0] not in NON_INDEPENDENT_SITES] or found
 
 
 def _costar_gap(graph: FetchGraph, state: ExecutionState, *, cached_full_cast: bool = False) -> bool:
