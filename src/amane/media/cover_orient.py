@@ -10,6 +10,9 @@
   长边不到 ``PORTRAIT_MIN_LONG_SIDE`` 的不用.
 - 横图分两档: DVD 封套比例 (``DVD_JACKET_MIN`` ~ ``DVD_JACKET_MAX``) 排在 16:9 这类更宽的前面, 同档保持站点顺序.
   首张更宽而后面有 DVD 封套 (不是降级站 / 比例被换掉 / 带水印的) 时换成它.
+- 封套扫描图可能只在 DMM 剧照首张 (``sample_jacket``): DMM 把封面位 (``pl``) 换成只有正面的图后, 完整封套仍是 jp-1.
+  一张横版封套候选都没有 (或首张比 DVD 封套宽, 如 16:9) 时, 剧照首张是 DVD 封套比例、且正面与本片某张竖版封面是同一幅画的, 当封套用 (比例相符的普通剧照也很多,
+  只看比例不认). 借到的照常再比版次官网 / DUGA 的大图.
 - mgstage 宣传横幅不当封套 (``is_promo_banner``): 那是「片商标志 + 小封面」拼成的图, 比例与尺寸像 16:9 横图, 不能当封套.
   它不被提前; 首张触发重排 (首张是横幅、竖图或更宽的图) 时从封套候选里去掉, 只剩它时按没有横图处理 (没有别的图时也不用它).
   首张本来就是合用的封套时不重排, 排在后面的横幅仍留在列表里, 不影响封面.
@@ -32,12 +35,16 @@ from urllib.parse import urlsplit
 
 from ..crawlers.sites.dmm_cdn import PICS_CDN
 from .cover_check import JACKET_RATIO_MAX
+from .cover_ratio import short_hash
 from .cover_watermark import is_watermarked_url
-from .duga_cover import clearly_larger, same_front, same_shape
+from .duga_cover import NEAR_FRONT, SAME_FRONT, clearly_larger, front_correlation, same_front, same_shape
 from .images import probe_oriented_size
+from .placeholders import extrafanart_kind
 from .resource_store import META_PLACEHOLDER, RESOURCE_URL_PREFIX, internal_url_hash
 
 if TYPE_CHECKING:
+    from ..net.http import WebClient
+    from .placeholders import SizePolicy
     from .resource_store import ResourceStore
 
 PORTRAIT_MAX = 0.9
@@ -140,6 +147,21 @@ def is_dmm_dvd(url: str) -> bool:
 def digital_over_dvd_possible(urls: Sequence[str]) -> bool:
     """首张是配信版图而候选里有 DVD 商品图 (``_dvd_over_digital`` 要比尺寸与正面)."""
     return bool(urls) and is_dmm_digital(urls[0]) and any(map(is_dmm_dvd, urls[1:]))
+
+
+def hd_cover_group(urls: Sequence[str], cached: Collection[str]) -> str | None:
+    """(fork) 这组封面网址 (首个是现用封面) 要不要做高清取舍: ``offline`` 要比的图都在缓存里; ``download`` 得联网下载才知道换不换;
+    ``None`` 不用做 —— 没有可比的, 或现用已经是高清图、另外的高清图还没下过 (高清图之间不改先后, 下了也换不掉; Q543).
+
+    挑重做对象 (``rule_targets.split_hd_cover_films``) 与判「没取舍过」(``settled_hd_covers`` -> ``image_drift``) 共用这一处."""
+    if not urls:
+        return None
+    dvd = digital_over_dvd_possible(urls)
+    if not ((any(map(is_hd_host, urls)) and any(map(is_dmm_normal, urls))) or dvd):
+        return None
+    if all(url in cached for url in urls if is_hd_host(url) or (dvd and is_dmm_dvd(url))):
+        return "offline"
+    return "download" if dvd or not is_hd_host(urls[0]) else None
 
 
 class Tier(StrEnum):
@@ -407,6 +429,65 @@ def arrange_cover(
     return CoverArrangement(rest, None, [best, *kept] if best else kept, no_cover)
 
 
+async def sample_jacket(
+    store: ResourceStore,
+    samples: Sequence[str],
+    fronts: Sequence[str],
+    *,
+    front_ratio: float,
+    client: WebClient | None = None,
+    size_policy: SizePolicy | None = None,
+    notes: list[str] | None = None,
+) -> tuple[str, Size] | None:
+    """(fork) ``samples`` (DMM 剧照首张) 里第一张是本片封套扫描图的 (见模块说明) 与它的尺寸; 没有返回 ``None``.
+
+    ``fronts`` 是本片的封面 / 海报网址, 只拿其中缓存里有的竖图比正面; 一张都没有时无从核对, 不认.
+    不给 ``client`` 时只看缓存, 不发请求. 没认出来、但有图正面「差一点」(``duga_cover.NEAR_FRONT``) 时往 ``notes`` 记一笔."""
+    sizes = await cached_sizes(store, fronts)
+    paths = [
+        path
+        for url, size in sizes.items()
+        if orientation_of(size) is Orientation.PORTRAIT and (path := await store.resolve(url)) is not None
+    ]
+    if not paths:
+        return None
+    judged: set[str] = set()  # (fork) DMM 两个图床的同一张剧照: 前一张读到了就不再下另一张
+    for url in samples:
+        picture = dmm_picture_key(url)
+        if picture in judged:
+            continue
+        local = (
+            await store.resolve(url)
+            if client is None
+            else await store.acquire(
+                url, client, recheck_hours=None, kind=extrafanart_kind(url), size_policy=size_policy
+            )
+        )
+        size = await asyncio.to_thread(probe_oriented_size, local) if local is not None else None
+        if local is None or size is None:
+            continue
+        judged.add(picture)
+        if not is_dvd_jacket(size):
+            continue
+        best = 0.0
+        for path in paths:
+            value = await asyncio.to_thread(front_correlation, path, local, front_ratio=front_ratio)
+            if value is not None and value >= SAME_FRONT:
+                return url, size
+            best = max(best, value or 0.0)
+        if notes is not None and best >= NEAR_FRONT:
+            notes.append(f"cover_orient:sample_jacket:near:{best:.2f}:{short_hash(url)}")
+    return None
+
+
+def dmm_picture_key(url: str) -> str:
+    """(fork) DMM 普通图床 (``pics``) 与高清图床 (``awsimgsrc/pics_dig``) 的同一张图给同一个键; 别的网址原样返回."""
+    parts = urlsplit(url)
+    if (parts.hostname or "") not in DMM_IMAGE_HOSTS:
+        return url
+    return parts.path.removeprefix("/pics_dig")
+
+
 def lift_note(lift: Lift, *, source: str | None, url_hash: str) -> str:
     """第二层 steps 的留痕: ``cover_orient:lifted:<站>:<宽x高>:over:<宽x高>:<网址短哈希>``."""
     return (
@@ -443,6 +524,13 @@ async def settled_hd_covers(
             continue
         if (tier in normal and max(size) <= normal[tier]) or (tier not in normal and all_normal_known):
             settled.add(url)
+    cached = {
+        url for url in sizes if await store.resolve(url) is not None
+    }  # 与挑重做对象同一口径: 缓存里有文件就算下过
+    if current is not None and hd_cover_group([current, *candidates], cached) is None:
+        settled |= {url for url in candidates if is_hd_host(url)}  # 挑重做对象时不挑的, 这里同样不算没取舍过
+    if current is not None and current in candidates:
+        settled |= await _other_picture(store, current, candidates, sizes, front_ratio=front_ratio, tolerance=tolerance)
     if current is not None:
         settled |= await _kept_over(store, current, candidates, sizes, front_ratio=front_ratio, tolerance=tolerance)
     if current is None or not is_dmm_digital(current):
@@ -462,6 +550,33 @@ async def settled_hd_covers(
                 break
     # 能换回 DVD 封套的: 即使尺寸不比普通图大也要取舍
     return settled | set(dvd) if keeps else settled - set(dvd)
+
+
+async def _other_picture(
+    store: ResourceStore,
+    current: str,
+    candidates: Sequence[str],
+    sizes: Mapping[str, Size | None],
+    *,
+    front_ratio: float,
+    tolerance: float,
+) -> set[str]:
+    """(fork, Q326) 现用是它那一档排第一的标准封套, 而高清图正面是另一幅画 (另排版): ``hd_first`` 不会提前它, 重做也不会换."""
+    size = sizes.get(current)
+    if size is None or (tier := tier_of(size)) is None or not same_shape(size, STANDARD_JACKET, tolerance=tolerance):
+        return set()
+    if current != next((u for u in candidates if (s := sizes.get(u)) and tier_of(s) is tier), None):
+        return set()
+    later = [u for u in candidates if u != current and is_hd_host(u) and (s := sizes.get(u)) and tier_of(s) is tier]
+    front = await store.resolve(current) if later else None
+    if front is None:
+        return set()
+    out: set[str] = set()
+    for url in later:
+        path = await store.resolve(url)
+        if path is not None and not await asyncio.to_thread(same_front, front, path, front_ratio=front_ratio):
+            out.add(url)
+    return out
 
 
 async def _kept_over(

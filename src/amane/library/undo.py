@@ -16,7 +16,6 @@ from __future__ import annotations
 import contextlib
 import os
 import re
-import shutil
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -24,7 +23,7 @@ from pathlib import Path
 import structlog
 
 from . import outputs
-from .fsops import prune_undo_dirs, raw_move
+from .fsops import prune_undo_dirs, raw_move, rmtree_nofollow
 from .journal import ChangeJournal, JournalEntry, JournalOp, fingerprint_of, same_print
 from .rules import UNDO_DIRNAME
 
@@ -295,13 +294,14 @@ def _slot_dir_ok(path: Path) -> bool:
     )
 
 
-def commit_journal(journal: ChangeJournal) -> CommitResult:
+def commit_journal(journal: ChangeJournal, through_seq: int | None = None) -> CommitResult:
     """保留改动: 先原子地清掉账本里已读到的条目, 再永久删除它们的存放目录.
 
     顺序保证不会出现「账本还在、原件已没」: 清账本失败 (抛 ``OSError``) 时存放处原样不动; 删存放目录失败只留下
     孤儿目录并写进结果. 读取之后才追加的条目与它们的存放目录不受影响.
     """
-    entries = journal.entries()
+    # (fork) 给了 ``through_seq`` 时只清到这一条 (用户看到的最后一条): 之后记的账与存放目录原样留着.
+    entries = [e for e in journal.entries() if through_seq is None or e.seq <= through_seq]
     if not entries:
         return CommitResult()
     max_seq = max(e.seq for e in entries)
@@ -323,7 +323,7 @@ def commit_journal(journal: ChangeJournal) -> CommitResult:
             result.orphans.append(str(slot))
             continue
         try:
-            shutil.rmtree(slot)
+            rmtree_nofollow(slot)
         except OSError as exc:
             logger.warning("commit left an orphan store", path=str(slot), error=str(exc))
             result.orphans.append(str(slot))
@@ -408,7 +408,7 @@ def clear_residues(residues: list[Residue]) -> ClearResiduesResult:
             result.failed.append(str(path))
             continue
         try:
-            shutil.rmtree(path)
+            rmtree_nofollow(path)
         except OSError as exc:
             logger.warning("residue removal failed", path=str(path), error=str(exc))
             result.failed.append(str(path))

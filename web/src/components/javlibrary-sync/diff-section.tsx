@@ -32,6 +32,7 @@ import { DIFF_CATEGORIES, markKeys } from "@/components/javlibrary-sync/marks";
 import { PendingSection } from "@/components/javlibrary-sync/pending-section";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
+import { toneColor } from "@/lib/ui-colors";
 
 const PAGE_SIZE = 50;
 
@@ -77,13 +78,13 @@ export function DiffSection() {
   const onError = (err: unknown) =>
     notifications.show({
       message: extractErrorMessage(err, t("common:toast.operationFailed")),
-      color: "red",
+      color: toneColor("danger"),
     });
   const decide = useMutation({
     ...decideDiffsMutation(),
     onSuccess: (result) => {
       notifications.show({
-        color: "blue",
+        color: toneColor("progress"),
         message: t("javlibrarySync.diffs.done", {
           recorded: result.recorded,
           pending: result.pending,
@@ -91,7 +92,7 @@ export function DiffSection() {
       });
       if (result.not_applicable > 0) {
         notifications.show({
-          color: "yellow",
+          color: toneColor("warning"),
           message: t("javlibrarySync.diffs.notApplicable", { count: result.not_applicable }),
         });
       }
@@ -99,7 +100,11 @@ export function DiffSection() {
       setChoosing(false);
       refresh();
     },
-    onError,
+    onError: (err) => {
+      onError(err);
+      // 409: 清单变了, 重取让用户看新的.
+      refresh();
+    },
   });
   const exportCsv = useMutation({
     mutationFn: async () => {
@@ -167,17 +172,23 @@ export function DiffSection() {
       return;
     }
     const whole = only ?? (scope === "category" ? filter : undefined);
+    // 带上看到的那份清单版本: 之后清单变了后端回 409, 不动没看过的.
+    const seen = data?.snapshots[whole ?? "all"];
     decide.mutate({
-      body: { action, ...(whole !== undefined ? { category: whole } : { all: true }) },
+      body: { action, seen, ...(whole !== undefined ? { category: whole } : { all: true }) },
     });
   };
   /** 当前作用范围里这一类会被批量决定作用到几条. */
   const countOf = (name: DiffCategory) => {
+    // 来自 Emby 的「看过」清不掉, 不能算进「清掉」的条数.
+    const clearing = name === "watched_local_only";
     if (scope === "selected") {
-      return [...selected.values()].filter((item) => item.category === name).length;
+      return [...selected.values()].filter(
+        (item) => item.category === name && (!clearing || item.actions.includes("to_local")),
+      ).length;
     }
     if (scope === "category" && filter !== name) return 0;
-    return data?.actionable[name] ?? 0;
+    return (clearing ? data?.clearable_watched : data?.actionable[name]) ?? 0;
   };
   /** 提交前列出会改什么, 用户确认后才提交. */
   const confirmed = (title: string, lines: string[], note?: string) =>
@@ -195,7 +206,19 @@ export function DiffSection() {
       danger: false,
     });
   const syncToAccount = async () => {
-    if (scope !== "all") return submit("to_cloud");
+    if (scope !== "all") {
+      const total =
+        scope === "category"
+          ? countOf(filter as DiffCategory)
+          : [...selected.values()].filter((item) => item.category !== "owned_cloud_only").length;
+      const ok = await confirmed(
+        t("javlibrarySync.diffs.confirm.toCloudScopeTitle"),
+        [t("javlibrarySync.diffs.confirm.toCloudScope", { total })],
+        t("javlibrarySync.diffs.confirm.toCloudNote"),
+      );
+      if (ok) submit("to_cloud");
+      return;
+    }
     if (!data) return;
     const writes = data.sync_all;
     const ok = await confirmed(
@@ -216,17 +239,25 @@ export function DiffSection() {
     if (ok) submit("to_cloud");
   };
   const syncToLocal = async () => {
-    if (scope === "selected") return submit("to_local");
     const lines = (
       [
         ["wanted_local_only", "cancelRequests"],
         ["wanted_cloud_only", "addRequests"],
         ["watched_cloud_only", "markWatched"],
+        ["watched_local_only", "unmarkWatched"],
       ] as const
     ).flatMap(([name, key]) => {
       const count = countOf(name);
       return count > 0 ? [t(`javlibrarySync.diffs.confirm.${key}`, { total: count })] : [];
     });
+    // 只勾了别的类别时没有对应的分项行, 至少写明条数.
+    if (lines.length === 0) {
+      const total =
+        scope === "selected"
+          ? [...selected.values()].filter((item) => item.actions.includes("to_local")).length
+          : countOf(filter as DiffCategory);
+      lines.push(t("javlibrarySync.diffs.confirm.toLocalScope", { total }));
+    }
     if (await confirmed(t("javlibrarySync.diffs.confirm.toLocalTitle"), lines)) submit("to_local");
   };
   const submitChoice = async () => {
@@ -331,7 +362,15 @@ export function DiffSection() {
         <Button
           size="xs"
           variant="default"
-          disabled={busy || !some(["watched_cloud_only", "wanted_cloud_only", "wanted_local_only"])}
+          disabled={
+            busy ||
+            !some([
+              "watched_local_only",
+              "watched_cloud_only",
+              "wanted_cloud_only",
+              "wanted_local_only",
+            ])
+          }
           onClick={() => void syncToLocal()}
         >
           {t("javlibrarySync.diffs.action.to_local")}

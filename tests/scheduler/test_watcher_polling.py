@@ -96,7 +96,7 @@ def test_start_while_disconnected_then_resumes(root, share, watch):
     """启动时库根不可达: 恢复后先建立基线, 已有文件不报成新文件."""
     share.disconnect()
     watcher = watch()
-    time.sleep(0.2)
+    wait_for(lambda: share.down)  # 启动那一趟遍历确实撞上了断线
     share.reconnect()
     emitter = next(iter(watcher._observer.emitters))
     wait_for(lambda: emitter._baseline is not None)
@@ -368,7 +368,7 @@ def test_flush_holds_handler_lock(monkeypatch):
     handler = _Handler(library_id=1, root="/lib")
     watcher._handlers = [handler]
     held: list[bool] = []
-    monkeypatch.setattr(handler, "get_ready_files", lambda: held.append(handler.lock.locked()) or [])
+    monkeypatch.setattr(handler, "get_ready_files", lambda *_: held.append(handler.lock.locked()) or [])
     watcher.check_debounced()
     assert held == [True]
 

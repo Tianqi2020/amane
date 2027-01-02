@@ -29,7 +29,7 @@ from ..media.still_choice import OTHER_EDITION_MARK
 from .models import PlotOutcome
 
 if TYPE_CHECKING:
-    from ..aggregate.models import AggregatedMetadata
+    from ..aggregate.models import AggregatedMetadata, AggregateResult
     from ..db.models import Metadata
     from ..db.repository import Repository
 
@@ -62,6 +62,7 @@ READ_METHODS: frozenset[str] = frozenset(
     {
         # 不以读前缀开头、但只读的仓库方法 (刮削管线里用到的). 新增的只读方法要先在这里登记, 否则沙盒里调用会被拒绝.
         "movie_compilations",  # (fork) 合集识别
+        "series_catalog_mgstage_name",  # (fork) 打码系列名按系列目录补
         "actor_ids_by_name",
         "actors_with_undated_film_pages",
         "actors_with_unread_film_pages",
@@ -77,6 +78,7 @@ READ_METHODS: frozenset[str] = frozenset(
         "revoked_costar_names",
         "costar_identity_check",
         "costar_split_names",  # (fork)
+        "costar_coverage_gaps",  # (fork, Q336)
         "copy_duration",
         "unresolved_rescue_failures",
         "live_metadata_ids",
@@ -142,10 +144,18 @@ class SandboxOutcome:
     重算预演写库时的名字规整用它 (演员名靠同片别的网上来源当见证归到哪位, 要看重判之后的标记, 不是沙盒里的旧标记)."""
     agreed_cast: list[list[str]] = field(default_factory=list)
     """(fork) 两个独立站点组一致的完整演员表 (``AggregateResult.agreed_cast``)."""
+    remaster_dropped: list[str] = field(default_factory=list)
+    """(fork, Q559) ``AggregateResult.remaster_dropped``."""
     costars: list[dict[str, Any]] = field(default_factory=list)
     """(fork) 这次判出的共演记录 (``AggregateResult.costars``, 含收尾裁定的结论): 重算据此核对库里的待审共演还在不在待审."""
     costar_record: bool = False
     """(fork) 这次记了共演 (``costars`` 为空才说明真的没有)."""
+    aggregate_result: AggregateResult | None = None
+    """(fork, Q336) 这次聚合结果: 重算的演员表改动预览据此解释原因."""
+    approved_costars: list[str] = field(default_factory=list)
+    """(fork, Q336) 用户在待审里采纳过的名字."""
+    revoked_costars: list[str] = field(default_factory=list)
+    """(fork, Q336) 用户撤回过的名字."""
     plot_outcome: PlotOutcome | None = None
     """(fork) 简介译文合不合格 (同 ``ScrapeResult.plot_outcome``); 只读缓存的重算没问过模型, 为 ``None``."""
 

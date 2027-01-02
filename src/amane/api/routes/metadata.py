@@ -1,20 +1,20 @@
-import asyncio
+import asyncio  # (fork)
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal, Self, cast
 
 import structlog
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile  # (fork)
 from pydantic import TypeAdapter
 
 from ...aggregate import compute_merge_updates
-from ...aggregate.edition_decision import EditionFacts, unmatched_minutes  # (fork)
+from ...aggregate.edition_decision import EditionFacts, EditionTolerance, unmatched_minutes  # (fork)
 from ...db.completeness import CompletenessState, actors_unknown, downloaded_items, resource_keys
 from ...db.completeness import evaluate as completeness_states
 from ...db.discard import DiscardedCountMismatch, DiscardRecord, PackFile
 from ...db.embeddings import EmbeddingKind
-from ...db.models import (
+from ...db.models import (  # (fork)
     MediaFile,
     Metadata,
     MetadataSortField,
@@ -26,7 +26,7 @@ from ...db.models import (
 )
 from ...db.repo_types import MANUAL_FIELD_SOURCE, WriteMode, check_user_rating
 from ...db.repos.media import file_phase_of
-from ...enums import CompletenessItem, MetadataField
+from ...enums import CompletenessItem, MetadataField  # (fork)
 from ...handlers import (
     DiscardDataPackPayload,
     DiscardMovieNfoPayload,
@@ -66,11 +66,11 @@ from ...utils.model import to_resp
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models import (
     CommentResponse,
-    CompletenessEntry,
+    CompletenessEntry,  # (fork)
     CompletenessStatsItem,
     CompletenessStatsResponse,
     CropPosterRequest,
-    DiscardArchiveStatus,
+    DiscardArchiveStatus,  # (fork)
     DiscardBatchSkipped,
     DiscardedDataDeleteRequest,
     DiscardedDataDeleteResponse,
@@ -80,17 +80,17 @@ from ..models import (
     DiscardRestoreMode,
     DiscardSkipReason,
     FilePhaseSummary,
-    ImageImportResponse,
+    ImageImportResponse,  # (fork)
     MergeRequest,
     MetadataBatchAction,
     MetadataBatchRequest,
     MetadataBatchResponse,
     MetadataBatchScrapeRequest,
     MetadataBatchScrapeResponse,
-    MetadataCostarRevokeRequest,
+    MetadataCostarRevokeRequest,  # (fork)
     MetadataCostarsResponse,
     MetadataDetailResponse,
-    MetadataDiscardArchivesResponse,
+    MetadataDiscardArchivesResponse,  # (fork)
     MetadataDiscardBatchItem,
     MetadataDiscardBatchRequest,
     MetadataDiscardBatchResponse,
@@ -114,7 +114,7 @@ from ..models import (
 from ..models.performer_flag import PerformerFlagInfo  # (fork)
 from ..support.compilations import compilation_badges  # (fork)
 from ..support.config_history import config_lock
-from ..support.costars import costar_item
+from ..support.costars import costar_item, lineage_changes
 from ..support.feature_tags import favorite_id_subquery, favorited_ids, intersect_id_subqueries
 from ..support.metadata_filters import MetadataFilters, parse_metadata_filters, require_known_definition
 from ..support.performer_flag import flag_info  # (fork)
@@ -125,16 +125,16 @@ from ..support.wanted import wanted_and_owned, wanted_id_subquery
 from .saved_queries import resolve_saved_query_id_subquery
 
 if TYPE_CHECKING:
-    from ...app.runtime import AppRuntime
+    from ...app.runtime import AppRuntime  # (fork)
     from ...db.repo_types import MetadataFields
-    from ...db.repository import Repository
+    from ...db.repository import Repository  # (fork)
 
 logger = structlog.get_logger()
 
 router = APIRouter(prefix="/metadata", tags=["metadata"])
 
 
-async def build_metadata_responses(
+async def build_metadata_responses(  # (fork)
     repo: RepoDep, items: Sequence[Metadata], *, config: ConfigDep, include_silent_flags: bool = False
 ) -> list[MetadataListItem]:
     """列表与语义检索共用: 补 file_count / file_phase 聚合与收藏态; 列表项不含 raw / field_sources."""
@@ -148,7 +148,7 @@ async def build_metadata_responses(
     responses: list[MetadataListItem] = []
     for m in items:
         summary = summaries.get(m.id) if m.id is not None else None
-        missing, missing_source_none = _completeness_marks(m, config.hot.completeness.required, obtained)
+        missing, missing_source_none = _completeness_marks(m, config.hot.completeness.required, obtained)  # (fork)
         response = to_resp(MetadataListItem, m).model_copy(
             update={
                 "is_favorite": m.id is not None and m.id in favorites,
@@ -229,7 +229,7 @@ async def get_metadata_schema() -> dict:
     return TypeAdapter(PartialMetadata).json_schema()
 
 
-@router.get("/completeness")
+@router.get("/completeness")  # (fork)
 async def get_completeness_stats(repo: RepoDep, config: ConfigDep) -> CompletenessStatsResponse:
     """每个检查项缺多少部; 口径是全库 (不含已弃置), 不随列表筛选变化."""
     total, stats = await repo.completeness_stats(downloaded_items(config.hot.scraping.download_resources))
@@ -249,7 +249,7 @@ async def list_metadata(
     runtime: RuntimeDep,
     config: ConfigDep,
     filters: Annotated[MetadataFilters, Depends(parse_metadata_filters)],
-    search: Annotated[SearchText, Query()] = None,
+    search: Annotated[SearchText, Query()] = None,  # (fork)
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=200)] = 20,
     sort_by: Annotated[MetadataSortField, Query(description="Sort field")] = MetadataSortField.UPDATED_AT,
@@ -264,7 +264,7 @@ async def list_metadata(
     ] = None,
 ) -> MetadataListResponse:
     definition = require_known_definition(filters.definition)
-    required = config.hot.completeness.required
+    required = config.hot.completeness.required  # (fork)
     id_subquery_sql = None
     if filters.saved_query_id is not None:
         id_subquery_sql = await resolve_saved_query_id_subquery(repo, filters.saved_query_id, SavedQueryEntity.METADATA)
@@ -309,7 +309,7 @@ async def list_metadata(
         library_ids=filters.library_id,
         has_files=filters.has_files,
         has_subtitle=filters.has_subtitle,
-        discarded=filters.effective_discarded(search),
+        discarded=filters.effective_discarded(search),  # (fork)
         vr=filters.vr,
         mosaic=filters.mosaic,
         uncensored=filters.uncensored,
@@ -357,7 +357,7 @@ async def _semantic_list(
         raise HTTPException(status_code=503, detail="语义检索未启用")
     allowed_ids = None
     if filters.active or search:
-        required = config.hot.completeness.required
+        required = config.hot.completeness.required  # (fork)
         allowed_ids = await repo.list_metadata_ids(
             keyword=search,
             actor_ids=filters.actor_id,
@@ -371,7 +371,7 @@ async def _semantic_list(
             library_ids=filters.library_id,
             has_files=filters.has_files,
             has_subtitle=filters.has_subtitle,
-            discarded=filters.effective_discarded(search, semantic_query),
+            discarded=filters.effective_discarded(search, semantic_query),  # (fork)
             vr=filters.vr,
             mosaic=filters.mosaic,
             uncensored=filters.uncensored,
@@ -425,7 +425,7 @@ async def _semantic_list(
 
 
 @router.post("/batch")
-async def batch_metadata(
+async def batch_metadata(  # (fork)
     req: MetadataBatchRequest, repo: RepoDep, config: ConfigDep, response: Response
 ) -> MetadataBatchResponse:
     """对一批影片执行同一动作; 单个事务; 不存在的 id 计入 missing 而不报 404.
@@ -442,7 +442,7 @@ async def batch_metadata(
                 ids,
                 name=config.hot.feature_tags.favorite,
                 action="attach" if req.action == MetadataBatchAction.FAVORITE else "detach",
-                batch=batch,
+                batch=batch,  # (fork)
             )
             logger.info(
                 "metadata batch favorite",
@@ -452,7 +452,7 @@ async def batch_metadata(
                 missing=result.missing,
                 skipped=skipped,
             )
-            offer_undo(response, batch, result.changed)
+            offer_undo(response, batch, result.changed)  # (fork)
             return MetadataBatchResponse(
                 changed=result.changed,
                 unchanged=result.unchanged,
@@ -472,6 +472,7 @@ async def batch_scrape_metadata(req: MetadataBatchScrapeRequest, repo: RepoDep) 
     metadata_by_id = {meta.id: meta for meta in await repo.get_metadata_by_ids(ids) if meta.id is not None}
     missing = 0
     payloads: list[ScrapePayload] = []
+    # (fork)
     # 旧 NFO 只能经文件找到 (载荷不带 media_file_id 就读不到, reimport_reset 会什么也不做): 开了重导的改带条目已绑定的文件,
     # 选法同按条目重刮 (优先能读出时长的); 同时强制读旧 NFO (不依赖 auto_on_scrape), 并且不排整理: 整理只由用户本人发起.
     bound_file: dict[int, int] = {}
@@ -511,7 +512,7 @@ async def batch_scrape_metadata(req: MetadataBatchScrapeRequest, repo: RepoDep) 
     already = await recent_ok_indexes(repo, payloads)
     payloads = [p for i, p in enumerate(payloads) if i not in already]
     # 批量提交动辄数百条, 逐条提交会重复付出事务开销
-    group = (
+    group = (  # (fork)
         await repo.create_task_group(
             TaskGroupKind.BATCH_SUBMIT, "", {"source": "metadata_batch_scrape", "submissions": len(payloads)}
         )
@@ -520,7 +521,7 @@ async def batch_scrape_metadata(req: MetadataBatchScrapeRequest, repo: RepoDep) 
     )
     tasks = await repo.create_tasks(TaskType.SCRAPE, payloads, group_id=group.id if group else None)
     task_ids = [task.id for task in tasks if task.id is not None]
-    skipped = len(req.ids) - len(ids) + len(already)
+    skipped = len(req.ids) - len(ids) + len(already)  # (fork)
     logger.info("metadata batch scrape submitted", submitted=len(task_ids), missing=missing, skipped=skipped)
     return MetadataBatchScrapeResponse(submitted=len(task_ids), missing=missing, skipped=skipped, task_ids=task_ids)
 
@@ -545,12 +546,9 @@ async def batch_metadata_user_tags(
         missing=result.missing,
         skipped=skipped,
     )
-    offer_undo(response, batch, result.changed)
+    offer_undo(response, batch, result.changed)  # (fork)
     return MetadataUserTagsResponse(
-        changed=result.changed,
-        unchanged=result.unchanged,
-        missing=result.missing,
-        skipped=skipped,
+        changed=result.changed, unchanged=result.unchanged, missing=result.missing, skipped=skipped
     )
 
 
@@ -571,6 +569,7 @@ async def merge_metadata_entries(req: MetadataMergeEntriesRequest, repo: RepoDep
     if req.rescrape:
         task = await repo.create_task(
             TaskType.SCRAPE,
+            # (fork)
             ScrapePayload(number=metadata.number, content_type=metadata.content_type, variant=metadata.variant),
         )
         rescrape_task_id = task.id
@@ -583,7 +582,7 @@ async def merge_metadata_entries(req: MetadataMergeEntriesRequest, repo: RepoDep
     return to_resp(MetadataResponse, metadata)
 
 
-async def _trailer_local_url(store: ResourceStore, metadata: Metadata) -> str | None:
+async def _trailer_local_url(store: ResourceStore, metadata: Metadata) -> str | None:  # (fork)
     """候选预告片里第一个已在本地资源库的, 按站内资源地址给出; 播放走本地, 不再依赖外网与出口."""
     for url in metadata.trailer_urls:
         if await store.resolve(url) is not None:
@@ -592,7 +591,7 @@ async def _trailer_local_url(store: ResourceStore, metadata: Metadata) -> str | 
 
 
 @router.get("/{metadata_id}")
-async def get_metadata(
+async def get_metadata(  # (fork)
     metadata_id: int, repo: RepoDep, config: ConfigDep, runtime: RuntimeDep
 ) -> MetadataDetailResponse:
     metadata = await repo.get_metadata(metadata_id)
@@ -622,7 +621,12 @@ async def get_metadata(
     return MetadataDetailResponse(
         edition_gap_minutes=unmatched_minutes(
             usable_snapshots(metadata.raw or {}),
-            EditionFacts(seconds=facts.seconds, height=facts.height, name=facts.name),
+            EditionFacts(
+                seconds=facts.seconds,
+                height=facts.height,
+                name=facts.name,
+                tolerance=EditionTolerance.from_settings(config.hot.video_info),
+            ),
         ),
         internal_restore_pending=metadata.discarded_at is None and bool(await pending_internal_packs(repo, metadata)),
         completeness=[
@@ -638,7 +642,7 @@ async def get_metadata(
         poster_crop_source=await crop_source(runtime.resource_store, metadata.poster_urls, metadata.thumb_urls),
         metadata=to_resp(MetadataResponse, metadata).model_copy(
             update={
-                "missing": missing,
+                "missing": missing,  # (fork)
                 "missing_source_none": missing_source_none,
                 "actors_unknown": unknown,
                 "file_count": len(files),
@@ -682,7 +686,7 @@ async def update_metadata(metadata_id: int, req: PartialMetadata, repo: RepoDep)
             updates["release"] = normalized
         else:
             raise HTTPException(status_code=422, detail="发行日期必须为 YYYY-MM-DD")
-    try:
+    try:  # (fork)
         check_user_rating(updates.get("user_rating"))
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
@@ -696,7 +700,7 @@ async def update_metadata(metadata_id: int, req: PartialMetadata, repo: RepoDep)
 @router.put("/{metadata_id}/locks")
 async def set_metadata_locks(metadata_id: int, req: MetadataLocksRequest, repo: RepoDep) -> MetadataResponse:
     """整体替换锁定字段集合."""
-    metadata = await repo.set_metadata_locks(metadata_id, req.fields, mark_user=req.mark_user)
+    metadata = await repo.set_metadata_locks(metadata_id, req.fields, mark_user=req.mark_user)  # (fork)
     if metadata is None:
         raise HTTPException(status_code=404, detail="影片不存在")
     logger.info("metadata locks updated", metadata_id=metadata_id, fields=[str(field) for field in req.fields])
@@ -713,9 +717,7 @@ _DISCARD_BUSY_TYPES = (
 
 async def _refuse_if_discard_busy(repo: Repository, film_ids: set[int]) -> None:
     """(fork) 这些片有排队或运行中的弃置 / 撤销任务, 或有补写 / 测试撤回任务时 409: 删除和它们并发会丢数据."""
-    tasks = await repo.list_tasks(
-        statuses=(TaskStatus.QUEUED, TaskStatus.RUNNING), task_types=_DISCARD_BUSY_TYPES, limit=1000
-    )
+    tasks = await repo.find_tasks(statuses=(TaskStatus.QUEUED, TaskStatus.RUNNING), task_types=_DISCARD_BUSY_TYPES)
     for task in tasks:
         if task.type in (TaskType.DISCARD, TaskType.DISCARD_RESTORE):
             if (task.payload or {}).get("metadata_id") in film_ids:
@@ -803,7 +805,7 @@ async def delete_metadata(metadata_id: int, repo: RepoDep) -> None:
     logger.info("metadata deleted", metadata_id=metadata_id)
 
 
-ImportKind = Literal["thumb", "poster", "extrafanart"]
+ImportKind = Literal["thumb", "poster", "extrafanart"]  # (fork)
 """可手动导入的影片图片: 封面 (fanart)、海报、剧照."""
 
 
@@ -884,7 +886,7 @@ async def crop_poster_from_thumb(
         raise HTTPException(status_code=400, detail="无封面图可裁切")
 
     # 按像素框裁切封面, 写入派生 Resource
-    thumb_url = await crop_source(runtime.resource_store, metadata.poster_urls, metadata.thumb_urls)
+    thumb_url = await crop_source(runtime.resource_store, metadata.poster_urls, metadata.thumb_urls)  # (fork)
     if thumb_url is None:
         raise HTTPException(status_code=400, detail="无封面图可裁切")
     box = (req.left, req.top, req.right, req.bottom)
@@ -904,7 +906,8 @@ async def crop_poster_from_thumb(
 
     # 写回 poster_urls
     updated = await repo.update_metadata(metadata_id, mode=WriteMode.MANUAL, poster_urls=[poster_url])
-    assert updated is not None
+    if updated is None:  # (fork) 处理期间影片被删
+        raise HTTPException(status_code=404, detail="影片不存在")
     logger.info(
         "poster cropped",
         metadata_id=metadata_id,
@@ -920,22 +923,20 @@ async def merge_metadata(metadata_id: int, req: MergeRequest, repo: RepoDep) -> 
     if not req.selections:
         raise HTTPException(status_code=400, detail="未提供选择项")
 
-    metadata = await repo.get_metadata(metadata_id)
-    if metadata is None:
-        raise HTTPException(status_code=404, detail="影片不存在")
-
-    # 按 selections 从 raw 合并字段
-    try:
-        updates = compute_merge_updates(metadata.raw, metadata.field_sources, req.selections)
-    except ValueError as e:
-        raise HTTPException(status_code=422, detail=str(e)) from e
-
-    if not updates:
-        raise HTTPException(status_code=400, detail="没有有效的选择项")
+    def merged(metadata: Metadata) -> MetadataFields:
+        """(fork) 写锁内按现在的 raw 合并 selections."""
+        try:
+            updates = compute_merge_updates(metadata.raw, metadata.field_sources, req.selections)
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e)) from e
+        if not updates:
+            raise HTTPException(status_code=400, detail="没有有效的选择项")
+        return cast("MetadataFields", updates)
 
     # 写回元数据
-    updated = await repo.update_metadata(metadata_id, mode=WriteMode.MANUAL, **cast("MetadataFields", updates))
-    assert updated is not None
+    updated = await repo.update_metadata(metadata_id, mode=WriteMode.MANUAL, derive=merged)
+    if updated is None:
+        raise HTTPException(status_code=404, detail="影片不存在")
     logger.info("metadata merged", metadata_id=metadata_id, selections=req.selections)
     return to_resp(MetadataResponse, updated)
 
@@ -1001,10 +1002,15 @@ def _new_preset_reasons(presets: list[str], reasons: Sequence[str]) -> list[str]
     return list(dict.fromkeys(reason for reason in reasons if reason not in presets))
 
 
-async def _merge_preset_reasons(config: ConfigDep, runtime: RuntimeDep, presets: list[str], new: list[str]) -> None:
-    if new:
-        config.update({"discard": {"preset_reasons": [*presets, *new]}})
-        await runtime.apply_rebuild()
+async def _merge_preset_reasons(config: ConfigDep, runtime: RuntimeDep, new: list[str]) -> None:
+    """(fork) 把新原因并进预设. 和保存设置排同一把锁, 锁内重读, 不盖掉期间别处的改动; 只加原因不重建 worker."""
+    if not new:
+        return
+    async with config_lock(config):
+        presets = config.hot.discard.preset_reasons
+        if added := _new_preset_reasons(presets, new):
+            config.update({"discard": {"preset_reasons": [*presets, *added]}})
+    await runtime.apply_rebuild(skip_if_unchanged=True)
 
 
 async def _archive_checks(
@@ -1135,7 +1141,7 @@ async def discard_metadata(
     except _Refusal as exc:
         raise exc.as_http() from exc
     new_reasons = _new_preset_reasons(presets, req.reasons)
-    await _merge_preset_reasons(config, runtime, presets, new_reasons)
+    await _merge_preset_reasons(config, runtime, new_reasons)
     task = await repo.create_task(
         task_type=TaskType.DISCARD,
         payload=DiscardPayload(metadata_id=metadata_id, reasons=req.reasons, comment=req.comment),
@@ -1183,7 +1189,7 @@ async def discard_metadata_batch(
     if len(new_reasons) > _DISCARD_BATCH_MAX_NEW_REASONS:
         raise HTTPException(status_code=422, detail=f"一批最多加入 {_DISCARD_BATCH_MAX_NEW_REASONS} 个新的预设原因")
     if accepted:
-        await _merge_preset_reasons(config, runtime, presets, new_reasons)
+        await _merge_preset_reasons(config, runtime, new_reasons)
     task_ids, reused, group_id = await _submit_group(
         repo,
         TaskType.DISCARD,
@@ -1199,15 +1205,19 @@ async def discard_metadata_batch(
 
 
 @router.get("/{metadata_id}/costars")
-async def list_costars(metadata_id: int, repo: RepoDep) -> MetadataCostarsResponse:
+async def list_costars(metadata_id: int, repo: RepoDep, runtime: RuntimeDep) -> MetadataCostarsResponse:
     """名单不空时漏掉的共演的处置记录: 已补入 (至少两个独立来源列了, 或用户采纳)、待审 (只有一个来源 / 身份定不下)、已撤回."""
     if await repo.get_metadata(metadata_id) is None:
         raise HTTPException(status_code=404, detail="影片不存在")
-    return MetadataCostarsResponse(items=[costar_item(row) for row in await repo.list_costar_records(metadata_id)])
+    rows = await repo.list_costar_records(metadata_id)
+    changes = (await lineage_changes(runtime.lineage_store, [metadata_id])).get(metadata_id, ())  # (fork)
+    return MetadataCostarsResponse(items=[costar_item(row, changes=changes) for row in rows])
 
 
 @router.post("/{metadata_id}/costars/revoke")
-async def revoke_costar(metadata_id: int, req: MetadataCostarRevokeRequest, repo: RepoDep) -> MetadataCostarsResponse:
+async def revoke_costar(
+    metadata_id: int, req: MetadataCostarRevokeRequest, repo: RepoDep, runtime: RuntimeDep
+) -> MetadataCostarsResponse:
     """撤回一条共演记录 (已补入或待审): 之后的重刮不再补这个人, 也不再列为待审. 已写进名单的人要重刮一次才会去掉.
 
     (fork) 只给程序 / 脚本用 (界面在影片页按记录撤回, 走 records 接口), 界面没有入口.
@@ -1216,7 +1226,7 @@ async def revoke_costar(metadata_id: int, req: MetadataCostarRevokeRequest, repo
         raise HTTPException(status_code=404, detail="影片不存在")
     if not await repo.revoke_costar(metadata_id, req.name):
         raise HTTPException(status_code=404, detail="没有这条共演记录")
-    return await list_costars(metadata_id, repo)
+    return await list_costars(metadata_id, repo, runtime)
 
 
 async def _pack_status(
@@ -1248,7 +1258,7 @@ async def restore_internal_cache(
     metadata = await repo.get_metadata(metadata_id)
     if metadata is None:
         raise HTTPException(status_code=404, detail="影片不存在")
-    if metadata.discarded_at is not None:
+    if metadata.discarded_at is not None:  # (fork)
         raise HTTPException(status_code=409, detail="这部片还是弃置状态, 请直接撤销弃置")
     try:  # 有弃置 / 撤销任务时会同时动这些缓存文件与包登记
         _require_not_active(metadata_id, await _active_discard_ids(repo, [metadata_id]))
@@ -1261,7 +1271,7 @@ async def restore_internal_cache(
     return DiscardInternalRestoreResponse(files=outcome.files, rows=outcome.rows, conflicts=outcome.conflicts)
 
 
-@router.get("/{metadata_id}/discard/archives")
+@router.get("/{metadata_id}/discard/archives")  # (fork)
 async def get_discard_archives(metadata_id: int, repo: RepoDep, config: ConfigDep) -> MetadataDiscardArchivesResponse:
     """弃置记录里每个压缩包现在的状态: 在原位置 / 缺失 / 无法访问 (盘符或共享未连接, 判不了, 不能当成缺失)."""
     metadata = await repo.get_metadata(metadata_id)
@@ -1270,7 +1280,7 @@ async def get_discard_archives(metadata_id: int, repo: RepoDep, config: ConfigDe
     if metadata.discarded_at is None:
         raise HTTPException(status_code=409, detail="这部影片不是弃置状态")
     try:
-        record = DiscardRecord.model_validate(metadata.discard or {})
+        record = DiscardRecord.model_validate(metadata.discard or {})  # (fork)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail="弃置记录已损坏, 只能清除弃置状态") from exc
     root, probe = config.hot.discard.archive_root, RootProbe()

@@ -61,6 +61,15 @@ class CompilationStatus(BaseModel):
     last_run: str | None = Field(description="上次重算的时间")
 
 
+class CompilationSoundFailure(BaseModel):
+    """(fork, Q422) 取不出声纹的一个文件."""
+
+    number: str = Field(description="番号 (比对用的键)")
+    part: int
+    reason: str
+    tried_at: str
+
+
 class CompilationSoundStatus(BaseModel):
     """声纹现在做到哪."""
 
@@ -70,6 +79,7 @@ class CompilationSoundStatus(BaseModel):
     size: int = Field(description="声纹占多少字节")
     waiting: int = Field(description="片库里现有的影片还要取几个文件")
     asked: int = Field(description="用户要求核对、还没做完的合集数")
+    failed: list[CompilationSoundFailure] = Field(default_factory=list, description="取不出声纹的文件与原因")
 
 
 class CompilationSyncResponse(BaseModel):

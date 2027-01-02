@@ -59,7 +59,9 @@ export function PerformerFlagCard() {
             source: t(`performerFlag.sources.${source.source as "av_somurie" | "nhpedia"}`),
             actors: source.actors,
             works: source.works,
-            last: source.last_success_at ?? t("performerFlag.sync.never"),
+            last: source.last_success_at
+              ? new Date(source.last_success_at).toLocaleString()
+              : t("performerFlag.sync.never"),
           })}
         </Text>
       ))}

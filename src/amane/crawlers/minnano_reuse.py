@@ -43,6 +43,7 @@ SITE_KEY = "minnano"
 
 _ACTRESS_URL = re.compile(r"^https?://www\.minnano-av\.com/actress\d+\.html$", re.IGNORECASE)
 _MEMORY_PAGES = 128
+"""进程内缓存的页数上限 (LRU); 一页约几十到两百 KB."""
 _MEMORY_TTL = timedelta(hours=12)
 """进程内缓存的有效期 (与设置的天数无关: 缓存里的页是本进程刚取的, 只用来合并同一位演员的几部片)."""
 NEW_RELEASE_MARGIN = timedelta(days=7)
@@ -53,7 +54,6 @@ REUSED_MISS_DETAIL = "not_found_reused"
 (只要有一位演员实时搜索 / 取过页, 就是普通的 not_found)."""
 FRESH_PAGE_AGE = timedelta(days=1)
 """观测不超过这么久的页 (含进程缓存) 不做「新片 − 7 天」判断: 同一位演员的第二部新片不必再取一次实时页."""
-"""进程内缓存的页数上限 (LRU); 一页约几十到两百 KB."""
 _MAX_ACTORS_PER_NAME = 4
 """一个名字最多看几位库内同名演员 (再多说明名字太泛, 不按库里的记录走)."""
 

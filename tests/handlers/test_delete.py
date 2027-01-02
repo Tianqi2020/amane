@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from amane import task_issues
 from amane.config import HotSettings
 from amane.handlers import DeleteHandler, DeletePayload, ScanInvalidHandler, ScanInvalidPayload
 from amane.handlers import delete as delete_module
@@ -27,7 +28,7 @@ from amane.library.cleanup.inventory import (
 )
 from amane.library.cleanup.tree_check import snapshot_tree
 from amane.library.recycle import TrashBatchKind, TrashBatchManifest
-from tests.helpers import make_junction
+from tests.helpers import LOAD_TOLERANT_TIMEOUT, make_junction
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -518,6 +519,7 @@ async def test_delete_reverify_missing_target_is_changed(repo: Repository, tmp_p
         target.unlink()
     else:
         shutil.rmtree(target)
+    (lib_root / "keep.txt").write_bytes(b"x")  # 库文件夹是空的时不认「已不在」
 
     result = await DeleteHandler(repo, store, HotSettings()).handle(
         DeletePayload(library_id=lib.id, inventory_id=inventory_id)
@@ -1029,8 +1031,6 @@ async def test_pairing_moved_files_does_not_rescan_the_list_for_every_file(monke
         return None
 
     monkeypatch.setattr(delete, "recheck_after_removal", nothing)
-    handler = object.__new__(delete.DeleteHandler)
-    handler._repo, handler._config = Repo(), None  # pyright: ignore[reportAttributeAccessIssue]
     moved = [
         (item, Path("/bin") / item.name)
         for i, p in enumerate(paths)
@@ -1045,7 +1045,128 @@ async def test_pairing_moved_files_does_not_rescan_the_list_for_every_file(monke
 
     with monkeypatch.context() as patched:
         patched.setattr(os.path, "normcase", counting)
-        await handler._delete_index_rows(1, paths, moved)
+        await delete.delete_index_rows(Repo(), None, 1, paths, moved)  # type: ignore[arg-type]
 
     assert [original.name for original, _ in paired[7]] == ["v7.mp4", "v7-poster.jpg", "v7.srt"]
     assert calls[0] < 40 * len(paths)
+
+
+async def _two_ads(repo: Repository, tmp_path: Path) -> tuple[DeleteHandler, DeletePayload, dict[Path, int]]:
+    lib_root = tmp_path / "lib"
+    lib_root.mkdir()
+    lib = await repo.create_library(name="t", path=str(lib_root), write_nfo=False, blacklist_patterns=["ad-"])
+    assert lib.id is not None
+    rows = {}
+    for name in ("ad-1.mkv", "ad-2.mkv"):
+        path = lib_root / name
+        path.write_bytes(b"x")
+        row = await repo.create_media_file(lib.id, path=str(path), number=path.stem.upper())
+        assert row.id is not None
+        rows[path] = row.id
+    store = InventoryStore()
+    inventory_id = await _inventory_id(repo, store, lib.id)
+    return DeleteHandler(repo, store), DeletePayload(library_id=lib.id, inventory_id=inventory_id), rows
+
+
+@pytest.mark.parametrize(
+    ("step", "nth", "fail", "done", "refuse"),
+    [
+        ("delete_target", 2, False, True, False),  # 最后一个在挪: 做完, 按完成记
+        ("delete_index_rows", 1, False, True, False),  # 最后删库记录时: 同上
+        ("delete_target", 2, True, False, False),  # 最后一个没删成: 照记取消
+        ("delete_target", 1, False, False, False),  # 后面还有: 手上这个做完, 记取消
+        ("_reverify", 2, False, False, False),  # 第二个动手前: 已删的那个照样删库记录
+        ("delete_index_rows", 1, False, True, True),  # 最后一个复验没过, 收尾时取消: 按完成记
+    ],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_delete_cancel_keeps_rows_in_step_with_disk(
+    repo: Repository,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    step: str,
+    nth: int,
+    fail: bool,
+    done: bool,
+    refuse: bool,
+) -> None:
+    """(Q610) 挪走了的一定删掉库记录; 全部做完才按完成记; 取消的任务结果里有已删几项."""
+    handler, payload, rows = await _two_ads(repo, tmp_path)
+    entered, release = asyncio.Event(), asyncio.Event()
+    real = getattr(delete_module, step)
+    calls = 0
+
+    async def blocked(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls != nth:
+            return await real(*args, **kwargs)
+        entered.set()
+        await release.wait()
+        if fail:
+            return delete_module.DeleteOutcome(status="failed", error="share gone")
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(delete_module, step, blocked)
+    if refuse:
+        checked: list[InventoryEntry] = []
+
+        async def reject_second(entry: InventoryEntry, **_kwargs: object) -> str | None:
+            checked.append(entry)
+            return "changed" if len(checked) == 2 else None
+
+        monkeypatch.setattr(delete_module, "_reverify", reject_second)
+    task = asyncio.create_task(task_issues.run_collecting(handler, payload))
+    await asyncio.wait_for(entered.wait(), LOAD_TOLERANT_TIMEOUT)
+    task.cancel()
+    await asyncio.sleep(0)
+    release.set()
+    await asyncio.wait({task}, timeout=LOAD_TOLERANT_TIMEOUT)
+
+    assert task.cancelled() is not done
+    if done:
+        assert [w.code for w in task.result().warnings] == ["cancel_too_late"]
+    gone = [path for path in rows if not path.exists()]
+    assert gone
+    for path, row_id in rows.items():
+        assert (await repo.get_media_file(row_id) is None) is (path in gone)
+    partial = handler.failure_result(payload)
+    if done:
+        assert partial is None
+    else:
+        assert partial is not None
+        assert (partial.deleted, partial.indexed, partial.failed) == (len(gone), len(gone), int(fail))
+        assert partial.trash_batches and partial.trashed_bytes == len(gone)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_delete_submitted_twice_keeps_each_task_its_own_progress(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(Q610) 同一份清单提交两次: 排在后面、什么都没做的那个取消时, 拿不到前一个的进度."""
+    handler, payload, _rows = await _two_ads(repo, tmp_path)
+    again = payload.model_copy()
+    entered, release = asyncio.Event(), asyncio.Event()
+    real = delete_module.delete_target
+
+    async def blocked(*args, **kwargs):
+        entered.set()
+        await release.wait()
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(delete_module, "delete_target", blocked)
+    first = asyncio.create_task(task_issues.run_collecting(handler, payload))
+    await asyncio.wait_for(entered.wait(), LOAD_TOLERANT_TIMEOUT)
+    second = asyncio.create_task(task_issues.run_collecting(handler, again))
+    await asyncio.sleep(0.1)
+    second.cancel()
+    await asyncio.wait({second}, timeout=LOAD_TOLERANT_TIMEOUT)
+    assert second.cancelled()
+    assert handler.failure_result(again) is None
+
+    first.cancel()
+    await asyncio.sleep(0)
+    release.set()
+    await asyncio.wait({first}, timeout=LOAD_TOLERANT_TIMEOUT)
+    partial = handler.failure_result(payload)
+    assert partial is not None and partial.deleted == 1

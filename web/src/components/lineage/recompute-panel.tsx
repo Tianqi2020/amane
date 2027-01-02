@@ -16,6 +16,7 @@ import {
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
+import { QueryError } from "@/components/common/query-error";
 import { useLocalEnumPref, useLocalPref } from "@/lib/ui-prefs";
 import { useTranslation } from "react-i18next";
 import {
@@ -27,11 +28,13 @@ import {
   recomputeStartMutation,
 } from "@/client/@tanstack/react-query.gen";
 import type {
+  CastPreviewItem,
   RecomputeResultItem,
   RecomputeResultSortField,
   RecomputeRunItem,
 } from "@/client/types.gen";
 import { EmptyState } from "@/components/common/empty-state";
+import { ChangeBadge } from "@/components/lineage/cast-changes-table";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { ListPagination } from "@/components/common/list-pagination";
 import { SelectionBar } from "@/components/common/selection-bar";
@@ -96,10 +99,53 @@ function unmaskReviewSpans(value: unknown): UnmaskReviewSpan[] {
   return out;
 }
 
-function ResultDetail({ metadataId }: { metadataId: number }) {
+/** (fork) 采用后演员表会怎么变、为什么, 依据只写站名与反证区间. */
+function CastPreview({ items }: { items: CastPreviewItem[] }) {
+  const { t } = useTranslation("lineage");
+  return items.map((item) => {
+    const listings = item.basis?.listings ?? [];
+    const pages = item.basis?.pages ?? [];
+    const counter = item.basis?.counter ?? [];
+    return (
+      <Stack key={`${item.change}-${item.person}`} gap={0}>
+        <Group gap={4}>
+          <ChangeBadge change={item.change} />
+          <Text size="xs">
+            {item.person_before ? `${item.person_before} → ` : ""}
+            {item.person}: {t(`cast.reason.${item.reason}`)}
+          </Text>
+        </Group>
+        <Text size="xs" c="dimmed" style={{ wordBreak: "break-all" }}>
+          {[
+            item.reason_text,
+            listings.length > 0 &&
+              `${t("cast.evidence.listings", { n: listings.length })}: ${listings
+                .map((l) => `${l.site} ${l.written}`)
+                .join(", ")}`,
+            pages.length > 0 &&
+              `${t("cast.evidence.pages", { n: pages.length })}: ${pages.map((p) => p.site).join(", ")}`,
+            counter.length > 0 &&
+              `${t("cast.evidence.counter", { n: counter.length })}: ${counter
+                .map((c) => `${c.site} ${c.low ?? "?"} ~ ${c.high ?? "?"}`)
+                .join(", ")}`,
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+        </Text>
+      </Stack>
+    );
+  });
+}
+
+export function ResultDetail({ metadataId }: { metadataId: number }) {
   const { t } = useTranslation("lineage");
   const fieldLabel = useFieldLabel();
-  const { data } = useQuery(recomputeGetResultOptions({ path: { metadata_id: metadataId } }));
+  const query = useQuery(recomputeGetResultOptions({ path: { metadata_id: metadataId } }));
+  const { data } = query;
+  // (fork) 明细读取失败要说出来.
+  if (query.isError && !data) {
+    return <QueryError error={query.error} onRetry={() => void query.refetch()} />;
+  }
   if (!data) return null;
   const entries = Object.entries(data.detail ?? {});
   return (
@@ -125,6 +171,7 @@ function ResultDetail({ metadataId }: { metadataId: number }) {
           ))}
         </Stack>
       ))}
+      <CastPreview items={data.cast_changes ?? []} />
       {(data.needs_model ?? []).length > 0 && (
         <Text size="xs" c="dimmed">
           {t("recompute.needsModelSteps", {
@@ -455,8 +502,11 @@ export function RecomputePanel() {
           </Alert>
         )}
 
+        {runs.isError && <QueryError error={runs.error} onRetry={() => void runs.refetch()} />}
         {(runs.data?.items.length ?? 0) === 0 ? (
-          <EmptyState message={t("recompute.noRuns")} />
+          runs.isError ? null : (
+            <EmptyState message={t("recompute.noRuns")} />
+          )
         ) : (
           <Table.ScrollContainer minWidth={640} type="native">
             <Table withRowBorders fz="sm" highlightOnHover>
@@ -566,8 +616,13 @@ export function RecomputePanel() {
             <Text size="xs" c="dimmed">
               {t("recompute.latestOnlyNote")}
             </Text>
+            {results.isError && (
+              <QueryError error={results.error} onRetry={() => void results.refetch()} />
+            )}
             {items.length === 0 ? (
-              <EmptyState message={t("recompute.noResults")} />
+              results.isError ? null : (
+                <EmptyState message={t("recompute.noResults")} />
+              )
             ) : (
               <Table.ScrollContainer minWidth={640} type="native">
                 <Table withRowBorders fz="sm" verticalSpacing={4}>

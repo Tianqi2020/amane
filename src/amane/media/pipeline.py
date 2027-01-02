@@ -15,6 +15,7 @@ from ..config import DownloadableResource
 from ..crawlers.sites.dmm_cdn import is_pics_preview_thumb, same_image_key
 from ..parsing import ContentType
 from ..sr import get_preset_meta
+from ..utils.settle import write_in_thread  # (fork)
 from .cover_check import JACKET_RATIO_MAX, CoverKind, assess_cover, is_front_shape
 from .cover_orient import (  # (fork) 封面横竖
     HD_BEATS_DVD_TIER,
@@ -32,6 +33,7 @@ from .cover_orient import (  # (fork) 封面横竖
     lift_note,
     orientation_of,
     placeholder_urls,
+    sample_jacket,
 )
 from .cover_ratio import (  # (fork) 来源取舍
     BASIS_USED_REJECTED_FALLBACK,
@@ -46,6 +48,7 @@ from .cover_ratio import (  # (fork) 来源取舍
 from .cover_watermark import clean_first, is_watermarked_url  # (fork) 封面水印
 from .duga_cover import (  # (fork)
     EDITION_NOTE,
+    CoverPick,
     clearly_larger,
     larger_cover,
     same_front,
@@ -63,7 +66,7 @@ from .images import (
     should_crop_poster,
     validate_crop_box,
 )
-from .placeholders import ResourceKind, extrafanart_kind, size_policy_from_config
+from .placeholders import ResourceKind, extrafanart_kind, is_preview_thumb_url, size_policy_from_config
 from .poster_pick import (  # (fork) 海报小图下限 / 高清优先 / 4:3 封套
     PickNotes,
     acquire_front_min_height,
@@ -101,6 +104,8 @@ class MaterializedImages:
     """物化产生的本地地址 -> 它出自的原始网址 (裁切出的海报指回被裁的封面); 原样保留的网址不在里面."""
     ratio_notes: dict[str, list[str]] = field(default_factory=dict)
     """来源取舍留痕: 字段名 (``thumb_urls`` / ``poster_urls``) -> ``RatioTrace.notes()``; 没做取舍判断、或最终用的不是判过的那张的字段不在里面."""
+    borrowed_thumbs: dict[str, str] = field(default_factory=dict)  # (fork, Q625)
+    """从剧照里认出来当封套用的网址 -> 它出自的站 (``cover_orient.sample_jacket``): 它不在任何来源的封面候选里, 调用方靠这张表认来源."""
     extrafanart_urls: dict[str, list[str]] | None = None  # (fork) 剧照按实际下到的站排序
     """实际下到剧照的站排到最前的分组 (与海报的 ``_winner_first`` 同理: 显示与写 NFO 取首组); 没下载剧照或没有站下到时为 ``None``, 调用方保持原样."""
     extrafanart_report: ExtrafanartReport | None = None  # (fork) 下架片剧照兜底
@@ -274,6 +279,35 @@ async def _keep_current_cover(
         return None
     logger.info("current cover kept, same picture and not clearly smaller", kept=current, over=new_url, size=size)
     return local
+
+
+async def _downgrades_poster(
+    store: ResourceStore, current: str, new: str, *, front_ratio: float, tolerance: float
+) -> bool:
+    """(fork) ``new`` 换掉现用海报 ``current`` 是不是降级: 两张本地都在、同一画面 (宽高比相近、``same_front``)、现用的明显更大.
+
+    只读本地缓存, 不发请求; 任一张读不到、或画面不同 (换的是别的图) 返回假."""
+    paths: list[Path] = []
+    sizes: list[tuple[int, int]] = []
+    for url in (current, new):
+        if (internal := internal_url_hash(url)) is not None:
+            found = await store.get_by_url_hash(internal)
+            url = found[0].url if found else url
+        local = await store.resolve(url)
+        size = await _sizes_unscaled(store, url, local) if local is not None else None
+        if local is None or size is None:
+            return False
+        paths.append(local)
+        sizes.append(size)
+    current_size, new_size = sizes
+    if not clearly_larger(current_size, new_size) or is_promo_banner(current, current_size):
+        return False
+    if not same_shape(new_size, current_size, tolerance=tolerance):
+        return False
+    if not await asyncio.to_thread(same_front, paths[0], paths[1], front_ratio=front_ratio):
+        return False
+    logger.info("current poster kept, the new pick is the same picture but smaller", kept=current, over=new)
+    return True
 
 
 async def _acquire_cover(
@@ -451,7 +485,7 @@ async def _acquire_front(
     return None, None
 
 
-def _first_samples(extrafanart_urls: dict[str, list[str]] | None) -> list[str]:
+def first_samples(extrafanart_urls: dict[str, list[str]] | None) -> list[str]:
     """各站剧照的第一张, 按站点优先级, 只取 DMM 的图 (``cover_ratio.is_dmm``: 站键是 dmm 或网址在 DMM 图床).
     封面不规范的条目, DMM 常把正面图放在剧照首位 (jp-1). (fork) 别的站的首张不是正面: MGS 的 ``cap_e_0`` 是演员定妆照,
     它的正面另有来源海报 (``pf_e``), 借来会让海报成了一张和封面无关的人像."""
@@ -566,6 +600,7 @@ async def materialize_images(
     stills_redrawn: Collection[str] | None = None,  # (fork) 其中画面会改的版次 (比不了画面时照样让位)
     current_cover: str | None = None,  # (fork) 库里现用的封面首张: 同一画面又不明显更小就留用
     current_stills: Sequence[str] = (),  # (fork) 库里现用那组剧照: 同一批画面又没有明显更好就留用
+    current_poster: str | None = None,  # (fork) 库里现用的海报: 新挑的是同一画面但明显更小就留用
 ) -> MaterializedImages:
     """见 ``_materialize_images``. ``revalidate_remote`` 为假 (用缓存重刮, Q235) 时已下载的图不发 HEAD 核对远端, 本地有同网址的完好文件就直接复用. (fork) 预告片与剧照和封面 / 海报的挑选互不依赖, 开头就并行取:
     之前整条串行, 一部片约一半的时间在等预告片; 各主机的限速器照常约束 (不绕过), 剧照自身最多 ``EXTRAFANART_CONCURRENCY`` 张并发,
@@ -637,6 +672,7 @@ async def materialize_images(
                 edition_covers=edition_covers,
                 edition_posters=edition_posters,
                 current_cover=current_cover,
+                current_poster=current_poster,
             )
     except BaseException:
         background = [task for task in (trailer_task, fanart_task) if task is not None]
@@ -670,6 +706,7 @@ async def _materialize_images(
     edition_covers: Sequence[str] = (),
     edition_posters: Mapping[str, str] | None = None,
     current_cover: str | None = None,  # (fork)
+    current_poster: str | None = None,  # (fork)
 ) -> MaterializedImages:
     """仅下载集合内的类型; 未选中的保留聚合 URL.
 
@@ -693,10 +730,12 @@ async def _materialize_images(
     pinned_thumbs = list(thumb_urls) if pin_thumb and thumb_urls else None
     pinned_posters = list(poster_urls) if pin_poster and poster_urls else None
     had_preview = any(map(is_pics_preview_thumb, poster_urls))  # (fork) 147x200 的 DMM 普通图, 下面会丢掉
+    # (fork, Q585) 有没有下面会丢掉的小预览图: 只有它们时, 完整封套仍可裁
+    dropped_preview = any(is_pics_preview_thumb(u) or is_preview_thumb_url(u) for u in poster_urls)
     if pinned_posters is None:
         poster_urls = clean_poster_candidates(
             poster_urls, min_height=min_height
-        )  # (fork) 丢 pics 的 ps, 预览缩略图沉底
+        )  # (fork) 丢 pics 的 ps 和 javbus 预览缩略图
     thumb_urls = clean_cover_candidates(thumb_urls)  # (fork) 占位网址不当候选
     first_before = thumb_urls[0] if thumb_urls else None
     thumb_urls = clean_first(thumb_urls)  # (fork) 带水印的来源 (javdb) 排在干净候选后面, 先下干净的
@@ -842,26 +881,27 @@ async def _materialize_images(
     ratio_thumb = thumb_winner
     larger_notes: list[str] = []
     edition_pick: str | None = kept_current if kept_current in edition_covers else None
-    if (edition_covers or duga_covers) and pinned_thumbs is None and thumb_winner and thumb_local and thumb_size:
-        current_size = thumb_size
+
+    async def larger_picks(current: tuple[str, Path, tuple[int, int]]) -> list[tuple[str, CoverPick]]:
+        """(fork) 先版次官网后 DUGA, 返回依次换上的 (留痕前缀, 图); 比对留痕并进 ``larger_notes``."""
+        picks: list[tuple[str, CoverPick]] = []
         for note, covers in ((EDITION_NOTE, edition_covers), ("duga_cover", duga_covers)):
             if not covers:
                 continue
             pick, notes = await larger_cover(
-                covers,
-                (thumb_winner, thumb_local, current_size),
-                store,
-                client,
-                recheck_hours=recheck,
-                size_policy=policy,
-                note=note,
+                covers, current, store, client, recheck_hours=recheck, size_policy=policy, note=note
             )
-            larger_notes += notes
-            if pick is None:
-                continue
+            larger_notes.extend(notes)
+            if pick is not None:
+                picks.append((note, pick))
+                current = (pick.url, pick.local, pick.size)
+        return picks
+
+    if pinned_thumbs is None and thumb_winner and thumb_local and thumb_size:
+        for note, pick in await larger_picks((thumb_winner, thumb_local, thumb_size)):
             thumb_urls = _winner_first(thumb_urls, thumb_winner, thumb_trace.rejected_urls)  # 原封面紧跟在它后面
             thumb_src = thumb_winner = pick.url
-            thumb_local, current_size = pick.local, pick.size
+            thumb_local = pick.local
             if note == EDITION_NOTE:
                 edition_pick = pick.url
     # (fork) 锁定的封面是用户手动导入的而海报没锁: 海报一律从这张封面裁, 不用来源海报 (能裁时).
@@ -891,7 +931,7 @@ async def _materialize_images(
         )
     elif DownloadableResource.poster in kinds and cover_rejected:
         # 剧照首张在前: 来源的海报候选通常是从同一张不规范封面缩出的.
-        samples = _first_samples(extrafanart_urls)
+        samples = first_samples(extrafanart_urls)
         if min_height > 0:  # (fork) 带高度下限
             poster_winner, front_below_min = await acquire_front_min_height(
                 samples + poster_urls,
@@ -968,6 +1008,21 @@ async def _materialize_images(
                 crop_fallback_winner, poster_winner, cand_size, force_crop = poster_winner, None, None, "jacket"
             elif cand_size is not None and cand_size[1] < min_height:
                 low_pick = (poster_winner, cand_size)
+        # (fork, Q585) 候选只有小预览图 (已丢掉) 或都没下到: 封面是完整封套就从它裁, 和以前「来源海报全是小图」一样
+        if (
+            poster_winner is None
+            and force_crop is None
+            and dropped_preview
+            and min_height > 0
+            and not crop_enabled
+            and config.scraping.crop_poster
+            and thumb_local is not None
+            and await asyncio.to_thread(
+                assess_cover, thumb_local, poster_ratio=config.scraping.poster_ratio, relaxed=True
+            )
+            is CoverKind.JACKET
+        ):
+            force_crop = "jacket"
 
     # (fork) 确定不裁切、要用来源海报之后才判宽高比 (会裁切的不判、不读参照图). 从前面挑出的那张起判, 合格就保留, 不合格只往后找
     # (开着裁切时后面的还要够高), 都找不到就裁切; 改走裁切时留痕在输出时丢掉.
@@ -1080,9 +1135,12 @@ async def _materialize_images(
             local_thumb = thumb_local
 
             async def crop_producer(dest: Path) -> bool:
+                # (fork) 整张解码再编码, 放线程做; 取消时等线程写完, 临时文件才不会删在它前面
                 if force_crop is None:
-                    return crop_poster(local_thumb, dest, poster_ratio=ratio, jpeg_quality=config.scraping.jpeg_quality)
-                return crop_from_cover(
+                    return await write_in_thread(crop_poster)(
+                        local_thumb, dest, poster_ratio=ratio, jpeg_quality=config.scraping.jpeg_quality
+                    )
+                return await write_in_thread(crop_from_cover)(
                     local_thumb, dest, padded=padded, poster_ratio=ratio, jpeg_quality=config.scraping.jpeg_quality
                 )
 
@@ -1190,6 +1248,75 @@ async def _materialize_images(
                 logger.info("cover lifted to jacket", url=lift.url, over=lift.front, size=lift.size)
             elif arranged.posters is not None:
                 logger.info("no landscape cover, portraits not used as cover", poster=result_poster_urls[:1])
+    # (fork, Q625) 没有横版封套候选, 或首张是比 DVD 封套宽的 (16:9 排在 DVD 封套后面): DMM 剧照首张是本片的封套扫描图就用它
+    # (正面要与竖版封面是同一幅画). 借到的照常再比版次官网 / DUGA 的大图.
+    borrowed: dict[str, str] = {}
+    if want_thumb and pinned_thumbs is None:
+        wide_first = False
+        if verify_cover and ordered_thumbs:
+            wide_first = is_wider_than_jacket((await cached_sizes(store, ordered_thumbs[:1]))[ordered_thumbs[0]])
+        if no_cover or thumb_winner is None or wide_first:
+            jacket = await sample_jacket(
+                store,
+                first_samples(extrafanart_urls),
+                [*result_poster_urls, *thumb_urls],
+                front_ratio=config.scraping.poster_ratio,
+                client=client,
+                size_policy=policy,
+                notes=orient_notes,
+            )
+            if jacket is not None:
+                url, size = jacket
+                # 按剧照的站点顺序认来源: 几个站首张相同时记排在前面的那个
+                site = next(site for site, urls in (extrafanart_urls or {}).items() if urls[:1] == [url])
+                ordered_thumbs = [url, *(u for u in ordered_thumbs if u != url)]
+                thumb_winner, no_cover = url, False
+                borrowed[url] = site
+                orient_notes.append(f"cover_orient:sample_jacket:{site}:{size[0]}x{size[1]}:{short_hash(url)}")
+                logger.info("sample picture used as jacket", url=url, site=site, size=size)
+                if (local := await store.resolve(url)) is not None:
+                    larger_notes.clear()  # 换成借来的封套重比, 拿原来那张比出的留痕作废
+                    edition_upgrade: str | None = None
+                    for note, pick in await larger_picks((url, local, size)):
+                        ordered_thumbs = [pick.url, *(u for u in ordered_thumbs if u != pick.url)]
+                        thumb_winner = pick.url
+                        if note == EDITION_NOTE:
+                            edition_upgrade = pick.url
+                    # 借来的封套换成了版次官网图: 海报照上面 ``official_poster`` 那条办 (海报已经挑完, 在这里补比一次); 裁出来的海报不换
+                    official_poster = (edition_posters or {}).get(edition_upgrade) if edition_upgrade else None
+                    if (
+                        official_poster is not None
+                        and DownloadableResource.poster in kinds
+                        and pinned_posters is None
+                        and result_poster_urls
+                        and result_poster_urls[0] != official_poster
+                        and result_poster_urls[0] not in origins
+                        and await _larger_poster(official_poster, result_poster_urls[0], store, client, recheck, policy)
+                    ):
+                        result_poster_urls = [official_poster, *(u for u in result_poster_urls if u != official_poster)]
+                        low_pick = None
+    # (fork) 现用海报是同一画面、新挑出的 (含裁出来的) 明显更小: 留用现用这张, 不用小图换掉大图
+    if (
+        current_poster is not None
+        and DownloadableResource.poster in kinds
+        and pinned_posters is None
+        and result_poster_urls
+        and result_poster_urls[0] != current_poster
+        and current_poster not in poster_trace.rejected_urls
+        and not is_watermarked_url(current_poster)
+        and (
+            ratio_gate is None
+            or ratio_gate.poster_sources.get(current_poster, "").split(":", 1)[0] not in demoted_sites
+        )
+        and await _downgrades_poster(
+            store,
+            current_poster,
+            result_poster_urls[0],
+            front_ratio=config.scraping.poster_ratio,
+            tolerance=config.scraping.cover_ratio_tolerance,
+        )
+    ):
+        result_poster_urls = [current_poster, *(u for u in result_poster_urls if u != current_poster)]
     # (fork) 取舍留痕: 只写最终用上的那张
     ratio_notes: dict[str, list[str]] = {}
     if thumb_judge is not None and (notes := thumb_trace.notes(ratio_thumb)):
@@ -1229,6 +1356,7 @@ async def _materialize_images(
         trailer_urls=_winner_first(trailer_urls, trailer_winner),
         extrafanart_urls=_stills_groups(extrafanart_urls, extrafanart_report),
         origins=origins,
+        borrowed_thumbs=borrowed,  # (fork, Q625)
         ratio_notes=ratio_notes,
         hd_compared=hd_checked and not hd_unsettled,  # (fork)
         extrafanart_report=extrafanart_report,  # (fork) 下架片剧照兜底
@@ -1274,7 +1402,9 @@ async def manual_crop_image(
     jpeg_quality = config.scraping.jpeg_quality
 
     async def producer(dest: Path) -> bool:
-        return crop_box(source.path, dest, box, rotation=rotation, jpeg_quality=jpeg_quality)
+        return await write_in_thread(crop_box)(  # (fork)
+            source.path, dest, box, rotation=rotation, jpeg_quality=jpeg_quality
+        )
 
     crop_res = await store.acquire_derived(source.locator, "crop", args, producer)
     if crop_res is None:
@@ -1303,7 +1433,7 @@ async def crop_poster_from_cover(
         return None
 
     async def producer(dest: Path) -> bool:
-        return crop_poster(source.path, dest, poster_ratio=ratio, jpeg_quality=quality)
+        return await write_in_thread(crop_poster)(source.path, dest, poster_ratio=ratio, jpeg_quality=quality)  # (fork)
 
     crop_res = await store.acquire_derived(source.locator, "crop", f"{ratio:.4f}", producer)
     return _internal_url(store, crop_res.url) if crop_res else None

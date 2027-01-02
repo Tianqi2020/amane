@@ -596,8 +596,8 @@ class TestEngineThirdPhase:
             ({"basis": "user_witness", "conflicts_with": ["file_witness"], "dimensions": ["date"]}, None, True, False),
             # 不是离线重算 (只读快照重新合并) 照旧不重判.
             ({"reason": "rescue_conflict", "conflicts_with": [DB], "dimensions": ["actors"]}, None, False, False),
-            # 大模型窄化的排除重算不出来, 不动.
-            ({"reason": "nfo_narrowed", "conflicts_with": [], "dimensions": []}, None, True, False),
+            # (fork) 旧 NFO 窄化打的排除依据里掺了旧 NFO, 重判.
+            ({"reason": "nfo_narrowed", "conflicts_with": [], "dimensions": []}, None, True, True),
             # 去掉标记后 _stale 不让用 (线索对不上) 的也不动.
             (
                 {"reason": "rescue_conflict", "conflicts_with": [DB], "dimensions": ["date"]},
@@ -1092,3 +1092,12 @@ async def test_english_only_plot_waits_for_rescue(
     assert meta.plot == expected_plot, desc
     assert meta.field_sources["plot"] == expected_source, desc
     assert result.field_notes.get("plot", []) == ([expected_note] if expected_note else []), desc
+
+
+@pytest.mark.parametrize(("title_hours", "accepted"), [("全4時間", True), ("全2時間", False), ("", False)])
+def test_runtime_copied_from_the_title_is_no_conflict(title_hours: str, accepted: bool) -> None:
+    """(fork, Q325) 站点把片名里的总时数填成片长: 标题与日期都对得上时不按片长冲突丢弃."""
+    title = f"憧れのスチュワーデスと性交 10周年特別版{title_hours} 秋吉ひな"
+    refs = build_views([(DB, _film(title=title, runtime=112)), (BUS, _film(title=title, runtime=112))])
+    verdict = judge_rescue(WB, _archived(title=title, runtime=240), refs)
+    assert verdict.accepted is accepted

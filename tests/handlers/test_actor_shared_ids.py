@@ -1,6 +1,7 @@
 """(fork) 一个外部编号只归一位; 别名只差大小写 / 全半角只留一个."""
 
 import dataclasses
+from contextlib import asynccontextmanager
 
 import pytest
 from sqlmodel import select
@@ -392,3 +393,91 @@ async def test_pages_of_the_same_entry_share_the_verdict(repo: Repository, qid: 
     )
     fixed = await fix_profile(repo, mine, AggregatedActor(), resolution, pages, RestoredValues())
     assert ("wikidata" in fixed.source_urls) is kept
+
+
+async def test_supersede_removals_skips_record_reverted_between_read_and_write(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(fork, Q380) 读到撤销记录之后用户还原了它: 不能再标成「已写回」, 否则这次还原不再受保护."""
+    url = "https://a.example/p/1"
+    async with repo._write_session() as session:
+        mine = Actor(name="架空丑子")
+        session.add(mine)
+        await session.commit()
+        assert mine.id is not None
+        session.add(
+            ActorCorrection(
+                batch_id="b1", actor_id=mine.id, kind="source_url", target="avbase", old_value={"value": url}
+            )
+        )
+        await session.commit()
+    write_session = repo._write_session
+    reverted: list[int] = []
+
+    @asynccontextmanager
+    async def user_reverts_first():
+        if not reverted:
+            reverted.append(1)
+            await repo.revert_actor_corrections("b1")
+        async with write_session() as session:
+            yield session
+
+    monkeypatch.setattr(repo, "_write_session", user_reverts_first)
+    await repo.supersede_removals(mine.id, {"avbase": url}, {})
+    async with repo._session() as session:
+        [row] = (await session.exec(select(ActorCorrection))).all()
+    assert row.reverted_at is not None
+    assert "rewritten" not in (row.evidence or {})
+    assert (await repo.restored_actor_values(mine.id)).source_urls
+
+
+async def test_unadopted_tie_is_recorded_and_a_rewritten_removal_stops_counting(repo: Repository) -> None:
+    async with repo._write_session() as session:
+        actor = Actor(name="架空己子", provider_ids={"twitter": "old_one"})
+        session.add(actor)
+        await session.commit()
+    assert actor.id is not None
+    merged = AggregatedActor()
+    fixed = await fix_profile(repo, actor, merged, Resolution(), {}, RestoredValues(), tied_ids={"twitter"})
+    assert "twitter" not in fixed.provider_ids
+
+    async def rows() -> list[ActorCorrection]:
+        async with repo._session() as session:
+            return list((await session.exec(select(ActorCorrection))).all())
+
+    [row] = await rows()
+    assert (row.kind, row.target, row.reverted_at) == ("provider_id", "twitter", None)
+    # 以后又写回同一个编号: 那条撤销记录标作废, 不当用户还原过的值
+    await fix_profile(
+        repo, actor, AggregatedActor(provider_ids={"twitter": "old_one"}), Resolution(), {}, RestoredValues()
+    )
+    [row] = await rows()
+    assert row.reverted_at is not None and (row.evidence or {}).get("rewritten") is True
+    assert ("twitter", "old_one") not in (await repo.restored_actor_values(actor.id)).provider_ids
+
+
+@pytest.mark.parametrize(("backed", "kept"), [(False, False), (True, True)])
+async def test_name_only_page_does_not_keep_a_number_that_contradicts_its_link(
+    repo: Repository, backed: bool, kept: bool
+) -> None:
+    url = "https://www.av-league.com/actress/222.html"
+    async with repo._write_session() as session:
+        actor = Actor(name="架空庚子", provider_ids={"av_league": "111"}, source_urls={"av_league": url})
+        session.add(actor)
+        await session.commit()
+    pages = {
+        "avbase": ActorMetadata(name="架空庚子", provider_ids={"av_league": "111"} if backed else {}),
+        "av_league": ActorMetadata(name="架空庚子", provider_ids={"av_league": "222"}, source_url=url),
+    }
+    resolution = Resolution(
+        kept=dict(pages),
+        assessments={
+            "avbase": Assessment(Evidence.CONFIRMED, common=1, listed=1),
+            "av_league": Assessment(Evidence.NONE),
+        },
+        status=dict.fromkeys(pages, SiteStatus.ACCEPTED),
+    )
+    merged = AggregatedActor(provider_ids={"av_league": "111"}, source_urls={"av_league": url})
+    fixed = await fix_profile(repo, actor, merged, resolution, pages, RestoredValues())
+    assert ("av_league" in fixed.provider_ids) is kept
+    assert fixed.source_urls["av_league"] == url

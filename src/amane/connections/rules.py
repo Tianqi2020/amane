@@ -156,11 +156,59 @@ def judge_llm(
     return Verdict("ok", "ready")
 
 
-def judge_r18(*, enabled: bool, reachable: bool, imported: bool) -> Verdict:
+def r18_other_instance(
+    *, scheduled: bool, importer_id: str | None, own_id: str | None, imported_ago_s: float | None, within_days: int
+) -> bool:
+    """(fork) 本实例开着定时导入, 而库里这版是另一个实例 ``within_days`` 天内导入的."""
+    return (
+        scheduled
+        and importer_id is not None
+        and importer_id != own_id
+        and imported_ago_s is not None
+        and imported_ago_s <= within_days * DAY
+    )
+
+
+def judge_r18(
+    *,
+    enabled: bool,
+    reachable: bool,
+    imported: bool,
+    no_url: bool = False,  # (fork) 以下: 每周更新的提示
+    data_age_days: int | None = None,
+    stale_days: int = 14,
+    other_instance: bool = False,
+    available: str | None = None,
+    remote_late: str | None = None,
+    affected: dict[str, str] | None = None,
+    external: dict[str, str] | None = None,  # (fork) 库由外部程序导入: ``state`` 加说明用的参数
+) -> Verdict:
     if not enabled:
         return Verdict("off", "disabled")
     if not reachable:
         return Verdict("error", "unreachable", paused=True)
+    # (fork) ↓
+    outside = dict(external or {})
+    state = outside.pop("state", None)
+    if state in ("over_limit", "over_limit_changes"):
+        return Verdict("error", f"external_{state}", outside)
+    # (fork) ↑
+    if data_age_days is not None and data_age_days > stale_days:
+        return Verdict("error", "data_stale", {"days": str(data_age_days)})
+    if other_instance:
+        return Verdict("warn", "other_instance")
+    if no_url:
+        return Verdict("warn", "no_url")
+    if available is not None:
+        return Verdict("warn", "update_available", {"date": available})
+    if remote_late is not None:
+        return Verdict("warn", "remote_late", {"date": remote_late})
+    if state in ("lost", "lost_changes", "failed"):  # (fork) ↓
+        return Verdict("warn", f"external_{state}", outside)
+    if state is not None:  # pending / checked / checked_changes
+        return Verdict("ok", f"external_{state}", outside)  # (fork) ↑
+    if affected is not None:
+        return Verdict("ok", "affected_pending", affected)
     if not imported:
         return Verdict("ok", "no_import_record")  # 手工导入的数据包没有记录, 照常可用
     return Verdict("ok", "connected")

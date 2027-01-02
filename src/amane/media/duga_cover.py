@@ -39,13 +39,21 @@ USED_NOTE = "duga_cover:used"
 DIFFERENT_PICTURE_NOTE = "duga_cover:rejected:different_picture"
 """留痕前缀: 与原封面比对过, 换上了."""
 
+UNREADABLE_NOTE = "duga_cover:rejected:unreadable"
+"""(fork) 留痕前缀: 图读不出, 没比成."""
+
 RETRY_NOTE = "duga_cover:retry"
 """留痕前缀: 一时没下到 (不是上游答复的「没有」), 这次不算比过."""
 
 EDITION_NOTE = "edition_cover"
 """版次官网封面的留痕前缀 (DUGA 的是 ``duga_cover``)."""
 
-RULE_SENSITIVE_RESULTS = (":used:", ":rejected:different_picture:", ":rejected:different_shape:")
+RULE_SENSITIVE_RESULTS = (
+    ":used:",
+    ":rejected:different_picture:",
+    ":rejected:different_shape:",
+    ":rejected:unreadable:",  # (fork) 读不出没比成: 规则升版时照旧重比
+)
 """比对结论里可能随比对规则改变的几种 (留痕里的片段); 「不够大」「取不到」与规则无关."""
 
 COMPARE_NOTES = ("duga_cover:", f"{EDITION_NOTE}:")
@@ -83,9 +91,11 @@ _MIN_TEXTURED = 40
 _MAX_RATIO_DIFF = 0.03
 """宽高比的相对差超过它是拉伸或裁过的, 不用."""
 _FRONT_SIZE = (24, 34)
-_SAME_FRONT = 0.9
+SAME_FRONT = 0.9
 """``same_front`` 的缩图尺寸与相关系数门槛. 实测 (2026-12-29 开发版已下载的图): 同一正面的都不低于 0.9
 (多数 0.98 以上), 只有封底或另一幅正面的不超过 0.8, 无关的两张不超过 0.5."""
+NEAR_FRONT = 0.8
+"""(fork, Q625) 正面相关系数落在它与 ``SAME_FRONT`` 之间的是「差一点」, 借封套时留痕, 门槛不动."""
 _BAR_WINDOW = (16, 36)
 """认条形码的窗 (沿条纹 x 跨条纹)."""
 _BAR_CONTRAST = 12.0
@@ -110,6 +120,11 @@ def cover_identity(thumb_urls: Sequence[str]) -> str:
     """认主选封面是哪部片时看的网址: 换成 DUGA 图时 (网址认不出番号) 看被它换下、排在它后面的原封面, 两张已比对过是同一张."""
     first = thumb_urls[0]
     return next((url for url in thumb_urls[1:] if not is_duga(url)), first) if is_duga(first) else first
+
+
+def identity_cover(thumb_urls: Sequence[str], *, compared: bool) -> str:
+    """(fork, Q550) 刮削核对与离线重判共用: DUGA 主选比对过 (``compared``) 才按原封面认身份, 没比对过的只看它自己 (认不出番号)."""
+    return cover_identity(thumb_urls) if compared else thumb_urls[0]
 
 
 def is_duga(url: str) -> bool:
@@ -371,12 +386,18 @@ def same_shape(size: tuple[int, int], reference: tuple[int, int], *, tolerance: 
 def same_front(a: Path, b: Path, *, front_ratio: float) -> bool:
     """两张封套的正面 (右侧, 宽为高的 ``front_ratio`` 倍, 即海报裁切比例 ``poster_ratio``) 是不是同一幅画: 只看大的构图, 条形码、价格、角标的差别不算;
     读不出为假. 要求逐字一致的是 ``compare_covers``."""
+    value = front_correlation(a, b, front_ratio=front_ratio)
+    return value is not None and value >= SAME_FRONT
+
+
+def front_correlation(a: Path, b: Path, *, front_ratio: float) -> float | None:
+    """(fork) ``same_front`` 比的相关系数; 读不出为 ``None``."""
     try:
         one, two = _front(a, front_ratio), _front(b, front_ratio)
     except Exception as error:
         logger.warning("cover not readable for comparison", current=str(a), candidate=str(b), error=str(error))
-        return False
-    return float((one * two).mean()) >= _SAME_FRONT
+        return None
+    return float((one * two).mean())
 
 
 def _front(path: Path, front_ratio: float) -> np.ndarray:
@@ -429,14 +450,17 @@ async def larger_cover(
             notes.append(f"{note}:rejected:different_shape:{text}")
             continue
         result = await asyncio.to_thread(compare_covers, current_local, local)
-        if result is None or not result.same:
+        if result is None:  # 读不出 (原因已记日志): 没比成, 不能记成不是同一张
+            notes.append(f"{note}:rejected:unreadable:{text}")
+            continue
+        if not result.same:
             notes.append(f"{note}:rejected:different_picture:{text}")
             logger.info(
                 "larger cover differs from the current one",
                 url=url,
                 current=current_url,
-                diff=result.diff if result else None,
-                rewritten_windows=result.rewritten if result else None,
+                diff=result.diff,
+                rewritten_windows=result.rewritten,
             )
             continue
         notes.append(f"{note}:used:{text}")

@@ -1,7 +1,7 @@
 import { Alert, Box, Code, Text } from "@mantine/core";
 import { useTranslation } from "react-i18next";
 import { IconAlertTriangle } from "@tabler/icons-react";
-import { useContext } from "react";
+import { type ReactNode, useContext } from "react";
 import { devLog } from "@/lib/dev-logger";
 import { useSchemaI18n } from "../hooks";
 import type { FieldVariant, JSONSchemaObject, SchemaFormInstance } from "../schema";
@@ -18,6 +18,7 @@ import {
   isPath,
   isProxyExitPicker,
   isSurfsharkNodePicker, // (fork)
+  isTaskModelTable, // (fork)
   isText,
   isTranscodeProfilePicker, // (fork)
 } from "../schema";
@@ -34,6 +35,7 @@ import { NumericField } from "./numeric-field";
 import { ObjectArrayField } from "./object-array-field";
 import { PathField } from "./path-field";
 import { SimpleArrayField } from "./simple-array-field";
+import { TaskModelTable } from "./task-model-table"; // (fork)
 import { TextField } from "./text-field";
 import { ProxyExitPicker } from "@/components/proxy-exits/proxy-exit-picker"; // (fork)
 import { SurfsharkNodePicker } from "@/components/proxy-exits/surfshark-node-picker"; // (fork)
@@ -89,7 +91,7 @@ export function FieldRouter(props: FieldRouterProps) {
   );
   const when = schema["x-visible-when"];
   if (!when) return body;
-  return (
+  const gated = (
     <form.Field name={siblingName(name, when.field)}>
       {(field) => {
         // (fork) non_empty: 兄弟字段是非空数组才显示 (代理池的站点出口)
@@ -100,6 +102,49 @@ export function FieldRouter(props: FieldRouterProps) {
       }}
     </form.Field>
   );
+  // (fork) unset: 列出的兄弟字段有一个填了就不显示
+  return (when.unset ?? []).reduceRight(
+    (inner, sibling) => (
+      <form.Field name={siblingName(name, sibling)}>
+        {(field) => (isFilled(field.state.value) ? null : inner)}
+      </form.Field>
+    ),
+    gated,
+  );
+}
+
+const CORNER_SITES = "network.browser.corner_window.sites";
+
+/** (fork) 角落小窗名单里没有 xslist 时, 在名单下面提示可以自己加. */
+function CornerSitesHint({ form, children }: { form: SchemaFormInstance; children: ReactNode }) {
+  const { t } = useTranslation("settings");
+  return (
+    <>
+      {children}
+      <form.Field name={CORNER_SITES}>
+        {(field) => {
+          const sites = field.state.value;
+          if (
+            !Array.isArray(sites) ||
+            sites.some((s) => String(s).trim().toLowerCase() === "xslist")
+          ) {
+            return null;
+          }
+          return (
+            <Text size="xs" c="dimmed">
+              {t("cornerXslistHint")}
+            </Text>
+          );
+        }}
+      </form.Field>
+    </>
+  );
+}
+
+/** (fork) 设置项算不算「填了」: 非空字符串、非空对象 / 数组. */
+function isFilled(value: unknown): boolean {
+  if (typeof value === "string") return value.trim() !== "";
+  return typeof value === "object" && value !== null && Object.keys(value).length > 0;
 }
 
 function FieldRouterBody({
@@ -132,6 +177,12 @@ function FieldRouterBody({
     // (fork) 模型名: 可选「最新 Opus」等
     devLog.info(TAG, `→ ModelField: ${name}`);
     return <ModelField schema={schema} {...basic} />;
+  }
+
+  if (isTaskModelTable(schema)) {
+    // (fork) 各项大模型任务用的模型
+    devLog.info(TAG, `→ TaskModelTable: ${name}`);
+    return <TaskModelTable schema={schema} {...basic} />;
   }
 
   if (isSurfsharkNodePicker(schema)) {
@@ -238,7 +289,9 @@ function FieldRouterBody({
       return <ObjectArrayField schema={schema} itemSchema={itemSchema} {...itemBasic} />;
     }
     devLog.info(TAG, `→ SimpleArrayField: ${name}`);
-    return <SimpleArrayField schema={schema} itemSchema={itemSchema} {...itemBasic} />;
+    const list = <SimpleArrayField schema={schema} itemSchema={itemSchema} {...itemBasic} />;
+    // (fork) 用户改过的角落小窗名单不自动加 xslist, 在这一栏下面提示
+    return name === CORNER_SITES ? <CornerSitesHint form={form}>{list}</CornerSitesHint> : list;
   }
 
   // 不支持的类型 - 界面警告 + 控制台调试

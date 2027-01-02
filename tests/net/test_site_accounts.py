@@ -464,6 +464,36 @@ async def test_browser_uses_the_exit_of_the_primary_account(
     assert len(browser.proxies) == (0 if expected == "refused" else 1)
 
 
+@pytest.mark.parametrize(
+    ("chain", "solver_only", "refused"),
+    [
+        pytest.param((BrowserBackendName.PATCHRIGHT,), False, False, id="只用本机浏览器"),
+        pytest.param((BrowserBackendName.CAMOUFOX, BrowserBackendName.PATCHRIGHT), False, False, id="两个本机浏览器"),
+        pytest.param((BrowserBackendName.PATCHRIGHT, BrowserBackendName.SOLVER), False, True, id="可能落到过盾服务"),
+        pytest.param((BrowserBackendName.PATCHRIGHT,), True, True, id="只走过盾服务"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_direct_primary_is_refused_only_when_the_solver_may_render(
+    monkeypatch: pytest.MonkeyPatch, chain: tuple[BrowserBackendName, ...], solver_only: bool, refused: bool
+) -> None:
+    """(fork) 过盾复用代理只管过盾服务: 主账号直连时, 只用本机浏览器 (没给代理就直连, Q588 ①) 照样渲染,
+    可能交给过盾服务 (没给代理就走复用代理) 的才不发."""
+    rig = Rig(
+        monkeypatch, {"b": _account(exits=["b"])}, use_browser=BrowserMode.ALWAYS, proxy_exits=[], use_proxy=False
+    )
+    rig.build({"b": _account(exits=["b"])}, proxy=B_EXIT)
+    browser = _Browser(B_EXIT, chain=chain)
+    monkeypatch.setattr(rig.client, "_browser", browser)
+    monkeypatch.setattr(rig.client, "_solver_only", solver_only)
+    with account_bound("javdb"):
+        if refused:
+            with pytest.raises(SourceError, match="browser unavailable"):
+                rig.client.render_proxy(f"https://{HOST}/search")
+        else:
+            assert rig.client.render_proxy(f"https://{HOST}/search") is None
+
+
 @pytest.mark.asyncio
 async def test_primary_is_not_rendered_in_the_users_own_browser(monkeypatch: pytest.MonkeyPatch) -> None:
     """bsk 不听代理设置, 从本机直连发出, 那可能正是另一个账号的出口; 只配了它时换别的账号."""

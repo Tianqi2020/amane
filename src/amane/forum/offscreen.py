@@ -23,24 +23,30 @@
 
 from __future__ import annotations
 
+import ctypes
 import functools
 import sys
 import threading
 import time
 from contextlib import asynccontextmanager
+from ctypes import wintypes
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
+import psutil
 import structlog
 
 from .. import failures  # (fork)
 from ..enums import CornerAnchor, ForumWindowMode
+from ..live_setting import live
 from .errors import StopReason
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Callable, Sequence
     from contextlib import AbstractAsyncContextManager
     from pathlib import Path
+
+    from ..config import ForumConfig
 
 logger = structlog.get_logger()
 
@@ -311,9 +317,9 @@ class Guard:
             return FAST_INTERVAL_S
         if waiting:
             self.stable = 0
-            return SLOW_INTERVAL_S
+            return live("forum.window_check_seconds", SLOW_INTERVAL_S)
         self.stable += 1
-        return SLOW_INTERVAL_S if self.stable >= STABLE_SWEEPS else FAST_INTERVAL_S
+        return live("forum.window_check_seconds", SLOW_INTERVAL_S) if self.stable >= STABLE_SWEEPS else FAST_INTERVAL_S
 
     @staticmethod
     def _needs_corner(
@@ -359,7 +365,11 @@ class Guard:
 
     def _idle_delay(self, now: float) -> float:
         """没找到进程 / 窗口: 刚启动的头几秒快速重试, 之后放慢 (别每 80 ms 枚举一次进程)."""
-        return FAST_INTERVAL_S if now - self.started < STARTUP_WINDOW_S else SLOW_INTERVAL_S
+        return (
+            FAST_INTERVAL_S
+            if now - self.started < STARTUP_WINDOW_S
+            else live("forum.window_check_seconds", SLOW_INTERVAL_S)
+        )
 
     def _maybe_warn_no_match(self, now: float) -> None:
         if not self.warned_no_match and now - self.started >= NO_MATCH_WARN_S:
@@ -403,7 +413,9 @@ class GuardThread:
 
     def _run(self) -> None:
         while not self._stop.is_set():
-            delay = SLOW_INTERVAL_S  # 扫描出异常时按慢档走, 不回快档 (每次全量进程枚举)
+            delay = live(
+                "forum.window_check_seconds", SLOW_INTERVAL_S
+            )  # 扫描出异常时按慢档走, 不回快档 (每次全量进程枚举)
             try:
                 delay = self.guard.sweep()
             except Exception as exc:
@@ -462,9 +474,6 @@ class Win32WindowOps:
     _enum_proc: Any
 
     def __init__(self, corner: CornerSpec = DEFAULT_CORNER) -> None:
-        import ctypes
-        from ctypes import wintypes
-
         self._corner = corner
         if sys.platform != "win32":  # 也让类型检查在非 Windows 上认得 WinDLL / WINFUNCTYPE
             raise OSError("Win32WindowOps 只在 Windows 上可用")
@@ -495,8 +504,6 @@ class Win32WindowOps:
         self._user32 = user32
 
     def browser_pids(self, profile_dir: Path) -> set[int]:
-        import psutil
-
         found: set[int] = set()
         for child in psutil.Process().children(recursive=True):
             try:
@@ -616,9 +623,6 @@ def primary_work_area() -> tuple[int, int, int, int] | None:
     """主显示器的工作区 ``(left, top, right, bottom)`` (``SPI_GETWORKAREA``, 去掉任务栏); 非 Windows 或读不到为 ``None``."""
     if sys.platform != "win32":
         return None
-    import ctypes
-    from ctypes import wintypes
-
     rect = wintypes.RECT()
     if not _work_area_user32().SystemParametersInfoW(SPI_GETWORKAREA, 0, ctypes.byref(rect), 0):
         return None
@@ -628,9 +632,6 @@ def primary_work_area() -> tuple[int, int, int, int] | None:
 @functools.cache
 def _work_area_user32() -> Any:
     """读工作区用的 user32 句柄 (只建一次: 守护被挪回角落前每轮都要读工作区, 不该每次都新建 ``WinDLL`` 并重设签名)."""
-    import ctypes
-    from ctypes import wintypes
-
     if sys.platform != "win32":  # 让类型检查在非 Windows 上认得 WinDLL
         raise OSError("只在 Windows 上可用")
     user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -639,11 +640,9 @@ def _work_area_user32() -> Any:
 
 
 def user_idle_seconds() -> float | None:
-    """距离用户上一次键盘 / 鼠标输入过了多少秒 (``GetLastInputInfo``); 非 Windows 或读不到为 ``None`` (调用方不据此拦任务)."""
+    """距离用户上一次键盘 / 鼠标输入过了多少秒 (``GetLastInputInfo``); 非 Windows 或读不到为 ``None`` (``launch_blocker`` 读不到时按 ``USER_ACTIVE`` 推迟启动)."""
     if sys.platform != "win32":
         return None
-    import ctypes
-    from ctypes import wintypes
 
     class LastInputInfo(ctypes.Structure):
         _fields_ = (("cbSize", wintypes.UINT), ("dwTime", wintypes.DWORD))
@@ -673,9 +672,6 @@ def desktop_state() -> DesktopState | None:
     """
     if sys.platform != "win32":
         return None
-    import ctypes
-    from ctypes import wintypes
-
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     user32.OpenInputDesktop.restype = wintypes.HANDLE
     user32.OpenInputDesktop.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
@@ -715,6 +711,15 @@ def desktop_state() -> DesktopState | None:
         if state.value in (2, 3, 4):  # QUNS_BUSY / QUNS_RUNNING_D3D_FULL_SCREEN / QUNS_PRESENTATION_MODE
             return "busy"
     return "ok"
+
+
+def keepalive_config(cfg: ForumConfig) -> ForumConfig:
+    """(fork, Q588) 续登录用的设置: 只在离开电脑够久时开浏览器 (不受 ``idle_minutes`` = 0 影响); 锁屏 / 全屏照常推迟.
+    可见窗口模式下续登录改用屏外 (只有屏外模式才查离开多久, 也不该自己弹一个窗口出来)."""
+    update: dict[str, object] = {"idle_minutes": max(cfg.idle_minutes, cfg.keepalive_idle_minutes)}
+    if cfg.window_mode is ForumWindowMode.VISIBLE:
+        update["window_mode"] = ForumWindowMode.OFFSCREEN
+    return cfg.model_copy(update=update)
 
 
 def launch_blocker(

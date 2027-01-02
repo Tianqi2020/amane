@@ -55,7 +55,7 @@ async def sync_reparsed(repo: Repository, sources: SourcesStore, metadata_ids: C
         async with conn.execute(query, list(chunk)) as cursor:
             early += [(int(row[0]), by_key[str(row[2])]) for row in await cursor.fetchall()]
     found += [(snapshot, film) for snapshot, film in await _films_of(repo, early) if film in wanted]
-    return await _apply(repo, conn, found)
+    return len(await _apply(repo, conn, found))
 
 
 async def sync_all_reparsed(repo: Repository, sources: SourcesStore, lineage: LineageStore) -> int:
@@ -71,7 +71,7 @@ async def sync_all_reparsed(repo: Repository, sources: SourcesStore, lineage: Li
         return 0
     after = max((int(row["last_id"]) for row in rows), default=0)
     conn = await sources.connection()
-    changed = 0
+    changed: set[int] = set()  # 一部片几个站的快照常落在不同批, 按片去重 (Q493)
     while True:
         async with conn.execute(
             f"{_CURRENT} AND subject_kind = 'movie' AND id > ? ORDER BY id LIMIT {_BATCH}", [after]
@@ -81,7 +81,7 @@ async def sync_all_reparsed(repo: Repository, sources: SourcesStore, lineage: Li
             after = batch[-1][0]
             numbered = [(snapshot, int(film)) for snapshot, film, _ in batch if film is not None]
             early = await _films_of(repo, [(snapshot, key) for snapshot, film, key in batch if film is None])
-            changed += await _apply(repo, conn, [*numbered, *early])
+            changed |= await _apply(repo, conn, [*numbered, *early])
         await ao.append_row(
             progress,
             _PROGRESS,
@@ -90,7 +90,7 @@ async def sync_all_reparsed(repo: Repository, sources: SourcesStore, lineage: Li
             source="reparse",
         )
         if not batch:
-            return changed
+            return len(changed)
         await asyncio.sleep(0.05)  # 后台补数据, 让开写库的其它任务
 
 
@@ -107,12 +107,12 @@ async def _films_of(repo: Repository, early: Sequence[tuple[int, str]]) -> list[
     return out
 
 
-async def _apply(repo: Repository, conn: Any, found: Sequence[tuple[int, int]]) -> int:
-    """``(快照 id, 影片 id)``: 换进 ``raw`` 并记女优编号, 返回改了几部. 相同的不写, 重复做结果不变."""
+async def _apply(repo: Repository, conn: Any, found: Sequence[tuple[int, int]]) -> set[int]:
+    """``(快照 id, 影片 id)``: 换进 ``raw`` 并记女优编号, 返回改了的影片 id. 相同的不写, 重复做结果不变."""
     todo: dict[int, list[int]] = {}
     for snapshot, film in found:
         todo.setdefault(film, []).append(snapshot)
-    changed = 0
+    changed: set[int] = set()
     for chunk in batched(sorted(todo), _BATCH, strict=False):
         updates: dict[int, dict[str, dict[str, Any]]] = {}
         for metadata_id in chunk:
@@ -124,7 +124,7 @@ async def _apply(repo: Repository, conn: Any, found: Sequence[tuple[int, int]]) 
                 if row is not None:
                     updates.setdefault(metadata_id, {})[str(row[0])] = decode_payload(row[1])
         for metadata_id, raw in (await repo.replace_raw_snapshots(updates, _merge)).items():
-            changed += 1
+            changed.add(metadata_id)
             entries = actor_site_id_entries(raw, await repo.get_film_cast_names(metadata_id))
             if entries:
                 await repo.record_actor_site_ids(entries)

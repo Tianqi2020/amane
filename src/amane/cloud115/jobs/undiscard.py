@@ -21,7 +21,7 @@ from ..repack.inspect import OriginalTrouble
 from .fetch import job_trouble
 from .local import check_room
 from .pack_upload import UPLOADED_FOLDER, aside, ensure_discarded, ensure_idle
-from .records import JobFile, JobTrouble, plan_of
+from .records import JobDropped, JobFile, JobTrouble, plan_of
 
 if TYPE_CHECKING:
     from ...db.cloud115_models import Cloud115Job
@@ -35,8 +35,13 @@ _NEEDED = (DiscardPackKind.VIDEO, DiscardPackKind.INTERNAL)
 
 async def fetch_packs(job: Cloud115Job, ctx: JobContext) -> None:
     assert job.id is not None and job.metadata_id is not None
+    if await _already_submitted(job, ctx):
+        return
     await _ready(job, ctx)
     missing = await _missing(job, ctx)
+    plan = plan_of(job)
+    if not missing and not plan.files:  # 什么都不用取时不代为放回片库; 中断续跑的按已取回的算
+        raise JobDropped(Cloud115JobProblem.NOTHING_TO_FETCH, "没有要从 115 取回的包; 请在影片页撤销弃置")
     root = Path(ctx.hot.discard.archive_root)
     if missing and not await asyncio.to_thread(root.is_dir):
         raise JobTrouble(Cloud115JobProblem.NO_FOLDER, f"等待上传文件夹不存在: {root}")
@@ -44,7 +49,6 @@ async def fetch_packs(job: Cloud115Job, ctx: JobContext) -> None:
     await ctx.repo.cloud115_change_job(job.id, size=size)
     if missing:
         await asyncio.to_thread(check_room, root, ctx.work, size)
-    plan = plan_of(job)
     for pack, row in missing:
         target = aside(Path(pack.path), root, UPLOADED_FOLDER)
         try:
@@ -60,6 +64,8 @@ async def fetch_packs(job: Cloud115Job, ctx: JobContext) -> None:
         )
         await ctx.repo.cloud115_change_job(job.id, plan=plan.model_dump(mode="json"))
     await _ready(job, ctx)
+    plan.restore_after = max(await _restore_tasks(job, ctx), default=0)
+    await ctx.repo.cloud115_change_job(job.id, plan=plan.model_dump(mode="json"))
     task = await ctx.repo.create_task(
         TaskType.DISCARD_RESTORE,
         DiscardRestorePayload(metadata_id=job.metadata_id),
@@ -67,6 +73,29 @@ async def fetch_packs(job: Cloud115Job, ctx: JobContext) -> None:
     )
     plan.task_id = task.id
     await ctx.repo.cloud115_change_job(job.id, plan=plan.model_dump(mode="json"))
+
+
+async def _restore_tasks(job: Cloud115Job, ctx: JobContext) -> list[int]:
+    """本片的撤销弃置任务号."""
+    tasks = await ctx.repo.find_tasks(statuses=None, task_types=[TaskType.DISCARD_RESTORE])
+    return [task.id for task in tasks if task.id is not None and task.payload.get("metadata_id") == job.metadata_id]
+
+
+async def _already_submitted(job: Cloud115Job, ctx: JobContext) -> bool:
+    """上一次交了撤销任务、没记下任务号就断了: 认回那一个, 这件事照交过算 (任务做没做成看它自己).
+
+    撤销任务做完以后影片不再是弃置状态, 所以要在 ``_ready`` 之前认.
+    """
+    assert job.id is not None
+    plan = plan_of(job)
+    if plan.restore_after is None:
+        return False
+    newer = [task_id for task_id in await _restore_tasks(job, ctx) if task_id > plan.restore_after]
+    if not newer:
+        return False
+    plan.task_id = max(newer)
+    await ctx.repo.cloud115_change_job(job.id, plan=plan.model_dump(mode="json"))
+    return True
 
 
 async def _ready(job: Cloud115Job, ctx: JobContext) -> None:

@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import delete
+from sqlalchemy import delete, func
 from sqlmodel import col, select
 
 from ...javlibrary_sync.codes import fold_key, number_key
@@ -24,7 +24,7 @@ from .base import RepositoryMixinBase, chunks
 from .ownership import owned_by_number, owned_evidence
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Mapping, Sequence
+    from collections.abc import Collection, Iterable, Mapping, Sequence
 
 DECISION_PENDING = "pending"
 DECISION_DONE = "done"
@@ -198,6 +198,16 @@ class JavlibraryDiffRepoMixin(RepositoryMixinBase):
                 await session.flush()
             await session.commit()
 
+    async def watch_marks_clear_javlibrary(self, numbers: Collection[str]) -> None:
+        """(fork, Q542) 账号没标看过、用户选「云端→本地」: 清掉 JavLibrary 来源的看过; Emby 来源的不动."""
+        wanted = {fold_key(number) for number in numbers}
+        async with self._write_session() as session:
+            for row in (await session.exec(select(WatchMark))).all():
+                if fold_key(row.number) not in wanted or row.from_emby:
+                    continue
+                await session.delete(row)
+            await session.commit()
+
     async def javlibrary_owned_evidence(
         self, metadata_ids: Collection[int], cloud_keys: Collection[str]
     ) -> tuple[set[int], set[str]]:
@@ -267,6 +277,45 @@ class JavlibraryDiffRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             rows = (await session.exec(stmt)).all()
         return [_decision(row) for row in rows]
+
+    async def javlibrary_decisions_pending(self, ids: Collection[int]) -> set[int]:
+        """``ids`` 里仍待执行的 (每次写入前查, 按主键查, 不读整张表)."""
+        found: set[int] = set()
+        async with self._session() as session:
+            for chunk in chunks(sorted(set(ids))):
+                stmt = select(JavlibraryDecision.id).where(
+                    col(JavlibraryDecision.id).in_(chunk), col(JavlibraryDecision.status) == DECISION_PENDING
+                )
+                found.update(i for i in (await session.exec(stmt)).all() if i is not None)
+        return found
+
+    async def javlibrary_decision_restore(self, rows: Iterable[DecisionRow], status: str, error: str) -> None:
+        """写请求已经发出、决定却在发出前后被清掉的: 按原来的内容补一条历史. 还在的行不动."""
+        now = datetime.now(UTC)
+        async with self._write_session() as session:
+            for row in rows:
+                # id 可能被新行复用, 批次和番号也对得上才算还在
+                kept = await session.get(JavlibraryDecision, row.id)
+                if kept is not None and (kept.batch_id, kept.number) == (row.batch_id, row.number):
+                    continue
+                session.add(
+                    JavlibraryDecision(
+                        batch_id=row.batch_id,
+                        number=row.number,
+                        category=row.category,
+                        action=row.action,
+                        decided_at=row.decided_at,
+                        status=status,
+                        error=error,
+                        finished_at=now,
+                    )
+                )
+            await session.commit()
+
+    async def javlibrary_decision_count(self, status: str) -> int:
+        async with self._session() as session:
+            stmt = select(func.count()).select_from(JavlibraryDecision).where(col(JavlibraryDecision.status) == status)
+            return int((await session.exec(stmt)).one())
 
     async def javlibrary_decision_finish(self, ids: Collection[int], status: str, error: str | None = None) -> None:
         """只改仍待执行的 (用户可能已经在历史里清掉)."""

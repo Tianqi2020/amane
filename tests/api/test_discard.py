@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import shutil
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from sqlalchemy import func
@@ -15,10 +15,12 @@ from amane.db.models import MediaFileStatus, TaskGroup, TaskStatus, TaskType
 from amane.db.models import Metadata as MetadataRow
 from amane.handlers import DiscardPayload, DiscardRestorePayload
 from amane.media.discard_internal import RestoreOutcome
+from tests.helpers import LOAD_TOLERANT_TIMEOUT, await_for
 
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from fastapi import FastAPI
     from httpx2 import AsyncClient
 
     from amane.db.models import Metadata
@@ -214,6 +216,7 @@ async def test_list_discarded_filter_combines_with_search_and_paging(
     assert await numbers_of() == (["ABC-001", "ABC-003", "XYZ-001"], 3)
     assert await numbers_of(discarded="true") == (["ABC-002", "XYZ-002"], 2)
     assert await numbers_of(discarded="false") == (["ABC-001", "ABC-003", "XYZ-001"], 3)
+    assert await numbers_of(include_discarded="true") == (sorted(numbers), 5)  # (fork, Q589) 都显示
     # 与搜索组合
     assert await numbers_of(search="ABC") == (["ABC-001", "ABC-002", "ABC-003"], 3)  # (fork) 搜索时弃置片可搜到
     assert await numbers_of(search="ABC", discarded="true") == (["ABC-002"], 1)
@@ -729,6 +732,28 @@ async def test_backfill_data_pack_is_user_triggered_and_held_until_released(
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_released_data_pack_task_holds_its_type_again_after_a_cold_start(
+    client: AsyncClient, repo: Repository
+) -> None:
+    """启动时建的处理器 (没发生过热重建) 开跑时也要重新挡上: 放行一次只管这一个, 之后重试的仍要用户放行."""
+    first = await client.post("metadata/discard/data-pack/backfill")
+    assert first.status_code == 202, first.text
+    released = await client.post("tasks/worker/release", json={"types": ["discard_data_pack"]})
+    assert "discard_data_pack" not in released.json()["held_types"]
+
+    async def ran_and_held() -> bool:
+        task = await repo.get_task(first.json()["task_id"])
+        assert task is not None
+        state = (await client.get("tasks/worker")).json()
+        seen = (task.status, task.error, state)
+        assert task.status in (TaskStatus.DONE, TaskStatus.FAILED), seen
+        assert "discard_data_pack" in state["held_types"], seen
+        return True
+
+    assert await await_for(ran_and_held, timeout=LOAD_TOLERANT_TIMEOUT)
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_backfill_refused_while_test_mode_undo_is_active(
     client: AsyncClient, stop_worker: None, repo: Repository
 ) -> None:
@@ -830,3 +855,35 @@ async def test_restore_internal_waits_for_discard_tasks_of_the_film(
 
     assert (await client.post(f"metadata/{meta.id}/discard/restore-internal")).status_code == 409
     assert (await client.post(f"metadata/{other.id}/discard/restore-internal")).json()["files"] == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_discard_reasons_merge_keeps_concurrent_edit_without_rebuild(
+    client: AsyncClient,
+    app: FastAPI,
+    stop_worker: None,
+    repo: Repository,
+    tmp_path: Path,
+    fake_rar: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """校验设置期间别处加了原因: 合并时保留; 只加原因不重建 worker."""
+    meta, _ = await _movie(repo, tmp_path)
+    await _configure(client, fake_rar, tmp_path / "upload")
+    runtime = app.state.runtime
+    presets = list(runtime.config.hot.discard.preset_reasons)
+    worker = runtime.worker
+    from amane.api.routes import metadata as route
+
+    locate = route.locate_rar
+
+    def add_then_locate(path: str) -> Any:
+        runtime.config.update({"discard": {"preset_reasons": [*presets, "别处加的"]}})
+        return locate(path)
+
+    monkeypatch.setattr(route, "locate_rar", add_then_locate)
+    response = await client.post(f"metadata/{meta.id}/discard", json={"reasons": ["我自己的原因"]})
+
+    assert response.status_code == 202, response.text
+    assert runtime.config.hot.discard.preset_reasons == [*presets, "别处加的", "我自己的原因"]
+    assert runtime.worker is worker

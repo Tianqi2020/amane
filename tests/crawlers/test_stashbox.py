@@ -16,6 +16,7 @@ from structlog.testing import capture_logs
 from amane.config import SiteConfig
 from amane.config.manager import _DEFAULT_CONTENT_ROUTES, _SITE_CONFIG_DEFAULTS
 from amane.config.proxy_exits import SITES_WITHOUT_EXIT_SCOPE
+from amane.connections.log import connection_log
 from amane.crawlers.http import HttpClient
 from amane.crawlers.models import FileDuration, FilmActor, SearchQuery
 from amane.crawlers.sites.stashbox import (
@@ -30,6 +31,7 @@ from amane.crawlers.stashbox.client import PERFORMERS_QUERY, SCENES_QUERY
 from amane.crawlers.stashbox.models import Appearance
 from amane.enums import ActorGender, SiteName
 from amane.net.connectivity import ConnectivityOutcome, ConnectivityStatus, SkipReason
+from amane.net.errors import SourceError
 from amane.net.proxy_pool import _ACCOUNT_SITES, _takes_default_exits
 from amane.parsing import ContentType
 from amane.version import get_version
@@ -468,13 +470,15 @@ async def test_filters_deleted_and_mismatched_code(
     ],
     ids=["errors 无 data", "errors 带 data 也不用", "data 为空", "结构不符", "非 JSON 对象", "列表"],
 )
-async def test_graphql_errors_and_bad_payloads_are_misses(payload: object, mock_web_client: AsyncMock) -> None:
+async def test_graphql_errors_and_bad_payloads_are_failures(payload: object, mock_web_client: AsyncMock) -> None:
     mock_web_client.post_json.return_value = payload
+    connection_log().reset()  # 进程级记录, 别的用例可能记过 javstash
 
-    with capture_logs() as logs:
-        assert await _javstash(mock_web_client).fetch(SearchQuery(number="X-1")) is None
+    with capture_logs() as logs, pytest.raises(SourceError):  # (fork, Q374) 接口出错不是「站内没有」
+        await _javstash(mock_web_client).fetch(SearchQuery(number="X-1"))
 
-    assert [e for e in logs if e["log_level"] == "warning"], "未命中的原因必须记 warning"
+    assert [e for e in logs if e["log_level"] == "warning"], "失败的原因必须记 warning"
+    assert connection_log().latest("javstash") is None  # (fork) 这样的应答不算密钥被接受
 
 
 # --- 同号多部 ---

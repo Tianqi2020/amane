@@ -6,13 +6,14 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
+from ..aggregate import tunables
 from ..llm.plot_words import is_maker_name
 from ..llm.term_guard import HONORIFICS, compiled_term, is_katakana_name, squash, starts_a_word
 from ..llm.term_keep import is_common_katakana, is_genre_word
-from ..llm.translation_check import opening_readings
+from ..llm.translation_check import named_readings, opening_readings
 from ..utils.language import has_han
 
 __all__ = [
@@ -21,9 +22,11 @@ __all__ = [
     "actor_terms",
     "film_terms",
     "given_name_tokens",
+    "kanji_given_names",
     "known_names_in",
     "named_in_text",
     "own_given_names",
+    "source_credits",
     "split_parenthetical",
     "usable_term",
 ]
@@ -59,6 +62,79 @@ def _usable_alias(name: str) -> bool:
     """别名能不能当术语: 资料站会把片商名与普通词列成别名, 保护起来会把「可愛い」拆开."""
     name = name.strip()
     return usable_term(name) and name not in _ORDINARY_ALIASES and not is_maker_name(name)
+
+
+_CALLED = re.compile(f"(?<=..)(?:{HONORIFICS}|ちゃ)$")  # (fork) 「ちゃ」是资料站截断的称呼
+"""带称呼的别名 (「実澪さん」「ひなこちゃん」), 称呼前至少 2 个字."""
+_LATIN_NAME = re.compile(r"[A-Z\u00c0-\u00de][A-Za-z\u00c0-\u024f .'-]{2,}")
+
+
+def _bare_forms(names: Iterable[str]) -> list[str]:
+    """(fork) 名字加上去掉称呼后的写法 (资料站把「実澪さん」整个记成别名, 简介里写的是「実澪」)."""
+    found: list[str] = []
+    for name in (n.strip() for n in names if n and n.strip()):
+        found.append(name)
+        if (bare := _CALLED.sub("", name)) != name:
+            found.append(bare)
+    return [*dict.fromkeys(found)]
+
+
+def _must_keep(name: str, *, hiragana: int | None = None) -> bool:
+    """(fork) 本片 / 本人的别名、署名写在原文里时必须原样保留的写法. 范围限于这几个人, 所以比全库匹配的口径宽
+    (3 字以内的片假名名「サリー」「マリカ」、罗马字名「Riko」都算); 普通词、片商名、类别词与常见外来语不算."""
+    name = name.strip()
+    if len(name) < 2 or name in _ORDINARY_ALIASES or is_maker_name(name):
+        return False
+    if is_genre_word(name) or is_common_katakana(name):
+        return False
+    if has_han(name) or _HAS_KATAKANA.search(name):
+        return True
+    if _ALL_HIRAGANA.fullmatch(name):
+        return len(name) >= (hiragana or tunables.llm_settings().check_min_hiragana_alias)
+    return _LATIN_NAME.fullmatch(name) is not None
+
+
+_KANJI_NAME = re.compile("[一-鿿々]{3,}")
+_KANJI = "一-鿿々㐀-䶿"
+
+
+def kanji_given_names(names: Iterable[str], text: str, display: Iterable[str] = ()) -> list[str]:
+    """(fork) 全汉字姓名单独写出的名 (「東条実澪」的「実澪」): 姓名末尾 2～3 个字, 在原文里两边都不挨别的汉字.
+    和名挨着别的汉字的 (「社内一美人」) 认不出是不是名, 不算. 3 个字的姓名只认展示名 ``display``: 别名里的多有「奏自由」这种, 末两个字是普通词."""
+    shown = {n.replace(" ", "").replace("　", "") for n in display}
+    text = re.sub(f"(?<=[{_KANJI}])[ 　](?=[{_KANJI}])", "", text)  # 「伊藤 菜桜」里的名不算单独写出
+    found: list[str] = []
+    for full in (n.replace(" ", "").replace("　", "") for n in names if n):
+        if not _KANJI_NAME.fullmatch(full):
+            continue
+        for size in (3, 2):
+            tail = full[-size:]
+            if (size <= len(full) - 2 or (size < len(full) and full in shown)) and re.search(
+                f"(?<![{_KANJI}]){tail}(?![{_KANJI}])", text
+            ):  # 别名要姓至少两个字
+                found.append(tail)
+                break
+    return [*dict.fromkeys(found)]
+
+
+def source_credits(raw: Mapping[str, object] | None, source: str | None) -> list[str]:
+    """(fork) 简介来源那一页自己写的出演署名 (``raw`` 里该来源快照的演员名): 署名后来换成了本名的
+    (「はるか」), 简介里写的还是署名, 要原样保留."""
+    key = str(source or "").split(",")[0]
+    if not key or not raw:
+        return []
+    snapshot = raw.get(key) or raw.get(key.split(":", 1)[0])
+    actors = snapshot.get("actors") if isinstance(snapshot, Mapping) else None
+    if not isinstance(actors, list):
+        return []
+    found: list[str] = []
+    for actor in actors:
+        if not isinstance(actor, Mapping) or actor.get("gender") == "male":
+            continue
+        name = actor.get("name")
+        if isinstance(name, str) and name.strip():
+            found.append(split_parenthetical(name)[0])
+    return found
 
 
 def _in_text(name: str, text: str, squashed: str | None = None) -> bool:
@@ -150,15 +226,23 @@ def actor_terms(
     (不做占位符, 只在提示词里要求不要音译成汉字).
     """
     index = known if isinstance(known, KnownNames) else KnownNames.of(known)
-    own_aliases = [n.strip() for n in own_aliases if _usable_alias(n)]
+    own_aliases = _bare_forms(own_aliases)
+    kept = [n for n in own_aliases if _must_keep(n) and not _CALLED.search(n)]  # 带称呼的不作必需
+    own_aliases = [n for n in own_aliases if _usable_alias(n)]
     required = [name.strip()] if usable_term(name, own=True) and _in_text(name.strip(), text) else []
     own_names = [name, *own_aliases]
     required += [*given_name_tokens(own_names, text), *own_given_names(own_names, text)]
     required += [n for n in own_aliases if _opens(n, text)]
     # (fork) 正文里 (括号之外) 写到的本人别名, 带汉字或片假名的不能省也不能改写
     outside = _PARENTHESES.sub(" ", text)
-    required += [n for n in own_aliases if (has_han(n) or _HAS_KATAKANA.search(n)) and _in_text(n, outside)]
+    required += [n for n in kept if _in_text(n, outside)]
+    required += kanji_given_names(own_names, outside, [name])
+    # (fork) 引号或行首写着「名字（读音）」的另一个名字 (旧艺名、别人): 名字要原样保留, 读音可省、保留就要原样
     optional: list[str] = []
+    for other, reading in named_readings(text):
+        if usable_term(other, own=True) and squash(other) not in {squash(n) for n in required}:
+            required.append(other)
+        optional.append(reading)
     for n in index.people.found(text):
         (optional if len(n) <= 2 else required).append(n)
     optional += [n for n in own_aliases if _in_text(n, text)]
@@ -172,7 +256,7 @@ def actor_terms(
     )
 
 
-_NON_WORD = re.compile(r"[^぀-ヿ一-鿿々A-Za-z0-9]")
+_NON_WORD = re.compile(r"[^\u3040-\u30fa\u30fc-\u30ff一-鿿々A-Za-z0-9]")  # (fork) 间隔号「・」是词界
 _PARTICLES = (
     "から",
     "まで",
@@ -236,26 +320,35 @@ def given_name_tokens(names: Iterable[str], text: str) -> list[str]:
     另一种假名), 后面是词界或常见助词 / 称呼 (「はるかは」「さりちゃん」), 且是本片演员某个写法 (展示名、别名) 的结尾 (比整名短、至少 2 字).
     这样的词是这位演员的名, 译文必须原样保留 (模型会把它意译成汉字); 不是名字的假名词不会是演员写法的结尾.
 
-    平假名串前面也可能连着助词 (「元モデルのひかるの」): 去掉开头一个助词的写法也算候选. 几个候选都是某个写法的结尾时, 取在那个写法里
+    平假名串前面也可能连着助词 (「元モデルのひかるの」): 去掉开头一个助词的写法也算候选. (fork) 平假名串紧挨在汉字 (含「々」) 后面
+    (「妻のゆう」「父親とれむ」) 时, 只认去掉开头助词以后的写法: 不以助词开头的多是送假名. 几个候选都是某个写法的结尾时, 取在那个写法里
     前面正好是汉字 / 另一种文字的 (「紺野ひかる」的「ひかる」), 胜过只是全假名读音的结尾 (「こんのひかる」的「のひかる」); 都一样时取靠前 (长) 的."""
     pool = [n.strip() for n in names if n and n.strip()]
     found: list[str] = []
     for start, end, kind in _kana_runs(text):
         before = text[start - 1] if start > 0 else ""
         after = text[end] if end < len(text) else ""
-        if not _boundary(before, kind):
+        glued = not _boundary(before, kind)
+        if glued and not (kind == "h" and (before == "々" or has_han(before))):
             continue
         run = text[start:end]
         ends = [run] if _boundary(after, kind) else []
         if kind == "h":  # 名与助词同是平假名时连成一串: 去掉结尾的助词 / 称呼再看
             ends += [run[: -len(p)] for p in _PARTICLES if run.endswith(p) and len(run) > len(p)]
-            ends += [t[1:] for t in list(ends) if len(t) > 1 and t[0] in _LEADING_PARTICLES]
+            headless = [t[1:] for t in ends if len(t) > 1 and t[0] in _LEADING_PARTICLES]
+            ends = [t for t in headless if t not in _PLAIN_WORDS] if glued else ends + headless
+            # (fork) 「名+称呼+助词」(「りなちゃんに」) 剥掉助词后还带称呼: 再剥一层
+            ends += [t[: -len(h)] for t in ends if t != run for h in ("ちゃん", "さん", "くん") if t.endswith(h)]
         best, level = "", 0
         for token in ends:
             if not _MIN_TOKEN <= len(token) <= _MAX_TOKEN or token in found or token in _PARTICLES:
                 continue  # 「はちゃんと」去掉首尾剩「ちゃん」, 恰是别名「〇〇ちゃん」的结尾, 不是名
             if kind == "k" and is_genre_word(token):
                 continue  # (fork) 别名里混着「個撮…黒ギャル」这样的称呼, 结尾是普通词
+            # (fork) 汉字后面认出的名, 换占位符与译后检查的匹配式 (``term_pattern``) 在这一处也要认, 否则是「认作必需却不换、
+            # 不查」(「はかなり」「艶や…」这类两可的位置); 紧挨汉字时名从去掉开头助词处起
+            if glued and compiled_term(token).match(text, start + 1) is None:
+                continue
             score = _tail_score(pool, token, kind)
             if score > level:
                 best, level = token, score
@@ -266,6 +359,8 @@ def given_name_tokens(names: Iterable[str], text: str) -> list[str]:
 
 _LEADING_PARTICLES = frozenset("のはがをにともへでや")
 """平假名串开头可能连着的单字助词 (「…のひかる」)."""
+_PLAIN_WORDS = frozenset({"こと", "もの", "とき", "ため", "よう", "まま", "ほう", "ところ"})
+"""(fork) 「様のことが」这类形式名词: 紧挨汉字的串去掉助词后是它们时不当名 (别名「ことこと」的结尾撞上「こと」)."""
 
 
 def _tail_score(pool: Sequence[str], token: str, kind: str) -> int:
@@ -349,12 +444,13 @@ def film_terms(
     orgs: Iterable[str],
     text: str,
     renamed: Iterable[str] = (),
+    signed: Iterable[str] = (),
 ) -> tuple[list[str], list[str], list[str]]:
     """影片简介的术语表 ``(必需, 可省略, 参考表)``: 必需 = 该片演员与导演 (带括号的拆开, 括号里的写法算别名), 加 ``renamed``
-    (署名是旧艺名的演员现在的展示名) 里简介写着的;
-    可省略 = 这些演员在库里的别名 (全库口径, 过短的不要); 参考表 = 简介里出现的片商 / 发行商 / 系列名."""
+    (署名是旧艺名的演员现在的展示名) 里简介写着的, 加这些演员在括号之外写到的别名 (含去掉称呼的写法)、单独写出的名, 与
+    ``signed`` (简介来源页的出演署名, ``source_credits``) 里写着的; 可省略 = 这些演员在库里的别名 (全库口径, 过短的不要); 参考表 = 简介里出现的片商 / 发行商 / 系列名."""
     actors = list(actors)
-    aliases = list(aliases)
+    aliases = _bare_forms(aliases)
     required: list[str] = []
     optional: list[str] = []
     # 本片演员的名 (不带姓) 单独出现在简介里时当必需名字: 展示名与别名都当来源, 别名只在这里按「本片演员的」口径用, 不进全库匹配.
@@ -367,6 +463,14 @@ def film_terms(
         if inner and usable_term(inner):
             optional.append(inner)
     required += [n for n in renamed if usable_term(n, own=True) and _in_text(n, text)]
+    outside = _PARENTHESES.sub(" ", text)
+    required += [n for n in aliases if _must_keep(n) and not _CALLED.search(n) and _in_text(n, outside)]
+    required += [
+        n
+        for n in signed
+        if _must_keep(n, hiragana=max(2, tunables.llm_settings().check_min_hiragana_alias - 1)) and _in_text(n, outside)
+    ]
+    required += kanji_given_names(own_names, outside, [split_parenthetical(a)[0] for a in actors])
     optional += [a.strip() for a in aliases if _usable_alias(a)]
     required = [*dict.fromkeys(required)]
     glossary = [o.strip() for o in dict.fromkeys(orgs) if o and o.strip() and _in_text(o.strip(), text)]

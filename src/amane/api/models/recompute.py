@@ -2,9 +2,10 @@
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from ...handlers import RecomputePayload
+from ...lineage.cast_changes import ChangeKind, Reason
 
 __all__ = [
     "RecomputeAdoptRequest",
@@ -72,7 +73,46 @@ class RecomputeResultsResponse(BaseModel):
     total: int
 
 
+class CastPreviewListing(BaseModel):
+    site: str
+    written: str
+
+
+class CastPreviewPage(BaseModel):
+    site: str
+    url: str | None = None
+
+
+class CastPreviewCounter(BaseModel):
+    site: str
+    low: str | None = None
+    high: str | None = None
+    release: str | None = None
+    neighbors: list[str] = Field(default_factory=list)
+
+
+class CastPreviewBasis(BaseModel):
+    listings: list[CastPreviewListing] = Field(default_factory=list)
+    pages: list[CastPreviewPage] = Field(default_factory=list)
+    counter: list[CastPreviewCounter] = Field(default_factory=list)
+
+
+class CastPreviewItem(BaseModel):
+    """(fork, Q336) 采用后演员表上一个人会怎么变、为什么 (``lineage.recompute.cast_preview``)."""
+
+    change: ChangeKind
+    person: str
+    person_before: str | None = None
+    actor_id: int | None = None
+    reason: Reason
+    reason_text: str = ""
+    basis: CastPreviewBasis = Field(default_factory=CastPreviewBasis)
+
+
 class RecomputeResultDetail(RecomputeResultItem):
+    cast_changes: list[CastPreviewItem] = Field(
+        default_factory=list, description="采用后演员表的变动与原因预览; 旧结果与演员没变的片为空"
+    )
     detail: dict[str, dict[str, Any]] = Field(default_factory=dict, description="字段 -> {stored, candidate}")
     sites: dict[str, dict[str, Any]] = Field(
         default_factory=dict,
@@ -98,6 +138,10 @@ class RecomputeResultDetail(RecomputeResultItem):
         default_factory=list,
         description="库里还留着旧 NFO 判定行的字段 (非人工处理): 旧 NFO 不再参与判断, 采用后这些行结案",
     )
+    edition_reviews: list[str] = Field(
+        default_factory=list,
+        description="该新增「版次待定」待审行而库里没有的字段: 文件片长与网上来源冲突, 采用后建行",
+    )
     unmask_records: list[str] = Field(
         default_factory=list,
         description="打码字没有被库里的还原记录完整覆盖的字段 (标题 / 系列 / 简介): 采用后补记每一处的判定 (保留 / 待审)",
@@ -109,6 +153,8 @@ class RecomputeResultDetail(RecomputeResultItem):
 
 
 class RecomputeAdoptRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # (fork) 写错键名回 422, 不按「没给」执行
+
     metadata_ids: list[int] = Field(min_length=1, max_length=2000)
     digests: dict[int, str] | None = Field(
         default=None,

@@ -5,9 +5,11 @@ from __future__ import annotations
 import dataclasses
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
+import structlog
 from pydantic import ValidationError
 
 from amane.aggregate import AggregatedMetadata
@@ -19,6 +21,7 @@ from amane.db.models import MediaFileStatus, Task, TaskStatus, TaskType
 from amane.db.repos import UnmaskDecisionInput
 from amane.enums import GenreMappingAction, GenreMappingOrigin, MetadataField, SiteName, UnmaskDecisionAction
 from amane.handlers import CacheKind, RefreshHandler, RefreshPayload, ScanMode, ScrapeHandler, ScrapePayload
+from amane.handlers import scrape as scrape_module
 from amane.library import (
     CleanupInventory,
     InventorySource,
@@ -28,8 +31,9 @@ from amane.library import (
     scan_inventory,
     subtitle_judgement,
 )
-from amane.net.errors import FailureKind, RequestError, RequestFailure
+from amane.net.errors import FailureKind, FailureReason, RequestError, RequestFailure
 from amane.observability import Recorder
+from amane.observability.models import SiteOutcomeKind, SiteOutcomeRecord, failed_site_reasons
 from amane.parsing import ContentType
 from amane.plugins.models import SourceDescriptor
 
@@ -126,6 +130,36 @@ class TestScrapeHandler:
         metadata = await repo.get_metadata_by_number("MIDV-123")
         assert metadata is not None
         assert metadata.title == "Mock Title"
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_file_renumbered_during_scrape_is_not_linked(self, repo: Repository, resource_store, monkeypatch):
+        """(fork) 刮削进行中监控把行改成了新番号: 跑完不把行挂回旧番号的影片 (Q506 复核)."""
+        media = await repo.create_media_file(library_id=1, path="/media/MIDV-123.mp4")
+        media_id = media.id
+        assert media_id is not None
+
+        class Renaming(MockCrawler):
+            async def fetch(self, query, options=None):
+                await repo.update_media_file(media_id, number="ABC-008", status=MediaFileStatus.PENDING)
+                return await super().fetch(query, options)
+
+        handler = ScrapeHandler(
+            repo=repo,
+            factory=FakeFactory({"javdb": Renaming()}),
+            resource_store=resource_store,
+            pipeline_config=HotSettings(),
+        )
+        identity = AsyncMock()
+        monkeypatch.setattr(scrape_module, "update_identity", identity)
+        result = await handler.handle(
+            ScrapePayload(media_file_id=media.id, number="MIDV-123", content_type=ContentType.CENSORED)
+        )
+
+        assert result.success is True
+        row = await repo.get_media_file(media_id)
+        assert row is not None
+        assert (row.number, row.metadata_id, row.status) == ("ABC-008", None, MediaFileStatus.PENDING)
+        identity.assert_not_awaited()  # 不给改了番号的文件记指向旧影片的身份待审
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_copy_duration_is_passed_to_crawlers(self, repo: Repository, resource_store):
@@ -254,13 +288,16 @@ class TestScrapeHandler:
             tmp_path, Task(id=91, type=TaskType.SCRAPE, status=TaskStatus.RUNNING, payload={}), HotSettings()
         )
         try:
-            result = await h.handle(
-                ScrapePayload(media_file_id=media.id, number="TEST-001", content_type=ContentType.CENSORED)
-            )
+            with structlog.testing.capture_logs() as logs:
+                result = await h.handle(
+                    ScrapePayload(media_file_id=media.id, number="TEST-001", content_type=ContentType.CENSORED)
+                )
         finally:
             recorder.close()
 
         assert result.success is False
+        (warned,) = [e for e in logs if e["event"] == "no data found from any source"]
+        assert warned["log_level"] == "warning"
         # 失败也要带结果载荷, 否则界面只剩一句错误, 说不清是哪个站点怎么了.
         assert result.result is not None
         assert result.result.metadata_id is None
@@ -876,6 +913,8 @@ class TestScrapeTranslation:
         warned = [e for e in logs if e["event"] == "plot translation failed, kept original"]
         assert warned and warned[0]["field"] == "title"
         assert warned[0]["log_level"] == "warning"
+        (summary,) = [e for e in logs if e["event"] == "scrape completed with failures"]  # Q492
+        assert summary["log_level"] == "warning" and summary["translation"]
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_offline_gate_block_logs_info_not_warning(self, repo: Repository, factory, resource_store):
@@ -1922,6 +1961,11 @@ class _MaskedCrawler(MockCrawler):
         )
 
 
+def _scores_for(question, scores: dict[str, float]) -> dict[str, float]:
+    """假裁决器的答案: 候选里有 ``scores`` 里的字 (女子●生) 就照它; 否则 (痴● 的参考字「漢」) 给唯一候选高分."""
+    return scores if set(question.options) & set(scores) else {question.options[0]: 0.95}
+
+
 def _unmask_handler(repo, resource_store, **unmask: bool) -> ScrapeHandler:
     config = HotSettings()
     config.unmask = config.unmask.model_copy(update=unmask)
@@ -1945,7 +1989,7 @@ class TestScrapeUnmask:
     @pytest.mark.asyncio(loop_scope="function")
     @pytest.mark.parametrize("tags_on", [True, False])
     async def test_restores_censored_tags(self, repo: Repository, resource_store, tags_on: bool):
-        """DMM 删掉的类别: 片商官网给了就补上, 只有一个收录站给的也补 (分级记 archive_single); 关闭时不补、不留记录."""
+        """DMM 删掉的类别: 片商官网给了就补上, 只有一个第三方收录站给的不补、记待审 (分级记 archive_single, 用户 12-30 Q500); 关闭时不补、不留记录."""
         config = HotSettings()
         config.unmask = config.unmask.model_copy(update={"tags": tags_on})
         # 标签取自路由里第一个有值的站: 固定 dmm 在前.
@@ -1969,18 +2013,19 @@ class TestScrapeUnmask:
             assert rows == [] and len(meta.tags) == 1
             return
         [row] = rows
-        assert (row.original, row.restored, row.pending) == ("巨乳", "巨乳\nレイプ\n痴漢", 0)
+        assert (row.original, row.restored, row.pending) == ("巨乳", "巨乳\nレイプ", 1)
         assert [(i["code"], i["status"], i["grade"]) for i in row.spans] == [
             ("ne", "applied", "maker"),
-            ("arkq", "applied", "archive_single"),
+            ("arkq", "review", "archive_single"),
         ]
-        assert len(meta.tags) == 3
+        assert len(meta.tags) == 2
 
     @pytest.mark.asyncio(loop_scope="function")
     @pytest.mark.parametrize(
         ("enabled", "title", "plot", "records"),
         [
-            (True, "痴漢電車で女子●生と", "強姦魔に狙われた", {"title": 1, "plot": 0}),
+            # 词表唯一 / 规则选出的字只作参考交大模型判 (用户 12-30, Q406): 没有大模型时值里仍是打码, 记录里待审并带建议字.
+            (True, "痴●電車で女子●生と", "強●魔に狙われた", {"title": 2, "plot": 1}),
             (False, "痴●電車で女子●生と", "強●魔に狙われた", {}),
         ],
     )
@@ -2000,7 +2045,9 @@ class TestScrapeUnmask:
         if enabled:
             [title_row] = [r for r in rows if r.field is MetadataField.TITLE]
             assert title_row.original == "痴●電車で女子●生と"
-            assert [s["status"] for s in title_row.spans] == ["applied", "review"]
+            assert [s["status"] for s in title_row.spans] == ["review", "review"]
+            assert [s["suggestion"] for s in title_row.spans] == ["漢", "校"]
+            assert [s["fill"] for s in title_row.spans] == [None, None]
 
     @pytest.mark.asyncio(loop_scope="function")
     @pytest.mark.parametrize(
@@ -2021,7 +2068,7 @@ class TestScrapeUnmask:
 
             async def adjudicate_unmask(self, number, title, questions):
                 _Asker.asked += 1
-                return {q.id: UnmaskRuling(id=q.id, scores=scores, reason="制服") for q in questions}
+                return {q.id: UnmaskRuling(id=q.id, scores=_scores_for(q, scores), reason="制服") for q in questions}
 
             async def adjudicate(self, number, conflicts):
                 return {}
@@ -2055,7 +2102,21 @@ class TestScrapeUnmask:
 
         from amane.aggregate import unmask
 
-        h = _unmask_handler(repo, resource_store, enabled=True)
+        class _Asker:
+            async def adjudicate_unmask(self, number, title, questions):
+                # 只答词表唯一的「痴●」(参考字漢); 女子●生 不答, 仍待审
+                return {q.id: UnmaskRuling(id=q.id, scores={"漢": 0.95}) for q in questions if q.options == ("漢",)}
+
+            async def adjudicate(self, number, conflicts):
+                return {}
+
+        h = ScrapeHandler(
+            repo=repo,
+            factory=FakeFactory({"javdb": _MaskedCrawler()}),
+            resource_store=resource_store,
+            pipeline_config=HotSettings(),
+            adjudicator=_Asker(),
+        )
         media = await repo.create_media_file(library_id=1, path="/media/MIDV-123.mp4")
         payload = ScrapePayload(media_file_id=media.id, number="MIDV-123", content_type=ContentType.CENSORED)
         await h.handle(payload)
@@ -2071,6 +2132,7 @@ class TestScrapeUnmask:
         assert meta.title == "痴漢電車で女子●生と"
         [row] = [r for r in await repo.list_unmask_records(meta.id) if r.field is MetadataField.TITLE]
         assert [s["status"] for s in row.spans] == ["applied", "review"]
+        assert row.spans[0]["method"] == "llm"
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_llm_unmask_answer_is_reused_on_rescrape(self, repo: Repository, resource_store):
@@ -2081,7 +2143,9 @@ class TestScrapeUnmask:
 
             async def adjudicate_unmask(self, number, title, questions):
                 _Asker.asked += 1
-                return {q.id: UnmaskRuling(id=q.id, scores={"校": 0.9}, reason="制服") for q in questions}
+                return {
+                    q.id: UnmaskRuling(id=q.id, scores=_scores_for(q, {"校": 0.9}), reason="制服") for q in questions
+                }
 
             async def adjudicate(self, number, conflicts):
                 return {}
@@ -2115,7 +2179,7 @@ class TestScrapeUnmask:
                 self.scores: dict[str, float] = {"校": 0.9}
 
             async def adjudicate_unmask(self, number, title, questions):
-                return {q.id: UnmaskRuling(id=q.id, scores=self.scores) for q in questions}
+                return {q.id: UnmaskRuling(id=q.id, scores=_scores_for(q, self.scores)) for q in questions}
 
             async def adjudicate(self, number, conflicts):
                 return {}
@@ -2170,6 +2234,28 @@ class TestScrapeUnmask:
         assert "adjudicate:unmask" in gate.needs_model
 
     @pytest.mark.asyncio(loop_scope="function")
+    async def test_carried_old_fill_without_a_model_still_counts_as_needing_it(self, handler):
+        """(Q406 第二轮复核 D) 没配裁决模型时, 沿用着旧参考字的处也记「需要模型」, 以后配上了自动补算才挑得到."""
+        from amane.aggregate.unmask import FieldUnmask, UnmaskMethod, UnmaskOptions, UnmaskStatus, unmask_text
+        from amane.aggregate.unmask_word import keep_filled
+        from amane.llm.offline import OfflineGate, offline_gate
+
+        value = "痴●電車"
+        restored, spans = unmask_text(value, {}, UnmaskOptions())
+        fresh = [FieldUnmask(field=MetadataField.TITLE, original=value, restored=restored, spans=spans)]
+        filled = spans[0].model_copy(
+            update={"status": UnmaskStatus.APPLIED, "fill": "漢", "method": UnmaskMethod.LEXICON}
+        )
+        prior = [FieldUnmask(field=MetadataField.TITLE, original=value, restored="痴漢電車", spans=[filled])]
+        carried = keep_filled(fresh, prior, {})
+        assert carried[0].restored == "痴漢電車"
+
+        with offline_gate(OfflineGate(allow_calls=True)) as gate:
+            await handler._llm_unmask(None, carried, HotSettings(), "MIDV-123", fresh=fresh)
+
+        assert "adjudicate:unmask" in gate.needs_model
+
+    @pytest.mark.asyncio(loop_scope="function")
     async def test_rescrape_replaces_records_and_skips_locked(self, repo: Repository, resource_store):
         """重刮后当前记录换成这次的判定; 锁定字段库里仍是旧值, 不留它的记录; 关闭后当前记录全部取代."""
         media = await repo.create_media_file(library_id=1, path="/media/MIDV-123.mp4")
@@ -2205,15 +2291,15 @@ class TestScrapeUnmask:
 
         await _unmask_handler(repo, resource_store).handle(payload)
         meta = await repo.get_metadata_by_number("MIDV-123")
-        assert meta is not None and meta.id is not None and meta.title == "痴漢電車で女子校生と"
+        assert meta is not None and meta.id is not None and meta.title == "痴●電車で女子校生と"
         [row] = [r for r in await repo.list_unmask_records(meta.id) if r.field is MetadataField.TITLE]
-        assert row.pending == 0
-        assert [(s["status"], s["method"]) for s in row.spans] == [("applied", "lexicon"), ("applied", "manual")]
+        assert row.pending == 1  # 痴● 的词表唯一字只作参考, 待大模型判
+        assert [(s["status"], s["method"]) for s in row.spans] == [("review", "lexicon"), ("applied", "manual")]
 
         await repo.record_unmask_decisions(meta.id, [dataclasses.replace(decision, action=None, fill=None)])
         await _unmask_handler(repo, resource_store).handle(payload)
         meta = await repo.get_metadata_by_number("MIDV-123")
-        assert meta is not None and meta.title == "痴漢電車で女子●生と"
+        assert meta is not None and meta.title == "痴●電車で女子●生と"
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_tag_exclude_sources_and_skip_decision(self, repo: Repository, resource_store):
@@ -2255,3 +2341,12 @@ class TestScrapeUnmask:
         assert len(meta.tags) == 1
         [row] = [r for r in await repo.list_unmask_records(meta.id) if r.field is MetadataField.TAGS]
         assert [(i["code"], i["status"], i["manual"]) for i in row.spans] == [("ne", "kept", True)]
+
+
+def test_failed_site_reasons_names_the_cause_of_each_site() -> None:
+    """Q492: 任务结束的汇总 WARNING 写每个失败站点的原因."""
+    rows = [
+        SiteOutcomeRecord(site="a", outcome=SiteOutcomeKind.FAILED, reason=FailureReason.HTTP_ERROR, http_status=503),
+        SiteOutcomeRecord(site="b", outcome=SiteOutcomeKind.FAILED, reason=FailureReason.TIMEOUT),
+    ]
+    assert failed_site_reasons(["a", "b", "c"], rows) == {"a": "http_error 503", "b": "timeout", "c": "unknown"}

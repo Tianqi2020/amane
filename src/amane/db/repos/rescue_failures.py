@@ -345,16 +345,28 @@ class RescueFailuresRepoMixin(RepositoryMixinBase):
             await session.commit()
         return total
 
-    async def reopen_rescue_failures(self, resolved_by: str) -> int:
-        """撤销: ``resolved_by`` 标的已解决行恢复成未解决; 返回行数."""
-        async with self._write_session() as session:
-            result = await session.exec(  # type: ignore[call-overload]
-                update(RescueFailure)
-                .where(col(RescueFailure.resolved_by) == resolved_by, col(RescueFailure.resolved_at).is_not(None))
-                .values(resolved_at=None, resolved_by="")
+    async def rescue_failure_ids_resolved_by(self, resolved_by: str) -> list[int]:
+        """(fork) ``resolved_by`` 标的已解决行 id."""
+        async with self._session() as session:
+            stmt = select(col(RescueFailure.id)).where(
+                col(RescueFailure.resolved_by) == resolved_by, col(RescueFailure.resolved_at).is_not(None)
             )
+            return [i for i in (await session.exec(stmt)).all() if i is not None]
+
+    async def reopen_rescue_failures(self, resolved_by: str, ids: Collection[int] | None = None) -> int:
+        """撤销: ``resolved_by`` 标的已解决行恢复成未解决 (给了 ``ids`` 只动这些); 返回行数."""
+        async with self._write_session() as session:
+            matching = [col(RescueFailure.resolved_by) == resolved_by, col(RescueFailure.resolved_at).is_not(None)]
+            if ids is not None:
+                matching.append(col(RescueFailure.id).in_(list(ids)))
+            # Q491: 撤销后这些行和从没结案的分不开, 改之前把行号记下来
+            reopened = list((await session.exec(select(RescueFailure.id).where(*matching))).all())
+            stmt = update(RescueFailure).where(*matching).values(resolved_at=None, resolved_by="")
+            result = await session.exec(stmt)  # type: ignore[call-overload]
             await session.commit()
-            return result.rowcount
+        if reopened:
+            logger.info("rescue failures reopened", resolved_by=resolved_by, count=len(reopened), ids=reopened)
+        return result.rowcount
 
     async def mark_rescue_retried(self, failure_ids: Collection[int], *, now: datetime | None = None) -> None:
         if not failure_ids:

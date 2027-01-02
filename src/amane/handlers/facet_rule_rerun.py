@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 import structlog
 
+from ..aggregate.edition_decision import DEFAULT_TOLERANCE, EditionTolerance
 from ..db.models import FacetKind, TaskStatus, TaskType
 from ..lineage.rule_changes import RULE_CHANGES, RuleChange
 from ..lineage.rule_reruns import mark_rerun, note_first_seen, rerun_rule_ids
@@ -45,7 +46,7 @@ from .models import (
     ScrapePayload,
     SeriesRefreshPayload,
 )
-from .online_check import askable_sites
+from .online_check import accepted_sites, askable_sites
 from .rule_rerun import pending_movie_rules, queue_rule_rerun, reparse_sites
 from .rule_targets import ACTOR_ACTIONS, actor_targets, movie_targets, series_evidence_films, weak_casts
 
@@ -249,7 +250,13 @@ class FacetRuleRerun:
                     film = (number, content_type, variant)
                     listed = [site for site in change.refetch if site in missing]
                     hot = self._get_hot() if self._get_hot is not None else None
-                    if asked := await askable_sites(hot, self._get_sources(), number, content_type, None, listed):
+                    asked = await askable_sites(hot, self._get_sources(), number, content_type, None, listed)
+                    # (fork, Q625) 爬虫不收这个番号的站点名问也不发请求; 收不收可能看演员名, 用库里现值判
+                    meta = await self._repo.get_metadata_by_number(number, variant) if hot and asked else None
+                    if hot is not None and meta is not None:
+                        kept = accepted_sites(hot, meta, asked)
+                        asked = [site for site in asked if site in kept]
+                    if asked:
                         named.add(film)
                         sites = wanted.setdefault(film, [])
                         sites.extend(site for site in asked if site not in sites)
@@ -317,11 +324,18 @@ class FacetRuleRerun:
         logger.info("rule refetch queued", rule_changes=rule_ids, films=len(tasks))
         return True
 
+    def _edition_tolerance(self) -> EditionTolerance:
+        if self._get_hot is None:
+            return DEFAULT_TOLERANCE
+        return EditionTolerance.from_settings(self._get_hot().video_info)
+
     async def _films_picked_by(self, rule_id: str) -> list[tuple[str, ContentType, str]]:
         """(fork) 这条影片登记挑中的片 ``(番号, 类型, 版本)``."""
         store = self._get_store()
         assert store is not None  # 只在记登记之前走到, 那时第二层必在
-        ids = await movie_targets([rule_id], self._repo, store, self._get_sources())
+        ids = await movie_targets(
+            [rule_id], self._repo, store, self._get_sources(), edition_tolerance=self._edition_tolerance()
+        )
         metas = await self._repo.get_metadata_by_ids(sorted(ids))
         return [(m.number, m.content_type, m.variant or "") for m in metas if m.discarded_at is None]
 
@@ -369,7 +383,11 @@ class FacetRuleRerun:
             return marked
         latest = next((r for r in recomputes if r.rule_ids & left), None)
         if (latest is None or self._retryable(latest.finished_at)) and await queue_rule_rerun(
-            self._repo, store, self._all, sources=self._get_sources()
+            self._repo,
+            store,
+            self._all,
+            sources=self._get_sources(),
+            edition_tolerance=self._edition_tolerance(),
         ) is None:
             return marked if await self._repo.has_live_metadata() else marked | left  # 库里没有影片: 没有可重算的
         return marked
@@ -476,9 +494,13 @@ class FacetRuleRerun:
         applied = [c for c in self._actor_changes if c.id in rule_ids]
         refetch = [site for c in applied if not c.affected_only for site in c.refetch]  # (fork) 默认空
         targeted: dict[int, list[str]] = {}  # (fork) 只算受影响的登记, 只给它挑中的人补取
+        absent: dict[
+            int, list[str]
+        ] = {}  # (fork, Q529) 登记要补取、自己又不重新解析的站: 挑中的人还没有快照就联网取一次
         for change in (c for c in applied if c.affected_only and c.refetch):
             for actor_id in sorted(await self._targets_of(change.id) & set(actor_ids)):
                 targeted.setdefault(actor_id, []).extend(change.refetch)
+                absent.setdefault(actor_id, []).extend(s for s in change.refetch if s not in change.reparse)
         capped = [site for c in self._actor_changes if c.id in rule_ids for site in c.refetch_truncated]  # (fork)
         truncated = await self._repo.actors_with_truncated_films(actor_ids, capped, OLD_FILM_LIST_CAP)
         tasks = [
@@ -492,6 +514,7 @@ class FacetRuleRerun:
                     refetch_sites=[
                         *dict.fromkeys([*refetch, *targeted.get(i, []), *truncated.get(i, [])])
                     ],  # (fork) 没存原文才联网补抓
+                    fetch_absent_sites=[*dict.fromkeys(absent.get(i, []))],
                 ).model_dump(mode="json"),
             )
             for i in actor_ids

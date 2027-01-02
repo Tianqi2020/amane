@@ -37,7 +37,7 @@ async def test_worst_case_lookup_names_is_real_names_plus_variant_cap(repo: Repo
 async def test_sougouwiki_requests_deduplicated_by_page_url() -> None:
     """髙 编不进站点编码, 换成「高」后与真名是同一个地址: 只请求一次."""
     client = AsyncMock(spec=HttpClient)
-    client.get_html.return_value = "<html></html>"
+    client.get_html.return_value = '<div class="user-area"></div>'
     crawler = SougouWikiActorCrawler(client=client)
     assert crawler.request_key("髙橋ひとみ") == crawler.request_key("高橋ひとみ")
     assert crawler.request_key("髙橋ひとみ") == page_url(crawler.base_url, "髙橋ひとみ")

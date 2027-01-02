@@ -138,6 +138,10 @@ META_SR_LEGACY = "sr_legacy"
 ``{"file": {path, size, width, height, sha256, mime}, "params": 旧 sr 标记, "archived_at": ISO}``. 只留存不对外提供,
 随记录删除; 原图与超分成品各存一份 (Q148)."""
 SR_LEGACY_SUBDIR = "legacy"
+META_SR_EXTRA = "sr_legacy_extra"
+"""(fork) ``meta["sr_legacy_extra"]``: 覆盖前盘上那份和已另存的那份都对不上记录时, 盘上这份另存的位置 (只留存)."""
+SR_META_KEYS = ("sr", META_SR_LEGACY, META_SR_EXTRA)
+"""``meta`` 里带 ``resources-sr`` 文件 (``["file"]["path"]``) 的键."""
 META_LOCAL = "local"
 """``meta["local"]``: 本机文件状态 ``{"state": "present" | "missing" | "offloaded", "at": ISO, ...}``.
 ``missing`` 是文件不在盘上 (记录保留, 需要时按 URL 重下); ``offloaded`` 是主动只删本机文件 (如整理落盘后的预告片到期清理)."""
@@ -250,6 +254,30 @@ def _is_link_or_junction(path: Path) -> bool:
     return path.is_symlink() or path.is_junction()
 
 
+def _unregistered_files(root_dir: Path, root: Path, known: set[Path], min_age_seconds: float) -> list[tuple[Path, int]]:
+    """(fork) 遍历 ``root_dir``, 返回够旧、不在 ``known`` 里的文件与字节数. 整树 ``os.walk``, 在线程里调用."""
+    now = datetime.now(UTC).timestamp()
+    candidates: list[tuple[Path, int]] = []
+    for dirpath, dirnames, filenames in os.walk(root_dir, followlinks=False):
+        here = Path(dirpath)
+        dirnames[:] = [d for d in dirnames if not _is_link_or_junction(here / d)]
+        for name in filenames:
+            path = here / name
+            try:
+                if _is_link_or_junction(path):
+                    continue
+                real = path.resolve()
+                if not real.is_relative_to(root) or real in known:
+                    continue
+                stat = real.stat()
+                if now - stat.st_mtime < min_age_seconds:
+                    continue
+            except OSError:
+                continue
+            candidates.append((real, stat.st_size))
+    return candidates
+
+
 def is_user_import(record: Resource) -> bool:
     """用户手动导入的原件 (本 fork)."""
     return (record.meta or {}).get("op") == USER_IMPORT_OP
@@ -282,6 +310,7 @@ def _has_provenance(record: Resource) -> bool:
         meta.get(META_PLACED)
         or meta.get(META_HISTORY)
         or meta.get(META_SR_LEGACY)
+        or meta.get(META_SR_EXTRA)
         or state in (LOCAL_OFFLOADED, LOCAL_MISSING)
     )
 
@@ -400,11 +429,39 @@ _REQUESTED: ContextVar[set[str] | None] = ContextVar("resource_requested", defau
 """(fork) 本任务里真发过请求的网址: 同一任务里再要同一张被退避挡住时, 保留真请求的失败原因 (它照常计一次自动重试)."""
 
 
+class _SizeSeen(NamedTuple):
+    sha256: str
+    size: int
+    dims: tuple[int, int] | None
+
+
+_SIZE_REJECTED: ContextVar[dict[tuple[str, str | None], _SizeSeen] | None] = ContextVar(
+    "resource_size_rejected", default=None
+)
+"""(fork, Q593) 本任务里按大小 / 尺寸 / 清单判成不采用的 (网址, 类别) → 内容哈希、大小、像素: 同一任务里再要这张图,
+不管带不带大小判据都先拿这笔重新判, 仍不采用的不再下第二遍. 不跨任务 (判据与内容都可能变)."""
+
+
+class _Judged(NamedTuple):
+    check: str
+    cause: str
+    code: int | None
+    stamped: bool
+    sha256: str | None
+
+
+_JUDGED: ContextVar[dict[str, _Judged] | None] = ContextVar("resource_judged", default=None)
+"""(fork, Q593) 本任务里下过、判定与大小判据无关地不采用的网址 (占位图、水印图、坏文件、上游没有). 下载失败不记.
+和 ``_SIZE_REJECTED`` 一样是刚判过的结果: ``retry_scope`` 与 ``recheck_hours=0`` 只让持久记录作废, 不让它作废."""
+
+
 def track_local_failures() -> list[str]:
     """(fork) 从现在起把本上下文 (含它起的子任务) 里写盘 / 写库没写成的网址记进返回的列表."""
     failures: list[str] = []
     _LOCAL_FAILURES.set(failures)
     _REQUESTED.set(set())
+    _SIZE_REJECTED.set({})  # (fork, Q593)
+    _JUDGED.set({})  # (fork, Q593)
     return failures
 
 
@@ -437,6 +494,8 @@ class ResourceStore:
         self._placeholder_memory_path = base_dir.parent / _PLACEHOLDER_MEMORY_FILE
         self._rejections = RejectionLedger(base_dir.parent)  # (fork) 下到了但不采用的网址
         self._problems: dict[str, DownloadProblem] = {}  # (fork) 本进程里每个网址最近一次没取到的原因
+        # (fork, Q510) 本进程里从 ``.internal`` 放回库的网址 -> 放回时刻. 删掉过行号最大的行之后新行会复用行号, 单靠行号认不出.
+        self._adopted_at: dict[str, datetime] = {}
         self._placeholder_dirty = False  # (fork) 占位记录有未落盘的变动
         self._placeholder_flush_handle: asyncio.TimerHandle | None = None
         self._write_lock = write_lock if write_lock is not None else asyncio.Lock()
@@ -517,7 +576,7 @@ class ResourceStore:
         """一条外来资源行 (``.internal`` 清单) 里的路径是否都在各自的缓存树内."""
         if not self.within_tree("resources", file_path):
             return False
-        for key in ("sr", META_SR_LEGACY):
+        for key in SR_META_KEYS:
             block = meta.get(key) if isinstance(meta, dict) else None
             info = block.get("file") if isinstance(block, dict) else None
             path = info.get("path") if isinstance(info, dict) else None
@@ -544,7 +603,20 @@ class ResourceStore:
                 return False
             session.add(Resource.model_validate(clean))
             await session.commit()
+            self._adopted_at[url] = datetime.now(UTC)  # (fork, Q510)
             return True
+
+    def adopted_after(self, url: str, when: datetime) -> bool:
+        """(fork, Q510) 这个网址的行是不是 ``when`` 之后才放回库里的 (只记本进程里放回的)."""
+        at = self._adopted_at.get(url)
+        return at is not None and at > when
+
+    async def max_row_id(self) -> int:
+        """(fork, Q510) 资源表现在最大的行号; 空表是 0."""
+        async with self._session() as session:
+            stmt = sa_select(func.max(col(Resource.id)))
+            found = (await (await session.connection()).execute(stmt)).scalar()
+        return int(found or 0)
 
     def full_path(self, resource: Resource) -> Path:
         rel = resource.file_path
@@ -714,6 +786,17 @@ class ResourceStore:
         item = self._rejections.lookup(url)
         return item is not None and not (item.sha256 is not None and item.sha256 in self._ledger.confirmed_normal())
 
+    async def is_placeholder_address(self, url: str) -> bool:
+        """(fork, Q573) 这个网址给的是占位图: 看网址就认得出, 或本机下它时认出过 (库里存的行、拒收记录、占位记录)."""
+        if _is_placeholder_url(url):
+            return True
+        if (record := await self.get_by_url(url)) is not None:
+            flagged = META_PLACEHOLDER in (record.meta or {})
+            # 用户把这个哈希反判成正常图之后, 行上残留的标记不再作数
+            flagged = flagged and record.content_hash not in self._ledger.confirmed_normal()
+            return self._row_is_placeholder(record) or flagged
+        return url in self._upstream_placeholders or self._rejections.was_placeholder(url)
+
     def _note_problem(
         self,
         url: str,
@@ -823,6 +906,29 @@ class ResourceStore:
             return None
         # 重下失败时: 本地损坏的文件不能当作命中; 只是远端变了, 现有文件仍可用.
         fallback = cached if reason == REASON_REMOTE_CHANGED else None
+        # (fork, Q593) 下到过的图要拿来比的旧文件大小 (比例判据用)
+        old_size = (
+            record.size if record is not None and not placeholder_row and not self.has_legacy_marker(record) else None
+        )
+        if (
+            judged := (_JUDGED.get() or {}).get(url)
+        ) is not None and judged.sha256 not in self._ledger.confirmed_normal():
+            logger.debug("resource judged earlier in this task, not downloading again", url=url)
+            self._note_problem(url, judged.cause, judged.code)
+            if verdict_out is not None:
+                verdict_out.append(judged.check)
+                if judged.stamped:
+                    verdict_out.append(VERDICT_STAMPED)
+            return fallback
+        if (seen := (_SIZE_REJECTED.get() or {}).get((url, kind))) is not None and self._rejects_seen(
+            url, kind, seen, size_policy, record, old_size
+        ):
+            logger.debug("resource judged by size earlier in this task, not downloading again", url=url)
+            self._note_problem(url, "rejected")
+            if verdict_out is not None:
+                verdict_out.append(CHECK_CHANGED_UNFETCHED)
+            return fallback
+        seen_dims: tuple[int, int] | None = None  # (fork, Q593) 下到的图的像素, 下载后填
         # (fork) 上次答复没有 / 连不上 (预告片只看没有) 且还没到再试的时间: 不发请求, 结论与这次下载失败一样 (换来源 / 兜底照走).
         # 用户要求重新取图 (``retry_scope``) 或现在就核对 (``recheck_hours=0``) 不拦. 存档副本另有自己的负缓存.
         if (wait := await self._held_back(url, record, kind, recheck_hours)) is not None:
@@ -860,8 +966,16 @@ class ResourceStore:
                     verdict_out.append(VERDICT_TRANSIENT)
             if outcome == rc.OUTCOME_PLACEHOLDER_REJECTED:
                 self._note_upstream_placeholder(url)
+            # (fork, Q593) 按大小 / 尺寸 / 清单拒的: 本任务里记一下
+            by_size = info.get("suspect") not in (None, META_STAMP) and not info.get("download")
+            if by_size and sha256 is not None and size is not None and (memo := _SIZE_REJECTED.get()) is not None:
+                memo[(url, kind)] = _SizeSeen(sha256, size, seen_dims)
             cause, code, transient = _problem_of(check, info, status)  # (fork)
             self._note_problem(url, cause, code, transient=transient)
+            # (fork, Q593) 其余判出来的结论 (不是下载失败, 也不是瞬时的) 本任务里同样记一下
+            if not by_size and not transient and not info.get("download") and (judged_now := _JUDGED.get()) is not None:
+                stamped = info.get("suspect") == META_STAMP
+                judged_now[url] = _Judged(check, cause, code, stamped, sha256)
             # (fork) 只按大小怀疑的 (min_bytes / ratio) 随设置与下一份内容而变, 不记; 水印疑似记
             remembered = outcome in _REMEMBERED_REJECTIONS or info.get("suspect") == META_STAMP
             if remembered and not info.get("download"):
@@ -990,11 +1104,7 @@ class ResourceStore:
             # 大小兜底: 只对图片; 视频 (预告片) 不按大小判.
             uncalibrated: dict[str, object] | None = None
             if is_image_mime(mime) and kind != VIDEO_KIND:
-                old_size = (
-                    record.size
-                    if record is not None and not placeholder_row and not self.has_legacy_marker(record)
-                    else None
-                )
+                seen_dims = probe_size(tmp)  # (fork)
                 if (
                     is_watermarked_url(url) and (stamp := carries_stamp(tmp))[0]
                 ):  # (fork) javdb 水印: 带水印或判断不了都不采用
@@ -1010,7 +1120,7 @@ class ResourceStore:
                         size=new_size,
                         sha256=new_hash,
                     )
-                if (small := self._too_small_fanart(tmp, kind, size_policy)) is not None:  # (fork) 剧照小图过滤
+                if (small := self._too_small_fanart(seen_dims, kind, size_policy)) is not None:  # (fork) 剧照小图过滤
                     logger.warning("fanart too small, not adopted", url=url, dimensions=small)
                     return await rejected(
                         CHECK_CHANGED_UNFETCHED,
@@ -1021,20 +1131,9 @@ class ResourceStore:
                         size=new_size,
                         sha256=new_hash,
                     )
-                suspect = size_policy.suspect_reason(kind, new_size, old_size) if size_policy else None
-                if suspect is None and size_policy and old_size and record is not None:
-                    suspect = self._resolution_drop(tmp, record, size_policy)  # (fork)
-                if suspect == "min_bytes" and not size_calibrated(
-                    url, kind, self._ledger.calibrated_hosts()
-                ):  # (fork) 按数据校准
-                    # 默认下限只在实测校准过的主机上拒绝小图; 其他主机照常采用 (比例判据仍有效), 只请用户裁决.
-                    suspect = (
-                        size_policy.suspect_reason(kind, new_size, old_size, check_floor=False) if size_policy else None
-                    )
-                    if suspect is None and old_size and record is not None and size_policy:
-                        suspect = self._resolution_drop(tmp, record, size_policy)  # (fork)
-                    if suspect is None and new_hash not in self._ledger.confirmed_normal():
-                        uncalibrated = {"kind": kind, "size": new_size}
+                suspect, unsure = self._size_suspect(url, kind, new_size, seen_dims, size_policy, record, old_size)
+                if unsure and new_hash not in self._ledger.confirmed_normal():
+                    uncalibrated = {"kind": kind, "size": new_size}
                 if size_policy is None and self._ledger.is_suspect(url, new_hash):
                     # 没带大小判据的入口 (图片代理、``resolve_source`` 等) 遇到清单里同网址同哈希、还没判为正常的疑似项, 同样不采用.
                     # (带了判据的以判据为准: 用户把下限调低后, 同一张图就该能被采用.)
@@ -1154,24 +1253,65 @@ class ResourceStore:
             await self._patch_meta_locked(record.url, {META_STAMP: {"score": score, "checked_at": now}}, ())
         return stamped
 
-    def _resolution_drop(self, new: Path, record: Resource, size_policy: SizePolicy) -> str | None:
+    def _size_suspect(
+        self,
+        url: str,
+        kind: ResourceKind | None,
+        size: int,
+        dims: tuple[int, int] | None,
+        size_policy: SizePolicy | None,
+        record: Resource | None,
+        old_size: int | None,
+    ) -> tuple[str | None, bool]:
+        """(fork) 按大小判据判新下到的图: (疑似原因, 是不是未校准主机上的小图, 照常采用但请用户裁决)."""
+        if size_policy is None:
+            return None, False
+        suspect = size_policy.suspect_reason(kind, size, old_size)
+        if suspect is None and old_size and record is not None:
+            suspect = self._resolution_drop(dims, record, size_policy)  # (fork)
+        if suspect == "min_bytes" and not size_calibrated(
+            url, kind, self._ledger.calibrated_hosts()
+        ):  # (fork) 按数据校准
+            # 默认下限只在实测校准过的主机上拒绝小图; 其他主机照常采用 (比例判据仍有效), 只请用户裁决.
+            suspect = size_policy.suspect_reason(kind, size, old_size, check_floor=False)
+            if suspect is None and old_size and record is not None:
+                suspect = self._resolution_drop(dims, record, size_policy)  # (fork)
+            return suspect, suspect is None
+        return suspect, False
+
+    def _rejects_seen(
+        self,
+        url: str,
+        kind: ResourceKind | None,
+        seen: _SizeSeen,
+        size_policy: SizePolicy | None,
+        record: Resource | None,
+        old_size: int | None,
+    ) -> bool:
+        """(fork, Q593) 本任务里下到过的这张图, 按这次的判据还是不采用吗 (结论与重下一遍一样)."""
+        if self._too_small_fanart(seen.dims, kind, size_policy) is not None:
+            return True
+        if size_policy is None:
+            return self._ledger.is_suspect(url, seen.sha256)
+        suspect, _ = self._size_suspect(url, kind, seen.size, seen.dims, size_policy, record, old_size)
+        return suspect is not None and seen.sha256 not in self._ledger.confirmed_normal()
+
+    def _resolution_drop(self, got: tuple[int, int] | None, record: Resource, size_policy: SizePolicy) -> str | None:
         """(fork) 新下到的图长边比库里原图明显小: 返回 ``"ratio"``. 任一边读不出尺寸不判; 超分过的按超分前比."""
         if size_policy.min_ratio <= 0:
             return None
         old = unscaled_size(record, self.full_path(record))
-        got = probe_size(new)
         if old is None or got is None:
             return None
         return "ratio" if max(got) < max(old) * REDOWNLOAD_MIN_SIDE_RATIO else None
 
     @staticmethod
     def _too_small_fanart(
-        path: Path, kind: ResourceKind | None, size_policy: SizePolicy | None
+        size: tuple[int, int] | None, kind: ResourceKind | None, size_policy: SizePolicy | None
     ) -> tuple[int, int] | None:
         """(fork) 剧照 (``fanart`` 类) 长边不足 ``size_policy.fanart_min_long_side`` 时给出实际尺寸; 读不出尺寸或不用判返回 ``None``."""
         if size_policy is None or kind != "fanart" or size_policy.fanart_min_long_side <= 0:
             return None
-        size = probe_size(path)
         if size is None or max(size) >= size_policy.fanart_min_long_side:
             return None
         return size
@@ -1901,10 +2041,10 @@ class ResourceStore:
                 record.size = tmp.stat().st_size
                 record.mime_type = detect_media_type(tmp)
                 record.content_hash = self._hash_file(tmp)
-                legacy = (existing.meta or {}).get(META_SR_LEGACY) if existing is not None else None
+                kept = (existing.meta or {}) if existing is not None else {}
                 record.meta = {"op": op, "src": src_url, "args": args}
-                if legacy:  # 另存的旧就地超分结果跟着记录走, 重裁不能把它丢了 (丢了文件就成孤儿被清掉)
-                    record.meta[META_SR_LEGACY] = legacy
+                # 另存的旧就地超分结果跟着记录走, 重裁不能把它丢了 (丢了文件就成孤儿被清掉)
+                record.meta |= {key: kept[key] for key in (META_SR_LEGACY, META_SR_EXTRA) if kept.get(key)}
                 async with self._write_session() as session:
                     session.add(record)
                     await session.flush()
@@ -2040,9 +2180,9 @@ class ResourceStore:
         path = path.resolve()
         return path if path.is_relative_to(root) else None
 
-    def _sr_legacy_path(self, record: Resource) -> Path | None:
-        """另存的旧就地超分结果 (``meta["sr_legacy"]``), 只认落在 ``sr_dir`` 内的."""
-        legacy = (record.meta or {}).get(META_SR_LEGACY)
+    def _sr_legacy_path(self, record: Resource, key: str = META_SR_LEGACY) -> Path | None:
+        """另存的旧就地超分结果 (``meta["sr_legacy"]`` / ``sr_legacy_extra``), 只认落在 ``sr_dir`` 内的."""
+        legacy = (record.meta or {}).get(key)
         info = legacy.get("file") if isinstance(legacy, dict) else None
         rel = info.get("path") if isinstance(info, dict) else None
         if not isinstance(rel, str):
@@ -2054,38 +2194,80 @@ class ResourceStore:
 
     def registered_products(self, record: Resource) -> list[Path]:
         """记录登记的全部 ``sr_dir`` 文件: 超分成品与另存的旧就地超分结果."""
-        return [p for p in (self._sr_any_path(record), self._sr_legacy_path(record)) if p is not None]
+        found = (
+            self._sr_any_path(record),
+            self._sr_legacy_path(record),
+            self._sr_legacy_path(record, META_SR_EXTRA),
+        )
+        return [p for p in found if p is not None]
 
-    def _archive_legacy_product(self, record: Resource, current: Path) -> dict | None:
+    def _archive_legacy_product(self, record: Resource, current: Path, incoming: Path) -> dict:
         """旧就地超分资源: 盘上那份 (超分结果) 写回原图 / 重新裁切前复制进 ``resources-sr/legacy/``.
 
-        盘上字节与记录对不上时同样另存, 记 ``verified: False`` (不确定是不是当初那份超分结果, 但覆盖前留一份).
-        盘上没有文件或不带旧标记时返回 None. 已有另存的不重复做 (返回现有的).
+        盘上字节与记录对不上时同样另存, 记 ``verified: False`` (不确定是不是当初那份超分结果, 但覆盖前留一份);
+        但另存的位置已有文件时沿用它、不覆盖 (上次换上原图后没来得及提交就被杀: 盘上是原图, 已有那份才是超分结果).
+        返回要写进 ``meta`` 的键; 盘上没有文件或不带旧标记时为空. 已有另存的不重复做.
+        沿用已有那份时, 盘上这份若和记录、已有那份、马上要写上去的内容 (``incoming``) 都不同, 另存到
+        ``sr_legacy_extra``, 不让它没备份就被覆盖.
         先写临时文件再改名; 复制失败抛 ``OSError``, 调用方据此不覆盖盘上那份.
-        另存先于写库: 写库失败时这份文件没有记录登记, 到期会被孤儿清理删掉 (此时盘上原文件未动, 下次重做会再另存).
+        调用方先把返回值登记进记录并提交 (``_register_legacy``), 再动盘上原文件: 没登记的另存件会被孤儿清理删掉.
         """
         existing = (record.meta or {}).get(META_SR_LEGACY)
-        if isinstance(existing, dict) and self._sr_legacy_path(record) is not None:
-            return existing
+        registered = self._sr_legacy_path(record) if isinstance(existing, dict) else None
+        if registered is not None:
+            return self._keep_unmatched(record, current, incoming, registered)
         if not self.has_legacy_marker(record) or not current.is_file():
-            return None
+            return {}
         verified = self._matches_record(current, record)
         h = _url_hash(record.url)
         target = self.sr_dir / SR_LEGACY_SUBDIR / h[:2] / f"{h}{current.suffix or '.jpg'}"
+        extra: dict = {}
+        if not verified and target.is_file():
+            verified = self._matches_record(target, record)
+            extra = self._keep_unmatched(record, current, incoming, target)
+        else:
+            self._copy_replace(current, target)
+        return {
+            **extra,
+            META_SR_LEGACY: {
+                "file": self._sr_file_info(target, target),
+                "params": dict((record.meta or {}).get("sr") or {}),
+                "archived_at": datetime.now(UTC).isoformat(),
+                "verified": verified,
+            },
+        }
+
+    def _keep_unmatched(self, record: Resource, current: Path, incoming: Path, backup: Path) -> dict:
+        """(fork) 沿用 ``backup`` 时盘上那份的去处 (见 ``_archive_legacy_product``)."""
+        if not self.has_legacy_marker(record) or not current.is_file() or self._matches_record(current, record):
+            return {}
+        extra = (record.meta or {}).get(META_SR_EXTRA)
+        if isinstance(extra, dict) and (kept := self._sr_legacy_path(record, META_SR_EXTRA)) and kept.is_file():
+            return {}  # 已另存过一份: 中途被杀重跑时盘上是写了一半流程的产物, 不再换掉那份
+        digest = self._hash_file(current)
+        if any(other.is_file() and digest == self._hash_file(other) for other in (backup, incoming)):
+            return {}
+        h = _url_hash(record.url)
+        target = self.sr_dir / SR_LEGACY_SUBDIR / h[:2] / f"{h}.{digest[:12]}{current.suffix or '.jpg'}"
+        self._copy_replace(current, target)
+        return {
+            META_SR_EXTRA: {"file": self._sr_file_info(target, target), "archived_at": datetime.now(UTC).isoformat()}
+        }
+
+    @staticmethod
+    def _copy_replace(source: Path, target: Path) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
         tmp = target.with_name(f"{target.stem}.{uuid4().hex}.sr_tmp{target.suffix}")
         try:
-            shutil.copyfile(current, tmp)
+            shutil.copyfile(source, tmp)
             tmp.replace(target)
         finally:
             with suppress(OSError):
                 tmp.unlink(missing_ok=True)
-        return {
-            "file": self._sr_file_info(target, target),
-            "params": dict((record.meta or {}).get("sr") or {}),
-            "archived_at": datetime.now(UTC).isoformat(),
-            "verified": verified,
-        }
+
+    async def _register_legacy(self, url: str, archived: dict) -> bool:
+        """(fork) 另存件先单独提交进记录, 之后才覆盖盘上原文件: 中途被杀也有记录指着它. 记录不在了返回假."""
+        return not archived or await self._patch_meta_locked(url, archived, ())
 
     def is_upscaled(self, record: Resource) -> bool:
         """有有效的超分成品."""
@@ -2299,9 +2481,11 @@ class ResourceStore:
                     detail={"got": got, "expected": expected},
                 )
             try:
-                archived = self._archive_legacy_product(record, dest)  # 写回原图前另存超分结果 (Q148)
+                archived = self._archive_legacy_product(record, dest, part)  # 写回原图前另存超分结果 (Q148)
             except OSError as exc:
                 return RestoreFailure(f"另存旧超分结果失败: {exc}")
+            if not await self._register_legacy(url, archived):  # (fork)
+                return RestoreFailure("资源记录已不存在")
             async with self._write_session() as session:
                 row = (await session.exec(select(Resource).where(Resource.url == url))).first()
                 if row is None:
@@ -2312,8 +2496,6 @@ class ResourceStore:
                 row.meta = {
                     k: v for k, v in (row.meta or {}).items() if k not in {"sr", META_RESTORE_FAIL, META_PLACE_PENDING}
                 }
-                if archived is not None:
-                    row.meta[META_SR_LEGACY] = archived
                 session.add(row)
                 await session.flush()
                 try:
@@ -2339,10 +2521,13 @@ class ResourceStore:
 
     async def derived_dependents(self, src_url: str) -> list[Resource]:
         """以 ``src_url`` 为源的裁切派生资源."""
+        # (fork) locator 以源网址的哈希开头 (``derived_locator``), 按 url 索引取这一段, 不读整张表
+        prefix = derived_locator(src_url, "crop", "")
+        stmt = select(Resource).where(col(Resource.url) >= prefix, col(Resource.url) < f"{prefix[:-1]};")
+        async with self._session() as session:
+            rows = list((await session.exec(stmt)).all())
         return [
-            r
-            for r in await self.list_all()
-            if isinstance(r.meta, dict) and r.meta.get("op") == "crop" and r.meta.get("src") == src_url
+            r for r in rows if isinstance(r.meta, dict) and r.meta.get("op") == "crop" and r.meta.get("src") == src_url
         ]
 
     async def rebuild_derived(self, url: str, producer: Callable[[Path], Awaitable[bool]]) -> str | None:
@@ -2361,9 +2546,11 @@ class ResourceStore:
                     return "重新裁切失败"
                 old_product = self._sr_any_path(record)
                 try:
-                    archived = self._archive_legacy_product(record, dest)  # 旧就地超分的裁切: 重做前另存 (Q148)
+                    archived = self._archive_legacy_product(record, dest, tmp)  # 旧就地超分的裁切: 重做前另存 (Q148)
                 except OSError as exc:
                     return f"另存旧超分结果失败: {exc}"
+                if not await self._register_legacy(url, archived):  # (fork)
+                    return "资源记录已不存在"
                 async with self._write_session() as session:
                     row = (await session.exec(select(Resource).where(Resource.url == url))).first()
                     if row is None:
@@ -2376,8 +2563,6 @@ class ResourceStore:
                         for k, v in (row.meta or {}).items()
                         if k not in {"sr", META_RESTORE_FAIL, META_PLACE_PENDING, META_RECROP}
                     }
-                    if archived is not None:
-                        row.meta[META_SR_LEGACY] = archived
                     session.add(row)
                     await session.flush()
                     try:
@@ -2621,7 +2806,7 @@ class ResourceStore:
                 if plan(rel, src_root, dst_rel, dst_root):
                     record.file_path = dst_rel
                     changed = True
-            for key in ("sr", META_SR_LEGACY):
+            for key in SR_META_KEYS:
                 block = meta.get(key)
                 info = block.get("file") if isinstance(block, dict) else None
                 sr_rel = info.get("path") if isinstance(info, dict) else None
@@ -2691,6 +2876,7 @@ class ResourceStore:
                     .where(
                         (func.json_extract(col(Resource.meta), "$.sr.file.path") == rel)
                         | (func.json_extract(col(Resource.meta), f"$.{META_SR_LEGACY}.file.path") == rel)
+                        | (func.json_extract(col(Resource.meta), f"$.{META_SR_EXTRA}.file.path") == rel)
                     )
                     .limit(1)
                 )
@@ -2709,25 +2895,7 @@ class ResourceStore:
             return 0, 0
         root = root_dir.resolve()
         known = {p for r in await self.list_all() for p in self.registered_products(r)}
-        now = datetime.now(UTC).timestamp()
-        candidates: list[tuple[Path, int]] = []
-        for dirpath, dirnames, filenames in os.walk(root_dir, followlinks=False):
-            here = Path(dirpath)
-            dirnames[:] = [d for d in dirnames if not _is_link_or_junction(here / d)]
-            for name in filenames:
-                path = here / name
-                try:
-                    if _is_link_or_junction(path):
-                        continue
-                    real = path.resolve()
-                    if not real.is_relative_to(root) or real in known:
-                        continue
-                    stat = real.stat()
-                    if now - stat.st_mtime < min_age_seconds:
-                        continue
-                except OSError:
-                    continue
-                candidates.append((real, stat.st_size))
+        candidates = await asyncio.to_thread(_unregistered_files, root_dir, root, known, min_age_seconds)  # (fork)
         removed = freed = 0
         for real, size in candidates:
             if await self._sr_registered(real):

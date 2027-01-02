@@ -151,6 +151,7 @@ export const TASK_TYPES = exhaustiveTuple<TaskType>()(
   "scrape",
   "upscale",
   "r18_import",
+  "r18_rollback",
   "actor_scrape",
   "rescrape",
   "scan_invalid",
@@ -301,6 +302,7 @@ export const CLOUD115_OP_REASONS = exhaustiveTuple<Cloud115OpReason>()(
   "repack",
   "upload",
   "cloud_move",
+  "cloud_task",
 );
 
 export const DOWNLOADABLE_RESOURCES = exhaustiveTuple<DownloadableResource>()(
@@ -447,6 +449,7 @@ export const MANUAL_TASK_TYPES = exhaustiveTuple<ManualTaskType>()(
   "cleanup",
   "upscale",
   "r18_import",
+  "r18_rollback",
   "actor_scrape",
   "rescrape",
   "semantic_index",

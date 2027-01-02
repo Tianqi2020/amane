@@ -24,10 +24,12 @@ import {
   useRedoProvenanceStage,
   useStaleProvenance,
 } from "@/hooks/use-provenance";
+import { QueryError } from "@/components/common/query-error";
 import { extractErrorMessage } from "@/lib/api-error";
 import { ListPagination } from "@/components/common/list-pagination";
 import { SortableTh } from "@/components/common/sortable-th";
 import { useLocalSort } from "@/lib/table-sort";
+import { confirm } from "@/lib/confirm";
 import { toneColor } from "@/lib/ui-colors";
 
 const SHOWN_KEYS = 3;
@@ -63,7 +65,8 @@ interface AffectedFilmsCardProps {
 /** 没有受影响的片时不渲染; 有则默认折叠, 展开后按步骤列出并可只重做该步骤. */
 export function AffectedFilmsCard({ focus }: AffectedFilmsCardProps) {
   const { t, i18n } = useTranslation("settings");
-  const { data: summary, error } = useProvenanceSummary();
+  const summaryQuery = useProvenanceSummary();
+  const { data: summary, error } = summaryQuery;
   const [opened, setOpened] = useState(false);
   const [stage, setStage] = useState<ProvenanceStage | null>(null);
   const [page, setPage] = useState(1);
@@ -108,7 +111,11 @@ export function AffectedFilmsCard({ focus }: AffectedFilmsCardProps) {
 
   const stageLabels = useStageLabels();
 
-  if (error || !summary) return null;
+  // (fork) 读取失败要说出来, 不能整张卡片消失.
+  if (error) {
+    return <QueryError error={summaryQuery.error} onRetry={() => void summaryQuery.refetch()} />;
+  }
+  if (!summary) return null;
   const affectedTotal = summary.stages.reduce((sum, item) => sum + item.stale_settings, 0);
   const codeTotal = summary.stages.reduce((sum, item) => sum + item.stale_code, 0);
   if (affectedTotal === 0 && codeTotal === 0) return null;
@@ -149,10 +156,18 @@ export function AffectedFilmsCard({ focus }: AffectedFilmsCardProps) {
   };
   const submit = () => {
     if (!stage) return;
-    redo.mutate({
-      body: allStale
-        ? { stage, all_stale: true }
-        : { stage, metadata_ids: [...selected].toSorted((a, b) => a - b) },
+    const body = allStale
+      ? { stage, all_stale: true, seen: stale.data?.seen }
+      : { stage, metadata_ids: [...selected].toSorted((a, b) => a - b) };
+    if (stage !== "nfo_write") return redo.mutate({ body });
+    // 这一步按整理任务做, 会挪文件: 先问.
+    const title = t("provenance.redo", { count: selectedCount });
+    void confirm({
+      title,
+      message: t("provenance.redoHint.nfo_write"),
+      confirmLabel: title,
+    }).then((ok) => {
+      if (ok) redo.mutate({ body });
     });
   };
 

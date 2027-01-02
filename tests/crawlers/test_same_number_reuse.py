@@ -16,17 +16,18 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from amane.crawlers.base import Crawler, CrawlerProfile
+from amane.crawlers.editions import strip_edition_markers
 from amane.crawlers.http import HttpClient, RequestError
 from amane.crawlers.models import FetchOptions, FileDuration, MediaMetadata, SearchHint, SearchQuery
 from amane.crawlers.r18dev.repository import select_row_film, several_films
-from amane.crawlers.same_number import Candidate, path_years, select_by_evidence, undecided_scope
+from amane.crawlers.same_number import Candidate, norm_text, path_years, select_by_evidence, undecided_scope
 from amane.crawlers.sites.dmm import DmmCrawler
 from amane.crawlers.sites.javbus import JavBusCrawler
 from amane.enums import SiteName
 from amane.net.errors import FailureKind, RequestFailure
 
 _FIXTURES = Path(__file__).parent / "fixtures"
-_LIB = "\\\\192.168.1.20\\Emby\\100_示例系列\\"
+_LIB = "\\\\192.0.2.20\\media\\示例系列100\\"
 
 
 def _file(minutes: float) -> FileDuration:
@@ -430,3 +431,14 @@ async def test_node_undecided_scopes_do_not_leak_into_each_other() -> None:
         flags = await asyncio.gather(node(True), node(False), node(False))
     assert flags == [True, False, False]
     assert len(outer) == 1
+
+
+@pytest.mark.parametrize(("other", "key"), [("題 出演者", "b"), ("別の題 出演者", None)])
+def test_q566_edition_only_entries_pick_the_closest_runtime(other: str, key: str | None) -> None:
+    """(fork) 同番号条目只差版次附注 (片商写法不同也算): 选片长最接近的; 标题本身不同的仍未定."""
+    title = norm_text(strip_edition_markers("題 出演者 （ブルーレイディスク） 生写真3枚付き"))
+    cands = [
+        Candidate("a", 150, maker="moodyz", year=2025, title=title),
+        Candidate("b", 146, maker="ムーディーズ", year=2025, title=norm_text(other)),
+    ]
+    assert select_by_evidence(cands, _file(146.4)).key == key

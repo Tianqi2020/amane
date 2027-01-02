@@ -19,6 +19,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import structlog
+
+from ... import task_issues
 from ...aggregate.actor_merge import site_group
 from ...crawlers.editions import cid_edition_kind, image_cid, url_names_number
 from ...db.models import (
@@ -32,13 +35,14 @@ from ...enums import MetadataField
 from ...handlers.cover_review import NOT_COMPARABLE_NOTE, POSTER_LOW_KEY, SELF_IDENTIFIED_NOTE, UNVERIFIED_KEY
 from ...lineage import runtime as lineage_runtime
 from ...lineage.guard import lineage_write, note_source
+from ...lineage.image_drift import duga_was_compared
 from ...lineage.store import VALUES
 from ...media.cover_hash import LOW_RESOLUTION_SHORT_SIDE, MISMATCH_DISTANCE, CoverFacts, distance, read_cover
 from ...media.cover_orient import Lift, Size, cached_sizes, comparable, find_lift, is_promo_banner
 from ...media.cover_ratio import short_hash
 from ...media.cover_watermark import is_watermarked_url
 from ...media.dmm_dvd_cover import film_edition_suffix, names_edition_product
-from ...media.duga_cover import cover_identity
+from ...media.duga_cover import identity_cover, is_duga
 from ...media.placeholders import is_placeholder_url
 from .base import RowRejudger
 from .protocol import ApplyResult, RejudgeContext, RejudgeKind, RejudgeOutcome, RejudgeVerdict
@@ -48,6 +52,8 @@ if TYPE_CHECKING:
 
     from ...db.repository import Repository
     from ...media.resource_store import ResourceStore
+
+logger = structlog.get_logger()
 
 ONLY_PLACEHOLDERS_NOTE = "其他站只有占位图, 没有可对照的封面"
 """封面对不上的待审里, 别的站的候选全是「没有图」占位图 (``media.placeholders.is_placeholder_url``): 没有可对照的封面, 撤回."""
@@ -109,6 +115,7 @@ def judge_image(
     number: str | None = None,
     edition_suffix: str | None = None,
     plan: LiftPlan | LiftBlocked | None = None,
+    duga_compared: bool = False,
 ) -> tuple[RejudgeOutcome, str]:
     """一条封面待审的离线判定: (结果, 理由). ``thumb_urls`` 为 ``None`` 表示影片已不存在.
 
@@ -146,7 +153,7 @@ def judge_image(
         return RejudgeOutcome.KEEP, f"主选封面短边 {side} 像素, 仍低于阈值 {LOW_RESOLUTION_SHORT_SIDE}"
     # 探测来的封面身份没有依据 (刮削时标了 ``unverified``): 不自证, 照常按距离重判
     # (与刮削时的自证同口径, 见 ``handlers/cover_review``: 封面网址带番号, 或是这部片这个版次的 DMM 商品图 ``names_edition_product``)
-    identity_url = cover_identity(thumb_urls)  # 主选换成 DUGA 大图的按原封面认; 主选就是 ``thumb_urls`` 第一张 (见上)
+    identity_url = identity_cover(thumb_urls, compared=duga_compared)  # 主选就是 ``thumb_urls`` 第一张 (见上)
     self_identified = (
         bool(number)
         and (
@@ -208,7 +215,9 @@ async def lift_exclusions(meta: Metadata) -> set[str] | None:
             VALUES,
             {"metadata_id": meta.id, "variant": meta.variant or "", "field": str(MetadataField.THUMB_URLS)},
         )
-    except Exception:  # 第二层读失败不挡重审, 只是不提前
+    except Exception as exc:  # 第二层读失败不挡重审, 只是不提前
+        logger.warning("cover rejudge: lineage read failed, lift skipped", metadata_id=meta.id, exc_info=True)
+        task_issues.warn("封面重审读第二层记录", meta.number, exc)  # (fork)
         return None
     if not rows:
         return None
@@ -462,8 +471,15 @@ class ImageRejudger(RowRejudger):
             assert row.id is not None
             meta = metas.get(row.metadata_id)
             plan = plans.get(row.metadata_id)
+            primary_url = meta.thumb_urls[0] if meta is not None and meta.thumb_urls else None
+            compared = (
+                primary_url is not None
+                and is_duga(primary_url)
+                and await duga_was_compared(lineage_runtime.get_store(), row.metadata_id, primary_url)
+            )
             outcome, reason = judge_image(
                 row,
+                duga_compared=compared,
                 thumb_urls=list(meta.thumb_urls) if meta is not None else None,
                 keep_existing=keep_existing,
                 number=meta.number if meta is not None else None,

@@ -90,12 +90,18 @@ class SessionStore:
         self._wake.set()
 
     def write_meta(self, meta: dict[str, Any]) -> None:
-        self._meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp = self._meta_path.with_suffix(".json.tmp")  # (fork) 写一半被杀不能毁掉原文件
+        tmp.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(self._meta_path)
 
     def read_meta(self) -> dict[str, Any]:
         if not self._meta_path.is_file():
             return {}
-        return json.loads(self._meta_path.read_text(encoding="utf-8"))
+        try:
+            return json.loads(self._meta_path.read_text(encoding="utf-8"))
+        except ValueError as e:  # (fork) 写坏的旧文件当空处理, 会话照常能开
+            logger.warning("session meta unreadable", session=self._meta_path.parent.name, error_type=type(e).__name__)
+            return {}
 
     def read_events(self) -> Sequence[TraceRow]:
         """按顺序读出可解析的行; 返回值是内部缓存, 调用方不得修改.
@@ -128,6 +134,7 @@ class SessionStore:
                         "回放行无法解析, 已丢弃",
                         path=str(self._events_path),
                         line=line[:200].decode(errors="replace"),
+                        exc_info=True,
                     )
         return self._rows_cache
 

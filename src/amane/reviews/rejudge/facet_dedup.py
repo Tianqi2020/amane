@@ -27,8 +27,10 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
+import structlog
 from pydantic import ValidationError
 
+from ... import task_issues
 from ...aggregate.actor_dup import (
     NO_CROSS_CREDIT_REASON,
     ActorDupInput,
@@ -73,6 +75,8 @@ from .protocol import (
     RejudgeOutcome,
     RejudgeVerdict,
 )
+
+logger = structlog.get_logger()
 
 WITHDRAW_PREFIX = "重审撤回: "
 _UNTRUSTED = UNTRUSTED_STATUSES
@@ -228,7 +232,7 @@ class FacetDedupRejudger(RowRejudger):
         if not masked or not fulls:
             return RejudgeOutcome.KEEP, "组里没有「打码 / 通配写法 + 完整写法」, 重审不处理", {}
         hot = self._hot.unmask
-        options = UnmaskOptions(lexicon_auto=hot.lexicon_auto, maker_masks=hot.maker_masks, minor_words=hot.minor_words)
+        options = UnmaskOptions(lexicon_auto=hot.lexicon_auto, maker_masks=hot.maker_masks)
         live = {e.name: e for e in await self._repo.list_facet_dedup_entities(row.kind)}
         gone = [n for n in row.names if n not in live]
         if gone:
@@ -598,12 +602,18 @@ class FacetDedupRejudger(RowRejudger):
                 status=FacetDedupStatus.AUTO_MERGED,
                 rejudge_log={"task_id": ctx.task_id, "kind": self.kind.value, "reason": verdict.reason},
             )
-        except ValueError:
-            return ApplyResult(applied=False)  # 写锁内发现已不是待审
+        except ValueError as exc:
+            current = (await ctx.repo.rejudge_rows(self.table, ids=[verdict.row_id]) or [None])[0]
+            if current is None or current.status is not FacetDedupStatus.PENDING:
+                return ApplyResult(applied=False)  # 写锁内发现已不是待审
+            logger.warning("facet dedup rejudge merge failed", review_id=verdict.row_id, exc_info=True)
+            task_issues.warn("分类合并重审", verdict.subject, exc)
+            return ApplyResult(applied=False)
         if merged is None:
             return ApplyResult(applied=False)
         follow_ups: list[dict[str, Any]] = [{"merged_review": verdict.row_id}]
-        if ctx.sync_nfo:  # 用户在确认框里勾选了「合并后同步 NFO」才排; 默认不排
+        # 确认框里勾了「合并后同步 NFO」、设置也开着同步才排; 否则只把这些 NFO 标成需要重写
+        if ctx.sync_nfo and ctx.hot.facet_dedup.sync_nfo:
             payload = nfo_sync_payload(merged.change.renames, merged.change.metadata_ids)
             if payload is not None:
                 task = await ctx.repo.create_task(TaskType.NFO_FIELD_SYNC, payload, priority=-1)

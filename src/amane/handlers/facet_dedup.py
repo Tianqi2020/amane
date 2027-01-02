@@ -40,15 +40,16 @@ import structlog
 from ..aggregate.actor_dup import profile_evidence
 from ..aggregate.maker_composite import NormalizedMakers, parse_composite
 from ..aggregate.maker_composite import _key as _composite_key
+from ..aggregate.series_gate import SeriesCensus, not_a_series_reason
 from ..aggregate.unmask import (
     MAKER_SITES,
     MASK_CHARS,
     STORE_SITES,
     Lexicon,
     UnmaskOptions,
-    UnmaskStatus,
     load_lexicon,
     mask_runs,
+    reference_picks,
     unmask_text,
     wildcard_either,
     wildcard_equal,
@@ -341,6 +342,16 @@ _SEPARATOR_MASKS = frozenset("×*")
 """只由这两个字组成的打码段多半是分隔符或品牌写法 (「美脚×競泳水着」), 词表认不出时不当打码提."""
 
 
+def _used_by_another_film(census: SeriesCensus, name: str, films: Sequence[SeriesFilm]) -> bool:
+    """(fork, Q331) 系列闸 (清单 A-21) 认它是系列: 库外另有作品 (来源站系列页列出的) 用这个系列名, 且过得了系列闸."""
+    own = {film.number.upper() for film in films}
+    listed = any(n.upper() not in own for n in census.films.get(match_key(name), {}))
+    return listed and all(
+        not_a_series_reason(name, titles=[film.title], tags=[], census=census, number=film.number) is None
+        for film in films
+    )
+
+
 @dataclass(frozen=True)
 class MaskMatch:
     """一个打码写法与库里通配一致的完整写法. ``auto`` 为真: 词表唯一还原成的就是那唯一的完整写法, 可以自动合并."""
@@ -403,7 +414,9 @@ def mask_candidates(
             continue
         name = max(by_key[key], key=lambda e: (e.count, -e.id)).name
         restored, spans = unmask_text(name, {}, options, lex)
-        lexicon_key = match_key(restored) if spans and all(s.status is UnmaskStatus.APPLIED for s in spans) else None
+        # 分类名只拿词表选出的字当匹配键 (不是填值), 作参考的选字也算 (Q406)
+        restored, settled = reference_picks(restored, spans)
+        lexicon_key = match_key(restored) if settled else None
         masked = frozenset(e.name for e in by_key[key])
         if lexicon_key is not None and fulls == [lexicon_key]:
             full = frozenset(e.name for e in by_key[lexicon_key])
@@ -730,6 +743,8 @@ class _Run:
         """写法变体候选组 → 依据: 这类组一律进人工审核."""
         self.readings: Mapping[str, Sequence[Reading]] = {}
         """汉字名字的外部读音 (复用给大模型组的自动合并前核对)."""
+        self.readings_failed = False
+        """(fork) 读音没取到 (r18 镜像读不出): 凭读音提过的待审这次看不到, 不能整体替换掉."""
         self.merged: set[str] = set()
         """本次已自动合并掉的名字."""
         self.distinct_groups: set[frozenset[str]] = set()
@@ -799,6 +814,7 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             deterministic_only=payload.deterministic_only,
             sync_nfo=payload.sync_nfo,
         )
+        await self._repo.refresh_facet_match_keys(payload.kind)  # (fork, Q534) 归一规则改过后存量键要跟上
         declined = await self._repo.list_facet_dedup_declined(payload.kind)
         entities = await self._repo.list_facet_dedup_entities(payload.kind)
         if payload.kind == FacetKind.SERIES and await self._strip_custom_markers(run, entities, declined):
@@ -907,7 +923,7 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         ]
         if run.kind is not FacetKind.ACTOR:
             run.pending = [(draft, counts) for draft, counts in run.pending if not _names_empty(draft.names, counts)]
-        if run.unattended:
+        if run.unattended or run.readings_failed:  # (fork)
             for draft, _counts in run.pending:
                 await self._repo.add_pending_facet_dedup(draft)
             await self._repo.withdraw_stale_pending_facet_dedup(
@@ -928,7 +944,11 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         self, run: _Run, entities: Sequence[FacetDedupEntity], declined: Sequence[frozenset[str]]
     ) -> list[frozenset[str]]:
         """算出写法变体候选 (记进 ``run.variants``), 返回没被用户判过「不是同一个」的组."""
-        run.readings = await self._readings(run.kind, entities)
+        try:
+            run.readings = await self._readings(run.kind, entities)
+        except Exception:  # (fork) 读音没取到: 这次少一类依据, 待审只追加不整体替换 (``_save_pending``)
+            logger.warning("facet dedup readings unavailable", kind=str(run.kind), exc_info=True)
+            run.readings, run.readings_failed = {}, True
         groups = []
         for found in find_variant_groups(
             [e.name for e in entities], run.readings, weights={e.name: e.count for e in entities}
@@ -1234,7 +1254,7 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             verdict = None
             if masked_dmm:
                 if len(fulls) == 1:
-                    block = self._restore_block(fulls[0].name, [e.name for e in members if e.name != fulls[0].name])
+                    block = self._restore_block()
                     verdict = decide_name(
                         [e.name for e in members if e.name != fulls[0].name],
                         fulls[0].name,
@@ -1264,17 +1284,12 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             )
             await self._auto_merge(run, draft, canonical)
 
-    def _restore_block(self, full: str, masked: Sequence[str]) -> str:
+    def _restore_block(self) -> str:
         """(fork) 还原成完整写法前的开关检查 (与打码查重同一套): 返回挡住的原因, 空串是可以.
 
-        - 「还原打码」总开关 (``unmask.enabled``) 关着不还原;
-        - 打码处还原出涉及未成年的词 (``Lexicon.minor``, 全名里有而打码写法里没有) 且 ``unmask.minor_words`` 关着不还原."""
+        「还原打码」总开关 (``unmask.enabled``) 关着不还原."""
         if not self._hot.unmask.enabled:
             return "还原打码的开关关着"
-        if not self._hot.unmask.minor_words:
-            minor = [w for w in load_lexicon().minor if w in full and not all(w in m for m in masked)]
-            if minor:
-                return f"还原出涉及未成年的词「{minor[0]}」, 设置里关了这类词的自动还原"
         return ""
 
     async def _merge_series_id(
@@ -1304,7 +1319,6 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
                 options = UnmaskOptions(
                     lexicon_auto=self._hot.unmask.lexicon_auto,
                     maker_masks=self._hot.unmask.maker_masks,
-                    minor_words=self._hot.unmask.minor_words,
                 )
                 names_here = {e.name for e in members}
                 matches = [m for m in mask_candidates(list(members), options) if (m.masked | m.full) >= names_here]
@@ -1323,7 +1337,7 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
                     fulls[0].name,
                     dmm_masked,
                     run.film_titles,
-                    restore_block=self._restore_block(fulls[0].name, masked_names),
+                    restore_block=self._restore_block(),
                 )
                 keep = naming.canonical
                 await self._record_group(
@@ -1444,7 +1458,7 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
     ) -> None:
         """(fork) 只差装饰符号 (☆ ★ ♪ ♡ ※ 等, 见 ``decor_key``) 的写法直接合并 (用户 2026-12-18 定: 「サマンサ☆田畑」与「サマンサ★田畑」直接合并).
 
-        导演、片商、发行商做; 名字很短 (3 个字以内) 的片商 / 发行商仍进待审, 与 ``_merge_variant_key`` 同口径."""
+        导演、片商、发行商做; 短名字也照并 (清单 C-02 / Q584: 没有这条例外)."""
         groups: dict[str, list[FacetDedupEntity]] = defaultdict(list)
         for entity in entities:
             if not any(c in entity.name for c in MASK_CHARS):
@@ -1453,10 +1467,8 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             members = groups[key]
             if len({e.name for e in members}) < 2:
                 continue
-            reason, auto = "写法只差装饰符号 (☆ ★ ♪ 等), 是同一个名字", True
-            if run.kind in (FacetKind.STUDIO, FacetKind.PUBLISHER) and len(key) <= 3:
-                reason, auto = f"{reason}; 但名字很短 (3 个字以内), 需要人工确认", False
-            await self._record_group(run, members, declined, reason=reason, source=FacetDedupSource.KEY, auto=auto)
+            reason = "写法只差装饰符号 (☆ ★ ♪ 等), 是同一个名字"
+            await self._record_group(run, members, declined, reason=reason, source=FacetDedupSource.KEY, auto=True)
 
     async def _merge_reading_note(
         self, run: _Run, entities: Sequence[FacetDedupEntity], declined: Sequence[frozenset[str]]
@@ -1625,11 +1637,12 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
 
         这类待审不能合并 (合并要至少两个写法), 只能「不是同一个」驳回 = 确认这个系列名没问题, 以后不再提."""
         films = await self._repo.list_series_title_films()
+        census = await self._repo.series_census()  # (fork, Q331) 来源站系列页列出的作品
         for entity in await self._live(run):
             if entity.name in run.merged or frozenset([entity.name]) in declined:
                 continue  # 单名只认完全相同的驳回 (驳回 {A, B} 不代表 A 单独没问题)
             series_films = [SeriesFilm(n, t, a) for n, t, a in films.get(entity.name, [])]
-            known = bool(run.series_ids.get(entity.name))
+            known = bool(run.series_ids.get(entity.name)) or _used_by_another_film(census, entity.name, series_films)
             problem = series_name_problem(entity.name, series_films, is_known_series=known)
             if problem is None:
                 continue
@@ -1844,7 +1857,6 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         options = UnmaskOptions(
             lexicon_auto=self._hot.unmask.lexicon_auto,
             maker_masks=self._hot.unmask.maker_masks,
-            minor_words=self._hot.unmask.minor_words,
         )
         by_name = {entity.name: entity for entity in entities}
         for match in mask_candidates(entities, options):
@@ -2245,7 +2257,7 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         """(fork) 大模型成组的待审行是否带「原自动合并的护栏」: 命中的不进「建议批量确认」(逐条看), 界面显示原因. 空串 = 没有护栏命中.
 
         ``pruned`` 剔过成员的组 (把握度不再适用) / ``variant`` 任意两个名字有写法变体依据 / ``studio`` 系列片商集合不相交 /
-        ``id`` DMM 系列编号没有相同的 / ``declined`` 与用户判过不是同一个的集合重叠两个以上."""
+        ``id`` DMM 系列编号没有相同的 / ``declined`` 与用户判过不是同一个的集合重叠两个以上 / ``readings`` 读音没取到而组里有汉字名."""
         if pruned:
             return "pruned"
         if cls._has_variant_evidence(run, names):
@@ -2256,6 +2268,8 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             return "id"
         if cls._overlaps_declined(names, declined):
             return "declined"
+        if run.readings_failed and any(has_han(name) for name in names):  # (fork) 读音没取到: 汉字名少了一道核对
+            return "readings"
         return ""
 
     @classmethod

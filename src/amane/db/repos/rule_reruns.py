@@ -181,6 +181,21 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
             for meta in rows:
                 yield meta
 
+    async def list_raws_with_sources(self, metadata_ids: Sequence[int]) -> dict[int, tuple[dict, dict]]:
+        """条目 id -> (来源快照 ``raw``, 字段来源 ``field_sources``), 按批一次读; 不存在的不出现."""
+        out: dict[int, tuple[dict, dict]] = {}
+        async with self._session() as session:
+            for chunk in chunks(list(metadata_ids)):
+                rows = await session.exec(
+                    select(col(Metadata.id), col(Metadata.raw), col(Metadata.field_sources)).where(
+                        col(Metadata.id).in_(chunk)
+                    )
+                )
+                for metadata_id, raw, sources in rows.all():
+                    if metadata_id is not None:
+                        out[metadata_id] = (raw or {}, sources or {})
+        return out
+
     async def iter_live_raws(self) -> AsyncIterator[tuple[int, list[str], dict]]:
         """没弃置的影片 (id, 标签, raw), 按 id 分批读."""
         last = 0
@@ -201,6 +216,59 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
                 if metadata_id is not None and raw:
                     yield metadata_id, tags or [], raw
 
+    async def iter_live_covers(self) -> AsyncIterator[tuple[int, str, str, str | None, str | None]]:
+        """(fork) 没弃置的影片 (id, 番号, 版本, 首张封面网址, 首张海报网址), 按 id 分批读."""
+        last = 0
+        while True:
+            async with self._session() as session:
+                rows = (
+                    await session.exec(
+                        select(Metadata)
+                        .where(col(Metadata.id) > last, col(Metadata.discarded_at).is_(None))
+                        .order_by(col(Metadata.id))
+                        .limit(500)
+                    )
+                ).all()
+            if not rows:
+                return
+            last = rows[-1].id or last
+            for meta in rows:
+                if meta.id is not None:
+                    thumb, poster = next(iter(meta.thumb_urls or []), None), next(iter(meta.poster_urls or []), None)
+                    yield meta.id, meta.number, meta.variant or "", thumb, poster
+
+    async def urls_with_image(self, urls: Collection[str]) -> set[str]:
+        """(fork) 这些网址里有资源记录、且没打占位图标记的."""
+        ordered = list(urls)
+        found: set[str] = set()
+        async with self._session() as session:
+            for start in range(0, len(ordered), 500):
+                stmt = select(col(Resource.url), col(Resource.meta)).where(
+                    col(Resource.url).in_(ordered[start : start + 500])
+                )
+                found |= {url for url, meta in (await session.exec(stmt)).all() if "placeholder" not in (meta or {})}
+        return found
+
+    async def iter_live_texts(self) -> AsyncIterator[tuple[int, str, str, dict]]:
+        """(fork) 没弃置的影片 (id, 标题, 简介, raw), 按 id 分批读."""
+        last = 0
+        while True:
+            async with self._session() as session:
+                rows = (
+                    await session.exec(
+                        select(col(Metadata.id), col(Metadata.title), col(Metadata.plot), col(Metadata.raw))
+                        .where(col(Metadata.id) > last, col(Metadata.discarded_at).is_(None))
+                        .order_by(col(Metadata.id))
+                        .limit(500)
+                    )
+                ).all()
+            if not rows:
+                return
+            last = rows[-1][0] or last
+            for metadata_id, title, plot, raw in rows:
+                if metadata_id is not None:
+                    yield metadata_id, title or "", plot or "", raw or {}
+
     async def coverless_raws(self) -> list[tuple[int, dict]]:
         """(fork) 封套与海报都空、没弃置的影片 (id, raw)."""
         async with self._session() as session:
@@ -216,6 +284,21 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
                 )
             ).all()
         return [(metadata_id, raw or {}) for metadata_id, raw in rows if metadata_id is not None]
+
+    async def coverless_stills(self) -> list[tuple[int, dict[str, list[str]]]]:
+        """(fork, Q625) 封套空着 (海报有没有不论)、有剧照、没弃置的影片 (id, 剧照分组)."""
+        async with self._session() as session:
+            rows = (
+                await session.exec(
+                    select(col(Metadata.id), col(Metadata.extrafanart_urls))
+                    .where(
+                        col(Metadata.discarded_at).is_(None),
+                        func.json_array_length(func.coalesce(col(Metadata.thumb_urls), "[]")) == 0,
+                    )
+                    .order_by(col(Metadata.id))
+                )
+            ).all()
+        return [(metadata_id, stills) for metadata_id, stills in rows if metadata_id is not None and stills]
 
     async def metadata_ids_sourced_from(self, site: str, field: str | None = None) -> set[int]:
         """没弃置、``field`` (不给: 任一字段) 的取值来源记为 ``site`` (含带语言后缀的键, 含逗号分隔的多来源里任一项) 的影片 id."""
@@ -859,6 +942,7 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
     ) -> bool:
         """(fork) 重新解析出的站点快照换进 ``Actor.raw``; 库里这份已经不是 ``old`` (刚重抓过) 时不动, 返回 ``False``."""
         async with self._write_session() as session:
+            await acquire_write_lock(session)
             actor = await session.get(Actor, actor_id)
             if actor is None or (actor.raw or {}).get(site) != old:
                 return False

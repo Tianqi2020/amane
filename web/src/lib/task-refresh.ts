@@ -43,6 +43,7 @@ const SERIES_UNRELATED_TASK_TYPES: ReadonlySet<string> = new Set<TaskType>([
   "video_info_backfill",
   // 只写来源库、第二层、索引、账本; 或只读
   "r18_import",
+  "r18_rollback",
   "sources_backfill",
   "sources_pages_check",
   "lineage_backfill",
@@ -88,6 +89,7 @@ const MEDIA_UNRELATED_TASK_TYPES: ReadonlySet<string> = new Set<TaskType>([
   "discard_movie_nfo",
   "discard_data_pack",
   "r18_import",
+  "r18_rollback",
   "sources_backfill",
   "sources_pages_check",
   "lineage_backfill",

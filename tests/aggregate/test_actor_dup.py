@@ -1026,3 +1026,26 @@ def test_full_width_and_half_width_spellings_are_compared_by_their_match_key() -
     assert group.verdict is Verdict.STRONG and set(group.members) == {1, 2}
     alone = _only(judge_actor_duplicates([_a(1, "ASUKA", ids=ids), _a(2, "ＡＳＵＫＡ", ids=ids)]))
     assert alone.verdict is Verdict.WEAK  # 没有共同作品: 仍待审, 但两个写法认成同一个名字
+
+
+@pytest.mark.parametrize(
+    ("body", "kind"),
+    [
+        ({"height": 158, "bust": 89, "waist": 58, "hip": 98}, WeakKind.CONTRADICTORY),
+        ({}, WeakKind.DIFFERENT),  # 生日一项不算矛盾
+    ],
+)
+def test_ids_apart_but_identical_profile_is_left_to_a_person(body: dict[str, int], kind: WeakKind) -> None:
+    """(fork, 用户 12-30) 站点编号不同而完整生日与身高三围都一样: 依据互相矛盾, 不记「不是同一人」."""
+    actors = [
+        _a(
+            i,
+            name,
+            site_ids={"javdb": {"javdb": ident}, "avbase": {"avbase": ident}},
+            source_urls={"gfriends": "https://github.com/gfriends/gfriends/blob/master/Content/a/same.jpg"},
+            birthday="1998-07-29",
+            body=body,
+        )
+        for i, name, ident in ((1, "甲野花子", "a1"), (2, "乙川春香", "b2"))
+    ]
+    assert _only(judge_actor_duplicates(actors)).weak_kind is kind

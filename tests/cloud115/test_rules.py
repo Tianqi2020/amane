@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+from amane.aggregate import tunables
 from amane.cloud115 import web_api
 from amane.cloud115.api import (
     Cloud115ListApi,
@@ -37,7 +38,7 @@ from amane.cloud115.classify import (
 )
 from amane.cloud115.session_store import clear_session, load_session, save_session, session_path
 from amane.cloud115.web_api import WebApi, check, parse_app_entry, parse_page, parse_recycled, parse_web_entry
-from amane.config.manager import Cloud115Config
+from amane.config.manager import Cloud115Config, HotSettings
 from amane.handlers.cloud115 import build_web_api
 from amane.javlibrary_sync.codes import fold_key
 
@@ -370,6 +371,37 @@ async def test_web_api_resends_only_reads(
     finally:
         await api.close()
     assert (len(calls), slept) == (sent, waits)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_web_api_retry_waits_follow_the_settings(monkeypatch: pytest.MonkeyPatch) -> None:  # (fork, Q576)
+    async def fake_request(http: object, method: str, url: str, **kwargs: Any) -> dict[str, Any]:
+        raise Unreachable("连不上 115: Timeout")
+
+    slept: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        slept.append(seconds)
+
+    monkeypatch.setattr(web_api, "request_json", fake_request)
+    session = Session(
+        cookies={"UID": "1_A1_x"},
+        user_id="1",
+        user_name=None,
+        app=Cloud115LoginApp.TV,
+        logged_in_at=datetime.now(UTC),
+    )
+    hot = HotSettings()
+    hot.cloud115.read_retry_waits = "1,2,3"
+    tunables.bind(lambda: hot)
+    api = WebApi(session, gap=(0.0, 0.0), sleep=fake_sleep, retry_waits=web_api.RETRY_WAITS)
+    try:
+        with pytest.raises(Unreachable):
+            await api.list_page("0", 0, 10)
+    finally:
+        tunables.bind(None)
+        await api.close()
+    assert slept == [1.0, 2.0, 3.0]
 
 
 @pytest.mark.asyncio(loop_scope="function")

@@ -19,9 +19,15 @@ from amane.db.models import (
     TaskType,
 )
 from amane.enums import Language, MetadataField
-from amane.handlers import ActorOverviewTranslatePayload, translate_terms, translation_rejudge
+from amane.handlers import ActorOverviewTranslatePayload, rule_targets, translate_terms, translation_rejudge
 from amane.handlers.translate_terms import KnownNames, actor_terms, known_names_in
-from amane.handlers.translation_rejudge import ENTITY_REPAIR_ID, LANGUAGE_ID, REJUDGE_ID, rejudge_translations
+from amane.handlers.translation_rejudge import (
+    ENTITY_REPAIR_ID,
+    LANGUAGE_ID,
+    NAME_COUNT_ID,
+    REJUDGE_ID,
+    rejudge_translations,
+)
 from amane.lineage.guard import lineage_write
 from amane.lineage.rule_reruns import rerun_rule_ids
 from amane.lineage.store import LINEAGE_DB_NAME, LineageStore
@@ -190,12 +196,12 @@ async def test_entity_repair_keeps_a_plot_written_meanwhile(repo: Repository, mo
 
 @pytest.mark.asyncio
 async def test_misjudged_overviews_are_requeued_once(repo: Repository, store: LineageStore) -> None:
-    """整库重判做过的库: 只挑现判为英文 / 中文而记下的不是的, 和被判「答的不是译文」的; ok 的与别的改判不动."""
+    """整库重判做过的库: 只挑现判为英文 / 中文而记下的不是的、记成中文不用译而现判日文的, 和被判「答的不是译文」的; ok 的不动."""
     ok, mixed, failed = await _translated_actors(repo, ("山田花子", "鈴木夏美", "佐藤春子"))
     english = await _actor(repo, "Ena", "Ena (惠奈) is a Japanese adult video actress from Chiba.", url=None)
     for actor_id, status, lang, error in (
         (english, OverviewTranslationStatus.SKIPPED, None, None),
-        (mixed, OverviewTranslationStatus.SKIPPED, "zh", None),  # 现判 ja: 不是这次改判的, 不动
+        (mixed, OverviewTranslationStatus.SKIPPED, "zh", None),  # (fork) 现判 ja: 页面上是没译的日文, 重排
         (failed, OverviewTranslationStatus.FAILED, "ja", "invalid_output"),
     ):
         actor = await repo.get_actor(actor_id)
@@ -214,11 +220,11 @@ async def test_misjudged_overviews_are_requeued_once(repo: Repository, store: Li
 
     await rejudge_translations(repo, store, _hot())
 
-    assert await _queued(repo) == sorted([english, failed])
+    assert await _queued(repo) == sorted([english, mixed, failed])
     assert ok not in await _queued(repo)
     assert LANGUAGE_ID in await rerun_rule_ids(store)
     await rejudge_translations(repo, store, _hot())
-    assert await _queued(repo) == sorted([english, failed])
+    assert await _queued(repo) == sorted([english, mixed, failed])
 
 
 @pytest.mark.asyncio
@@ -296,3 +302,76 @@ async def test_failed_taglines_are_judged_again_once(repo: Repository, store: Li
     assert records["Japanese model"].translated_text == "日本模特"
     await rejudge_translations(repo, store, _hot())
     assert await _queued(repo) == sorted([named, bio])
+
+
+@pytest.mark.asyncio
+async def test_rejudge_picks_up_cast_alias_and_signature(repo: Repository, store: LineageStore) -> None:
+    """(fork) Q518: 重判与刮削同一口径, 本片演员的别名写在原文里而译文里没了的要排队."""
+    actor_id = await _actor(repo, "架空ありさ", None)
+    await repo.update_actor(actor_id, aliases=["サリー"])
+    meta = await _film(repo, "AAA-002", "调查官萨利回国了。")
+    await repo.update_metadata(
+        meta, raw={"dmm": {"plot": "捜査官サリーが帰国した。"}}, field_sources={"plot": "dmm"}, actors=["架空ありさ"]
+    )
+    await rejudge_translations(repo, store, _hot())
+    assert [t.payload["number"] for t in await repo.list_tasks(task_types=[TaskType.SCRAPE])] == ["AAA-002"]
+
+
+@pytest.mark.asyncio
+async def test_skipped_bio_now_judged_japanese_is_queued(repo: Repository, store: LineageStore) -> None:
+    """(fork) Q528: 记成中文不用译、现在判为日文的, 语言改判后也要重排."""
+    bio = "仔细一看真可爱！ \U0001fa75 本ﾘﾌﾟは気まぐれ来た人とお仕事のみ返信"
+    actor_id = await _actor(repo, "架空つむぎ", bio)
+    await repo.save_overview_translation(
+        actor_id,
+        expected_overview=bio,
+        record=ActorOverviewTranslation(
+            actor_id=actor_id,
+            source_hash=source_hash(bio),
+            status=OverviewTranslationStatus.SKIPPED,
+            source_lang="zh",
+            target_lang=Language.ZH_CN,
+            attempts=0,
+        ),
+    )
+    await translation_rejudge._mark(store, REJUDGE_ID)
+    await translation_rejudge._mark(store, ENTITY_REPAIR_ID)
+    await rejudge_translations(repo, store, _hot())
+    assert await _queued(repo) == [actor_id]
+
+
+@pytest.mark.asyncio
+async def test_films_missing_an_angle_word_are_selected(repo: Repository, store: LineageStore) -> None:
+    """(fork) Q528: 译文记录里有、库里简介缺了的尖括号词."""
+    lost = await _film(repo, "AAA-001", "专属合作作品。")
+    kept = await _film(repo, "AAA-002", "<Das>专属合作作品。")
+    rows = [
+        {"metadata_id": i, "output": "<Das>专属合作作品。", "input_sha256": str(i), "output_sha256": str(i)}
+        for i in (lost, kept)
+    ]
+    for number, row in zip(("AAA-001", "AAA-002"), rows, strict=True):
+        await store.record_translation_batch([(number, "", str(MetadataField.PLOT), [row], "t")], source="test")
+    assert await rule_targets.MOVIE_TARGETS["angle-word-restore"](repo, store, None) == {lost}
+
+
+@pytest.mark.asyncio
+async def test_judged_library_queues_only_rewritten_names_once(repo: Repository, store: LineageStore) -> None:
+    """(Q602) 整库重判做过的库只补挑「名别处保住、这处被改写」的片; 别的毛病不重排."""
+    rows = (
+        ("AAA-001", "涼子は来た。俺は涼子を呼ぶ。", "涼子来了。我呼唤凉子。"),
+        ("AAA-002", "涼子は65歳。俺は涼子を呼ぶ。", "涼子上了年纪。我呼唤涼子。"),
+    )
+    for number, source, shown in rows:
+        meta = await _film(repo, number, shown)
+        await repo.update_metadata(
+            meta, raw={"dmm": {"plot": source}}, field_sources={"plot": "dmm"}, actors=["架空涼子"]
+        )
+    await repo.update_actor(await _actor(repo, "架空涼子", None), aliases=["涼子"])
+    await translation_rejudge._mark(store, REJUDGE_ID)
+    await translation_rejudge._mark(store, LANGUAGE_ID)
+
+    for _ in range(2):
+        await rejudge_translations(repo, store, _hot())
+        tasks = await repo.list_tasks(task_types=[TaskType.SCRAPE])
+        assert [t.payload["number"] for t in tasks] == ["AAA-001"]
+    assert NAME_COUNT_ID in await rerun_rule_ids(store)

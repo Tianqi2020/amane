@@ -29,8 +29,10 @@
   "status": {
     "ok": "Reachable",
     "failed": "Unreachable",
-    "skipped": "Not probed"
+    "skipped": "Not probed",
+    "not_found": "Page missing"
   },
+  "notFoundHint": "Reachable, but the probe address has no such page",
   "skip": {
     "unknown_source": "Source is unknown or disabled",
     "no_http_upstream": "This source reads from an offline mirror, not over HTTP",

@@ -15,6 +15,7 @@ from .cache import ResultCache
 from .executor import QueryExecutor
 from .external import ToolSpec, build_registry
 from .naming import generate_title
+from .path_mask import PathMaskCapability  # (fork)
 from .rows import CancelledRow, no_approvals
 from .runtime import build_agent, build_model, parse_session_thinking
 from .sql import ReadonlySqlSandbox
@@ -39,6 +40,8 @@ class AgentService:
     config: AgentConfig
     sandbox: ReadonlySqlSandbox = field(init=False)
     executor: QueryExecutor = field(init=False)
+    path_mask: PathMaskCapability = field(init=False, repr=False)
+    """(fork) 整个进程一个: 重建 agent 时沿用占位符对照."""
     agent: Agent[AgentDeps, str | DeferredToolRequests] | None = field(init=False, default=None)
     naming_model: Model | None = field(init=False, default=None)
     _tool_registry: dict[str, ToolSpec] | None = field(init=False, default=None, repr=False)
@@ -54,6 +57,7 @@ class AgentService:
     def __post_init__(self) -> None:
         self.sandbox = ReadonlySqlSandbox(self.db_path)
         self.executor = QueryExecutor(self.sandbox, self.cache)
+        self.path_mask = PathMaskCapability(self.data_dir / "agent" / "path_mask.key")  # (fork)
         self.rebuild(self.config)
 
     @property
@@ -66,7 +70,7 @@ class AgentService:
     def rebuild(self, config: AgentConfig) -> None:
         self.config = config
         self.cache.configure(ttl_s=config.result_cache_ttl_s, max_entries=config.result_cache_max_entries)
-        self.agent = build_agent(config)
+        self.agent = build_agent(config, path_mask=self.path_mask)
         self.naming_model = build_model(config) if config.api_key else None
         self._evict_stores()
 

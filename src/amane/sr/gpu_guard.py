@@ -36,6 +36,7 @@ _NON_LLM_TASKS = (
     "discard",
     "discard_restore",
     "r18_import",
+    "r18_rollback",  # (fork)
     "facet_names_sync",
     "outputs_check",
     "outputs_stale_check",  # (fork) 只读清单 / 第二层 / 主库, 不调模型
@@ -215,13 +216,15 @@ class GpuGate:
         """(fork) 最近一次 ``wait`` 停下时, 查不到状态 / 卸载没成功的原因."""
 
     async def translation_busy(self) -> bool:
-        """有 (不在 ``_NON_LLM_TASKS`` 里的) 任务排队或在跑."""
+        """有 (不在 ``_NON_LLM_TASKS`` 里的) 任务排队或在跑; (fork, Q556) 暂缓类型的排队任务要等放行, 不算."""
         from ..db.models import TaskStatus
 
-        tasks = await self._repo.list_tasks(
-            statuses=[TaskStatus.QUEUED, TaskStatus.RUNNING], task_types=llm_task_types(), limit=1
-        )
-        return bool(tasks)
+        types = llm_task_types()
+        waiting = [t for t in types if t not in self._config.worker.held_types]
+        for statuses, wanted in (([TaskStatus.RUNNING], types), ([TaskStatus.QUEUED], waiting)):
+            if await self._repo.list_tasks(statuses=statuses, task_types=wanted, limit=1):
+                return True
+        return False
 
     def recently_used(self, api: OllamaApi, models: list[str]) -> bool:
         """某个已加载的模型 60 秒内被用过. 依据 ``/api/ps`` 的 ``expires_at``: 默认 ``keep_alive`` 下每次使用都把它

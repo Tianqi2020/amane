@@ -74,6 +74,7 @@
     "collapse": "Collapse {{name}}"
   },
   "scan": {
+    "held": "The scan is queued but held, not started: resume the queue or release this task type on the Tasks page",
     "title": "Inventory",
     "hint": "Read-only: lists the chosen folders and records names, sizes and SHA-1. No file is changed",
     "never": "No inventory yet",
@@ -165,6 +166,8 @@
     "inPlace_other": "{{count}} videos and archives are already filed",
     "unreturned_one": "{{count}} original now exists only in the archive: copy it back to its folder first",
     "unreturned_other": "{{count}} originals now exist only in the archive: copy them back to their folders first",
+    "keyHeld_one": "{{count}} copy already packed needs the key exported or your confirmation first; this run will not delete it",
+    "keyHeld_other": "{{count}} copies already packed need the key exported or your confirmation first; this run will not delete them",
     "restoreHeld_one": "{{count}} of them is marked do-not-organize and is not copied back",
     "restoreHeld_other": "{{count}} of them are marked do-not-organize and are not copied back",
     "setSources": "Set sources",
@@ -226,9 +229,12 @@
     "executeNote": "At most {{limit}} steps per run. Run again to continue. Deleted files go to the 115 recycle bin, and the whole batch can be undone in History",
     "executeNoteUntilDone": "Runs until the list is done instead of stopping after {{limit}} steps, which can take hours. Still stops when 115 refuses. Deleted files go to the 115 recycle bin, and the whole batch can be undone in History",
     "running": "Organizing",
+    "applyHeld": "The tidy-up task is queued but held, not started: resume the queue or release this task type on the Tasks page",
     "needLogin": "Sign in to run",
     "limitReached_one": "The last run reached its step limit with {{count}} file left. Run again to continue. Tick \"Keep going until done\" to do it in one run",
-    "limitReached_other": "The last run reached its step limit with {{count}} files left. Run again to continue. Tick \"Keep going until done\" to do it in one run"
+    "limitReached_other": "The last run reached its step limit with {{count}} files left. Run again to continue. Tick \"Keep going until done\" to do it in one run",
+    "unseen_one": "During the last run the list had {{count}} item you had not seen when you started it. It was left alone. Review the list and run again:",
+    "unseen_other": "During the last run the list had {{count}} items you had not seen when you started it. They were left alone. Review the list and run again:"
   },
   "files": {
     "filter": "Filter",
@@ -268,6 +274,27 @@
     "saved": "Saved"
   },
   "repack": {
+    "holds": {
+      "title": "Old files awaiting confirmation ({{count}})",
+      "hint": "These files are already inside encrypted new archives, but the key has never been exported, so they are kept. They are removed (to the 115 recycle bin) once the key is exported, or you can confirm removal here without exporting. The background repack does the removal, so nothing happens while it is stopped until you resume it.",
+      "export": "Export the keys",
+      "selectAll": "Select all held files",
+      "file": "Old file",
+      "needsOrganize": "After confirming, run organizing again to delete",
+      "confirm": "Delete the old files",
+      "confirmSelected": "Delete selected ({{count}})",
+      "confirmOne": "Delete",
+      "confirmMessage": "The key has not been exported. If it is lost, the new archives cannot be opened, and the old files are gone once the 115 recycle bin expires. Delete these {{count}} old files ({{size}}) anyway?",
+      "confirmed": "{{count}} confirmed",
+      "confirmed_one": "{{count}} confirmed",
+      "confirmed_other": "{{count}} confirmed",
+      "confirmMessage_one": "The key has not been exported. If it is lost, the new archive cannot be opened, and the old file is gone once the 115 recycle bin expires. Delete this {{count}} old file ({{size}}) anyway?",
+      "confirmMessage_other": "The key has not been exported. If it is lost, the new archives cannot be opened, and the old files are gone once the 115 recycle bin expires. Delete these {{count}} old files ({{size}}) anyway?",
+      "title_one": "Old file awaiting confirmation ({{count}})",
+      "title_other": "Old files awaiting confirmation ({{count}})",
+      "confirmSelected_one": "Delete selected ({{count}})",
+      "confirmSelected_other": "Delete selected ({{count}})"
+    },
     "title": "Repack in background",
     "hint": "Works through the originals when idle: downloads each unencrypted archive, checks SHA-1 and duration, repacks it encrypted and uploads it. The old files go to the 115 recycle bin only after size and SHA-1 match. Slows down while other tasks use the disk",
     "check": "Test transfer",
@@ -396,7 +423,12 @@
     "undo": "Undo replacement",
     "undoConfirm": "The old files are restored from the 115 recycle bin and the new archive goes back to the staging folder. It is not replaced again unless you press Retry",
     "export": "Export table",
-    "exportFailed": "Export failed"
+    "exportFailed": "Export failed",
+    "trialConfirm_one": "Do {{count}} first: download the original, repack it encrypted and upload it back to 115; once verified, the old file on 115 goes to the 115 recycle bin",
+    "trialConfirm_other": "Do {{count}} first: download the originals, repack them encrypted and upload them back to 115; once verified, the old files on 115 go to the 115 recycle bin",
+    "startConfirm_one": "Process the remaining {{count}}: download the original, repack it encrypted and upload it back to 115; once verified, the old file on 115 goes to the 115 recycle bin",
+    "startConfirm_other": "Process the remaining {{count}} one by one: download the original, repack it encrypted and upload it back to 115; once verified, the old file on 115 goes to the 115 recycle bin",
+    "retryAllConfirm": "Put every original with this problem back in the queue. While repacking runs (or once it is started) they are uploaded to 115 again, and after verification the old files go to the 115 recycle bin"
   },
   "batches": {
     "empty": "Nothing has been organized yet",
@@ -433,10 +465,12 @@
       "empty_dir": "Emptied folders",
       "repack": "Replaced by repacked archive",
       "upload": "Discarded packs filed",
-      "cloud_move": "Cloud download folder changed"
+      "cloud_move": "Cloud download folder changed",
+      "cloud_task": "Removed an old offline task"
     },
     "kind": {
       "mkdir": "New folder",
+      "cancel_task": "Cancel offline task",
       "move": "Move",
       "rename": "Rename",
       "delete": "Delete",
@@ -538,6 +572,7 @@
       "no_folder": "The local folder is not set or not usable",
       "no_password": "No archive password is set",
       "pack_missing": "Pack not found",
+      "nothing_to_fetch": "Nothing to fetch",
       "pack_changed": "The pack differs from the record",
       "bad_archive": "Cannot be unpacked, or the content does not match",
       "wrong_password": "No password opens it",
@@ -549,7 +584,8 @@
       "cloud_running": "The cloud download on 115 has not stopped yet",
       "no_links": "No magnet or ed2k link found on the forum yet",
       "links_failed": "115 could not download any of the links",
-      "no_quota": "This month's cloud download quota is used up"
+      "no_quota": "This month's cloud download quota is used up",
+      "old_task": "Waiting for you: an old task on 115 blocks the re-download"
     },
     "what": "What",
     "place": "Location",
@@ -560,6 +596,7 @@
     "canceled_other": "{{count}} canceled",
     "queued_one": "{{count}} queued",
     "queued_other": "{{count}} queued",
+    "listChanged": "The list changed. Check it and confirm again",
     "empty": "No transfers yet: packs of discarded movies are uploaded here, and \"Fetch back\" on a movie page is queued here"
   },
   "fetch": {
@@ -616,7 +653,10 @@
     "together_other": "Also move the {{count}} downloaded films ({{size}}) on 115",
     "from": "Now in {{places}}. Nothing passes through this computer; files with the same name stop the move",
     "staying_one": "{{count}} cloud download ({{size}}) is still in {{places}} on 115",
-    "staying_other": "{{count}} cloud downloads ({{size}}) are still in {{places}} on 115"
+    "staying_other": "{{count}} cloud downloads ({{size}}) are still in {{places}} on 115",
+    "moveTitle": "Move on 115",
+    "moveConfirm_one": "Move {{count}} cloud-downloaded film to {{folder}} on 115. Nothing passes through this computer",
+    "moveConfirm_other": "Move {{count}} cloud-downloaded films to {{folder}} on 115. Nothing passes through this computer"
   },
   "cloudDownload": {
     "action": "Send to 115",
@@ -625,6 +665,9 @@
     "details": "Progress",
     "anotherPost": "Try another post",
     "accept": "The film is right, keep it",
+    "replaceOld": "Remove old task and download again",
+    "replaceOldConfirm_one": "Remove {{count}} old offline task on 115: {{names}}. Only the entry in 115's offline task list is removed, no files are deleted. The links are then sent again; a removed task cannot be restored",
+    "replaceOldConfirm_other": "Remove {{count}} old offline tasks on 115: {{names}}. Only the entries in 115's offline task list are removed, no files are deleted. The links are then sent again; removed tasks cannot be restored",
     "stage": {
       "running": "115 is downloading",
       "stored": "On 115",
@@ -640,7 +683,8 @@
   "discard": {
     "upload": "Upload to 115",
     "fetch": "Fetch from 115 and restore",
-    "fetchConfirm": "Downloads the packs from 115 first, then unpacks them back to their original place. The copy on 115 stays"
+    "fetchConfirm": "Downloads the packs from 115 first, then unpacks them back to their original place. The copy on 115 stays",
+    "uploadConfirm": "Upload this film's archive to 115. Once verified, the local archive is moved to the “uploaded” folder inside the waiting folder; it is not deleted"
   },
   "sections": {
     "overview": "Overview",

@@ -57,8 +57,17 @@ def is_descendant(p: str | Path, parent: str | Path) -> bool:
     解析失败 (符号链接循环, 无访问权限, 虚拟卷不支持规范化查询等) 时按字面路径
     继续比较, 不抛异常; 比较前统一 ``normcase`` 消除 Windows 大小写差异.
     """
-    p = _with_root(os.path.normcase(_resolve_or_literal(p)))
-    parent = _with_root(os.path.normcase(_resolve_or_literal(parent)))
+    return _contains(_resolve_or_literal(parent), _resolve_or_literal(p))
+
+
+def is_literal_descendant(p: str | Path, parent: str | Path) -> bool:
+    """(fork) 同 ``is_descendant``, 但只按字面归一比较, 不访问磁盘 (断开的网络盘不会卡住)."""
+    return _contains(os.path.normpath(os.fspath(parent)), os.path.normpath(os.fspath(p)))
+
+
+def _contains(parent: str, p: str) -> bool:
+    p = _with_root(os.path.normcase(p))
+    parent = _with_root(os.path.normcase(parent))
     # parent = /foo/bar, p = /foo/barbar 使得简单的前缀判断失效
     try:
         common = os.path.commonpath([p, parent])
@@ -136,6 +145,16 @@ def is_name_surrogate_dir(path: str | Path) -> bool:
     except OSError:
         return False
     return stat.S_ISDIR(st.st_mode) and is_name_surrogate(st)
+
+
+def is_volume_mount(path: str | Path) -> bool:
+    """(fork) 目录链接指向的是卷 (挂载点) 而不是文件夹 (junction). 删掉它等于撤掉挂载.
+
+    读链接出 ``OSError`` 时看不出指向哪里, 原样抛给调用方, 由它拒绝删除; ``ValueError`` 是别的种类的重解析点, 不是卷."""
+    try:
+        return str(Path(path).readlink()).startswith("\\\\?\\Volume{")
+    except ValueError:
+        return False
 
 
 _EXTENDED_UNC_PREFIX = "\\\\?\\UNC\\"

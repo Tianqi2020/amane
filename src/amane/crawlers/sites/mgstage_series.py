@@ -13,8 +13,10 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 from urllib.parse import quote
 
+import structlog
 from parsel import Selector
 
+from ... import task_issues
 from ..models import SeriesWork
 from ..parsing import extract_all_texts, extract_text
 from .mgstage import parse_detail_page
@@ -22,6 +24,8 @@ from .mgstage import parse_detail_page
 if TYPE_CHECKING:
     from ..models import MediaMetadata
     from .mgstage import MGStageCrawler
+
+logger = structlog.get_logger(__name__)
 
 PAGE_SIZE = 120
 MAX_PAGES = 30
@@ -95,6 +99,10 @@ async def fetch_series_works(crawler: MGStageCrawler, key: str, *, max_pages: in
         seen.update(work.number for work in fresh)
         works.extend(fresh)
         page += 1
+    else:
+        if pages > max_pages:  # 到了翻页上限, 记下来没取全
+            logger.warning("mgstage series truncated", series=key, pages=pages, max_pages=max_pages, works=len(works))
+            task_issues.warn("取 MGStage 系列一览", key, f"超过翻页上限 {max_pages} 页, 只取了前 {len(works)} 部")
     return works
 
 

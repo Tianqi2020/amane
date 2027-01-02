@@ -17,7 +17,7 @@ import hashlib
 import json
 import threading
 import time
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -262,7 +262,13 @@ def archive_snapshot(
     except Exception as exc:  # 哈希 / 序列化出错不能让刮削写入失败 (重试也一样)
         _unarchivable(exc)
         logger.error(
-            "archive snapshot failed", kind=kind, subject_id=subject_id, site=site, reason=reason, error=str(exc)
+            "archive snapshot failed",
+            kind=kind,
+            subject_id=subject_id,
+            site=site,
+            reason=reason,
+            error=str(exc),
+            exc_info=True,
         )
         return False
 
@@ -343,7 +349,7 @@ def archive_raw_changes(
         raise
     except Exception as exc:
         _unarchivable(exc)
-        logger.error("archive raw changes failed", kind=kind, subject_id=subject_id, error=str(exc))
+        logger.error("archive raw changes failed", kind=kind, subject_id=subject_id, error=str(exc), exc_info=True)
         return 0
 
 
@@ -437,7 +443,9 @@ def record_field_changes(
         ]
     except Exception as exc:
         _unarchivable(exc)
-        logger.error("archive field change failed", kind=kind, field=field, source=source, error=str(exc))
+        logger.error(
+            "archive field change failed", kind=kind, field=field, source=source, error=str(exc), exc_info=True
+        )
         return 0
     return len(rows) if _append_many("field-changes", rows, now=now) else 0
 
@@ -465,3 +473,22 @@ def read_field_changes(kind: str, subject_id: int, limit: int) -> list[dict[str,
         if len(found) >= limit:
             break
     return found[:limit]
+
+
+def read_field_changes_of(kind: str, field: str) -> Iterator[dict[str, Any]]:
+    """(fork) 某类对象某个字段的全部改前改后记录 (各来源), 旧的在前; 读不了的行跳过."""
+    directory = _archive_dir
+    if directory is None:
+        return
+    needle = f'"field":"{field}"'.encode()
+    for path in sorted(directory.glob("field-changes-*.jsonl")):
+        with path.open("rb") as handle:
+            for line in handle:
+                if needle not in line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if row.get("kind") == kind and row.get("field") == field:
+                    yield row

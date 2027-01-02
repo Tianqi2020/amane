@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
@@ -23,10 +24,11 @@ class _Resp:
         self._payload = payload
         self.status_code = status_code
 
-    def json(self) -> object:
+    @property
+    def content(self) -> bytes:  # (fork) JSON 经 response_json 从字节解析
         if isinstance(self._payload, ValueError):
-            raise self._payload
-        return self._payload
+            return str(self._payload).encode()
+        return json.dumps(self._payload).encode()
 
 
 class _Web:

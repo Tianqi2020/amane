@@ -19,8 +19,9 @@ from ..aggregate import tunables  # (fork)
 from ..aggregate.reconcile import FieldValue
 from ..cloud115.jobs.service import JobService  # (fork)
 from ..cloud115.repack.service import RepackService  # (fork)
+from ..concurrency.detached import LingeringWrites, SharedReads  # (fork)
 from ..concurrency.single_run import SingleRun  # (fork)
-from ..config import NfoConfig, NfoLlmProvider, R18Config, RatingConfig, VideoInfoConfig
+from ..config import NfoConfig, R18Config, RatingConfig, VideoInfoConfig
 from ..crawlers import actor_registry, registry
 from ..crawlers.base import CrawlerProfile
 from ..crawlers.factory import CrawlerFactory
@@ -30,6 +31,7 @@ from ..crawlers.r18dev import R18Database
 from ..crawlers.r18dev.readings import R18ReadingSource
 from ..crawlers.solver_gate import SolverClearanceGate  # (fork)
 from ..db.models import TaskType
+from ..downloads.service import DownloadService  # (fork)
 from ..enums import MetadataField, SiteName
 from ..forum.hub import ForumHub  # (fork)
 from ..handlers import (
@@ -67,6 +69,7 @@ from ..handlers import (
     PerformerFlagSyncHandler,  # (fork)
     PosterUpscaleHandler,
     R18ImportHandler,
+    R18RollbackHandler,  # (fork)
     RecomputeHandler,
     RefreshHandler,
     RescrapeHandler,
@@ -93,15 +96,19 @@ from ..handlers.facet_rule_rerun import FacetRuleRerun  # (fork)
 from ..handlers.performer_flag_sync import PENDING_FILENAME  # (fork)
 from ..handlers.recompute_pool import WorkerEntry  # (fork)
 from ..handlers.series_cover_rescue import SeriesCoverRescue  # (fork)
+from ..javlibrary_sync.evidence import DeletedArchive  # (fork)
 from ..library import InventoryStore
 from ..library.journal import get_journal
+from ..lineage.cast_backfill import CastBackfill  # (fork)
 from ..lineage.store import LineageStore
 from ..llm import TranslationCache, TranslationCoalescer, build_translator
-from ..llm.adjudicator import ClaudeCliAdjudicator, build_adjudicator
+from ..llm.adjudicator import ClaudeCliAdjudicator, LLMAdjudicator, build_adjudicator
 from ..llm.availability import translation_gate
 from ..llm.claude_cli import build_cli_client
 from ..llm.facet_dedup import build_facet_grouper
+from ..llm.fallback import FallbackEvent  # (fork)
 from ..llm.genre_judge import build_genre_judge
+from ..llm.router import ModelRouter, uses_cli
 from ..llm.rulings import RulingStore
 from ..llm.series_kind import build_series_kind_judge
 from ..media.series_catalog_cache import SERIES_CATALOG_DIRNAME, SeriesCatalogImageCache
@@ -128,6 +135,7 @@ from ..net.proxy_pool import ExitHealth  # (fork) 代理池
 from ..net.rate_headers import RATE_HEADERS_KEY, RateHeaderTracker, apply_rate_settings  # (fork) 按响应头限速
 from ..net.site_session import SessionStore, SettingsChanged
 from ..net.surfshark_exits import build_exit_router  # (fork) 代理池与 Surfshark 节点
+from ..observability import get_task_id  # (fork)
 from ..observability.logging import apply_debug_modules
 from ..playback import PlaybackFactory, PlaybackState
 from ..plugins.manager import PluginManager
@@ -139,6 +147,7 @@ from ..scheduler.worker import MAIN_LOOP_STOP_TIMEOUT, REQUEUE_ON_SHUTDOWN, Asyn
 from ..semantic import SemanticService
 from ..sources import RawPageStore, SourcesStore
 from ..sources.purge import SourcesPurger
+from ..transcode.replace import ReplaceBoard  # (fork)
 from .alerts import AlertBoard, corner_pending_listener, refresh_dependency_alerts
 from .data_usage_last import LastResources  # (fork)
 from .task_log_usage import TaskLogUsageCache  # (fork)
@@ -148,6 +157,8 @@ if TYPE_CHECKING:
 
     from ..agent import AgentService
     from ..api.models.cloud115 import Cloud115Status  # (fork)
+    from ..api.ui_session import UiSessionService  # (fork)
+    from ..api.unattended import UnattendedService  # (fork)
     from ..compilation.sound.service import SoundService
     from ..config import BrowserConfig, ConfigManager, HotSettings, SiteConfig
     from ..config.manager import SiteAccount  # (fork)
@@ -312,7 +323,6 @@ def build_network_stack(
             corner = CornerWindowBackend(
                 settings=CornerWindowSettings.from_config(hot.network.browser.corner_window),
                 profile_dir_for=lambda site, base=data_dir: base / "browser-profiles" / site,
-                proxy=hot.network.proxy,
                 on_pending=on_corner_pending,
             )
         browser = BrowserPool(
@@ -448,7 +458,14 @@ def build_r18_db(r18: R18Config) -> R18Database | None:
     if not r18.enabled:
         return None
     try:
-        return R18Database(r18.read_url())
+        return R18Database(
+            r18.read_url(),
+            # (fork) 读库超时、换库重试与连不上暂停
+            connect_timeout=r18.connect_timeout,
+            swap_retries=r18.swap_retries,
+            breaker_failures=r18.breaker_failures,
+            breaker_pause_minutes=r18.breaker_pause_minutes,
+        )
     except Exception:
         structlog.get_logger().warning("r18 read engine not created", exc_info=True)
         return None
@@ -477,7 +494,9 @@ class LiveHotSource:
         translation_cache: TranslationCache | None = None,
         translation_coalescer: TranslationCoalescer | None = None,
         web_client: WebClient | None = None,
+        ruling_store: RulingStore | None = None,  # (fork) 翻译换备用时记进 ``llm_calls``
     ) -> None:
+        self._ruling_store = ruling_store
         self._config = config
         self._cache = translation_cache
         self._coalescer = translation_coalescer
@@ -493,7 +512,7 @@ class LiveHotSource:
         # translate_fields 只决定翻哪些字段 (处理器每次现读), 不参与翻译器构造.
         key = f"{hot.llm.model_dump_json(exclude={'translate_fields'})}|{hot.network.proxy}"
         if key != self._translator_key:
-            self._translator = build_hot_translator(hot, self._cache, self._coalescer)
+            self._translator = build_hot_translator(hot, self._cache, self._coalescer, self._ruling_store)
             self._translator_key = key
         return self._translator
 
@@ -505,9 +524,20 @@ class LiveHotSource:
 
 
 def build_hot_translator(
-    hot: HotSettings, cache: TranslationCache | None, coalescer: TranslationCoalescer | None
+    hot: HotSettings,
+    cache: TranslationCache | None,
+    coalescer: TranslationCoalescer | None,
+    ruling_store: RulingStore | None = None,
 ) -> Translator | None:
-    """未启用 / 缺密钥时为 None; 代理沿用 network.proxy; 缓存与并发合并状态是会话级, 由调用方传入同一实例."""
+    """未启用 / 缺密钥时为 None; 代理沿用 network.proxy; 缓存与并发合并状态是会话级, 由调用方传入同一实例.
+
+    (fork) 换过备用型号的调用记进 ``ruling_store`` 的 ``llm_calls``."""
+
+    async def log_fallback(event: FallbackEvent) -> None:
+        if ruling_store is not None:
+            with failures.watch("llm_call_log", "型号记录没写下"):
+                await ruling_store.log_call(event, get_task_id())
+
     return build_translator(
         enabled=hot.llm.enabled,
         api_type=hot.llm.api_type,
@@ -523,6 +553,8 @@ def build_hot_translator(
         cache=cache,
         coalescer=coalescer,
         english_model=hot.llm.english_model,  # (fork)
+        fallback_model=hot.llm.fallback_model,  # (fork)
+        on_fallback=log_fallback,  # (fork)
     )
 
 
@@ -594,6 +626,12 @@ class AppRuntime:
     playback_factory: PlaybackFactory | None = None
     playback_state: PlaybackState = field(default_factory=PlaybackState)
     library_locks: LibraryTaskLocks = field(default_factory=LibraryTaskLocks)
+    replace_board: ReplaceBoard = field(default_factory=ReplaceBoard)
+    ui_sessions: UiSessionService = field(kw_only=True)
+    """(fork, Q501) 界面专属凭据; 会话级."""
+    unattended: UnattendedService = field(kw_only=True)
+    """(fork, Q505) 无人模式; 会话级."""
+    """(fork) 视频转码: 换文件时还没停下的读写, 处理器重建也不丢."""
     inventory_store: InventoryStore = field(default_factory=InventoryStore)
     data_usage_scans: dict[tuple[bool, DataUsagePart | None], SharedScan] = field(default_factory=dict, repr=False)
     """(fork) 数据管理页进行中的扫描, 键是 ``(include_libraries, part)`` (``app/data_usage/scan.py::shared_data_usage``)."""
@@ -601,6 +639,12 @@ class AppRuntime:
     """(fork) 数据占用页资源那一块的上一次结果."""
     task_log_usage: TaskLogUsageCache = field(default_factory=TaskLogUsageCache, repr=False)
     """(fork) 数据管理页记住的已结束任务日志大小."""
+    lingering: LingeringWrites = field(default_factory=LingeringWrites, repr=False)
+    """(fork) 请求先返回后还在写盘的线程: 关闭时让它们停下并等一等."""
+    library_reads: SharedReads = field(default_factory=SharedReads, repr=False)
+    """(fork) 数据管理页读媒体库 (多半在网络盘上) 的线程: 超时放下, 同一路径不重复起."""
+    deleted_archive: DeletedArchive = field(default_factory=DeletedArchive)
+    """(fork) JavLibrary 差异页读删除归档的缓存 (``javlibrary_sync/evidence.py``)."""
     legacy_cleanup_store: LegacyCleanupStore = field(default_factory=LegacyCleanupStore)
     """清除旧文件的预览存放 (进程内存): 接口产出预览, 任务按标识取用."""
     semantic: SemanticService | None = None
@@ -637,9 +681,9 @@ class AppRuntime:
     review_retry: ReviewRetryService | None = None
     """审核页「重试」的执行与进度; 首次使用时由 ``get_review_retry`` 创建 (接口层与冷却后自动重裁共用这一个)."""
     rescue_backoff: RescueBackoffScheduler | None = None
+    """兜底失败按退避自动重试 (``handlers/rescue_backoff.py``); 启动编排里挂上, 关闭时停."""
     budget_retry: BudgetRetryScheduler | None = None
     """请求预算用完被跳过的站, 预算恢复后自动补抓 (``handlers/budget_retry.py``)."""
-    """兜底失败按退避自动重试 (``handlers/rescue_backoff.py``); 启动编排里挂上, 关闭时停."""
     actor_retry: ActorRetryScheduler | None = None
     """演员站点请求失败后按理由定期重排 (``handlers/actor_retry.py``); 启动编排里挂上, 关闭时停."""
     translation_guard: TranslationServiceGuard | None = None
@@ -681,6 +725,7 @@ class AppRuntime:
                 translation_cache=self.translation_cache,
                 translation_coalescer=self.translation_coalescer,
                 web_client=self.web_client,
+                ruling_store=self.ruling_store,  # (fork)
             )
         if self._r18_config is None:
             self._r18_config = self.config.hot.r18.model_copy(deep=True)
@@ -728,6 +773,7 @@ class AppRuntime:
             "type_concurrency": True,
             "offline_scrape_concurrency": True,  # (fork)
         }  # worker 每次认领时现读, 不必重建
+        exclude["discard"] = {"preset_reasons": True}  # (fork) 只是界面上的备选词
         return self.config.hot.model_dump_json(exclude=exclude)
 
     def current_adjudicator(self) -> ConflictAdjudicator | None:
@@ -738,7 +784,9 @@ class AppRuntime:
     def current_cooldown_until(self) -> datetime | None:
         """当前 Claude CLI 裁决器的额度冷却结束时刻 (没有 CLI 裁决器或没在冷却时为 None)."""
         adjudicator = self.current_adjudicator()
-        return adjudicator.client.cooldown_until if isinstance(adjudicator, ClaudeCliAdjudicator) else None
+        if isinstance(adjudicator, ClaudeCliAdjudicator | LLMAdjudicator):
+            return adjudicator.cooldown_until  # (fork) 统一走接口而单项任务走本机 CLI 时也要看冷却
+        return None
 
     def get_review_retry(self) -> ReviewRetryService:
         """审核页「重试」用的服务 (首次使用时创建, 之后复用同一个: 忙碌标记与进度按整个应用算)."""
@@ -851,6 +899,7 @@ class AppRuntime:
         """
         hot = self.config.hot
         paused = self.worker.is_paused
+        claim_gate = self.worker.claim_gate  # (fork)
 
         # 日志级别即时生效, 无需重建
         self._apply_instant_settings()
@@ -923,6 +972,7 @@ class AppRuntime:
                 self.config.cold.data_dir,
                 self.plugin_manager,
                 library_locks=self.library_locks,
+                replace_board=self.replace_board,  # (fork)
                 inventory_store=self.inventory_store,
                 legacy_cleanup_store=self.legacy_cleanup_store,
                 semantic=self.semantic,
@@ -933,7 +983,7 @@ class AppRuntime:
                 forum=self.forum,
                 recompute_worker=self.recompute_worker,  # (fork)
                 cloud115_repack=self.cloud115_repack,  # (fork)
-                rehold_data_pack=lambda: _hold_task_type(self.config, TaskType.DISCARD_DATA_PACK),  # (fork)
+                rehold_data_pack=data_pack_rehold(self.config),  # (fork)
             ),
             concurrency=hot.worker.concurrency,
             external_active=self._retiring_active_count,
@@ -945,16 +995,17 @@ class AppRuntime:
             log_dir=self.config.cold.log_dir,
             get_hot=lambda: self.config.hot,
             on_groups_settled=settled_hooks(  # (fork) 先后与启动时相同 (app/bootstrap.py)
-                facet_rule_rerun.on_groups,
-                post_batch_dedup.on_groups,
-                OutputsStaleAuto(self.repo, facet_rule_rerun.underway).on_groups,
-                request_on_groups,  # 空条目清理
+                ("规则重跑", facet_rule_rerun.on_groups),
+                ("自动查重", post_batch_dedup.on_groups),
+                ("NFO 过期检查", OutputsStaleAuto(self.repo, facet_rule_rerun.underway).on_groups),
+                ("空条目清理", request_on_groups),
             ),
             on_groups_closing=post_batch_dedup.defer,  # (fork)
             extra_held_types=translation_gate().held_task_types,  # (fork) 翻译后端在等条件时纯翻译任务留队
             unavailable_sites=self._unavailable_sites,  # (fork) 只补抓这些站的刮削任务留队等站点恢复
         )
         self.worker.set_paused(paused)
+        self.worker.claim_gate = claim_gate  # (fork) 正在清除数据时换上的 worker 一样不认领
         # 入队 / 取消等写入改变分组计数时, 经新 worker 的节流通知前端.
         self.repo.set_group_notifier(self.worker.notify_groups)
 
@@ -1193,6 +1244,7 @@ class AppRuntime:
                 return
             if closing:
                 self._closing = True
+                await self.lingering.aclose()  # (fork) 正在清回收目录的线程停在两个文件之间
             if self.dependencies is not None:  # (fork) 先停: 试运行新版时会让 115 的传输停下
                 await self.dependencies.aclose()
             if self.sound is not None:  # (fork) 先停: 正在读视频
@@ -1281,6 +1333,11 @@ def _hold_task_type(config: ConfigManager, task_type: TaskType) -> None:
         config.update({"worker": {"held_types": [str(t) for t in [*held, task_type]]}})
 
 
+def data_pack_rehold(config: ConfigManager) -> Callable[[], None]:
+    """(fork) ``build_handlers`` 的 ``rehold_data_pack``: 启动与热重建都用它, 补写 .data 放行一次只管一个任务."""
+    return partial(_hold_task_type, config, TaskType.DISCARD_DATA_PACK)
+
+
 def build_handlers(
     repo: Repository,
     factory: CrawlerFactory,
@@ -1295,6 +1352,7 @@ def build_handlers(
     *,
     semantic: SemanticService,
     library_locks: LibraryTaskLocks | None = None,
+    replace_board: ReplaceBoard | None = None,  # (fork)
     inventory_store: InventoryStore | None = None,
     legacy_cleanup_store: LegacyCleanupStore | None = None,
     hot_source: HotSource | None = None,
@@ -1312,7 +1370,7 @@ def build_handlers(
     translator = (
         hot_source.translator()
         if hot_source is not None
-        else build_hot_translator(hot, translation_cache, translation_coalescer)
+        else build_hot_translator(hot, translation_cache, translation_coalescer, ruling_store)
     )
     if library_locks is None:
         library_locks = LibraryTaskLocks()
@@ -1324,9 +1382,11 @@ def build_handlers(
         legacy_cleanup_store = LegacyCleanupStore()
     # 裁决与分类查重共用一个 CLI 客户端: 信号量 (cli_max_concurrency) 与限额冷却都按整个应用算.
     nfo = hot.nfo_import
-    cli_client = build_cli_client(nfo) if nfo.llm_enabled and nfo.provider is NfoLlmProvider.CLAUDE_CLI else None
+    cli_client = build_cli_client(nfo) if uses_cli(nfo) else None
+    # (fork) 各项大模型任务按自己的方式与型号发请求; 见过的型号、刚确认不可用的型号在路由里共用.
+    models = ModelRouter(store=ruling_store, cli_client=cli_client)
     series_kinds = SeriesKindClassifier(
-        repo, build_series_kind_judge(hot.nfo_import, proxy=hot.network.proxy, cli_client=cli_client)
+        repo, build_series_kind_judge(hot.nfo_import, proxy=hot.network.proxy, router=models), sources=sources_store
     )  # (fork) 系列刷新与补日文标题共用
     handlers: dict[TaskType, TaskHandler[Any, Any]] = {
         TaskType.REFRESH: RefreshHandler(
@@ -1345,7 +1405,13 @@ def build_handlers(
             translator,
             plugin_manager.descriptors() if plugin_manager is not None else None,
             adjudicator=build_adjudicator(
-                hot.nfo_import, proxy=hot.network.proxy, cli_client=cli_client, store=ruling_store
+                hot.nfo_import,
+                proxy=hot.network.proxy,
+                store=ruling_store,
+                router=models,
+                unmask_fallback=hot.unmask.fallback_model,
+                unmask_min_fill=hot.unmask.min_fill_confidence,
+                unmask_min_confidence=hot.unmask.min_confidence,
             ),
             hot_source=hot_source,
         ),
@@ -1404,7 +1470,9 @@ def build_handlers(
             hot_source=hot_source,
         ),
         TaskType.SOURCES_PAGES_CHECK: SourcesPagesCheckHandler(repo),  # (fork)
-        TaskType.LINEAGE_BACKFILL: LineageBackfillHandler(repo, translation_cache),  # (fork)
+        TaskType.LINEAGE_BACKFILL: LineageBackfillHandler(  # (fork)
+            repo, translation_cache, cast=CastBackfill(state_dir) if state_dir is not None else None
+        ),
         TaskType.SOURCE_GAP_SCAN: SourceGapScanHandler(repo, hot, hot_source),  # (fork) 「暂时找不到」盘点
         TaskType.OUTPUTS_CHECK: OutputsCheckHandler(repo),
         TaskType.OUTPUTS_STALE_CHECK: OutputsStaleCheckHandler(
@@ -1420,7 +1488,7 @@ def build_handlers(
         TaskType.CLEANUP: CleanupHandler(
             repo=repo, resource_store=resource_store, video_info=hot.video_info, hot_source=hot_source
         ),
-        TaskType.UPSCALE: UpscaleHandler(resource_store, hot, repo=repo),
+        TaskType.UPSCALE: UpscaleHandler(resource_store, hot, repo=repo, hot_source=hot_source),
         TaskType.POSTER_UPSCALE: PosterUpscaleHandler(
             repo,
             resource_store,
@@ -1451,7 +1519,7 @@ def build_handlers(
         TaskType.FACET_DEDUP: FacetDedupHandler(
             repo,
             hot,
-            grouper=build_facet_grouper(hot.nfo_import, proxy=hot.network.proxy, cli_client=cli_client),
+            grouper=build_facet_grouper(hot.nfo_import, proxy=hot.network.proxy, router=models),
             actor_factory=factory,
             reading_source=R18ReadingSource(factory.r18_db),
         ),
@@ -1501,6 +1569,7 @@ def build_handlers(
             repo,
             hot,
             library_locks=library_locks,
+            replace_board=replace_board,
             hot_source=hot_source,
             resource_store=resource_store,
             safe_dirs=list(safe_dirs) if safe_dirs is not None else None,
@@ -1512,8 +1581,11 @@ def build_handlers(
             forum,
             data_dir=state_dir if state_dir is not None else Path("./data"),
             hot_source=hot_source,
+            reconcile=DownloadService(
+                repo, lambda: (hot_source.hot() if hot_source is not None else hot).forum
+            ).reconcile,
         ),
-        TaskType.TAG_TRANSLATION_REPAIR: TagTranslationRepairHandler(repo, hot),
+        TaskType.TAG_TRANSLATION_REPAIR: TagTranslationRepairHandler(repo, hot, data_dir=state_dir),
         TaskType.NFO_TAG_REPAIR: NfoTagRepairHandler(repo, hot),
         TaskType.GENRE_CANONICALIZE: GenreCanonicalizeHandler(
             repo,
@@ -1523,7 +1595,7 @@ def build_handlers(
             state_dir=state_dir,
             # 每次任务按当时的设置现建判定器 (改设置立即生效), 用完关闭它的连接.
             judge_factory=lambda current: build_genre_judge(
-                current.nfo_import, proxy=current.network.proxy, cli_client=cli_client
+                current.nfo_import, proxy=current.network.proxy, router=models
             ),
         ),
         TaskType.TAG_TRANSLATE_LEFTOVER: TagTranslateLeftoverHandler(repo, hot, translator, data_dir=state_dir),
@@ -1562,5 +1634,9 @@ def build_handlers(
         web_client=web_client,
         state_dir=state_dir if state_dir is not None else Path("./data"),
         hot_source=hot_source,
+        repo=repo,  # (fork) 换库前比对本库影片
+    )
+    handlers[TaskType.R18_ROLLBACK] = R18RollbackHandler(  # (fork)
+        config=hot.r18, web_client=web_client, state_dir=state_dir if state_dir is not None else Path("./data")
     )
     return handlers

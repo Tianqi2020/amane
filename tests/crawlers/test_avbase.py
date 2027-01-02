@@ -272,3 +272,10 @@ def test_duga_stills_corroborated_by_content(
     products = [_shop(*anchor), _shop("duga", product_id, title, volume=volume, samples=True)]
     expected = [f"https://pic.duga.jp/unsecure/maker/{product_id}/cap/0001.jpg"] if accepted else []
     assert verified_stills(products, "TST-116") == expected
+
+
+@pytest.mark.parametrize(("value", "minutes"), [("118分", 118), ("118", 118), ("1:58:00", 118), ("約118分", None)])
+def test_runtime_forms(value: str, minutes: int | None) -> None:
+    from amane.crawlers.sites.avbase import parse_runtime
+
+    assert parse_runtime(value) == minutes

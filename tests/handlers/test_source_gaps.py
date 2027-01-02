@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, cast
 
@@ -182,6 +183,24 @@ async def test_archive_of_mgs_is_listed_only_when_the_engine_would_ask_it(
     summary = await scan_source_gaps(repo, hot, store=store, ids=[meta.id], now=_NOW, dry_run=True)
     sites = {s.site for s in summary.films[meta.id].gaps[CompletenessItem.PLOT].sites}
     assert ("wayback_mgstage" in sites) is listed
+
+
+@pytest.mark.asyncio
+async def test_sites_the_crawler_would_skip_do_not_count(repo: Repository, store: SourcesStore) -> None:
+    """(fork, Q625) 爬虫不收这个番号的站 (点名问也不发请求) 不算「能给这一项的站」: 其余站都答过没有就是「暂时找不到」."""
+    meta = await _film(repo, "CLO-292", raw={"dmm": {"title": "t"}})
+    assert meta.id is not None
+    await _answered(store, "dmm", number="CLO-292")
+    hot = _hot(
+        ("dmm",),
+        required=(CompletenessItem.THUMB,),
+        rescue_routes={ContentType.CENSORED: ["wayback_official"]},
+    )
+    summary = await scan_source_gaps(repo, hot, store=store, ids=[meta.id], now=_NOW, dry_run=True)
+    gap = summary.films[meta.id].gaps[CompletenessItem.THUMB]
+    assert gap.state == NOSOURCE
+    assert "wayback_official" not in {s.site for s in gap.sites}
+    assert "wayback_official" not in {site for site, _version in gap.considered}
 
 
 @pytest.mark.asyncio
@@ -538,3 +557,23 @@ async def test_an_unconfigured_site_is_a_failure_not_a_missing_film(repo: Reposi
     facts = FilmFacts(meta, answers=answers, fetches={}, usable=set(), placeholders=set(), check=None, rescue={})
     gap = classify(facts, _hot(("dmm", "javbus")), downloaded=(), backfill=False, now=_NOW)[_ACTORS]
     assert gap.state == FAILED and {s.site: s.outcome for s in gap.sites}["javbus"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_scan_yields_between_films(
+    repo: Repository, store: SourcesStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(Q354) 全库盘点的归类是纯 CPU: 部与部之间要让出事件循环, 否则上万部时接口几十秒没有应答."""
+    for n in range(5):
+        await _film(repo, f"ABC-{n:03d}")
+    order: list[str] = []
+    real = source_gaps.classify
+
+    def classify_and_note(*args: Any, **kwargs: Any) -> Any:
+        order.append("film")
+        asyncio.get_running_loop().call_soon(order.append, "loop")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(source_gaps, "classify", classify_and_note)
+    await scan_source_gaps(repo, _hot(), store=store, now=_NOW)
+    assert order == ["film", "loop"] * 5

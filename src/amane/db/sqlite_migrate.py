@@ -17,7 +17,7 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.engine import Connection, Engine
 
 from ..config.source_guard import ensure_outside_source_checkout
-from . import backup_new, backup_trash  # (fork) 备份分层保留
+from . import backup_new, backup_trash, upgrade_marker  # (fork) 备份分层保留, 迁移失败复用备份
 
 logger = structlog.get_logger()
 
@@ -85,6 +85,7 @@ def backup_sqlite_database(
     dest_dir: Path | None = None,
     keep: int = _DEFAULT_KEEP,
     label: str | None = None,
+    source: sqlite3.Connection | None = None,  # (fork, Q468)
 ) -> Path | None:
     """online backup API 生成含 WAL 的一致快照. 库文件不存在或大小为 0 时返回 None.
 
@@ -103,7 +104,7 @@ def backup_sqlite_database(
 
     # 在线 backup, 含 WAL; 禁止只复制主文件.
     part = bak_path.with_name(f"{bak_path.name}.part")  # (fork) 写完并检查过才改成正式名
-    src = sqlite3.connect(db_path)
+    src = source if source is not None else sqlite3.connect(db_path)  # (fork) 持独占锁的调用方把自己的连接传进来
     try:
         dst = sqlite3.connect(part)
         try:
@@ -115,7 +116,8 @@ def backup_sqlite_database(
         finally:
             dst.close()
     finally:
-        src.close()
+        if source is None:  # (fork)
+            src.close()
 
     return backup_new.finish_backup(part, bak_path, db_path, source_rows)  # (fork) 检查、改正式名、按保留规则清理
 
@@ -215,6 +217,29 @@ def _attach_transactional_ddl(engine: Engine) -> None:
         enable_sqlite_transactional_ddl(dbapi_connection)
 
 
+def _apply_migrations(db_path: Path, script_location: Path, connection: Connection | None) -> None:
+    cfg = Config()
+    cfg.set_main_option("script_location", str(script_location))
+    cfg.set_main_option("sqlalchemy.url", f"sqlite:///{db_path}")
+
+    if connection is not None:
+        # 调用方已持有连接, 不另开引擎
+        cfg.attributes["connection"] = connection
+        command.upgrade(cfg, "head")
+        return
+
+    # 自建连接须启用事务性 DDL
+    engine = create_engine(f"sqlite:///{db_path}")
+    _attach_transactional_ddl(engine)
+    try:
+        with engine.connect() as conn:
+            cfg.attributes["connection"] = conn
+            command.upgrade(cfg, "head")
+            conn.commit()
+    finally:
+        engine.dispose()
+
+
 def upgrade_sqlite_database(
     db_path: Path,
     *,
@@ -223,7 +248,7 @@ def upgrade_sqlite_database(
     backup_keep: int = _DEFAULT_KEEP,
     connection: Connection | None = None,
 ) -> Path | None:
-    """落后 head 且 ``backup`` 时先做 WAL 安全备份. 单次 revision 失败须回滚 DDL 与 version.
+    """落后 head 且 ``backup`` 时先做 WAL 安全备份. 整次升级失败须回滚 DDL 与 version.
 
     库中 revision 不在脚本树内时抛 ``RuntimeError``, 不写备份.
     """
@@ -236,40 +261,32 @@ def upgrade_sqlite_database(
         logger.debug("sqlite schema already at head", path=str(db_path))
         return None
 
-    # 升级前备份
+    # 升级前备份. (fork, Q615) 上次迁移失败后库没变过, 复用那次的备份
     bak: Path | None = None
+    revision = (current_revision(db_path) or "empty") if backup else ""
     if backup:
+        bak = upgrade_marker.reusable_backup(db_path, revision)
+        if bak is not None:
+            logger.info("reusing pre-migration backup from the failed upgrade", backup=str(bak))
+    if backup and bak is None:
         try:
-            bak = backup_sqlite_database(
-                db_path,
-                dest_dir=db_path.parent,
-                keep=backup_keep,
-                label=current_revision(db_path) or "empty",
-            )
+            bak = backup_sqlite_database(db_path, dest_dir=db_path.parent, keep=backup_keep, label=revision)
         except BackupSpaceError as exc:  # (fork) 不许跳过备份就迁移
-            raise BackupSpaceError(f"数据库升级没有开始, 库没有改动. {exc}, 然后重新启动.") from exc
+            previous = upgrade_marker.read(db_path)
+            cause = f" 上次升级失败的原因: {previous.error}." if previous is not None and previous.error else ""
+            raise BackupSpaceError(f"数据库升级没有开始, 库没有改动. {exc}, 然后重新启动.{cause}") from exc
+        if bak is not None:
+            upgrade_marker.write(db_path, revision, bak)
 
-    # 应用迁移
-    cfg = Config()
-    cfg.set_main_option("script_location", str(script_location))
-    cfg.set_main_option("sqlalchemy.url", f"sqlite:///{db_path}")
-
-    if connection is not None:
-        # 调用方已持有连接, 不另开引擎
-        cfg.attributes["connection"] = connection
-        command.upgrade(cfg, "head")
-        return bak
-
-    # 自建连接须启用事务性 DDL
-    engine = create_engine(f"sqlite:///{db_path}")
-    _attach_transactional_ddl(engine)
     try:
-        with engine.connect() as conn:
-            cfg.attributes["connection"] = conn
-            command.upgrade(cfg, "head")
-            conn.commit()
-    finally:
-        engine.dispose()
+        _apply_migrations(db_path, script_location, connection)
+    except Exception as exc:
+        if bak is not None and connection is None:  # 引擎已关, 库文件停在最终状态
+            upgrade_marker.write(db_path, revision, bak, error=str(exc)[:300])
+        raise
+    upgrade_marker.clear(db_path)
+    if connection is not None:
+        return bak
 
     logger.info("sqlite migrations applied", path=str(db_path), backup=str(bak) if bak else None)
     return bak

@@ -134,6 +134,8 @@
     },
     "rescue": "Restore automatically closed failures",
     "rescueConfirm": "Mark the failures that were closed automatically (filled from elsewhere) as unresolved again?",
+    "rescueCount": "Now: {{value}} rows.",
+    "placeholdersCount": "Now: {{verdicts}} verdicts and {{rows}} resource marks.",
     "rescueDone": "Restored {{value}} records",
     "withdraw": "Restore withdrawn aliases and fields",
     "withdrawConfirm": "Restore the aliases and fields withdrawn by this scrape? Values edited since then are kept.",
@@ -188,6 +190,7 @@
     "cd": "disc number",
     "checked_at": "checked at",
     "child_task_id": "child task ID",
+    "file_marks_pending": "File marks pending",
     "chinese_subtitle": "Chinese subtitles",
     "choice": "choice",
     "chosen_at": "chosen at",
@@ -521,6 +524,7 @@
     "CLEANUP": "cleanup",
     "UPSCALE": "upscale",
     "R18_IMPORT": "R18 import",
+    "R18_ROLLBACK": "R18 roll back",
     "ACTOR_SCRAPE": "Actor profile",
     "RESCRAPE": "rescrape",
     "SCAN_INVALID": "Scan invalid",
@@ -684,6 +688,7 @@
     "FILL": "fill",
     "KEEP_MASKED": "keep masked",
     "SKIP_CATEGORY": "skip category",
+    "APPLY_CATEGORY": "apply category",
     "ORIGINAL": "original",
     "SPLIT": "split",
     "COMPILATION": "compilation",
@@ -730,7 +735,8 @@
   },
   "views": {
     "records": "Changes",
-    "operations": "Write requests"
+    "operations": "Write requests",
+    "cast": "Cast changes"
   },
   "operations": {
     "total": "{{total}} in total",

@@ -28,11 +28,13 @@ import errno
 import hashlib
 import os
 import shutil
+import stat
 import sys
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import IO
 
 import structlog
 
@@ -40,7 +42,8 @@ from .. import (
     failures,
     task_issues,  # (fork)
 )
-from ..utils.path import link_target
+from ..concurrency import stall  # (fork, Q425)
+from ..utils.path import is_name_surrogate, is_name_surrogate_dir, is_volume_mount, link_target
 from . import outputs
 from .journal import JournalOp, fingerprint_of, get_journal
 from .recycle import (
@@ -49,6 +52,7 @@ from .recycle import (
     append_purge_record,
     default_batch,
     in_store,
+    is_reparse,
     recycle,
     store_refusal,
     tree_size,
@@ -88,6 +92,7 @@ def rebased_link_target(source: Path, dest: Path) -> Path:
         return Path(pointed)
 
 
+@stall.watching
 def raw_move(source: Path, dest: Path) -> None:
     """不记账的挪动, 绝不覆盖: 目标已存在一律抛 ``FileExistsError``.
 
@@ -111,7 +116,7 @@ def raw_move(source: Path, dest: Path) -> None:
         raise OSError(errno.EXDEV, "不支持跨设备移动目录", str(source))
     try:
         with source.open("rb") as reader, dest.open("xb") as writer:
-            shutil.copyfileobj(reader, writer)
+            shutil.copyfileobj(_Beating(reader), writer)
     except FileExistsError:
         raise
     except OSError:
@@ -122,11 +127,29 @@ def raw_move(source: Path, dest: Path) -> None:
     source.unlink()
 
 
+class _Beating:
+    """(fork, Q425) 给 ``shutil.copyfileobj`` 用的读端: 每读一块报一次进展, 大文件不会被当成卡住."""
+
+    def __init__(self, reader: IO[bytes]) -> None:
+        self._reader = reader
+
+    def read(self, size: int = -1, /) -> bytes:
+        stall.beat()
+        return self._reader.read(size)
+
+
+def copy_content(source: Path, target: Path) -> None:
+    """(fork, Q425) 同 ``shutil.copyfile`` (只复制内容, 目标已存在就覆盖), 每块报一次进展."""
+    with source.open("rb") as reader, target.open("wb") as writer:
+        shutil.copyfileobj(_Beating(reader), writer)
+
+
 def part_path(dest: Path) -> Path:
     """跨卷挪动时 ``dest`` 的临时文件路径 (同目录, ``.<名字>.amane-part``)."""
     return dest.with_name(f".{dest.name}{PART_SUFFIX}")
 
 
+@stall.watching
 def staged_move(source: Path, dest: Path, *, on_chunk: Callable[[], None] | None = None) -> None:
     """``move(mover=...)`` 用的挪动: 目标上永远不会出现半截的正式文件.
 
@@ -160,6 +183,7 @@ def staged_move(source: Path, dest: Path, *, on_chunk: Callable[[], None] | None
     source.unlink()
 
 
+@stall.watching
 def staged_copy(
     source: Path,
     dest: Path,
@@ -182,9 +206,10 @@ def staged_copy(
     try:
         with source.open("rb") as reader, writer:
             if on_chunk is None and digest is None:
-                shutil.copyfileobj(reader, writer)
+                shutil.copyfileobj(_Beating(reader), writer)
             else:
                 while chunk := reader.read(_COPY_CHUNK):
+                    stall.beat()
                     writer.write(chunk)
                     if digest is not None:
                         digest.update(chunk)
@@ -203,6 +228,7 @@ def staged_copy(
         raise
 
 
+@stall.watching
 def write_text_atomic(path: Path, text: str) -> None:
     """(fork) 文本先写到同目录临时名 (``part_path``) 再换名: 写到一半失败 (盘满 / 掉线) 不留半份, 原文件原样."""
     part = part_path(path)
@@ -238,6 +264,7 @@ def _path_move(source: Path, dest: Path) -> None:
     source.move(dest)
 
 
+@stall.watching
 def rename(source: Path, dest: Path) -> None:
     """``Path.rename``, 供 ``move(mover=...)`` 使用: 同盘改名, 目标已存在时按平台报错."""
     source.rename(dest)
@@ -262,6 +289,7 @@ def undo_store(path: Path, seq: int, library_root: Path | None) -> tuple[Path, P
     return root, root / _slot_name(seq) / path.name
 
 
+@stall.watching
 def mkdir(path: Path, *, parents: bool = True, exist_ok: bool = True, library_root: Path | None = None) -> None:
     """语义同 ``Path.mkdir``; 开启记账时逐级记下本次新建的目录."""
     journal = get_journal()
@@ -292,6 +320,7 @@ def mkdir(path: Path, *, parents: bool = True, exist_ok: bool = True, library_ro
             journal.done(seq)
 
 
+@stall.watching
 def rmdir(path: Path, *, library_root: Path | None = None) -> None:
     """语义同 ``Path.rmdir`` (非空抛 ``OSError``); 开启记账时记下被剪掉的目录."""
     journal = get_journal()
@@ -309,6 +338,7 @@ def rmdir(path: Path, *, library_root: Path | None = None) -> None:
     journal.done(seq)
 
 
+@stall.watching
 def move(
     source: Path,
     dest: Path,
@@ -364,6 +394,7 @@ def _record_half_moved(
     )
 
 
+@stall.watching
 def create(
     path: Path,
     make: Callable[[], object],
@@ -472,7 +503,10 @@ def remove(
     own_new_file: bool = False,
     name_as: Path | None = None,
 ) -> Path | None:
-    """删除文件或符号链接. 开启记账时挪进存放处, 关闭时挪进回收目录 (``batch`` 缺省取零散删除共用的批次)."""
+    """删除文件或符号链接. 开启记账时挪进存放处, 关闭时挪进回收目录 (``batch`` 缺省取零散删除共用的批次).
+
+    (fork) 关着记账又没给 ``library_root`` 时, 目标是真目录则抛 ``IsADirectoryError``, 什么都不动.
+    """
     return _remove(  # (fork) 返回去向
         path,
         library_root=library_root,
@@ -490,6 +524,7 @@ def remove_tree(path: Path, *, library_root: Path, batch: RecycleBatch | None = 
     return _remove(path, library_root=library_root, missing_ok=False, tree=True, batch=batch)
 
 
+@stall.watching
 def _remove(
     path: Path,
     *,
@@ -581,7 +616,9 @@ def _remove_untracked(
     if library_root is None:
         if tree:
             raise ValueError("整目录删除必须给出库根")
-        if own_new_file or was_dir or in_store(path, None):
+        if was_dir and not is_reparse(path):  # (fork) 目录链接是链接, 照链接删
+            raise IsADirectoryError(errno.EISDIR, "这是目录, 整目录删除必须给出库根", str(path))
+        if own_new_file or in_store(path, None):
             path.unlink()
             if record:
                 outputs.record_remove(path, kind=kind, library_root=None, note="无库根: 直接删除")
@@ -600,6 +637,7 @@ def _remove_untracked(
     return gone_to
 
 
+@stall.watching
 def purge(
     path: Path,
     *,
@@ -607,6 +645,7 @@ def purge(
     reason: str,
     remover: Callable[[Path], None] | None = None,
     record: bool = True,
+    on_entry: Callable[[], None] | None = None,
 ) -> None:
     """永久删除回收目录里的 ``path`` (文件、目录或链接). 清理回收目录的唯一入口.
 
@@ -614,7 +653,7 @@ def purge(
     不写文件, 只记日志 (否则「清空」之后目录里又多出一个记录文件).
 
     测试模式开启时不真删, 挪进存放处 (与其余删除一致). ``remover`` 缺省为递归删除 (不跟随链接);
-    调用方需要逐文件统计时自带实现. ``path`` 不在回收目录或存放处之内一律拒绝 (``ValueError``).
+    调用方需要逐文件统计时自带实现. (fork) ``on_entry``: 删之前数大小时每个文件调一次, 抛异常即停下. ``path`` 不在回收目录或存放处之内一律拒绝 (``ValueError``).
     """
     if not in_store(path, library_root):
         raise ValueError(f"只能清理回收目录或存放处内的内容: {path}")
@@ -627,7 +666,7 @@ def purge(
         return
     if not os.path.lexists(path):
         raise FileNotFoundError(path)
-    _purge_untracked(path, reason=reason, remover=remover, record=record)
+    _purge_untracked(path, reason=reason, remover=remover, record=record, on_entry=on_entry)
 
 
 def _purge_untracked(
@@ -636,9 +675,10 @@ def _purge_untracked(
     reason: str,
     remover: Callable[[Path], None] | None,
     record: bool,
+    on_entry: Callable[[], None] | None = None,
 ) -> None:
     # 回收目录 / 存放处里的清理不是成果的变化, 不记成果清单 (原路径那行 remove 的 to_path 已指向回收位置).
-    size = tree_size(path)
+    size = tree_size(path, on_entry)
     (remover if remover is not None else rmtree_nofollow)(path)
     trash_dir = _store_root(path)
     shown = _relative_to_store(path, trash_dir)
@@ -665,15 +705,78 @@ def _relative_to_store(path: Path, root: Path | None) -> str:
 
 
 def rmtree_nofollow(path: Path) -> None:
-    """删除文件、链接或目录树; 链接只删链接自身 (``shutil.rmtree`` 不跟随符号链接与 junction)."""
+    """删除文件、链接或目录树; 链接只删链接自身, 树里的任何链接与名称代理目录都不进去.
+
+    (fork) 目标本身或树里有卷挂载点时抛 ``OSError``, 一个也不删 (不悄悄撤掉挂载)."""
     if path.is_symlink():
         path.unlink()
-    elif path.is_junction():
+    elif is_name_surrogate_dir(path):
+        refuse_volume_mount(path)
         path.rmdir()
     elif path.is_dir():
-        shutil.rmtree(path)
+        if sys.platform == "win32":
+            _refuse_nested_mounts(path)
+            _remove_tree_nofollow(path)
+        else:  # 别处没有名称代理目录; 标准库的实现另防着中途把子目录换成符号链接
+            shutil.rmtree(path)
     else:
         path.unlink()
+
+
+def _remove_tree_nofollow(directory: Path) -> None:
+    """(fork) 删一个真目录. 不用 ``shutil.rmtree``: 它只认符号链接与 junction, 别的名称代理目录 (WCI、全局重解析等)
+    会被当成普通目录钻进去, 删掉链接目标里的内容. 删的过程中别人先拿走的项跳过 (同 ``shutil.rmtree``).
+
+    每项只 ``lstat`` 一次: 是不是链接和是不是目录由同一次结果判定, 第二次查询出错不会让链接落进递归那一支."""
+    with os.scandir(directory) as entries:
+        children = [Path(entry.path) for entry in entries]
+    for child in children:
+        stall.beat()  # (fork, Q425)
+        with contextlib.suppress(FileNotFoundError):
+            st = child.lstat()
+            if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+                child.unlink()
+            elif is_name_surrogate(st):
+                refuse_volume_mount(child)
+                child.rmdir()
+            else:
+                _remove_tree_nofollow(child)
+    directory.rmdir()
+
+
+def refuse_volume_mount(path: Path) -> None:
+    """(fork) ``path`` (目录链接) 是卷挂载点, 或读不出它指向哪里时抛 ``OSError``."""
+    try:
+        mounted = is_volume_mount(path)
+    except FileNotFoundError:
+        raise
+    except OSError as exc:
+        raise OSError(errno.EBUSY, "读不出链接目标, 不删 (分不清是不是卷挂载点)", str(path)) from exc
+    if mounted:
+        raise OSError(errno.EBUSY, "是卷挂载点, 不删 (删掉会撤掉这个挂载)", str(path))
+
+
+def _refuse_nested_mounts(directory: Path) -> None:
+    """(fork) 不进任何链接地过一遍目录树; 读不了的子目录留给随后的删除去报错."""
+    try:
+        with os.scandir(directory) as entries:
+            children = [Path(entry.path) for entry in entries if entry.is_dir(follow_symlinks=False)]
+    except OSError:
+        return
+    for child in children:
+        if is_name_surrogate_dir(child):
+            with contextlib.suppress(FileNotFoundError):  # 过一遍的途中被别人拿走了
+                refuse_volume_mount(child)
+        else:
+            _refuse_nested_mounts(child)
+
+
+def refuse_mounts(path: Path) -> None:
+    """(fork, Q553) ``path`` 本身或树里有卷挂载点时抛 ``OSError``; 只读不删."""
+    if is_name_surrogate_dir(path):
+        refuse_volume_mount(path)
+    elif path.is_dir() and not path.is_symlink():
+        _refuse_nested_mounts(path)
 
 
 def preserve_existing(path: Path, *, library_root: Path | None = None) -> bool:

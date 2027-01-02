@@ -10,9 +10,12 @@ from contextlib import asynccontextmanager
 from datetime import date
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 
+from amane import failures
+from amane.crawlers import partial
 from amane.crawlers.editions import EditionKind, pick_by_duration
 from amane.crawlers.models import FileDuration, SearchQuery
 from amane.crawlers.r18dev import R18Repository, to_metadata
@@ -352,6 +355,38 @@ class TestGetDetailByDuration:
         assert detail is not None
         assert detail.video.content_id == "1sdde733" and detail.edition is None
         assert (session.savepoints, session.rolled_back) == (1, 1)
+
+    async def test_reselect_failure_is_reported_and_marks_the_result_partial(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """(fork) 版次重选没做成不静默: 任务警告 + 告警栏 + 结果打 partial."""
+        warned, noted = MagicMock(), MagicMock()
+        monkeypatch.setattr("amane.task_issues.warn", warned)
+        monkeypatch.setattr("amane.failures.note", noted)
+        session = _FakeSession(by_dvd=[_MONO, _MONO_V], by_key=[], fail_on="ANY(:keys)")
+
+        with partial.collecting() as missed:
+            await _Detail(session, [_MONO]).get_detail("SDDE-733", None, _file(164))
+
+        assert missed == {partial.EDITION}
+        assert warned.call_args.args[:2] == ("从 r18 按片长重选版本", "SDDE-733")
+        assert "r18_edition_reselect" in [c.args[0] for c in noted.call_args_list]
+
+    async def test_the_reselect_alert_clears_after_a_success(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """(fork) 失败攒到门槛上告警, 重选做成一次就撤掉; 原因只有异常类型和番号."""
+        board = MagicMock()
+        monkeypatch.setattr(failures, "_board", board)
+        monkeypatch.setattr(failures, "_counts", {})
+        key = f"{failures.CODE_BACKGROUND_FAILURE}:r18_edition_reselect"
+        for _ in range(failures.THRESHOLD):
+            broken = _FakeSession(by_dvd=[_MONO, _MONO_V], by_key=[], fail_on="ANY(:keys)")
+            await _Detail(broken, [_MONO]).get_detail("SDDE-733", None, _file(164))
+        raised = [c for c in board.raise_alert.call_args_list if c.args[0] == key]
+        assert raised and "TimeoutError (SDDE-733)" in str(raised[-1]) and "SELECT" not in str(raised[-1])
+
+        await _Detail(_session(), [_MONO]).get_detail("SDDE-733", None, _file(164))
+
+        assert key in [c.args[0] for c in board.clear.call_args_list]
 
     async def test_main_digital_standard_within_user_tolerance_still_switches_to_the_special(self) -> None:
         """主行是配信普通版 149 分, 文件 163.6 分: 默认容差 (10% / 5 分) 下 149 分也算吻合, 但门槛是「贴合」(3 分 / 3%), 仍去找并换到特典版 (SDDE-733)."""

@@ -26,6 +26,8 @@ RESOURCES_DIRNAME = "resources"
 
 _DB_NAMES = frozenset({"amane.db", "amane.db-wal", "amane.db-shm", "amane.db-journal"})
 _DB_NAMES |= {"task-id-floor.json", "task-id-floor.json.tmp"}  # (fork) 任务号记号文件, 随主库算, 不可清
+_DB_NAMES |= {"access-state.json", "access-state.json.tmp"}  # (fork) 界面配对 / 无人模式的代次标记, 同上
+_DB_NAMES |= {"last-start.json", "last-start.json.tmp"}  # (fork) 上次启动时刻, 同上
 _BACKUP_NAME = re.compile(
     r".+\.db\..+\.bak(\.part)?(-wal|-shm|\.json|\.ids\.gz|\.sealed|\.pinned)?|backups\.started"
 )  # (fork) 全部库的备份; 能不能删由保留规则决定
@@ -85,7 +87,7 @@ def classify_data_name(name: str) -> DataUsageType | None:
     """数据目录顶层名字归哪一类; ``resources`` 另行按数据库记录细分, 返回 None."""
     if name == RESOURCES_DIRNAME:
         return None
-    if name in _DB_NAMES:
+    if name in _DB_NAMES or name.endswith(".db.upgrade-pending.json"):  # (fork, Q615) 迁移失败的记号
         return DataUsageType.DATABASE
     if _BACKUP_NAME.fullmatch(name):
         return DataUsageType.DATABASE_BACKUP

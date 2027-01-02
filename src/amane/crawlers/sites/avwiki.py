@@ -28,7 +28,7 @@ from ...parsing.actor_name import split_outside_brackets
 from ...parsing.file_info import ContentType
 from ...plugins.models import SourceTrait
 from ..base import Crawler, CrawlerProfile
-from ..host_gate import paced
+from ..host_gate import paced, site_interval
 from ..http import capture_detail
 from ..models import FetchOptions, MediaMetadata, SearchQuery, film_actors
 from .avbase import work_key
@@ -90,6 +90,22 @@ def _dd_text(dl: SelectorList[Selector], label: str) -> str:
     return " ".join(part.strip() for part in _dd(dl, label).xpath(".//text()").getall() if part.strip())
 
 
+_COVER_FOLDER = re.compile(r"/([^/]+)/[^/]+\.jpg$", re.IGNORECASE)
+_CID_TAIL = re.compile(r"([a-z]+)(\d+)[a-z]*$")
+
+
+def _other_work_cover(cover: str, number: str) -> bool:
+    """(fork) 封面的 DMM 图床文件夹是同一字母段的别的编号 (页面挂错了图): 不收. 字母段不同的认不准, 照收."""
+    folder = _COVER_FOLDER.search(cover)
+    mine = _NUMBER_SPLIT.match(number.strip().lower())
+    if folder is None or mine is None:
+        return False
+    theirs = _CID_TAIL.search(folder[1].lower())
+    if theirs is None or theirs[1] != mine[1].lstrip("0123456789"):
+        return False
+    return not str(int(theirs[2])).endswith(str(int(mine[2])))
+
+
 def parse_work_page(text: str, url: str) -> MediaMetadata | None:
     """作品页 → 元数据; 没有概要表或品番时返回 ``None`` (品番与查询番号是否相符由调用方核对)."""
     html = Selector(text=text)
@@ -110,6 +126,8 @@ def parse_work_page(text: str, url: str) -> MediaMetadata | None:
     series = _dd_text(dl, "シリーズ")  # (fork)
     fanza = _dd_text(dl, "FANZA品番")
     cover = (html.xpath('//div[contains(@class,"article-thumbnail")]//img/@src').get() or "").split("?", 1)[0]
+    if _other_work_cover(cover, number):
+        cover = ""
     return MediaMetadata(
         number=number.strip().upper(),
         title=title.strip() or None,
@@ -184,7 +202,12 @@ class AvWikiCrawler(Crawler):
     async def _load(self, url: str, number: str | None) -> MediaMetadata:
         """取页并解析; 404、解析不出概要表、页面品番与查询番号 (规范化后) 不等都是「站内查无此片」."""
         try:
-            text = await paced(self.client, HOST, MIN_INTERVAL, lambda: self.client.get_html(url, cookies=self.cookies))
+            text = await paced(
+                self.client,
+                HOST,
+                site_interval(self.client, HOST, self.config, SiteName.AVWIKI, MIN_INTERVAL),
+                lambda: self.client.get_html(url, cookies=self.cookies),
+            )
         except RequestError as exc:
             if exc.reason is FailureReason.NOT_FOUND:
                 raise SourceError(FailureReason.NOT_FOUND, detail=url) from exc

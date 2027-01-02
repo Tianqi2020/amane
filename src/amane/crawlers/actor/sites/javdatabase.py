@@ -9,7 +9,8 @@
 
 - 查找名含日文 / 非罗马字时**不发请求**直接返回 ``None`` (站点无从按日文名定位); 罗马字名 (任一姓名序) 才查.
 - 先按名字拼地址直取演员页 (原序、再 2 词名的反序), 都 404 再用检索结果里的演员卡片找; 取到的页面 ``h1`` 名字必须与查找名按词集相等才算命中,
-  检索里同名卡片多于一张不能确定是谁, 返回 ``None``.
+  检索里同名卡片多于一张不能确定是谁, 返回 ``None``; (fork) 直取命中也查一次检索,
+  检索里另有同名的别的 slug 时同样返回 ``None``.
 
 头像不做: 页面总给出 ``/idolimages/full/<slug>.webp``, 但没有头像的演员该地址会 302 到站点的通用占位图 ``unknown.webp`` (200), 无法在不额外
 请求的前提下区分, 所以只声明 ``ACTOR_PROFILE``. 出道日 (``Debut``) ``ActorMetadata`` 没有对应字段, 出生地是英文, 都不取.
@@ -29,7 +30,7 @@ from amane.plugins.models import SourceCapability
 from amane.utils.dates import normalize_calendar_date
 
 from ...base import CrawlerProfile
-from ...host_gate import paced
+from ...host_gate import paced, site_interval
 from ...parsing import normalize_name
 from ..base import ActorCrawler
 from ..models import ActorMetadata
@@ -38,7 +39,7 @@ HOST = "www.javdatabase.com"
 MIN_INTERVAL = 5.0
 """同一主机相邻请求的最小间隔 (秒); 与影片兜底来源共用主机门."""
 MAX_REQUESTS = 4
-"""一次查找最多发的请求数 (直取 2 次 + 检索 1 次 + 检索命中后的演员页 1 次)."""
+"""一次查找最多发的请求数 (直取 2 次 + 检索 1 次 + 检索命中后的演员页 1 次; 直取命中时用检索核同名)."""
 
 _LATIN_NAME = re.compile(r"^[A-Za-z][A-Za-z .'’-]*$")
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -180,7 +181,12 @@ class JavDatabaseActorCrawler(ActorCrawler):
     async def _get(self, url: str) -> str | None:
         """取页; 404 是「站内没有」(``None``), 其它失败冒泡."""
         try:
-            return await paced(self.client, HOST, MIN_INTERVAL, lambda: self.client.get_html(url, cookies=self.cookies))
+            return await paced(
+                self.client,
+                HOST,
+                site_interval(self.client, HOST, self.config, SiteName.JAVDATABASE, MIN_INTERVAL),
+                lambda: self.client.get_html(url, cookies=self.cookies),
+            )
         except RequestError as exc:
             if exc.reason is FailureReason.NOT_FOUND:
                 return None
@@ -202,7 +208,8 @@ class JavDatabaseActorCrawler(ActorCrawler):
             spent += 1
             tried.add(slug)
             if found is not None:
-                return found
+                # (fork) 直取命中还要核同名: 这个 slug 可能是同名的另一位占着
+                return None if await self._shared_name(target, wanted, slug) else found
         return await self._by_search(target, wanted, tried, MAX_REQUESTS - spent)
 
     async def _page(self, slug: str, wanted: tuple[str, ...]) -> ActorMetadata | None:
@@ -216,18 +223,26 @@ class JavDatabaseActorCrawler(ActorCrawler):
         names = [n for n in (meta.aliases or [meta.name or ""]) if n]
         return meta if any(name_tokens(n) == wanted for n in names) else None
 
+    async def _search_slugs(self, target: str, wanted: tuple[str, ...]) -> set[str]:
+        """(fork) 站内检索里与查找名同名的演员 slug."""
+        text = await self._get(f"{self.base_url}/?s={quote(target)}")
+        if text is None:
+            return set()
+        return {s for n, s in idol_cards(text, self.base_url) if name_tokens(n) == wanted}
+
+    async def _shared_name(self, target: str, wanted: tuple[str, ...], slug: str) -> bool:
+        """(fork) 除直取到的 ``slug`` 外站内还有同名的演员."""
+        return bool(await self._search_slugs(target, wanted) - {slug})
+
     async def _by_search(
         self, target: str, wanted: tuple[str, ...], tried: set[str], budget: int
     ) -> ActorMetadata | None:
         if budget < 2:
             return None
-        text = await self._get(f"{self.base_url}/?s={quote(target)}")
-        if text is None:
-            return None
-        hits = [(n, s) for n, s in idol_cards(text, self.base_url) if name_tokens(n) == wanted]
-        if len({s for _, s in hits}) != 1:
+        slugs = await self._search_slugs(target, wanted)
+        if len(slugs) != 1:
             return None  # 没有、或同名多人: 查不准不回退首条
-        slug = hits[0][1]
+        [slug] = slugs
         if slug in tried:
             return None
         return await self._page(slug, wanted)

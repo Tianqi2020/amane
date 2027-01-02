@@ -16,6 +16,7 @@ import structlog
 
 from ..account_keys import split_account_key  # (fork) 多账号
 from ..events import Event, EventType
+from ..library import op_intents
 from ..net.backends import BROWSER_EXTRA_FIX, missing_browser_packages
 
 if TYPE_CHECKING:
@@ -46,6 +47,18 @@ CODE_MANUAL_OPS_RECOVERED = "manual_ops_recovered"
 CODE_BACKUP_CLEANUP = "database_backup_cleanup"
 CODE_BACKUP_DISK = "database_backup_disk"  # (fork)
 """(fork) 数据库备份清理没做成或有提醒: ``params = {"reason": 整轮没做的原因 (可为空), "count": 涉及个数, "detail": 文件名或报错}``."""
+
+
+CODE_DAILY_BACKUP = "database_backup_daily"
+"""(fork) 数据库每日备份失败: ``params = {"detail": 报错}``; 登记与清除的键是 ``daily_backup``, 与备份清理的告警分开."""
+
+
+CODE_TRASH_CLEAR_STUCK = "library_trash_clear_stuck"
+"""(fork) 清空库回收目录卡在网络盘上, 库锁还没交还: ``params = {"library": 库名}``; 删除线程结束时撤掉."""
+
+
+CODE_LIBRARY_IO_STUCK = "library_io_stuck"
+"""(fork, Q425) 片库读写久没有返回, 任务还在等: ``params = {"library": 库名}``; 恢复后撤掉."""
 
 
 CODE_SURFSHARK_UNAVAILABLE = "surfshark_unavailable"
@@ -80,10 +93,6 @@ class AlertBoard:
             return False
         self._changed()
         return True
-
-    def clear_prefix(self, prefix: str) -> None:
-        for key in [k for k in self._alerts if k.startswith(prefix)]:
-            self.clear(key)
 
     def items(self) -> list[SystemAlert]:
         return sorted(self._alerts.values(), key=lambda a: (a.severity != "error", a.since, a.key))
@@ -201,4 +210,9 @@ def raise_recovery_alert(board: AlertBoard, report: RecoveryReport, *, offline: 
             kept=str(len(report.kept)),
             offline=str(offline),
             detail="; ".join(lines[:10]),
+            # (fork) 「知道了」「再试一次」带回, 之后记录变了就不做
+            seen_kept=",".join(
+                sorted(r["token"] for r in op_intents.pending() if r.get("kept") and not r.get("offline"))
+            ),
+            seen_offline=",".join(sorted(r["token"] for r in op_intents.pending() if r.get("offline"))),
         )

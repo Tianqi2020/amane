@@ -27,6 +27,7 @@ from ..crawlers.models import MediaMetadata
 from ..db.facet_rules import ResolvedField, RulesBySource, resolve_name
 from ..enums import MetadataField
 from ..utils.name_key import match_key
+from .actor_merge import NON_INDEPENDENT_SITES
 
 __all__ = [
     "CompositeName",
@@ -262,8 +263,8 @@ def normalize_makers(
     同一部片的所有来源一起看: 别的来源给了与前段或后段同键的单名, 就是确认.
     """
     siblings: set[str] = set()
-    for data in fetched.values():
-        if data is None:
+    for key, data in fetched.items():
+        if data is None or key.split(":", 1)[0] in NON_INDEPENDENT_SITES:  # (fork) 旧 NFO 不当佐证
             continue
         for name in (data.studio, data.publisher):
             if name and "/" not in name and "／" not in name:
@@ -298,10 +299,10 @@ def part_names(value: str | None) -> list[str]:
 
 
 def siblings_from_raw(raw: Mapping[str, object] | None) -> frozenset[str]:
-    """影片 ``raw`` 里各来源快照给的单名 (比对键), 落库层拆复合写法时当同片佐证用."""
+    """影片 ``raw`` 里各来源快照给的单名 (比对键), 落库层拆复合写法时当同片佐证用. (fork) 旧 NFO 不当佐证."""
     found: set[str] = set()
-    for snap in (raw or {}).values():
-        if not isinstance(snap, Mapping):
+    for key, snap in (raw or {}).items():
+        if not isinstance(snap, Mapping) or key.split(":", 1)[0] in NON_INDEPENDENT_SITES:
             continue
         for name in (snap.get("studio"), snap.get("publisher")):
             if isinstance(name, str) and name.strip() and "/" not in name and "／" not in name:

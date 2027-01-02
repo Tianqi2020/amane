@@ -1,7 +1,9 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
+
+from .lineage import CastChangeItem
 
 
 class CostarItem(BaseModel):
@@ -61,8 +63,12 @@ class CostarItem(BaseModel):
     groups: list[str] = []
     written: dict[str, str] = {}
     basis: str | None = None
-    """(fork) 判定依据的文字说明."""
+    """(fork) 判定依据的文字说明; 库里为空时接口退回读第二层的依据记录 (不改主库)."""
     updated_at: datetime
+    evidence: CastChangeItem | None = None
+    """(fork, Q336) 这部片这个人当前行的依据 (来源、资料页、反证)."""
+    history: list[CastChangeItem] = []
+    """(fork, Q336) 共演记录状态变化 (``costar_status`` 行), 按发生时间升序."""
 
 
 class CostarListResponse(BaseModel):
@@ -100,11 +106,19 @@ class CostarGroupListResponse(BaseModel):
 
 
 class CostarGroupDecisionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # (fork) 写错键名回 422, 不按「没给」执行
+
     name: str
     action: Literal["adopt", "revoke"]
+    record_ids: list[int] = Field(
+        min_length=1,
+        description="用户看到的那一组里的记录 id (``films[].record_id``); 只处理这些里仍是待审的, 之后新进的不动",
+    )
 
 
 class CostarGroupDecisionResponse(BaseModel):
     action: Literal["adopt", "revoke"]
     records: int
+    skipped: list[int] = Field(default_factory=list)
+    """(fork) 请求里点名但没处理的记录 id: 已不是待审 (别处处理过) 或不在这个名字下."""
     """处理的记录数."""

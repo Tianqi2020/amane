@@ -30,7 +30,9 @@
     "thumb_urls": "封面链接",
     "trailer_urls": "预告片链接",
     "extrafanart": "剧照",
-    "score": "评分"
+    "score": "评分",
+    "fallback_route": "兜底放行",
+    "rescue_unverified": "兜底结果未印证"
   },
   "choice": {
     "nfo": "NFO",
@@ -328,7 +330,8 @@
       "variant": "组内有写法变体依据, 可能是不同的写法",
       "studio": "两个系列的片商不相交, 多半是两家的同名系列",
       "id": "两个系列的 DMM 系列编号没有相同的, 是两个系列",
-      "declined": "与你判过「不是同一个」的组重叠"
+      "declined": "与你判过「不是同一个」的组重叠",
+      "readings": "读音没取到, 汉字名字少了一道核对"
     },
     "unverified": {
       "badge": "建议来自 {{site}} 别名, 未经其他来源核实",
@@ -350,9 +353,11 @@
     "batch": {
       "button": "一键确认建议 ({{total}} 组)",
       "confirmTitle": "批量确认建议",
-      "confirmMessage": "把大模型把握度不低于 {{threshold}}% 的 {{total}} 组按各自的建议名合并. 每组都写入记录, 可在「已处理」里单独撤销.",
+      "confirmMessage": "把大模型把握度不低于 {{threshold}}% 的 {{total}} 组按各自的建议名合并. 确认后可在完成提示里整批撤销, 之后在「日志与数据 › 修改记录」里整批或单组恢复; 也可在「已处理」里单独撤销.",
       "confirm": "全部合并",
-      "done": "已合并 {{merged}} 组, {{failed}} 组没能合并 (留在待审)"
+      "done": "已合并 {{merged}} 组, {{failed}} 组没能合并 (留在待审)",
+      "skipped": "{{skipped}} 组已不是建议确认项, 没动",
+      "confirmRest": "另有 {{rest}} 组不在本次范围, 合并完可再点一次."
     }
   },
   "retry": {
@@ -407,7 +412,7 @@
       "superseded": "被新一条替代",
       "unrevoked": "已撤销撤回",
       "male_protected": "别的片标男, 但带变性者标记或本片是变性题材, 请确认",
-      "reference_only": "只有 JavLibrary 列了, 它的演员栏只作参考, 另一个站也列出才补",
+      "reference_only": "只有 JavLibrary 或 HMV 列了, 它们的演员栏只作参考 / 佐证, 另一个站也列出才补",
       "ts_signal": "带变性者 (TS) 迹象, 不自动补, 请确认",
       "possible_rename": "兜底站列了她, 但人数与名单相等, 可能是名单里某人的改名, 请确认是不是另一个人",
       "same_seat": "两个来源各写了一个不同的名字, 名单人数装不下两位, 可能是同一座位, 请确认",
@@ -415,12 +420,12 @@
       "official_count_matched": "官方名单没列她, 而官方名单的人数正好等于片名写的人数, 按官方名单没有写入; 请确认",
       "short_name": "名字很短 (素人常见), 只有一个来源列了, 请确认",
       "official_complete": "官方名单完整且人数对上 (片名写明的人数), 里面没有她, 不收; 认为该收可点采纳",
-      "mirror_only": "官方之外只有 javbus 写了她, 素人百科和 avwiki / avbase 都有这部片而没列她, 不收; 认为该收可点采纳",
+      "mirror_only": "官方之外只有 javbus 写了她, 而素人百科和 avwiki / avbase 都有这部片而没列她, 或她占的位置各来源一致写的是别人, 不收; 认为该收可点采纳",
       "mirror_unchecked": "只有 javbus 在官方之外写了她, 素人百科没取到这部片或这是总集编, 定不了, 请确认",
       "page_unverified": "演员页列了本片, 但那一页没核对过是不是她本人, 请确认",
       "page_counter": "演员页列了本片, 但有反证 (同番号另有一部片、一次要加好几人、页面写的共演者对不上、年代和她别的作品对不上, 或可能就是名单里的某人), 请确认",
       "page_unmatched": "演员页列了本片, 但认不出页面那一条是不是本片 (依据见下), 没补进名单, 请确认",
-      "page_unmatched_listed": "演员页列了本片, 但认不出页面那一条是不是本片 (依据见下); 她仍在名单里: 采纳 = 保留, 驳回 = 撤下",
+      "page_unmatched_listed": "演员页列了本片, 她当初凭演员页补进了名单; 这次认不出页面那一条是不是本片、或有反证、或本片早于她最早的作品 (依据见下), 已撤下: 采纳 = 补回, 驳回 = 不补",
       "other_film": "演员页列的是同番号的另一部片",
       "before_debut": "演员页列了本片, 但本片发行早于她最早的作品, 请确认",
       "same_person": "是名单里某人的另一种写法或旧名",
@@ -437,11 +442,12 @@
     },
     "groups": {
       "title": "同名共演归组 ({{num}} 个名字出现在多部片)",
-      "hint": "同一个名字在几部片里待审时归成一组, 一次采纳或驳回整组 (与逐条同样不改名单, 重刮才生效)",
+      "hint": "同一个名字在几部片里待审时归成一组, 一次采纳或驳回整组. 采纳后按缓存自动重算这些片的名单 (不联网, 不整理); 驳回不改名单, 重刮才生效",
       "count": "{{num}} 部",
       "adoptAll": "全部采纳",
       "revokeAll": "全部驳回",
-      "done": "已处理 {{num}} 条"
+      "done": "已处理 {{num}} 条",
+      "doneSkipped": "已处理 {{num}} 条, {{skipped}} 条已不是待审, 没动"
     }
   },
   "unmask": {
@@ -480,6 +486,9 @@
     "scores": "模型打分: {{list}}",
     "scoreItem": "{{option}} {{percent}}%",
     "modelReason": "模型理由: {{reason}}",
+    "scoredBy": "打分型号: {{model}}",
+    "keepOption": "保留原样",
+    "currentValue": "现值: 旧字 {{value}}",
     "noScore": "{{option}} 无分",
     "seen": "r18dev 全库 {{num}} 部出现过这个打码样式",
     "actions": {
@@ -487,12 +496,13 @@
       "customPlaceholder": "自己填 {{num}} 个字",
       "fillCustom": "填入",
       "keep": "保留打码",
+      "applyCategory": "补上这类",
       "skipCategory": "这类不补",
       "undo": "撤销人工判定"
     },
     "tagSources": {
-      "title": "只有一个收录站给的补回分类",
-      "hint": "按来源统计. 发现某个来源的分类不可靠时, 在 「设置 › 名称 › 打码还原」的「补分类时不采信的来源」 里加上它, 重刮后只靠它补的分类就不再补.",
+      "title": "只有一个收录站给的、没补的分类",
+      "hint": "按来源统计 (这些分类没有补进标签, 待审; 可逐条「补上这类」). 发现某个来源的分类不可靠时, 在 「设置 › 名称 › 打码还原」的「补分类时不采信的来源」 里加上它, 重刮后只靠它给的分类就不再列出.",
       "item": "{{source}}: {{titles}} 部 / {{categories}} 个分类",
       "excluded": "已不采信"
     },
@@ -509,6 +519,7 @@
       "keepAll": "保留打码",
       "filmState": "{{fill}}（{{state}}）",
       "done": "已处理 {{spans}} 处 ({{records}} 条记录)",
+      "doneSkipped": "{{skipped}} 处在你看过之后变了, 没动.",
       "decidedWord": "全库: {{word}}",
       "decidedKeep": "全库: 保留打码",
       "block": {
@@ -544,7 +555,8 @@
         "film_manual": "单独定"
       }
     },
-    "sourceItem": "{{source}}「{{value}}」"
+    "sourceItem": "{{source}}「{{value}}」",
+    "moreRecords": "另有 {{count}} 条记录没有列出"
   },
   "unresolved": {
     "hint": "整理 (落盘) 前, 这些影片还有没处理的待审项 (字段冲突、演员 / 片商 / 标签写法、打码还原、共演、封面、演员资料未刮削等), 整理时会暂不落盘: 视频留在原处, 不移动、不写 NFO、不动图片. 逐项处理后下次整理自动放行; 不想挡某一类, 在「设置 › 整理规则 › 整理前检查」里关掉它. 「演员资料未刮削」等演员刮完自动解除.",
@@ -683,7 +695,7 @@
     "samples": "{{outcome}}样例 (共 {{num}} 条, 最多显示 20 条)",
     "reducesBlockers": "这些片的挡落盘条件将减少",
     "rescrape": "需重刮 {{films}} 部影片 ({{num}} 条待审): 排带缓存的重刮 (缺的站会联网, 重刮可能调用大模型翻译, 不整理)",
-    "syncNfo": "合并后同步 NFO (会写库目录)",
+    "syncNfo": "合并后同步 NFO (会写库目录; 设置里关了 NFO 同步时不生效)",
     "submitted": "已提交后台处理",
     "stale": "预估已过期, 已重新预估",
     "done": "重审完成: 自动处理 {{auto}}, 撤回 {{withdraw}}, 改写理由 {{retag}}, 跳过 {{skipped}}",
@@ -717,11 +729,13 @@
     "unavailable": "没有配置大模型, 无法出建议",
     "asked": "问了 {{asked}} 条, 给出建议 {{suggested}} 条, {{failed}} 条请求失败",
     "done": "已处理 {{done}} 条, {{failed}} 条没能处理 (留在待审)",
+    "skipped": "{{skipped}} 条已不在建议清单里, 没动",
+    "confirmRest": "另有 {{rest}} 条不在本次范围, 确认完可再点一次.",
     "confirmTitle": "批量确认建议",
     "confirm": "全部确认",
     "confirmMessage": {
-      "costar": "把大模型把握度不低于 {{threshold}}% 的 {{total}} 条按各自的建议处理: 判是共演的采纳, 判不是的撤回. 每条依据都留着, 可逐条撤回; 名单在下次重刮时才变.",
-      "actor_source": "把大模型把握度不低于 {{threshold}}% 判定「页面是另一个人」的 {{total}} 条确认保留库里现值. 判定「是同一人」的不在这里, 仍逐条看."
+      "costar": "把大模型把握度不低于 {{threshold}}% 的 {{total}} 条按各自的建议处理: 判是共演的采纳, 判不是的撤回. 名单在下次重刮时才变. 确认后可在完成提示里整批撤销, 之后在「日志与数据 › 修改记录」里整批或单条恢复, 回到待审.",
+      "actor_source": "处理大模型把握度不低于 {{threshold}}% 的 {{total}} 条: 判定「页面是另一个人」的确认保留库里现值, 判定「是同一人」的确认页面就是这位演员并按缓存合并资料. 确认后可在完成提示里整批撤销, 之后在「日志与数据 › 修改记录」里恢复, 回到待审."
     }
   },
   "description": "需要你拍板的事, 按要定的是什么分成四组",
@@ -734,5 +748,9 @@
   "emptyLlm": "没有大模型已判定的冲突",
   "emptyManual": "还没有处理过的冲突",
   "emptySuperseded": "没有历史记录",
-  "totalCount": "共 {{num}} 条"
+  "totalCount": "共 {{num}} 条",
+  "resolveConfirm": {
+    "title": "处理 {{number}} 的这条冲突?",
+    "message": "选定的值写进片库并锁定该字段. 所在媒体库开了自动整理时, 会接着排整理任务, 可能改名或移动文件."
+  }
 }

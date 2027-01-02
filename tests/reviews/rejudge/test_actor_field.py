@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import pytest
@@ -14,8 +15,11 @@ from amane.config import HotSettings
 from amane.db.models import ActorFieldReviewKind, ActorFieldReviewStatus, TaskType
 from amane.db.repos.actor_field_reviews import ActorFieldReviewDraft, ActorIdentityDraft
 from amane.enums import ActorField
+from amane.reviews.rejudge import service
 from amane.reviews.rejudge.actor_field import ActorFieldRejudger, vote_for_candidates
-from amane.reviews.rejudge.protocol import RejudgeKind, RejudgeOutcome
+from amane.reviews.rejudge.frozen import run_frozen
+from amane.reviews.rejudge.protocol import RejudgeContext, RejudgeKind, RejudgeOutcome, RejudgeScope
+from amane.reviews.rejudge.registry import build_rejudger
 
 from .helpers import assert_no_forbidden_tasks, outcome_of, preview, run
 
@@ -52,6 +56,29 @@ def test_vote_treats_the_day_before_a_placeholder_as_a_placeholder() -> None:
         placeholders=PlaceholderTable({"minnano": frozenset({"11-30"}), "avbase": frozenset({"11-30"})}),
     )
     assert vote is not None and vote.winner == "1990-00-00"
+
+
+@pytest.mark.parametrize(
+    ("candidates", "expected"),
+    [
+        pytest.param({"1990-07-06": ["xslist"]}, "1990-07-06", id="挪后撞上它自己的占位写法"),
+        pytest.param({"1990-07-07": ["xslist"]}, "1990-00-00", id="原值是它自己的占位写法"),
+        pytest.param({"1991-01-01": ["xslist"]}, "1991-00-00", id="挪后是只有它写的1月1日"),
+        pytest.param({"1991-01-01": ["xslist", "javdb"]}, "1991-00-00", id="另一家单独写的1月1日-它原值是前一天"),
+        pytest.param({"1991-01-01": ["xslist", "javdb", "minnano"]}, "1991-01-01", id="另有两家写同一天"),
+    ],
+)
+def test_q538_rejudge_checks_placeholders_on_the_xslist_page_value(
+    candidates: dict[str, list[str]], expected: str
+) -> None:
+    """(fork, Q538 第四轮) 待审候选里 xslist 是挪后一天的值: 重审与刮削一样按页面原值 (挪前) 查占位, 不拿挪后的月日查按原值统计的占位表."""
+    vote = vote_for_candidates(
+        "birthday",
+        candidates,
+        order=[*ORDER, "xslist"],
+        placeholders=PlaceholderTable({"xslist": frozenset({"07-06"})}),
+    )
+    assert vote is not None and vote.winner == expected
 
 
 def test_vote_body_data_tie_uses_source_order() -> None:
@@ -255,6 +282,23 @@ async def test_unverified_site_with_new_overlap_needs_rescrape(repo: Repository)
     assert task.payload["offline"] is True and task.payload["actor_id"] == actor_id
 
 
+async def test_frozen_run_queues_offline_actor_recompute(repo: Repository) -> None:
+    """冻结范围执行 (默认设置) 同样给「有证据了」的演员排离线重算."""
+    actor_id = await _actor(repo, "丁冻", raw={"javdb": {"name": "别人", "film_numbers": ["RJ-丁冻"]}})
+    await repo.replace_actor_field_reviews(
+        actor_id, [ActorFieldReviewDraft("source:javdb", ActorFieldReviewKind.UNVERIFIED, {}, None, "未核实")]
+    )
+    hot = HotSettings()
+    rejudger = build_rejudger(RejudgeKind.ACTOR_FIELD, repo, hot)
+    assert rejudger is not None
+    p = await service.preview(rejudger, RejudgeScope())
+    assert _nz(p.counts) == {"needs_rescrape": 1}
+    await run_frozen(rejudger, RejudgeContext(repo=repo, hot=hot, task_id=None), p.frozen_rows)
+    (task,) = await repo.list_tasks(task_types=[TaskType.ACTOR_SCRAPE], limit=10)
+    assert task.payload["offline"] is True and task.payload["actor_id"] == actor_id
+    await assert_no_forbidden_tasks(repo)
+
+
 async def _birthday_row(
     repo: Repository,
     name: str,
@@ -449,7 +493,7 @@ async def test_height_gap_under_10cm_from_the_old_threshold_is_cleared_by_rejudg
     assert row.candidates == {"160": ["minnano"], "165": ["javdb"]}  # 各方候选保留, 依据可查
 
 
-async def test_height_gap_of_10cm_or_more_is_resolved_by_source_tier(repo: Repository) -> None:
+async def test_height_gap_of_10cm_or_more_is_left_for_a_person(repo: Repository) -> None:
     actor_id = await _actor(repo, "壬", height=150, raw=_raw("minnano", "avbase"))
     await repo.replace_actor_field_reviews(
         actor_id,
@@ -460,10 +504,9 @@ async def test_height_gap_of_10cm_or_more_is_resolved_by_source_tier(repo: Repos
         ],
     )
     p = await preview(repo, RejudgeKind.ACTOR_FIELD)
-    assert _nz(p.counts) == {"auto": 1}  # 差 15cm 但高低可信度不同 (minnano 高、avbase 低): 取高档, 结案
-    await run(repo, RejudgeKind.ACTOR_FIELD, token=p.token)
+    assert _nz(p.counts) == {"keep": 1}  # (fork, Q587) 清单 B-18: 差 10cm 以上进审核, 重审不按档次结掉
     (row,) = await repo.list_actor_field_reviews(actor_id=actor_id)
-    assert row.status is ActorFieldReviewStatus.RESOLVED
+    assert row.status is ActorFieldReviewStatus.PENDING
 
 
 @pytest.mark.asyncio
@@ -529,3 +572,71 @@ async def test_contradicting_wiki_entry_only_holds_a_winner_from_the_wiki_group(
         actor_id, [ActorFieldReviewDraft("birthday", ActorFieldReviewKind.CONFLICT, candidates, None, "冲突")]
     )
     assert _nz((await preview(repo, RejudgeKind.ACTOR_FIELD)).counts) == outcome
+
+
+async def test_q538_rejudge_settles_with_the_shifted_xslist_birthday(repo: Repository) -> None:
+    """(fork, Q538 第四轮) 重审按各站快照定生日时, xslist 和刮削一样先挪一天再计票 (快照里是页面原值)."""
+    pages = {"xslist": "1995-01-30", "wikipedia": "1995-01-30", "avwiki_perfect": "1995-01-31"}
+    raw = {site: {"name": "x", "birthday": day} for site, day in pages.items()}
+    raw["javdb"] = {"name": "x", "birthday": "1995-01-31"}  # 只填空的页: 候选只剩它时计票没有票, 走按快照定值
+    actor_id = await _actor(repo, "挪一天", raw=raw)
+    await repo.replace_actor_identity_records(
+        actor_id,
+        [
+            *(ActorIdentityDraft(site, "confirmed", "accepted", 1, 0, "", {}, None) for site in pages),
+            ActorIdentityDraft("javdb", "confirmed", "accepted", 0, 0, "", {FILL_ONLY: True}, None),
+        ],
+    )
+    await repo.replace_actor_field_reviews(
+        actor_id,
+        [ActorFieldReviewDraft("birthday", ActorFieldReviewKind.CONFLICT, {"1995-01-31": ["javdb"]}, None, "冲突")],
+    )
+    (row,) = await repo.list_actor_field_reviews(actor_id=actor_id)
+    assert row.id is not None
+    (verdict,) = await ActorFieldRejudger(repo, HotSettings()).judge_all([row.id])
+    assert (verdict.outcome, verdict.detail.get("winner")) == (RejudgeOutcome.AUTO, "1995-01-31"), verdict.reason
+
+
+async def test_q538_settle_does_not_shift_a_day_before_another_sites_placeholder(repo: Repository) -> None:
+    """(fork, Q538 第四轮) xslist 写着别站占位日期的前一天: 与刮削一样降成年份, 不挪成那个占位日期当确切生日."""
+    raw = {
+        "xslist": {"name": "x", "birthday": "1995-07-05"},
+        "minnano": {"name": "x", "birthday": "1995-07-06"},
+    }
+    actor = SimpleNamespace(raw=raw, birthday=None)
+    row = SimpleNamespace(field="birthday")
+    settled = ActorFieldRejudger(repo, HotSettings())._settle(
+        row,  # type: ignore[arg-type]
+        actor,
+        [],
+        ["minnano", "xslist"],
+        None,
+        False,
+        PlaceholderTable({"minnano": frozenset({"07-06"})}),
+    )
+    assert settled is None or settled.winner == "1995-00-00", settled
+
+
+def test_q538_group_contradiction_still_found_with_a_placeholder_table() -> None:
+    """(fork, Q538 第五轮) 占位表非空时, 没命中占位的站照常参与判维基条目自相矛盾."""
+    raw = {"wikipedia": {"name": "x", "birthday": "1994-03-13", "overview": "x（えっくす、1994年11月17日- ）は"}}
+    table = PlaceholderTable({"minnano": frozenset({"11-30"})})
+    assert ActorFieldRejudger._group_contradiction(raw, [], table)
+
+
+async def test_q538_settle_demotes_any_site_writing_the_day_before_a_placeholder(repo: Repository) -> None:
+    """(fork, Q538 第五轮) javdatabase 写着别站占位日期的前一天: 与刮削一样降成年份, 不当确切生日."""
+    raw = {
+        "javdatabase": {"name": "x", "birthday": "1995-07-05"},
+        "minnano": {"name": "x", "birthday": "1995-07-06"},
+    }
+    settled = ActorFieldRejudger(repo, HotSettings())._settle(
+        SimpleNamespace(field="birthday"),  # type: ignore[arg-type]
+        SimpleNamespace(raw=raw, birthday=None),
+        [],
+        ["minnano", "javdatabase"],
+        None,
+        False,
+        PlaceholderTable({"minnano": frozenset({"07-06"})}),
+    )
+    assert settled is None or settled.winner == "1995-00-00", settled

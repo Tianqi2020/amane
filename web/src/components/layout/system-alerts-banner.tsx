@@ -16,6 +16,11 @@ import { BackgroundFailureActions } from "@/components/layout/background-failure
 import { useAppMutation } from "@/hooks/use-app-mutation";
 import { useSystemAlerts } from "@/hooks/use-system-alerts";
 import { isRecord } from "@/lib/utils";
+import { confirm } from "@/lib/confirm";
+
+/** (fork) 写盘恢复告警上列出的记录, 「知道了」「再试一次」带回. */
+const seenTokens = (alert: SystemAlertResponse, key: "seen_kept" | "seen_offline") =>
+  (alert.params[key] ?? "").split(",").filter(Boolean);
 
 /**
  * 全局告警栏: 只扫描的库里的同番号提醒、站点登录失效 (已熔断、刮削暂停) 与设置里用到的可选依赖缺失, 每页顶部显示.
@@ -100,9 +105,20 @@ export function SystemAlertsBanner() {
               }
               opening={openWindow.isPending}
               onOpenWindow={(site) => openWindow.mutate({ path: { site } })}
-              onDismiss={() => dismissOps.mutate({})}
+              onDismiss={() => {
+                const tokens = seenTokens(alert, "seen_kept");
+                void confirm({
+                  title: t("systemAlerts.manualOpsRecovered.dismiss"),
+                  message: t("systemAlerts.manualOpsRecovered.dismissConfirm"),
+                  confirmLabel: t("systemAlerts.manualOpsRecovered.dismiss"),
+                }).then((ok) => {
+                  if (ok) dismissOps.mutate({ body: { tokens } });
+                });
+              }}
               retryingOps={retryOps.isPending}
-              onRetryOps={() => retryOps.mutate({})}
+              onRetryOps={() =>
+                retryOps.mutate({ body: { tokens: seenTokens(alert, "seen_offline") } })
+              }
               onSettings={() =>
                 void navigate({
                   to: "/settings",
@@ -141,6 +157,12 @@ function siteLabel(alert: SystemAlertResponse): string {
 function alertTitle(t: CommonT, alert: SystemAlertResponse): string {
   const site = siteLabel(alert);
   if (alert.code === "background_failure") return alert.params.title ?? ""; // (fork)
+  if (alert.code === "revive_skipped_writes") {
+    return t("systemAlerts.reviveSkippedWrites.title", { value: alert.params.value ?? "" }); // (fork)
+  }
+  if (alert.code === "revive_skipped_account") {
+    return t("systemAlerts.reviveSkippedAccount.title", { value: alert.params.value ?? "" }); // (fork)
+  }
   if (alert.code === "site_login_lost") return t("systemAlerts.siteLoginLost.title", { site });
   if (alert.code === "site_account_suspended") {
     return t("systemAlerts.siteAccountSuspended.title", { site });
@@ -164,7 +186,15 @@ function alertTitle(t: CommonT, alert: SystemAlertResponse): string {
     return t("systemAlerts.backupCleanup.title"); // (fork)
   }
   if (alert.code === "database_backup_disk") return t("systemAlerts.backupDisk.title"); // (fork)
+  if (alert.code === "database_backup_daily") return t("systemAlerts.backupDaily.title"); // (fork)
   if (alert.code === "manual_ops_recovered") return t("systemAlerts.manualOpsRecovered.title"); // (fork)
+  if (alert.code === "cloud115_apply_stale") return t("systemAlerts.cloud115ApplyStale.title"); // (fork)
+  if (alert.code === "library_io_stuck") {
+    return t("systemAlerts.libraryIoStuck.title", { library: alert.params.library ?? "" }); // (fork)
+  }
+  if (alert.code === "library_trash_clear_stuck") {
+    return t("systemAlerts.trashClearStuck.title", { library: alert.params.library ?? "" }); // (fork)
+  }
   if (alert.code === "scan_only_duplicates") {
     return t("systemAlerts.scanOnlyDuplicates.title", {
       library: alert.params.library ?? "",
@@ -187,6 +217,8 @@ function alertTitle(t: CommonT, alert: SystemAlertResponse): string {
   if (alert.code === "cloud115_transfer_stopped") return t("systemAlerts.transferStopped.title");
   if (alert.code === "transcode_stopped") return t("systemAlerts.transcodeStopped.title"); // (fork)
   if (alert.code === "transcode_turn") return t("systemAlerts.transcodeTurn.title"); // (fork)
+  // (fork) 没登记的代号不能说成缺依赖.
+  if (alert.code !== "missing_dependency") return t("systemAlerts.unknown.title");
   return t("systemAlerts.missingDependency.title", {
     package: alert.params.package ?? "",
     fix: alert.params.fix ?? "",
@@ -202,6 +234,8 @@ function alertBody(t: CommonT, alert: SystemAlertResponse, language?: string): s
       hint: alert.params.hint ?? "",
     });
   }
+  if (alert.code === "revive_skipped_writes") return t("systemAlerts.reviveSkippedWrites.body"); // (fork)
+  if (alert.code === "revive_skipped_account") return t("systemAlerts.reviveSkippedAccount.body"); // (fork)
   if (alert.code === "site_login_lost") return t("systemAlerts.siteLoginLost.body", { site });
   if (alert.code === "site_account_suspended") {
     return t("systemAlerts.siteAccountSuspended.body", {
@@ -225,6 +259,11 @@ function alertBody(t: CommonT, alert: SystemAlertResponse, language?: string): s
     // (fork)
     return t("systemAlerts.surfsharkUnavailable.body", { reason: alert.params.reason ?? "" });
   }
+  if (alert.code === "library_io_stuck") return t("systemAlerts.libraryIoStuck.body"); // (fork)
+  if (alert.code === "library_trash_clear_stuck") return t("systemAlerts.trashClearStuck.body"); // (fork)
+  if (alert.code === "cloud115_apply_stale") {
+    return t("systemAlerts.cloud115ApplyStale.body", { value: alert.params.count ?? "" }); // (fork)
+  }
   if (alert.code === "manual_ops_recovered") {
     // (fork)
     return t("systemAlerts.manualOpsRecovered.body", {
@@ -242,6 +281,10 @@ function alertBody(t: CommonT, alert: SystemAlertResponse, language?: string): s
       percent: alert.params.percent ?? "",
       free: alert.params.free ?? "",
     });
+  }
+  if (alert.code === "database_backup_daily") {
+    // (fork)
+    return t("systemAlerts.backupDaily.body", { detail: alert.params.detail ?? "" });
   }
   if (alert.code === "database_backup_cleanup") {
     // (fork)
@@ -288,6 +331,10 @@ function alertBody(t: CommonT, alert: SystemAlertResponse, language?: string): s
       error: alert.params.error ?? "",
     });
   }
+  // (fork)
+  if (alert.code !== "missing_dependency") {
+    return t("systemAlerts.unknown.body", { code: alert.code });
+  }
   return t("systemAlerts.missingDependency.body", {
     package: alert.params.package ?? "",
     fix: alert.params.fix ?? "",
@@ -316,7 +363,13 @@ function AlertActions({
   onSettings: () => void;
 }) {
   const { t } = useTranslation("common");
-  if (alert.code === "background_failure") return <BackgroundFailureActions alert={alert} />;
+  if (
+    alert.code === "background_failure" ||
+    alert.code === "revive_skipped_writes" ||
+    alert.code === "revive_skipped_account"
+  ) {
+    return <BackgroundFailureActions alert={alert} />; // (fork)
+  }
   if (alert.code === "manual_ops_recovered") {
     // (fork) 盘读不到留下的只能再试 (记录不能丢); 别的拿不准项用户处理完点掉 (只删记录)
     const offline = Number(alert.params.offline ?? 0);
@@ -355,6 +408,19 @@ function AlertActions({
       </Button>
     );
   }
+  if (alert.code === "cloud115_apply_stale") {
+    // (fork, R-94)
+    return (
+      <Button
+        size="xs"
+        variant="outline"
+        color="white"
+        renderRoot={(props) => <Link to="/cloud115" search={{ tab: "plan" }} {...props} />}
+      >
+        {t("systemAlerts.repackStopped.open")}
+      </Button>
+    );
+  }
   if (alert.code === "transcode_stopped") {
     // (fork)
     return (
@@ -381,7 +447,11 @@ function AlertActions({
       </Button>
     );
   }
-  if (alert.code === "database_backup_cleanup" || alert.code === "database_backup_disk") {
+  if (
+    alert.code === "database_backup_cleanup" ||
+    alert.code === "database_backup_disk" ||
+    alert.code === "database_backup_daily"
+  ) {
     // (fork) 「占用与清理」是数据页的默认分页
     return (
       <Button

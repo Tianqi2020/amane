@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
   cloud115JobsAcceptMutation,
+  cloud115JobsReplaceOldTaskMutation,
   cloud115JobsAnotherPostMutation,
   cloud115JobsCancelMutation,
   cloud115JobsCloudMoveMutation,
@@ -94,7 +95,7 @@ export function useTransferActions() {
       onSuccess,
     }),
     relocate: useAppMutation({
-      mutationOptions: cloud115JobsRelocateMutation(),
+      mutationOptions: { ...cloud115JobsRelocateMutation(), onError: onSuccess },
       successToast: queued,
       toastKind: "submitted",
       onSuccess,
@@ -124,6 +125,13 @@ export function useTransferActions() {
       toastKind: "submitted",
       onSuccess,
     }),
+    replaceOld: useAppMutation({
+      mutationOptions: cloud115JobsReplaceOldTaskMutation(),
+      // (fork) 对不上时什么都没排
+      successToast: (data) => (data.changed > 0 ? queued(data) : t("transfers.listChanged")),
+      toastKind: ({ changed }) => (changed > 0 ? "submitted" : "warning"),
+      onSuccess,
+    }),
     fetchCloud: useAppMutation({
       mutationOptions: cloud115JobsFetchCloudMutation(),
       invalidates: downloads,
@@ -132,7 +140,7 @@ export function useTransferActions() {
       onSuccess,
     }),
     moveCloud: useAppMutation({
-      mutationOptions: cloud115JobsCloudMoveMutation(),
+      mutationOptions: { ...cloud115JobsCloudMoveMutation(), onError: onSuccess },
       successToast: queued,
       toastKind: "submitted",
       onSuccess,

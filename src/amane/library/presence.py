@@ -9,14 +9,22 @@ import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
+from functools import partial
 from pathlib import Path
 from stat import S_ISDIR
 
+import structlog
+
+from ..concurrency import stall  # (fork, Q425)
+from ..concurrency.detached import Stalled
+from ..concurrency.stall import look_long
 from ..utils.path import path_forms
 from ..utils.threads import in_thread
 
 _WIN_NOT_FOUND = frozenset({2, 3})
 """``ERROR_FILE_NOT_FOUND`` / ``ERROR_PATH_NOT_FOUND``. 同样映射成 ``ENOENT`` 的 53 (找不到网络路径)、67 (找不到网络名) 等不算."""
+
+logger = structlog.get_logger()
 
 
 class Presence(StrEnum):
@@ -74,12 +82,13 @@ def probe_root(root: str | Path) -> RootState:
         return RootState.UNREACHABLE
 
 
-@in_thread
-def confirm_missing[K](paths: Mapping[K, str], root: str) -> PresenceReport[K]:
+def _confirm_missing[K](paths: Mapping[K, str], root: str) -> PresenceReport[K]:
     """核对 ``root`` 下的一批路径.
 
     「不在」须满足: 查询前后库根都可读, 且两次查询都不在. 库根中途不可达时停止查询 (断网时每次查询都可能等到超时),
     除已确认存在的以外一律记为 ``unknown``.
+
+    空库根 (``root`` 为 ``EMPTY``) 也算可读, 但挂载点没挂上时同样是空的: 要据 ``absent`` 删记录的调用方须同时看 ``root``.
     """
     present: list[K] = []
     absent: list[K] = []
@@ -92,6 +101,7 @@ def confirm_missing[K](paths: Mapping[K, str], root: str) -> PresenceReport[K]:
     if probe_root(root) is RootState.UNREACHABLE:
         return unreachable()
     for key, path in paths.items():
+        stall.beat()  # (fork, Q425)
         match probe_path(path):
             case Presence.PRESENT:
                 present.append(key)
@@ -119,3 +129,17 @@ def confirm_missing[K](paths: Mapping[K, str], root: str) -> PresenceReport[K]:
     if state is RootState.UNREACHABLE:
         return unreachable()
     return PresenceReport(state, present, confirmed, unknown)
+
+
+class _ConfirmMissing(in_thread):
+    """(fork, Q425) ``confirm_missing``: 盘没有响应时放下不等, 按库根读不到算 (一条都不算「不在」)."""
+
+    async def __call__[K](self, paths: Mapping[K, str], root: str) -> PresenceReport[K]:
+        try:
+            return await look_long(partial(self.sync, paths, root), path=Path(root))
+        except Stalled:
+            logger.warning("presence check stalled, treated as unreachable", root=root)
+            return PresenceReport(RootState.UNREACHABLE, [], [], list(paths))
+
+
+confirm_missing = _ConfirmMissing(_confirm_missing)

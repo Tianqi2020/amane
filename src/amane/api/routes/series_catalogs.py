@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse
 
 from ...crawlers.series_facets import WorkFormat, WorkSource
 from ...crawlers.series_facts import sort_release  # (fork)
-from ...db.models import SeriesWorkKind, SeriesWorkStatus, TaskStatus, TaskType
+from ...db.models import SeriesWorkKind, SeriesWorkStatus, TaskType
 from ...db.repos import LibraryCover, LibraryInfo, SeriesCatalogDetail, SeriesCatalogSummary
 from ...db.repos.series_catalog_query import (
     SeriesCatalogQuery,
@@ -295,6 +295,8 @@ def _detail_response(
                 format=row.format,
                 sources=[source for source in WorkSource if source in row.sources],
                 discarded=bool((info := (flags or {}).get(number_key(row.work.number))) and info.discarded),
+                archived=bool((info := (flags or {}).get(number_key(row.work.number))) and info.archived),
+                cloud_only=bool((info := (flags or {}).get(number_key(row.work.number))) and info.cloud_only),
                 download=(briefs or {}).get(number_key(row.work.number)),
             )
             for row in detail.works
@@ -489,6 +491,8 @@ async def mark_series_works_seen(req: SeriesSeenRequest, repo: RepoDep) -> Serie
     """清除「新」标记. 作品本身与状态不变."""
     if req.catalog_ids is not None and req.work_ids is not None:
         raise HTTPException(status_code=422, detail="catalog_ids 与 work_ids 不能同时指定")
+    if req.catalog_ids is None and req.work_ids is None:  # (fork) 没给不当「全部」
+        raise HTTPException(status_code=422, detail="要给出 catalog_ids 或 work_ids")
     return SeriesSeenResponse(cleared=await repo.mark_series_works_seen(req.catalog_ids, req.work_ids))
 
 
@@ -514,15 +518,10 @@ async def set_series_subscription(
         )
     if not req.subscribed:
         return SeriesSubscriptionResponse(changed=0)
-    active = await repo.find_tasks(
-        statuses=[TaskStatus.QUEUED, TaskStatus.RUNNING], task_types=[TaskType.SERIES_REFRESH]
-    )
-    for task in active:
-        if task.payload.get("series_id") == series_id and task.payload.get("subscribe"):
-            return SeriesSubscriptionResponse(changed=0, task_id=task.id)
-    task = await repo.create_task(
+    task = await repo.create_task_unless_same_active(  # (fork) 查与建同一事务
         TaskType.SERIES_REFRESH,
         SeriesRefreshPayload(series_id=series_id, subscribe=True),
+        same=("series_id", "subscribe"),
         priority=interactive_priority(config.hot, TaskType.SERIES_REFRESH),  # (fork) 交互任务提档
     )
     return SeriesSubscriptionResponse(changed=0, task_id=task.id)

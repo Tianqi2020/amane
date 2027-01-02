@@ -10,6 +10,7 @@ import json
 import os
 import time
 from collections.abc import Awaitable, Callable, Mapping
+from contextlib import AbstractAsyncContextManager
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from functools import cache
@@ -102,6 +103,8 @@ class RestoreResult:
     """这次放回自己的记录号 (用它可以再撤回去)."""
     inserted: list[tuple[str, dict[str, Any], bool]] = field(default_factory=list)
     """写回的行 ``(表, 行, 是否根行)``, 供调用方做收尾 (不进应答)."""
+    reverted: list[tuple[str, dict[str, Any], dict[str, Any]]] = field(default_factory=list)
+    """(fork) 改回的审核结论行 ``(表, 放回前, 放回后)``, 调用方照界面处理那样接着重算 (不进应答)."""
 
 
 type Handler = Callable[[AsyncSession, UndoRecord, dict[str, Any], RestoreResult], Awaitable[None]]
@@ -112,6 +115,20 @@ HANDLERS: dict[str, Handler] = {}
 
 class RestoreBlocked(Exception):
     """这条记录不能在程序里恢复."""
+
+
+@dataclass(slots=True)
+class ReturnedFiles:
+    """(fork) 进过回收目录的记录: 写事务外搬回文件、看过原位的结果 (网络盘没响应时不能占着写锁等)."""
+
+    going: set[str]
+    """这次从回收目录搬回的原路径."""
+    unmoved: dict[str, str]
+    """没搬回原位的 ``原路径 -> 原因``."""
+    absent: dict[str, str | None]
+    """记录里每个文件行的原路径 -> 不该放回的原因 (没搬回、原位没有文件); None 为在."""
+    replaced: dict[str, str | None]
+    """原路径 -> 原位是另一个文件的说明; 同一路径的行已经在时不看它."""
 
 
 @cache
@@ -174,10 +191,8 @@ class _Restorer:
         self.stale_aliases: set[Any] = set()
         """别名在这条记录之后又改过的演员: 别名整组不动."""
         self.stopped_tasks = 0
-        self.unmoved: dict[str, str] | None = None
-        """文件进过回收目录的记录: 没搬回原位的 ``原路径 -> 原因``; 别的记录为 None."""
-        self.gone: list[Path] = []
-        """回收目录里已经没有、这次不是从那里搬回来的原路径: 原位的东西不一定还是原来那个."""
+        self.files: ReturnedFiles | None = None
+        """文件进过回收目录的记录才有."""
 
     def remap(self, table: str, row: Mapping[str, Any]) -> tuple[dict[str, Any], str | None]:
         """把指向别表的列换成现在的编号; 第二项是指向的对象没放回来的列."""
@@ -417,12 +432,11 @@ class _Restorer:
                 value = self.done[key]
                 self.ids[(table, before["id"])] = value[0] if isinstance(value, list) else value
             return
-        if table == "media_files" and self.unmoved is not None:
-            # 探测文件放线程里: 盘断线时一次要等很久, 不能卡住事件循环
-            why = await asyncio.to_thread(why_absent, before["path"], self.unmoved)
+        if table == "media_files" and self.files is not None:
+            why = self.files.absent[before["path"]]
             # 同一路径的行已经在 (原位换过一份又扫进了库): 照常认领, 不比大小
             if why is None and not await find_row(self.session, table, {"path": before["path"]}):
-                why = await asyncio.to_thread(self.replaced, before)
+                why = self.files.replaced[before["path"]]
             if why:
                 self.miss(table, before, why)
                 return
@@ -437,20 +451,6 @@ class _Restorer:
         if await self.still_there(table, before):
             return
         await self.insert(entry)
-
-    def replaced(self, row: Mapping[str, Any]) -> str | None:
-        """原位是不是另一个文件: 只看回收目录里已经没有原件的, 比大小."""
-        path = Path(row["path"])
-        size = row.get("size")
-        if size is None or not any(path == gone or gone in path.parents for gone in self.gone):
-            return None
-        try:
-            actual = path.stat().st_size
-        except OSError:
-            return None
-        if actual == size:
-            return None
-        return "回收目录里的原文件已经不在了, 原位是另一个文件 (大小不同), 记录没有放回"
 
     async def still_there(self, table: str, row: Mapping[str, Any]) -> bool:
         """编号相同、除 ``updated_at`` 外整行相同的行还在: 就是它 (删除那一步没提交就断了), 当作已经在, 不算冲突也不再写一份.
@@ -548,6 +548,11 @@ class _Restorer:
         if current is None:
             self.miss(table, before, "这一行已经不在库里")
             return
+        if table == "duplicate_reviews" and any(  # (fork) 文件没放回来的, 不退回成一条没有文件的待审
+            self.ids.get(("media_files", before.get(c))) is _GONE for c in ("media_file_id", "other_media_file_id")
+        ):
+            self.miss(table, before, "它的文件没有放回来, 审核项保持已处理")
+            return
         if "id" in before:
             self.ids[(table, before["id"])] = current["id"]
         changed = [c for c in before if c in current and (is_hidden(before[c]) or not _same(before[c], after.get(c)))]
@@ -616,6 +621,8 @@ class _Restorer:
         key = {c: current[c] for c in pk_of(table)}
         await update_row(self.session, table, key, values)
         self.result.restored += 1
+        if table in ("costar_records", "actor_identity_records"):  # (fork)
+            self.result.reverted.append((table, dict(current), {**current, **values}))
         if table == "metadata":
             self.note_renames(current, values)
         if "name" in values and (table in _SCALARS or table in ("actors", "directors", "tags")):
@@ -927,14 +934,84 @@ def _probe_moves(moved: list[list[str]]) -> tuple[set[str], list[str]]:
     return going, absent
 
 
+def _replaced(row: Mapping[str, Any], gone: list[Path]) -> str | None:
+    """原位是不是另一个文件: 只看回收目录里已经没有原件的, 比大小."""
+    path = Path(row["path"])
+    size = row.get("size")
+    if size is None or not any(path == root or root in path.parents for root in gone):
+        return None
+    try:
+        actual = path.stat().st_size
+    except OSError:
+        return None
+    if actual == size:
+        return None
+    return "回收目录里的原文件已经不在了, 原位是另一个文件 (大小不同), 记录没有放回"
+
+
+def _look_at_places(
+    rows: list[Mapping[str, Any]], unmoved: dict[str, str], gone: list[Path]
+) -> tuple[dict[str, str | None], dict[str, str | None]]:
+    absent = {row["path"]: why_absent(row["path"], unmoved) for row in rows}
+    replaced = {row["path"]: None if absent[row["path"]] else _replaced(row, gone) for row in rows}
+    return absent, replaced
+
+
+async def return_files(
+    read: Callable[[], AbstractAsyncContextManager[AsyncSession]],
+    write: Callable[[], AbstractAsyncContextManager[AsyncSession]],
+    record_id: int,
+) -> ReturnedFiles | None:
+    """(fork) ``restore`` 之前调, 不占写锁地把回收目录里的文件搬回原位; 只在记下要搬哪些时开一个短写事务.
+
+    记录没有要搬的文件、或 ``restore`` 不会走到搬文件那一步时返回 None (原因由 ``restore`` 报).
+    """
+    async with read() as session:
+        record = await session.get(UndoRecord, record_id)
+        if record is None or record.restored_at is not None or record.blocked_reason:
+            return None
+        try:
+            body = await asyncio.to_thread(read_archive, undo_dir(session), record.file)
+        except (FileNotFoundError, ArchiveBroken) as exc:
+            raise RestoreBlocked("留档文件坏了或不在了 (可能已按保留期限清掉)") from exc
+        except OSError as exc:
+            raise RestoreBlocked("留档暂时读不了 (可能被别的程序占着), 过一会儿再试") from exc
+        payload = body.get("payload") or {}
+        if not (moved := payload.get("moved")) or await _guard(session, payload.get("guard", [])):
+            return None
+        returned = set(json.loads(record.restored_note or "{}").get("returned", []))
+    going, absent = await asyncio.to_thread(_probe_moves, moved)
+    if going - returned:  # 先记下要搬哪些再搬: 中途断电后再点, 认得原位的是自己搬回去的
+        async with write() as session:
+            from ..db.repos.base import acquire_write_lock  # 放在这里: 顶层导入会和仓库层成环
+
+            await acquire_write_lock(session)
+            if (record := await session.get(UndoRecord, record_id)) is None:
+                return None
+            note = json.loads(record.restored_note or "{}")
+            record.restored_note = json.dumps({**note, "returned": sorted(returned | going)}, ensure_ascii=False)
+            session.add(record)
+            await session.commit()
+    unmoved = await asyncio.to_thread(move_back, moved)
+    rows = [e["before"] for e in body["entries"] if e["t"] == "media_files" and e["before"] is not None]
+    gone = [Path(o) for o in absent if o not in returned]
+    return ReturnedFiles(going, unmoved, *await asyncio.to_thread(_look_at_places, rows, unmoved, gone))
+
+
 async def restore(
-    session: AsyncSession, record_id: int, *, chunked: bool = False, keep_marked: bool = True
+    session: AsyncSession,
+    record_id: int,
+    *,
+    chunked: bool = False,
+    keep_marked: bool = True,
+    files: ReturnedFiles | None = None,  # (fork)
 ) -> RestoreResult | None:
     """在调用方的写事务里放回并提交; 记录不存在返回 None, 不能恢复抛 ``RestoreBlocked``. 放回过的不重复做.
 
     ``chunked``: 事务占写锁超过 ``HOLD_SECONDS`` 就带着进度提交一次再接着放 (调用方全程持程序内的写锁, 程序里别的写入
     排队等). 中途出错或断电, 记录停在「没恢复完」, 再点一次接着做.
     (fork) ``keep_marked``: 放回空条目时记下名字、以后不再当空条目清 (用户自己放回的); 程序按规则放回时为假.
+    (fork) ``files``: ``return_files`` 的结果; 这里不读写记录里的那些文件.
     """
     record = await session.get(UndoRecord, record_id)
     if record is None:
@@ -974,6 +1051,10 @@ async def restore(
         # 上次放回到一半时别名已经改过一些: 和那时留下的样子比, 不和记录写完时比
         await restorer.find_stale_aliases(entries, earlier.get("aliases", payload.get("aliases_after")))
         finished = 0
+        # (fork, Q336) 放回改了演员表要记进第二层; 在函数里导入, 避开 ``undo`` 与仓库层的环
+        from ..lineage.restore_trail import CastTrail
+
+        trail = CastTrail(session, entries, record_id=record_id, title=record.title)
 
         async def note() -> str:
             kept = {k: v for k, v in asdict(result).items() if k in ("restored", "missing", "skipped", "notes")}
@@ -1000,6 +1081,7 @@ async def restore(
             record.restored_note = await note()
             session.add(record)
             await recorder.commit()
+            await trail.close_part()
             await asyncio.sleep(YIELD_SECONDS)
             from ..db.repos.base import acquire_write_lock  # 放在这里: 顶层导入会和仓库层成环
 
@@ -1008,23 +1090,16 @@ async def restore(
             if recorder.record.id is not None:
                 await session.refresh(recorder.record)
             restorer.current.clear()
+            await trail.open_part(restorer.ids, result.inserted)
             held = time.monotonic()
 
-        if moved := payload.get("moved"):  # 先把文件搬回来, 文件真的在了才放回库行
-            returned = set(earlier.get("returned", []))
-            going, absent = await asyncio.to_thread(_probe_moves, moved)
-            if going - returned:  # 先记下要搬哪些再搬: 中途断电后再点, 认得原位的是自己搬回去的
-                record.restored_note = json.dumps({**earlier, "returned": sorted(returned | going)}, ensure_ascii=False)
-                session.add(record)
-                await session.commit()
-                from ..db.repos.base import acquire_write_lock  # 放在这里: 顶层导入会和仓库层成环
-
-                await acquire_write_lock(session)
-                await session.refresh(record)
-            restorer.gone = [Path(o) for o in absent if o not in returned]
-            restorer.unmoved = await asyncio.to_thread(move_back, moved)
-            restorer.returned = (returned | going) - set(restorer.unmoved)
-            result.missing += [{"table": "files", "id": p, "reason": r} for p, r in restorer.unmoved.items()]
+        if payload.get("moved"):  # 文件由 ``return_files`` 先搬回来, 文件真的在了才放回库行
+            if files is None:
+                raise RestoreBlocked("这条记录刚变过, 再点一次")
+            restorer.files = files
+            restorer.returned = (set(earlier.get("returned", [])) | files.going) - set(files.unmoved)
+            result.missing += [{"table": "files", "id": p, "reason": r} for p, r in files.unmoved.items()]
+        await trail.open_part(restorer.ids, result.inserted)
         for saved in body.get("parents", []):
             await restorer.parent(saved)
         deleted = [e for e in entries if e["after"] is None]
@@ -1070,6 +1145,7 @@ async def restore(
             record.restored_note = json.dumps({**earlier, "returned": sorted(restorer.returned)}, ensure_ascii=False)
             session.add(record)
         new = await recorder.commit()
+        await trail.close_part()
         result.record_id = new.id if new is not None else None
     return result
 

@@ -132,6 +132,19 @@ async def test_sync_nfo_only_when_asked(repo: Repository) -> None:
     assert await repo.list_tasks(task_types=[TaskType.NFO_FIELD_SYNC], limit=5)
 
 
+async def test_sync_nfo_follows_the_setting(repo: Repository) -> None:
+    """设置里关了 NFO 同步时, 重审勾了同步也不改片库."""
+    from amane.db.models import TaskType
+
+    hot = _hot()
+    hot = hot.model_copy(update={"facet_dedup": hot.facet_dedup.model_copy(update={"sync_nfo": False})})
+    await _pending_pair(repo)
+    await repo.upsert_metadata("B-1", actors=["乙"])
+    await repo.upsert_metadata("B-2", actors=["乙"])
+    await run(repo, RejudgeKind.FACET_DEDUP, hot, sync_nfo=True)
+    assert not await repo.list_tasks(task_types=[TaskType.NFO_FIELD_SYNC], limit=5)
+
+
 async def test_missing_name_and_declined_are_withdrawn_not_deleted(repo: Repository) -> None:
     hot = _hot()
     _a, _b, row = await _pending_pair(repo)

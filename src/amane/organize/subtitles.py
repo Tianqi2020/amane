@@ -8,7 +8,7 @@ import structlog
 from ..enums import ActorGender, MoveMode
 from ..library.rules import MEDIA_EXTENSIONS
 from ..parsing import FileInfo, SubtitleIndex
-from ..utils.threads import in_thread
+from ..utils.threads import in_thread, read_in_thread
 from .file import PlaceOutcome, execute_organize
 from .multi_version import drop_owned_by_others
 from .path_templates import LEGACY_SUBTITLE_TEMPLATE_DEFAULT, resolve_subtitle_path
@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 logger = structlog.get_logger()
 
 
-@in_thread
+@read_in_thread
 def discover_subtitles(video_path: Path, extensions: Sequence[str]) -> list[Path]:
     """视频同层 (不递归) 的关联字幕; 空扩展名列表不发现.
 
@@ -52,6 +52,15 @@ class SubtitleConflict:
     target: Path
 
 
+@dataclass(frozen=True, slots=True)
+class SubtitleFailure:
+    """(fork) 一条落盘出错的字幕: 源路径、目标路径与原因."""
+
+    source: Path
+    target: Path
+    error: str
+
+
 @in_thread
 def place_subtitles(
     sources: Sequence[Path],
@@ -65,8 +74,12 @@ def place_subtitles(
     link_dir: Path | None = None,
     link_name: str | None = None,
     actor_genders: Mapping[str, ActorGender] | None = None,
+    failed: list[SubtitleFailure] | None = None,  # (fork)
 ) -> list[SubtitleConflict]:
-    """失败与冲突只记日志, 不抛异常; 返回被占用而跳过的字幕源与其目标."""
+    """失败与冲突不抛异常; 返回被占用而跳过的字幕源与其目标.
+
+    (fork) 落盘出错的追加进 ``failed``, 由调用方记进任务结果与告警栏.
+    """
     conflicted: list[SubtitleConflict] = []
     planned: set[str] = set()  # 本批已定下的目标 (不分大小写)
 
@@ -109,4 +122,6 @@ def place_subtitles(
                 conflicted.append(SubtitleConflict(source=sub, target=dest))
             case PlaceOutcome.FAILED:
                 logger.warning("subtitle organize failed", source=str(sub), dest=str(dest), error=result.error)
+                if failed is not None:
+                    failed.append(SubtitleFailure(source=sub, target=dest, error=result.error or "原因见日志"))
     return conflicted

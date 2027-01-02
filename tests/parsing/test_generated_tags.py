@@ -8,6 +8,7 @@ from amane.parsing.generated_tags import (
     GLUED_PART_TAG,
     clean_imported_tags,
     is_generated_tag,
+    is_promo_tag,
     number_prefixes,
     split_glued_tag,
 )
@@ -72,6 +73,23 @@ CUSTOM = {
         ("寝取り・寝取られ・NTR", None, False),
         ("パンスト・タイツ", None, False),
         ("セールスマン", None, False),
+        # (fork) 限时促销类别换了叫法; DMM 真类型「ファン感謝・訪問」不算
+        ("ネクストグループ感謝祭", None, True),
+        ("GW大感謝祭", None, True),
+        ("ファン感謝・訪問", None, False),
+        ("年末 感謝祭", None, True),
+        ("FANZA感謝祭", None, True),
+        ("感謝祭", None, False),
+        (" 感謝祭 ", None, False),
+        ("ファン感謝祭", None, False),
+        ("ファン 感謝祭", None, False),
+        ("ファン\u3000感謝祭", None, False),
+        ("ﾌｧﾝ感謝祭", None, False),
+        ("\u3000感謝祭", None, False),
+        ("感謝祭2024", None, True),
+        ("感謝祭企画", None, True),
+        ("ファン大感謝祭", None, True),
+        ("SOD感謝祭", None, True),
         ("キャンペーンガール", None, False),
         ("イベント・キャンペーンガール", None, False),
         ("NTR", "ABC-123", False),
@@ -178,6 +196,44 @@ def test_split_glued_tag_requires_known_head_when_asked() -> None:
     assert split_glued_tag("淫乱·ハード系·4P", known) == ["淫乱·ハード系", GLUED_PART_TAG]
     assert split_glued_tag("謎·4P", known) is None
     assert split_glued_tag("OL·4P", set()) is None
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        (name, False)
+        for name in (
+            "ファン 感謝祭",
+            "ファン\u3000感謝祭",
+            "ﾌｧﾝ感謝祭",
+            "ファン感謝祭",
+            " 感謝祭 ",
+            "\u3000感謝祭",
+            "感謝祭",
+            "ファン感謝・訪問",
+            "感谢祭",
+            " 感谢祭 ",
+            "ファン感谢祭",
+        )
+    ]
+    + [
+        (name, True)
+        for name in (
+            "感謝祭2024",
+            "感謝祭企画",
+            "ファン大感謝祭",
+            "SOD感謝祭",
+            "GW大感謝祭",
+            "年末 感謝祭",
+            "ネクストグループ感謝祭",
+            "GW大感谢祭",
+            "ネクストグループ感谢祭",
+        )
+    ],
+)
+def test_thanksgiving_sales_are_promo_tags(name: str, expected: bool) -> None:
+    """(fork)"""
+    assert is_promo_tag(name) is expected
 
 
 def test_clean_imported_tags() -> None:

@@ -2,7 +2,16 @@
 
 import pytest
 
-from amane.aggregate.edition_decision import EditionFacts, decide, snapshot_kinds
+from amane.aggregate.edition_decision import (
+    EditionFacts,
+    EditionTolerance,
+    _typical_runtime,
+    conflicting_minutes,
+    decide,
+    snapshot_kinds,
+    special_by_deluxe_title_only,
+)
+from amane.config.manager import VideoInfoConfig
 from amane.crawlers.editions import (
     EditionBasis,
     EditionKind,
@@ -15,6 +24,20 @@ from amane.crawlers.models import MediaMetadata
 from amane.crawlers.sites.dmm import DmmCrawler
 
 K = EditionKind
+
+
+@pytest.mark.parametrize(
+    ("runtimes", "expected"),
+    [
+        ([240, 59], 240),
+        ([120, 120, 480], 120),  # 两个一致的短值不会因为一个长值被丢掉
+        ([60, 60, 240], 60),
+        ([240, 241, 59], 240.5),
+        ([120], 120),
+    ],
+)
+def test_typical_runtime_drops_only_values_under_half_the_median(runtimes: list[int], expected: float) -> None:
+    assert _typical_runtime(runtimes) == expected
 
 
 def _snap(title: str, runtime: int = 120, release: str = "2010-05-01", **kw: object) -> MediaMetadata:
@@ -322,3 +345,56 @@ def test_standard_product_picked_by_the_source_from_the_file_duration_is_not_com
         "r18dev:zh_cn": _snap("タイトル", runtime=75, edition=picked),
     }
     assert set(snapshot_kinds(snaps).values()) == {K.STANDARD}
+
+
+@pytest.mark.parametrize(
+    ("percent", "seconds", "gap"),
+    [(5.0, 141 * 60, None), (3.0, 141 * 60, 6), (5.0, 150 * 60, 15)],
+)
+def test_edition_tolerance_percent_decides(percent: float, seconds: int, gap: int | None) -> None:
+    """版次冲突与引擎共用设置里的容差: 135 分的片, 141 分的文件在 5% 内、超出 3%."""
+    config = VideoInfoConfig(edition_tolerance_percent=percent)
+    facts = EditionFacts(seconds=seconds, tolerance=EditionTolerance.from_settings(config))
+    assert conflicting_minutes({"dmm": _snap("タイトル", 135)}, facts) == gap
+
+
+@pytest.mark.parametrize(("minutes", "gap"), [(3.0, 5), (5.0, None)])
+def test_edition_tolerance_minutes_decides(minutes: float, gap: int | None) -> None:
+    config = VideoInfoConfig(edition_tolerance_minutes=minutes, edition_tolerance_percent=0)
+    facts = EditionFacts(seconds=65 * 60, tolerance=EditionTolerance.from_settings(config))
+    assert conflicting_minutes({"dmm": _snap("タイトル", 60)}, facts) == gap
+
+
+def test_no_edition_conflict_when_the_engine_decided_from_the_file() -> None:
+    """引擎已按文件名标记定了版次: 即使片长超出每个来源的容差也不算冲突."""
+    snaps = {"dmm": _snap("タイトル", 100), "javbus": _snap("タイトル 特典版", 110)}
+    named = EditionFacts(seconds=130 * 60, name="ABC-123-SP.mp4")
+    assert decide(snaps, named).basis == "filename_marker"
+    assert conflicting_minutes(snaps, named) is None
+    assert conflicting_minutes(snaps, EditionFacts(seconds=130 * 60)) == 20
+
+
+def test_deluxe_title_check_ignores_the_old_nfo() -> None:
+    snaps = {
+        "dmm": _snap("タイトル 豪華版", 200),
+        "javbus": _snap("タイトル", 120),
+        "local_nfo": _snap("タイトル", 120),
+    }
+    assert special_by_deluxe_title_only("dmm", snaps)
+
+
+def test_one_abnormally_short_runtime_does_not_move_the_reference() -> None:
+    """(fork, Q513) 不到别的来源一半的片长不进中位数: 否则贴合普通版的文件被判成特典版."""
+    snapshots = {
+        "dmm": _snap("タイトル", 240),
+        "javbus": _snap("タイトル", 59),
+        "javdb": _snap("タイトル【特典版】", 0),
+    }
+    assert decide(snapshots, EditionFacts(seconds=241 * 60)).target is EditionKind.STANDARD
+
+
+@pytest.mark.parametrize(("minutes", "kind"), [(241, EditionKind.SPECIAL), (240, EditionKind.STANDARD)])
+def test_closest_runtime_wins_when_two_editions_both_fit(minutes: int, kind: EditionKind) -> None:
+    """(fork, Q513) 普通版与特典版都在容差内时取片长最接近文件的那个 (用户 12-21)."""
+    snapshots = {"dmm": _snap("タイトル", 240), "avbase": _snap("タイトル【特典版】", 241)}
+    assert decide(snapshots, EditionFacts(seconds=minutes * 60)).target is kind

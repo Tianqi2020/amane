@@ -23,10 +23,11 @@ def _known(*names: str) -> ActorEntity:
     return ActorEntity(ids=frozenset({1}), known_names=names)
 
 
-def _held(result: CastRuling, name: str) -> tuple[str, str]:
+def _held(result: CastRuling, name: str, status: str = "withdrawn") -> tuple[str, str]:
     assert not result.added
     entry = next(e for e in result.entries if e["name"] == name)
-    assert entry["status"] == "pending"
+    # (Q567) 反证说得死的直接不补; 「可能是名单里某人」、分不清哪位多出来的仍交人定
+    assert entry["status"] == (status if entry["reason"] == "page_counter" else "pending")
     return entry["reason"], entry["basis"]
 
 
@@ -64,6 +65,7 @@ WRONG: list[tuple[str, list[str], list[PagePerson], dict[str, ActorEntity], dict
     ids=[case[0] for case in WRONG],
 )
 def test_counter_evidence_keeps_the_person_out(
+    request: pytest.FixtureRequest,
     listed: list[str],
     pages: list[PagePerson],
     identity: dict[str, ActorEntity],
@@ -71,7 +73,9 @@ def test_counter_evidence_keeps_the_person_out(
     evidence: str,
 ) -> None:
     result = _rule(listed, pages, identity, **kwargs)
-    reason, basis = _held(result, pages[0].name)
+    case = request.node.callspec.id
+    waits = case in ("solo_film_gets_a_crowd", "crowd_holds_other_sites_too") or "given" in case
+    reason, basis = _held(result, pages[0].name, "pending" if waits else "withdrawn")
     assert reason == "page_counter"
     assert evidence in basis
     assert not result.added
@@ -163,4 +167,4 @@ def test_a_name_that_is_only_the_end_of_the_other_is_not_a_full_name() -> None:
     entity = ActorEntity(ids=frozenset({1}), birthday="1998-03-04")
     for listed, name in [("花村美鈴", "美鈴"), ("美鈴", "花村美鈴")]:
         result = _rule([listed], [_page(name, birthday="1995-01-02")], {listed: entity})
-        assert _held(result, name)[0] == "page_counter"
+        assert _held(result, name, "pending")[0] == "page_counter"

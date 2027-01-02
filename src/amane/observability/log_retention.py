@@ -62,6 +62,8 @@ class RetentionOutcome:
     errors: list[str] = field(default_factory=list)
     failed: list[Path] = field(default_factory=list)
     """(fork) 删失败的条目: 可能已经删掉一部分."""
+    details: list[str] = field(default_factory=list)
+    """(fork) 删掉的日志文件与归档逐个记 (名字、大小、多旧、按哪条规则); 任务目录只记个数与字节."""
 
 
 def task_ids_of(paths: Collection[Path]) -> list[int]:
@@ -138,11 +140,15 @@ def plan(
     keep_below: int,
     max_total: int,
     now: datetime | None = None,
+    app_keep_days: int = 0,
 ) -> list[LogEntry]:
-    """按上面的三条规则选出要删的条目 (最旧的在前). 纯计算, 不碰文件."""
+    """按上面的三条规则选出要删的条目 (最旧的在前). 纯计算, 不碰文件.
+
+    (fork) ``app_keep_days``: 这么多天以内的轮转日志不按第 2 条删 (第 3 条的总量上限仍然有效)."""
     if total <= keep_below:
         return []
     cutoff = ((now or datetime.now(UTC)) - timedelta(days=retention_days)).timestamp()
+    app_cutoff = ((now or datetime.now(UTC)) - timedelta(days=app_keep_days)).timestamp()
     ordered = sorted(entries, key=lambda e: (e.newest, str(e.path)))
     chosen: list[LogEntry] = []
     chosen_ids: set[int] = set()
@@ -150,6 +156,8 @@ def plan(
     for entry in ordered:
         if remaining <= keep_below or entry.newest >= cutoff:
             break
+        if app_keep_days and entry.newest >= app_cutoff and _ROTATED_LOG.fullmatch(entry.path.name):
+            continue
         chosen.append(entry)
         chosen_ids.add(id(entry))
         remaining -= entry.size
@@ -181,6 +189,9 @@ def apply(
     guard = ((now or datetime.now(UTC)) - timedelta(seconds=RECENT_GUARD_SECONDS)).timestamp()
     entries = [entry for entry in entries if entry.newest < guard]
     outcome = RetentionOutcome(total_before=total, total_after=total)
+    moment = now or datetime.now(UTC)
+    expired = (moment - timedelta(days=settings.retention_days)).timestamp()
+    task_count = task_bytes = 0
     for entry in plan(
         entries,
         total,
@@ -188,6 +199,7 @@ def apply(
         keep_below=settings.keep_below_bytes,
         max_total=settings.max_total_bytes,
         now=now,
+        app_keep_days=settings.app_log_keep_days,
     ):
         try:
             _remove(entry.path, log_dir)
@@ -197,6 +209,12 @@ def apply(
             continue
         outcome.removed.append(entry.path)
         outcome.total_after -= entry.size
+        if _TASK_DIR.fullmatch(entry.path.name):
+            task_count, task_bytes = task_count + 1, task_bytes + entry.size
+        else:
+            rule = "expired" if entry.newest < expired else "over_max_total"
+            age = (moment.timestamp() - entry.newest) / 86400
+            outcome.details.append(f"{entry.path.name} {entry.size}B {age:.1f}d {rule}")
     # 旧启动器的 archive/ 清空后把空目录也去掉, 不留空壳.
     archive = log_dir / ARCHIVE_DIRNAME
     if archive.is_dir() and not _children(archive):
@@ -208,6 +226,13 @@ def apply(
             removed=len(outcome.removed),
             total_before=outcome.total_before,
             total_after=outcome.total_after,
+            files=outcome.details,
+            task_dirs=task_count,
+            task_bytes=task_bytes,
+            retention_days=settings.retention_days,
+            keep_below=settings.keep_below_bytes,
+            max_total=settings.max_total_bytes,
+            app_log_keep_days=settings.app_log_keep_days,
             errors=outcome.errors[:5],
         )
     return outcome

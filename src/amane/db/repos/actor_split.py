@@ -25,7 +25,7 @@ from ...aggregate.actor_site_ids import credit_parts, person_credits
 from ...aggregate.actor_split import SplitFilm, SplitPage, SplitPlan, page_mark, plan_split
 from ...aggregate.stale import current_sources
 from ...enums import ActorField
-from ...lineage.guard import lineage_entry, note_changes
+from ...lineage.guard import annotate_cast_films, lineage_entry, note_cast_links, note_changes
 from ..actor_film_index import actor_film_index
 from ..actor_lookup import CREATED_ACTORS_KEY, resolve_actor_by_name
 from ..actor_person import locked_fields_of
@@ -54,6 +54,7 @@ from .actor_field_reviews import (
     SPLIT_REVIEW_FIELD,
     ActorCorrectionDraft,
     ActorFieldReviewsRepoMixin,
+    reopen_review,
 )
 from .actor_unmerge import UNMERGE_KIND
 from .base import acquire_write_lock
@@ -165,6 +166,65 @@ async def _mixed_marks(session: AsyncSession, actor_id: int) -> list[dict[str, A
         or (r.kind == SPLIT_KIND and isinstance(r.new_value, dict) and r.new_value.get("actor_id") == actor_id)
         for mark in (r.evidence or {}).get("mixed_pages", [])
     ]
+
+
+async def _substituted_seats(session: AsyncSession, metadata_id: int | None) -> dict[str, frozenset[str]]:
+    """(fork, Q334) 身份核对认定某站的资料页混着两个人 (记录的 ``two_people``: 页在甲名下、页面主名是乙的) 时, 那个站在片页上
+    会拿乙顶甲的位置: 本片该站只写乙、没写甲, 别的独立来源写着甲 → 乙的名字不能只凭这个站认 (别的站也写乙时照常认)."""
+    metadata = None if metadata_id is None else await session.get(Metadata, metadata_id)
+    if metadata is None:
+        return {}
+    written: dict[str, set[str]] = {}
+    spelled: set[str] = set()
+    for key, snap in current_sources(metadata.raw).items():
+        site = key.split(":", 1)[0]
+        if site in NON_INDEPENDENT_SITES or not isinstance(snap, dict):
+            continue
+        for actor in snap.get("actors") or ():
+            name = actor.get("name") if isinstance(actor, dict) else actor
+            if isinstance(name, str) and name and (found := identity_key(credit_parts(name)[0])):
+                written.setdefault(site, set()).add(found)
+                spelled.update(part for part in credit_parts(name) if part)
+                spelled.add(found)
+    if not written:
+        return {}
+
+    async def keys(actor_id: int, name: str) -> set[str]:
+        aliases = await session.exec(select(ActorAlias.name).where(col(ActorAlias.actor_id) == actor_id))
+        return {k for n in (name, *aliases.all()) if (k := identity_key(n))}
+
+    # 被顶掉的那一位要么挂在本片上, 要么别的站署着她: 只查这几位的身份记录, 不扫整张表
+    names = sorted(spelled)
+    people: set[int] = set()
+    for query in (
+        select(col(MetadataActor.actor_id)).where(col(MetadataActor.metadata_id) == metadata_id),
+        select(col(Actor.id)).where(col(Actor.name).in_(names)),
+        select(col(ActorAlias.actor_id)).where(col(ActorAlias.name).in_(names)),
+    ):
+        people.update(int(i) for i in (await session.exec(query)).all() if i is not None)
+    stmt = (
+        select(ActorIdentityRecord, Actor)
+        .join(Actor, col(Actor.id) == col(ActorIdentityRecord.actor_id))
+        .where(
+            col(ActorIdentityRecord.actor_id).in_(people),
+            col(ActorIdentityRecord.site).in_(sorted(written)),
+            col(ActorIdentityRecord.detail).like("%two_people%"),
+        )
+    )
+    out: dict[str, frozenset[str]] = {}
+    for record, actor in (await session.exec(stmt)).all():
+        other_name = (record.detail or {}).get("two_people")
+        other = (await session.exec(select(Actor).where(col(Actor.name) == other_name))).first()
+        if other is None or other.id is None:
+            continue
+        hers = await keys(record.actor_id, actor.name)
+        theirs = await keys(other.id, other.name) - hers
+        here = written[record.site]
+        if here & hers or not any(names & hers for site, names in written.items() if site != record.site):
+            continue
+        for key in here & theirs:
+            out[key] = out.get(key, frozenset()) | {record.site}
+    return out
 
 
 def _revert_change(old: str, new: str, metadata_ids: Collection[int]) -> FacetChange:
@@ -320,13 +380,14 @@ class ActorSplitRepoMixin(ActorFieldReviewsRepoMixin):
                 )
             ).all()
             marked = [r for r in rows if (r.evidence or {}).get("mixed_pages")]
+            substituted = await _substituted_seats(session, metadata_id)  # (fork, Q334)
             if not marked:
-                return {}
+                return substituted
             linked: set[int] = set()
             if metadata_id is not None:
                 stmt = select(MetadataActor.actor_id).where(col(MetadataActor.metadata_id) == metadata_id)
                 linked = set((await session.exec(stmt)).all())
-            out: dict[str, frozenset[str]] = {}
+            out: dict[str, frozenset[str]] = dict(substituted)
             for row in marked:
                 new = row.new_value.get("actor_id") if isinstance(row.new_value, dict) else None
                 on_a_half = row.kind == SPLIT_KIND and bool(linked & {row.actor_id, new})
@@ -338,6 +399,18 @@ class ActorSplitRepoMixin(ActorFieldReviewsRepoMixin):
                     if found is None or (on_a_half and found.id not in linked):
                         out[key] = out.get(key, frozenset()) | {site}
             return out
+
+    async def substituted_seat_films(self) -> set[int]:
+        """(fork, Q334) 挂着「被顶替进来的那一位」、且片页确实顶了位置的片. 只看认定混页的记录名下那些片, 不扫全库."""
+        async with self._session() as session:
+            stmt = select(ActorIdentityRecord).where(col(ActorIdentityRecord.detail).like("%two_people%"))
+            names = {str(x) for r in (await session.exec(stmt)).all() if (x := (r.detail or {}).get("two_people"))}
+            linked = (
+                select(MetadataActor.metadata_id)
+                .join(Actor, col(Actor.id) == col(MetadataActor.actor_id))
+                .where(col(Actor.name).in_(sorted(names)))
+            )
+            return {i for i in (await session.exec(linked)).all() if await _substituted_seats(session, i)}
 
     async def get_split_pairs(self, metadata_id: int | None) -> list[tuple[frozenset[str], frozenset[str]]]:
         """这部片挂着其中一位的拆分 (没撤销的): (原条目, 新条目) 各自名字与别名的身份比对键."""
@@ -456,6 +529,7 @@ class ActorSplitRepoMixin(ActorFieldReviewsRepoMixin):
 
             old_names = {actor.name, *(a.name for a in aliases)}
             films: list[dict[str, Any]] = []
+            await note_cast_links(session, plan.move_films, before=True)  # (fork, Q336)
             for metadata_id in plan.move_films:
                 film = await session.get(Metadata, metadata_id)
                 link = (
@@ -479,6 +553,7 @@ class ActorSplitRepoMixin(ActorFieldReviewsRepoMixin):
                 await note_changes(
                     session, {metadata_id: None}, {metadata_id: {"actors": after}}, {metadata_id: {"actors": before}}
                 )
+            await note_cast_links(session, plan.move_films, before=False)  # (fork, Q336)
 
             new_aliases: list[str] = []
             for row in aliases:
@@ -567,34 +642,46 @@ class ActorSplitRepoMixin(ActorFieldReviewsRepoMixin):
             )
             session.add(review)
             await session.flush()
-            session.add(
-                ActorCorrection(
-                    batch_id=batch_id or new_split_batch(actor_id),
-                    actor_id=actor_id,
-                    kind=SPLIT_KIND,
-                    target=new.name,
-                    old_value={
-                        "actor": saved,
-                        "aliases": saved_aliases,
-                        "films": films,
-                        "ids": moved_ids,
-                        "removed_ids": removed_ids,
-                    },
-                    new_value={"actor_id": new.id, "person_id": plan.move_id},
-                    reason=plan.reason,
-                    evidence={
-                        **plan.evidence,
-                        "review_id": review.id,
-                        "sites": sorted(gone),  # 撤销时按这些站放回
-                        "mixed_pages": [
-                            page_mark(s, v)
-                            for s, v in (saved["raw"] or {}).items()
-                            if s in plan.drop_sites and isinstance(v, dict)
-                        ],
-                    },
-                    applied_by=applied_by,
-                )
+            correction = ActorCorrection(
+                batch_id=batch_id or new_split_batch(actor_id),
+                actor_id=actor_id,
+                kind=SPLIT_KIND,
+                target=new.name,
+                old_value={
+                    "actor": saved,
+                    "aliases": saved_aliases,
+                    "films": films,
+                    "ids": moved_ids,
+                    "removed_ids": removed_ids,
+                },
+                new_value={"actor_id": new.id, "person_id": plan.move_id},
+                reason=plan.reason,
+                evidence={
+                    **plan.evidence,
+                    "review_id": review.id,
+                    "sites": sorted(gone),  # 撤销时按这些站放回
+                    "mixed_pages": [
+                        page_mark(s, v)
+                        for s, v in (saved["raw"] or {}).items()
+                        if s in plan.drop_sites and isinstance(v, dict)
+                    ],
+                },
+                applied_by=applied_by,
             )
+            session.add(correction)
+            await session.flush()
+            note = {  # (fork, Q336)
+                "renames": dict.fromkeys(old_names - {new.name}, new.name),
+                "refs": {
+                    "actor_id": actor_id,
+                    "new_actor_id": new.id,
+                    "old_name": actor.name,
+                    "new_name": new.name,
+                    "split_plan": {"keep_id": plan.keep_id, "move_id": plan.move_id},
+                    "actor_correction_id": correction.id,
+                },
+            }
+            await annotate_cast_films(session, {int(item["id"]): note for item in films})
             await session.commit()
             return new.id
 
@@ -738,6 +825,19 @@ async def revert_split_in_session(
         },
     }
     links = (await session.exec(select(MetadataActor).where(col(MetadataActor.actor_id) == new.id))).all()
+    note = {  # (fork, Q336)
+        "renames": {new.name: actor.name},
+        "refs": {
+            "actor_id": actor.id,
+            "new_actor_id": new.id,
+            "old_name": new.name,
+            "new_name": actor.name,
+            "actor_correction_id": row.id,
+        },
+    }
+    await annotate_cast_films(session, {int(link.metadata_id): note for link in links})
+    moved = [int(link.metadata_id) for link in links]
+    await note_cast_links(session, moved, before=True)  # (fork, Q336)
     for link in links:
         metadata_id = int(link.metadata_id)
         film = await session.get(Metadata, metadata_id)
@@ -760,6 +860,7 @@ async def revert_split_in_session(
             await note_changes(
                 session, {metadata_id: None}, {metadata_id: {"actors": after}}, {metadata_id: {"actors": before}}
             )
+    await note_cast_links(session, moved, before=False)  # (fork, Q336)
     kept = _restore_values(actor, old, set((row.evidence or {}).get("sites") or []), new)
     session.add(actor)
 
@@ -797,4 +898,18 @@ async def revert_split_in_session(
     record_entity(new)  # (fork)
     await session.delete(new)
     await session.flush()
+    # (fork) 不是程序按规则拆的 (用户在「可能混了两个人」上点「拆开」; 这一列记的是操作者名): 撤销后那条待审回到待审
+    if row.applied_by not in ("actor_split", "actor_scrape.shared_id"):
+        split_review = (
+            await session.exec(
+                select(ActorFieldReview).where(
+                    col(ActorFieldReview.actor_id) == actor.id,
+                    col(ActorFieldReview.field) == SPLIT_REVIEW_FIELD,
+                    col(ActorFieldReview.status) == ActorFieldReviewStatus.RESOLVED,
+                    col(ActorFieldReview.resolution) == "split",
+                )
+            )
+        ).first()
+        if split_review is not None:
+            reopen_review(session, split_review)
     return None, kept

@@ -44,3 +44,5 @@ class AgentRuntimeBridge:
     cancel_running_task: Callable[[int], Awaitable[bool]] | None = None
     poll_feed: Callable[[int], Awaitable[None]] | None = None
     semantic_search: SemanticSearch | None = None
+    nfo_sync_enabled: Callable[[], bool] | None = None
+    """(fork) 设置 ``facet_dedup.sync_nfo``; 没接上时按开着算."""

@@ -74,6 +74,16 @@ class OrganizeIntentsRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             return list((await session.exec(select(OrganizeIntent).order_by(col(OrganizeIntent.id)))).all())
 
+    async def has_unfinished_move(self, media_file_id: int) -> bool:
+        """(fork) 这个文件有没收尾的整理意图, 或转码换到一半 (与 ``delete_missing_media_file`` 不删行的条件一致)."""
+        intent = select(OrganizeIntent.media_file_id).where(col(OrganizeIntent.media_file_id) == media_file_id)
+        swap = select(TranscodeJob.media_file_id).where(
+            col(TranscodeJob.media_file_id) == media_file_id,
+            func.json_extract(col(TranscodeJob.plan), "$.swap").is_not(None),
+        )
+        async with self._session() as session:
+            return (await session.exec(intent)).first() is not None or (await session.exec(swap)).first() is not None
+
     async def delete_missing_media_file(self, media_id: int, path: str) -> RemovedMediaFiles:
         """按「文件已不在磁盘」删一行, 统一给监控 / 刷新 / 整理清理 / 全局清理用.
 

@@ -2,11 +2,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { UnmaskGroup } from "@/client/types.gen";
+import type { UnmaskGroup, UnmaskRecordItem, UnmaskSpan } from "@/client/types.gen";
 import { OrganizeGates } from "@/components/reviews/organize-gates";
 import { ExpandableFilms } from "@/components/reviews/expandable-films";
 import { UnmaskScores } from "@/components/reviews/unmask-group-films";
-import { UnmaskGroupRow } from "@/components/reviews/unmask-reviews";
+import { SpanRow, UnmaskGroupRow } from "@/components/reviews/unmask-reviews";
 import i18n from "@/i18n";
 import { renderAt } from "./route-harness";
 
@@ -70,6 +70,8 @@ describe("展开列全", () => {
   });
 });
 
+const span = (record_id: number, start: number) => ({ record_id, start });
+
 const group: UnmaskGroup = {
   key: "word:犯さ/幼さ",
   masked: "●",
@@ -80,10 +82,25 @@ const group: UnmaskGroup = {
   count: 5,
   pending: 2,
   films: [
-    { ...film(1), record_id: 1, state: "llm", fill: "幼", title: "甲片", count: 2 },
-    { ...film(2), record_id: 2, state: "pending", title: "乙片" },
-    { ...film(3), record_id: 3, state: "film_manual", fill: null, title: "丙片" },
-    { ...film(3), record_id: 3, state: "pending", title: "丙片" },
+    {
+      ...film(1),
+      record_id: 1,
+      state: "llm",
+      fill: "幼",
+      title: "甲片",
+      count: 2,
+      spans: [span(1, 2), span(1, 9)],
+    },
+    { ...film(2), record_id: 2, state: "pending", title: "乙片", spans: [span(2, 2)] },
+    {
+      ...film(3),
+      record_id: 3,
+      state: "film_manual",
+      fill: null,
+      title: "丙片",
+      spans: [span(3, 2)],
+    },
+    { ...film(3), record_id: 3, state: "pending", title: "丙片", spans: [span(3, 9)] },
   ],
   sample_contexts: [],
 };
@@ -116,6 +133,7 @@ describe("打码处的一组影片", () => {
       scope: "state",
       state: "pending",
       metadata_ids: [],
+      spans: [span(2, 2), span(3, 9)],
     });
 
     pick("大模型判过的全部");
@@ -125,6 +143,7 @@ describe("打码处的一组影片", () => {
       scope: "state",
       state: "llm",
       metadata_ids: [],
+      spans: [span(1, 2), span(1, 9)],
     });
 
     pick("整组全部");
@@ -139,6 +158,7 @@ describe("打码处的一组影片", () => {
       scope: "all",
       state: null,
       metadata_ids: [],
+      spans: [span(1, 2), span(1, 9), span(2, 2), span(3, 2), span(3, 9)],
     });
   });
 
@@ -154,6 +174,7 @@ describe("打码处的一组影片", () => {
       scope: "state",
       state: "film_manual",
       metadata_ids: [],
+      spans: [span(3, 2)],
     });
   });
 
@@ -175,6 +196,7 @@ describe("打码处的一组影片", () => {
       scope: "films",
       state: null,
       metadata_ids: [3],
+      spans: [span(3, 2), span(3, 9)],
     });
     // 提交成功后清掉勾选, 下一次不会连带改到
     act(() => submitted.mock.lastCall?.[1]());
@@ -195,5 +217,65 @@ describe("模型打分", () => {
   it("逐个列出候选与分数, 没打分的写无分", async () => {
     await show(<UnmaskScores scores={{ 校: 0.86, 学: 0.83, 中: null }} />);
     expect(screen.getByText("模型打分: 校 86% · 学 83% · 中 无分")).toBeTruthy();
+  });
+});
+
+describe("打码处的打分型号", () => {
+  const span: UnmaskSpan = {
+    start: 2,
+    end: 3,
+    masked: "●",
+    context: "女子●生",
+    status: "review",
+    options: ["中", "高"],
+  };
+  const record: UnmaskRecordItem = {
+    id: 1,
+    metadata_id: 1,
+    number: "ABC-001",
+    title: null,
+    field: "title",
+    original: "女子●生",
+    restored: "女子●生",
+    pending: 1,
+    created_at: "2026-01-01T00:00:00Z",
+  };
+  const row = (value: UnmaskSpan) =>
+    show(<SpanRow record={record} span={value} decide={() => {}} busy={false} />);
+
+  it("记了型号的处写出来", async () => {
+    await row({ ...span, model: "claude-opus-5-5" });
+    expect(screen.getByText("打分型号: claude-opus-5-5")).toBeTruthy();
+  });
+
+  it("没记的不显示", async () => {
+    await row(span);
+    expect(screen.queryByText(/打分型号/)).toBeNull();
+  });
+});
+
+describe("归组里的打分型号", () => {
+  const scored: UnmaskGroup = {
+    ...group,
+    films: [
+      {
+        metadata_id: 1,
+        number: "ABC-001",
+        record_id: 1,
+        scores: [
+          { 犯: 0.6, 幼: 0.3 },
+          { 犯: 0.5, 幼: 0.4 },
+        ],
+        score_models: ["claude-opus-5-5", ""],
+      },
+    ],
+  };
+
+  it("记了型号的处写出来, 没记的不写", async () => {
+    await show(
+      <UnmaskGroupRow group={scored} busy={false} spinning={false} onResolve={() => {}} />,
+    );
+    expect(screen.getAllByText(/打分型号/)).toHaveLength(1);
+    expect(screen.getByText("打分型号: claude-opus-5-5")).toBeTruthy();
   });
 });

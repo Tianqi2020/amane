@@ -11,11 +11,11 @@ from amane.aggregate.unmask import (
     UnmaskStatus,
     load_lexicon,
     mask_runs,
-    unmask_text,
     unmask_value,
 )
 from amane.aggregate.unmask_llm import UnmaskRuling, apply_rulings, build_questions
 from amane.enums import MetadataField
+from tests.aggregate.unmask_picks import unmask_text
 
 DEFAULT = UnmaskOptions()
 
@@ -134,8 +134,8 @@ def test_rescue_source_needs_whole_match(other: str, restored: str) -> None:
 @pytest.mark.parametrize(
     ("value", "restored"),
     [
-        # 涉及未成年的词与「幼…」不受「只露一个假名」那一道管, 照原样判定 (清单 A-33).
-        ("マドンナのお●なさの残る顔", "マドンナのお幼なさの残る顔"),
+        # 这几个词的还原结果 (清单 A-33: 与别的词一样判).
+        ("マドンナのお●なさの残る顔", "マドンナのお●なさの残る顔"),  # 只露一个假名: 交大模型判
         ("●妻の休日", "幼妻の休日"),
         ("今風ロ●せなちゃん", "今風ロ●せなちゃん"),
         ("中●生の娘", "中学生の娘"),

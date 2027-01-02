@@ -22,6 +22,7 @@ from parsel import Selector
 
 from ..build_info import code_version
 from ..crawlers.actor import ActorCrawler, ActorMetadata, actor_registry
+from ..crawlers.actor.base import known_site_ids
 from ..crawlers.actor.sites.avwiki_perfect import parse_works
 from ..crawlers.cast_names import clean_cast_names, split_role_labels
 from ..crawlers.http import HttpClient
@@ -48,7 +49,8 @@ CHECK_COLUMNS = (
 )
 
 CHECK_INDEXES = (f"CREATE INDEX IF NOT EXISTS ix_{CHECKS}_actor ON {CHECKS}(actor_id, site_key)",)
-URL_INDEX = f"CREATE INDEX IF NOT EXISTS ix_{PAGE_FETCHES}_url ON {PAGE_FETCHES}(url) WHERE page_sha256 IS NOT NULL"
+URL_INDEX_NAME = f"ix_{PAGE_FETCHES}_url"
+URL_INDEX = f"CREATE INDEX IF NOT EXISTS {URL_INDEX_NAME} ON {PAGE_FETCHES}(url) WHERE page_sha256 IS NOT NULL"
 """没带网页的快照按网址找原文: 没有索引时每位演员扫一遍全表."""
 
 Entry = Callable[[ActorCrawler, str, Mapping[str, Any]], Awaitable[ActorMetadata | None]]
@@ -58,7 +60,16 @@ async def _fetch_by_name(crawler: ActorCrawler, name: str, old: Mapping[str, Any
     return await crawler.fetch(name)
 
 
-ENTRIES: dict[str, Entry] = {}
+async def _fetch_by_fanza_id(crawler: ActorCrawler, name: str, old: Mapping[str, Any]) -> ActorMetadata | None:
+    """(fork, Q529) DMM 女优档案按编号查: 编号取快照里的那一个."""
+    token = known_site_ids.set(dict(old.get("provider_ids") or {}))
+    try:
+        return await crawler.fetch(name)
+    finally:
+        known_site_ids.reset(token)
+
+
+ENTRIES: dict[str, Entry] = {"dmm": _fetch_by_fanza_id}
 """站点 -> 自己的重新解析入口; 没列的站用 ``fetch(快照里的名字)``."""
 
 OLD_FILM_LIST_CAP = 200
@@ -242,18 +253,24 @@ async def reparse_actor(
     actor_id: int,
     sites: Sequence[str],
     refetch: Sequence[str] = (),
+    absent: Sequence[str] = (),
 ) -> list[str]:
     """这位演员在 ``sites`` 上的快照重新解析并写回. 返回 ``refetch`` 里开了联网补抓的站中要补抓的 (同一代码版本下只返回一次):
-    没存原文的; 作品表被旧上限截断、按存页又对不齐而保留旧快照的 (存页比快照早, 缺了这期间新添的作品)."""
+    没存原文的; 作品表被旧上限截断、按存页又对不齐而保留旧快照的 (存页比快照早, 缺了这期间新添的作品).
+    (fork, Q529) ``absent`` 里的站她还没有快照的也返回 (同样只返回一次), 由调用方排联网刮削取一次."""
     actor = await repo.get_actor(actor_id)
     if actor is None:
         return []
     checks = await lineage.connection()
     await ao.ensure_table(checks, CHECKS, CHECK_COLUMNS, indexes=CHECK_INDEXES)
     conn = await sources.connection()
-    async with sources.write_lock:
-        await conn.execute(URL_INDEX)
-        await conn.commit()
+    # (fork) Q413: 索引建过就不再为每位演员占写锁、提交一次
+    async with conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?", (URL_INDEX_NAME,)) as cur:
+        indexed = await cur.fetchone() is not None
+    if not indexed:
+        async with sources.write_lock:
+            await conn.execute(URL_INDEX)
+            await conn.commit()
     missing: list[str] = []
     for site in sites:
         old = (actor.raw or {}).get(site)
@@ -292,17 +309,42 @@ async def reparse_actor(
             key={"actor_id": actor_id, "site_key": site},
             source="reparse",
         )
+    for site in absent:  # (fork, Q529) 还没有快照的站: 没有可重新解析的, 记一行 (同一代码版本只排一次) 交调用方联网取
+        if isinstance((actor.raw or {}).get(site), Mapping) or site in missing:
+            continue
+        done = await ao.current_rows(checks, CHECKS, {"actor_id": actor_id, "site_key": site})
+        if any(row["code_version"] == code_version() for row in done):
+            continue
+        missing.append(site)
+        await ao.append_row(
+            checks,
+            CHECKS,
+            {
+                "actor_id": actor_id,
+                "site_key": site,
+                "status": "no_page",
+                "reason": "没有这个站的快照, 已排联网取一次",
+                "changed_fields": [],
+            },
+            key={"actor_id": actor_id, "site_key": site},
+            source="reparse",
+        )
     return missing
 
 
 async def reparse_before_recompute(
-    repo: Repository, actor_id: int, sites: Sequence[str], refetch: Sequence[str], priority: int
+    repo: Repository,
+    actor_id: int,
+    sites: Sequence[str],
+    refetch: Sequence[str],
+    priority: int,
+    absent: Sequence[str] = (),
 ) -> None:
-    """演员离线重算的第一步: 重新解析这几个站; ``refetch`` 里的站没存原文时另排一次只抓它们的联网刮削."""
+    """演员离线重算的第一步: 重新解析这几个站; ``refetch`` 里的站没存原文时、``absent`` 里的站还没有快照时 (Q529) 另排一次只抓它们的联网刮削."""
     sources, lineage = sources_runtime.get_store(), lineage_runtime.get_store()
     if sources is None or lineage is None:
         return
-    missing = await reparse_actor(repo, sources, lineage, actor_id, sites, refetch)
+    missing = await reparse_actor(repo, sources, lineage, actor_id, sites, refetch, absent)
     if missing:
         payload: dict[str, object] = {
             "actor_id": actor_id,

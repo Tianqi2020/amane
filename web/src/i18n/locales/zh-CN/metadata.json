@@ -57,6 +57,7 @@
     "basesConflict": "类别依据 (几个来源不一致)",
     "evidence": {
       "dmmCategory": "DMM 原始类目: {{name}}",
+      "dmmCategoryNamed": "DMM 原始类目: {{name}}（{{category}}）",
       "sourceWork": "{{source}} 登记了 {{actor}} 出演 {{number}} ({{by}})",
       "by": {
         "name": "署名对得上",
@@ -178,6 +179,7 @@
       "unheard": "声纹没有对上",
       "taken": "取过 {{count}} 部, 占 {{size}}",
       "waiting": "还要补取 {{count}} 个文件",
+      "failed": "{{count}} 个文件取不出声音 (点开看原因)",
       "phase": {
         "off": "合集识别没有启用",
         "idle": "没有要做的",
@@ -233,6 +235,7 @@
     "discardedAny": "默认（不含弃置）",
     "discardedOnly": "只显示弃置",
     "discardedExclude": "不显示弃置",
+    "discardedAll": "都显示",
     "hasSubtitle": "中字",
     "vr": "VR",
     "uncensored": "无码",
@@ -653,7 +656,7 @@
   },
   "notFound": "未找到影片",
   "invalidId": "无效的影片 ID",
-  "confirmDelete": "确定删除影片 #{{id}}？可在「日志与数据 › 修改记录」里恢复",
+  "confirmDelete": "确定删除影片 {{name}}？可在「日志与数据 › 修改记录」里恢复",
   "empty": "暂无影片记录",
   "editor": {
     "title": {
@@ -844,7 +847,9 @@
       "action": "从缓存包还原",
       "done": "已还原"
     },
-    "confirmClearAway": "压缩包在 115 上, 本机没有. 只清除弃置状态不会恢复视频文件, 115 上的包留着. 继续?"
+    "confirmClearAway": "压缩包在 115 上, 本机没有. 只清除弃置状态不会恢复视频文件, 115 上的包留着. 继续?",
+    "watchLost": "查询任务进度连续出错, 已停止跟进（{{reason}}）。结果请到任务页查看。",
+    "watchTimeout": "任务还没结束, 已停止跟进。结果请到任务页查看。"
   },
   "retranslate": {
     "selected": "补译简介",
@@ -887,6 +892,7 @@
     "confirmRestorePlan": "将放回 {{restore}} 部 (从压缩包解压并放回原位置, 压缩包本身保留); 另有 {{clear}} 部压缩包已不在原位置, 只清除弃置状态 (不会恢复视频文件). {{away}}跳过 {{skipped}} 部 (未弃置、压缩包只缺一部分、无法访问压缩包位置、已有任务等). {{list}}",
     "nothingToRestore": "没有可撤销的影片 (跳过 {{count}} 部)",
     "clearList": "只清状态的番号: {{numbers}}{{more}}",
+    "clearListMore": ", 另 {{count}} 部",
     "chunkFailed": "第 {{batch}}/{{batches}} 批失败: {{reason}}. 前面已提交 {{done}} 部, 重试时已入队的会自动跳过.",
     "selectMode": "多选",
     "selectModeExit": "退出多选",
@@ -945,15 +951,13 @@
       "source": "来源名",
       "target": "显示名",
       "task": "同步任务",
-      "time": "写入时间",
-      "prev": "上一页",
-      "next": "下一页"
+      "time": "写入时间"
     },
     "syncIntro": "同一个牌子 (按 r18dev 的 maker_id / label_id, 不看写法) 在库里只用一个名字: 片商用 r18dev 英文名, 厂牌用日文名, 手动加了中文名的中文优先; 想用的写法被别的牌子占着时退到下一个不被占的写法; 同一家的配信 / 通販两套编号 (dvd_id 重合够多) 并成一个牌子. 名字对不上的再逐片按番号查 r18dev 的牌子: 认到的片至少 2 部且不少于一半、全指向同一个牌子才写规则统一改名, 其余按片各自改名, 查不到的保持原名. 只改数据库, 不写 NFO、不触发整理. 先预览再执行; 执行前会先备份数据库.",
     "preview": "预览",
     "run": "执行",
     "runTitle": "同步片商 / 厂牌名",
-    "runBody": "预演结果: 规则 新增 {{added}} / 改 {{changed}} / 删 {{removed}} (其中按片写的 {{byFilm}}); 库里改名 {{renamed}}、并入 {{merged}}, 按片改名的影片 {{filmChanges}} 部、逐片结论预计写 {{filmRules}} 条 (按同一集合预算的预计条数, 真跑可能比预演多; 共改动影片 {{films}} 部). 会改规则表 (只动自动规则), 并把库里写法不同的片商 / 厂牌改名或并入显示名. 不写 NFO. 执行前会先备份数据库. 继续吗?",
+    "runBody": "预演结果: 规则 新增 {{added}} / 改 {{changed}} / 删 {{removed}} (其中按片写的 {{byFilm}}); 库里改名 {{renamed}}、并入 {{merged}}, 按片改名的影片 {{filmChanges}} 部、逐片结论预计写 {{filmRules}} 条 (按同一集合预算的预计条数, 真跑可能比预演多; 共改动影片 {{films}} 部). 会改规则表 (只动自动规则), 并把库里写法不同的片商 / 厂牌改名或并入显示名. 不写 NFO. 执行前会先备份数据库. 以上数字来自上次预演, 执行时按当时的库重新计算, 期间有改动的话结果会不同。继续吗?",
     "previewFirst": "先点「预览」, 看过结果才能执行 (执行过之后要重新预览)",
     "submitted": "已提交任务",
     "running": "进行中…",
@@ -1400,11 +1404,21 @@
       "reuse": "复用留存页",
       "file": "本地文件",
       "archive": "网页存档"
+    },
+    "resourceStatus": {
+      "unasked": "还没问过",
+      "ok": "有",
+      "transient": "暂时失败",
+      "dead": "没有"
+    },
+    "resourceName": {
+      "wayback_stills": "网页存档剧照",
+      "wayback_trailer": "网页存档预告片"
     }
   },
   "wanted": {
-    "add": "想要",
-    "remove": "取消想要",
+    "add": "想要 (会加到 JavLibrary「我想要」)",
+    "remove": "取消想要 (会从 JavLibrary「我想要」撤掉)",
     "owned": "已拥有"
   }
 }

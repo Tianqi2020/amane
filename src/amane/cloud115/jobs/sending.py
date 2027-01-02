@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from functools import cached_property, partial
 from typing import TYPE_CHECKING
 
-from ...db.cloud115_models import Cloud115JobProblem, Cloud115OpReason
+from ...db.cloud115_models import Cloud115JobProblem, Cloud115OpKind, Cloud115OpReason
 from ...parsing import frame_rate_label
 from ..api import Cloud115Error, LoginLost, Throttled, Unreachable
 from ..apply import Applier, StepRefused
@@ -28,8 +28,9 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from ...db.cloud115_models import Cloud115Job
+    from ...db.repository import Repository
     from ...parsing import VideoSize
-    from ..api import Entry
+    from ..api import Cloud115Api, Entry
     from .records import JobContext
     from .source import Provenance
 
@@ -49,6 +50,21 @@ class Sent:
     id: str
     path: str
     """115 上的完整路径."""
+
+
+def job_applier(ctx: JobContext, api: Cloud115Api, repo: Repository, job_id: int) -> Applier:
+    """传输的一件事在 115 上改文件用的执行器: 改动记在这件事自己的批次里."""
+    return Applier(
+        api,
+        repo,
+        ctx.classifier,
+        batch=batch_of(job_id),
+        scan_id=ctx.scan_id,
+        scope=ctx.scope,
+        step_limit=None,
+        page_size=ctx.hot.cloud115.page_size,
+        read_only=partial(read_only, ctx.hot.cloud115),
+    )
 
 
 class Sender:
@@ -96,17 +112,7 @@ class Sender:
     ) -> Sent:
         """``folders``: 从根目录逐级列出; ``version``: 来源, 记进索引."""
         ctx = self._ctx
-        applier = Applier(
-            self._api,
-            self._repo,
-            ctx.classifier,
-            batch=batch_of(self._job_id),
-            scan_id=ctx.scan_id,
-            scope=ctx.scope,
-            step_limit=None,
-            page_size=ctx.hot.cloud115.page_size,
-            read_only=partial(read_only, ctx.hot.cloud115),
-        )
+        applier = job_applier(ctx, self._api, self._repo, self._job_id)
         try:
             if (kept := await self._same_content(pack.sha1, pack.size)) is not None:
                 return kept
@@ -125,10 +131,18 @@ class Sender:
             if name is None:
                 where = "/".join(folders)
                 raise JobTrouble(Cloud115JobProblem.TARGET_TAKEN, f"115 的 {where} 里已有别的同名文件")
-            entry = await self._staging.put(pack.path, name, size=pack.size, sha1=pack.sha1)
+            ops = await self._repo.cloud115_ops(batch_of(self._job_id))
+            entry = await self._staging.put(
+                pack.path,
+                name,
+                owner=f"j{self._job_id}",
+                size=pack.size,
+                sha1=pack.sha1,
+                ours={op.file_id for op in ops if op.kind == Cloud115OpKind.RENAME},
+            )
             on_cloud = PackOnCloud(entry.id, name, pack.size, pack.sha1, datetime.now(UTC), self._job.number, pack.cd)
             async with self._remote:
-                staged = staged_row(on_cloud, await self._staging.folder_id(), ctx.scope.staging)
+                staged = staged_row(on_cloud, await self._staging.folder_id(), ctx.scope.staging, entry.name)
                 step = MoveStep(Cloud115OpReason.UPLOAD, staged, self._job.number, folders, name)
                 parent_id = await applier.place(step, [])
         except StepRefused as exc:

@@ -23,7 +23,11 @@ from ...enum_text import enum_text  # (fork)
 from ...handlers.duration_review import enqueue_organize_for_files
 from ...handlers.models import OrganizePayload, ScrapePayload
 from ...lineage import runtime as lineage_runtime
-from ...operator_context import API, current_operator  # (fork)
+from ...operator_context import (  # (fork)
+    API,
+    current_operator,
+    refuse_unattended_organize,  # (fork)
+)
 from ..deps import RepoDep
 from ..models.identity_reviews import (
     IdentityAction,
@@ -58,11 +62,24 @@ def _item(review: IdentityReview, *, number: str, title: str | None, path: str) 
         reason=_reason(review),
         file_duration=review.file_duration,
         difference_reasons=list(review.difference_reasons),
-        differences=[IdentityDifference.model_validate(d) for d in review.differences if not d.get("context")],
+        differences=_differences(review),
         duration_gap=_duration_gap(review),
         mgs_edition=_mgs_edition(review),
         updated_at=review.updated_at,
     )
+
+
+def _differences(review: IdentityReview) -> list[IdentityDifference]:
+    """(fork) 认不出的差异行只跳过这一行并记日志, 不让整页列表读不出."""
+    out: list[IdentityDifference] = []
+    for item in review.differences:
+        if item.get("context"):
+            continue
+        try:
+            out.append(IdentityDifference.model_validate(item))
+        except ValidationError:
+            logger.warning("bad difference row ignored", review_id=review.id, field=item.get("field"))
+    return out
 
 
 def _reason(review: IdentityReview) -> str:
@@ -79,7 +96,7 @@ def _duration_gap(review: IdentityReview) -> IdentityDurationGap | None:
             try:
                 return IdentityDurationGap.model_validate(item)
             except ValidationError:
-                logger.warning("bad duration_gap detail ignored", review_id=review.id)
+                logger.warning("bad duration_gap detail ignored", review_id=review.id, exc_info=True)
                 return None
     return None
 
@@ -92,7 +109,7 @@ def _mgs_edition(review: IdentityReview) -> IdentityMgsEdition | None:
             try:
                 return IdentityMgsEdition.model_validate(item)
             except ValidationError:
-                logger.warning("bad mgs_edition detail ignored", review_id=review.id)
+                logger.warning("bad mgs_edition detail ignored", review_id=review.id, exc_info=True)
                 return None
     return None
 
@@ -153,7 +170,12 @@ async def _record_decision(
     store = lineage_runtime.get_store()
     if store is not None:
         try:
-            with failures.watch("lineage_decision", "人工裁决没记进第二层历史"):
+            with failures.watch(  # (fork) 没有自动重试, 第一次就告警
+                "lineage_decision",
+                "人工裁决没记进第二层历史",
+                threshold=1,
+                hint="不会自动补记: 这次裁决已生效, 只是历史里缺这一条; 原因见日志",
+            ):
                 await store.record_user_decision(
                     metadata.number,
                     metadata.variant or "",
@@ -241,6 +263,10 @@ async def resolve_identity_review(
         raise HTTPException(status_code=409, detail="该项已处理")
     if review.kind is IdentityReviewKind.DURATION and req.action is not IdentityAction.SAME:
         raise HTTPException(status_code=422, detail="片长不符只能「只放行整理」")
+    if req.action is IdentityAction.SAME or review.kind is IdentityReviewKind.DURATION:  # (fork, Q505)
+        owner = await repo.get_library(media.library_id)
+        if owner is not None and owner.auto_organize:  # 放行后会接着排整理
+            refuse_unattended_organize()
     resolution = {
         IdentityAction.SAME: IdentityResolution.CONFIRMED,
         IdentityAction.NFO: IdentityResolution.NFO,

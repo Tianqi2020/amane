@@ -17,6 +17,8 @@ permissions:
 
 jobs:
   release:
+    # (fork) 本 fork 没跑过; CLI 检查不到 1 分钟, 另加交叉编译与发布.
+    timeout-minutes: 15
     name: Cross-compile and publish
     # 手动触发时 github.ref 是分支, 而 action-gh-release 需要 tag, 因此从输入取.
     if: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.tag != '' }}
@@ -50,9 +52,9 @@ jobs:
       # 新文件仍是旧号 → 下次会话再下一遍.
       - name: Tag matches project version
         run: |
-          tag="${RELEASE_TAG#v}"
           version="$(uv version --short)"
-          if [ "$tag" != "$version" ]; then
+          # 按 PEP 440 比较: tag v1.0.0-rc1 与 pyproject 归一化后的 1.0.0rc1 是同一版本.
+          if ! uv run python -c 'import sys; from packaging.version import Version; sys.exit(Version(sys.argv[1]) != Version(sys.argv[2]))' "$RELEASE_TAG" "$version"; then
             echo "::error::tag $RELEASE_TAG 与 pyproject 版本 $version 不一致"
             exit 1
           fi
@@ -63,6 +65,13 @@ jobs:
       - name: just cli-dist
         run: just cli-dist
 
+      # 只有纯 vX.Y.Z 是正式版; 带任何后缀的 tag (如 v1.0.0-rc1) 按预发布处理, 不会标为 latest.
+      - name: Release kind
+        id: kind
+        run: |
+          if [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then prerelease=false; else prerelease=true; fi
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+
       - name: Release notes from CHANGELOG
         run: uv run python scripts/changelog.py extract "$RELEASE_TAG" > release-notes.md
 
@@ -71,6 +80,7 @@ jobs:
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           body_path: release-notes.md
+          prerelease: ${{ steps.kind.outputs.prerelease == 'true' }}
           files: |
             cli/dist/amane-*
             cli/dist/SHA256SUMS

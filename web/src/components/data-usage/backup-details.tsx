@@ -27,8 +27,10 @@ import type {
 import { FormModal } from "@/components/common/form-modal";
 import { QueryError } from "@/components/common/query-error";
 import { extractErrorMessage } from "@/lib/api-error";
+import { confirm } from "@/lib/confirm";
 import { toneColor } from "@/lib/ui-colors";
 import { formatFileSize } from "@/lib/utils";
+import { needGigabytes } from "@/lib/backup-need";
 
 const NOWRAP = { whiteSpace: "nowrap" } as const;
 
@@ -39,6 +41,9 @@ const REFUSALS = ["busy", "changed", "disk_full", "write_failed"] as const;
 
 /** 变少的常见原因查清过的表. */
 const CAUSES = ["nfo_field_reviews", "actor_field_reviews", "actors~lost"] as const;
+
+// (fork) 这两种提醒的 ``after`` 是至少要占的字节数; 旧记录里是 0, 不显示这半句
+const NEEDS: readonly string[] = ["over_limit", "main_over"];
 
 const formatTime = (value: string) => new Date(value).toLocaleString();
 
@@ -57,6 +62,9 @@ function WarningLines({ warnings }: { warnings: BackupWarning[] }) {
         after: warning.after,
         day: warning.at ? formatTime(warning.at) : "",
       })}
+      {NEEDS.includes(warning.code) && warning.after
+        ? ` ${t("backups.need", { need: needGigabytes(warning.after) })}`
+        : null}
       {warning.recorded ? ` ${t("backups.recorded", { value: warning.recorded })}` : null}
     </Text>
   ));
@@ -101,7 +109,10 @@ export function BackupRunStatus() {
         {skipped ? (
           <Text size="sm">
             {t("backups.failed")}:{" "}
-            {t(`backups.skipped.${skipped as "failed"}`, { detail: last?.detail ?? "" })}
+            {t(`backups.skipped.${skipped as "failed"}`, {
+              detail: last?.detail ?? "",
+              defaultValue: skipped,
+            })}
           </Text>
         ) : null}
         {done && last ? (
@@ -112,6 +123,25 @@ export function BackupRunStatus() {
         <WarningLines warnings={warnings} />
       </Stack>
     </Alert>
+  );
+}
+
+/** (fork, Q619) 每天备份的最近结果: 和自动清理开不开无关, 一直显示. */
+export function DailyBackupStatus() {
+  const { t } = useTranslation("dataUsage");
+  const { data } = useQuery(databaseBackupCleanupStatusOptions());
+  if (data?.daily_problem) {
+    return (
+      <Alert color={toneColor("danger")} variant="light" data-testid="daily-backup-status">
+        <Text size="sm">{t("backups.dailyFailed", { detail: data.daily_problem })}</Text>
+      </Alert>
+    );
+  }
+  if (!data?.daily_last_at) return null;
+  return (
+    <Text size="xs" c="dimmed" data-testid="daily-backup-status">
+      {t("backups.dailyLast", { time: formatTime(data.daily_last_at) })}
+    </Text>
   );
 }
 
@@ -140,7 +170,6 @@ export function BackupClearNote() {
   );
 }
 
-/** 表名; `表#列` 是有值的行数, `表~lost` 是按条目比出的无故不见. */
 /** (fork) 接口拒绝时回的是代号 (busy / changed / disk_full / write_failed), 换成说明. */
 function refusal(
   t: ReturnType<typeof useTranslation<"dataUsage">>["t"],
@@ -156,6 +185,7 @@ function refusal(
   return moved ? t("backups.refused.partly", { value: Number(moved), reason }) : reason;
 }
 
+/** 表名; `表#列` 是有值的行数, `表~lost` 是按条目比出的无故不见. */
 function pinTableName(t: ReturnType<typeof useTranslation<"dataUsage">>["t"], key: string) {
   if (key === "marker~unreadable") return t("backups.markerUnreadable");
   const [table, part] = key.split(/[#~]/);
@@ -279,6 +309,12 @@ function DismissLines({ warnings }: { warnings: BackupWarning[] }) {
     .filter((warning) => warning.code === "sealed_missing")
     .map((warning) => warning.target);
   const error = dismiss.error ?? dismissAll.error;
+  // 认了之后那个库恢复自动清理, 可能删掉它的旧备份: 先问.
+  const askForget = (title: string, message: string, go: () => void) => {
+    void confirm({ title, message, confirmLabel: title }).then((ok) => {
+      if (ok) go();
+    });
+  };
   return (
     <>
       {warnings
@@ -289,12 +325,24 @@ function DismissLines({ warnings }: { warnings: BackupWarning[] }) {
               size="compact-xs"
               variant="light"
               style={{ flexShrink: 0 }}
-              loading={dismiss.isPending}
+              loading={
+                dismiss.isPending &&
+                dismiss.variables?.body.name === (warning.code === "sealed" ? null : warning.target)
+              }
               onClick={() => {
-                dismissAll.reset();
-                dismiss.mutate({
-                  body: { name: warning.code === "sealed" ? null : warning.target },
-                });
+                const go = () => {
+                  dismissAll.reset();
+                  dismiss.mutate({
+                    body: { name: warning.code === "sealed" ? null : warning.target },
+                  });
+                };
+                if (warning.code === "sealed") go();
+                else
+                  askForget(
+                    t("backups.sealed.forget"),
+                    t("backups.sealed.forgetConfirm", { name: warning.target }),
+                    go,
+                  );
               }}
             >
               {t(warning.code === "sealed" ? "backups.sealed.seen" : "backups.sealed.forget")}
@@ -312,10 +360,16 @@ function DismissLines({ warnings }: { warnings: BackupWarning[] }) {
             size="compact-xs"
             variant="light"
             loading={dismissAll.isPending}
-            onClick={() => {
-              dismiss.reset();
-              dismissAll.mutate({ body: { names: missing } });
-            }}
+            onClick={() =>
+              askForget(
+                t("backups.sealed.forgetAll", { value: missing.length }),
+                t("backups.sealed.forgetConfirm", { name: missing.join(", ") }),
+                () => {
+                  dismiss.reset();
+                  dismissAll.mutate({ body: { names: missing } });
+                },
+              )
+            }
           >
             {t("backups.sealed.forgetAll", { value: missing.length })}
           </Button>

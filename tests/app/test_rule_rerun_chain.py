@@ -154,12 +154,12 @@ def _offline_app(monkeypatch: pytest.MonkeyPatch) -> None:
 @asynccontextmanager
 async def _running(tmp_path: Path) -> AsyncIterator[tuple[AsyncClient, AppRuntime]]:
     """起一次应用; 同一个 ``tmp_path`` 再起一次就是重启."""
-    settings = HotSettings(worker=WorkerConfig(shutdown_timeout=0, resume_on_start="continue"))
+    settings = HotSettings(worker=WorkerConfig(shutdown_timeout=0, resume_on_start="continue", start_interval=0))
     app = api_conftest.make_app(settings, tmp_path / "data", tmp_path / "logs", tmp_path / "files")
     async with app.router.lifespan_context(app):
         transport = ASGITransport(app=app)
         async with AsyncClient(
-            transport=transport, base_url=f"http://test{API_PREFIX}/", headers=api_conftest.UI_HEADERS
+            transport=transport, base_url=f"http://test{API_PREFIX}/", headers=await api_conftest.ui_headers(app)
         ) as client:
             yield client, app.state.runtime
 
@@ -313,6 +313,8 @@ WAITING = [
     "costar-own-rows",
     "page-entry-films",
     "actor-split-films",
+    "cast-q517-strangers",
+    "cast-q567-counter",
 ]
 """等演员做完才重算的影片登记 (``RuleChange.after``), 按登记顺序."""
 
@@ -330,6 +332,8 @@ async def test_chain_runs_each_step_once(tmp_path: Path, monkeypatch: pytest.Mon
     first, second = [t for t in tasks if t.type is TaskType.RECOMPUTE]
     waiting = [c.id for c in RULE_CHANGES if c.after]
     assert waiting == WAITING
+    # (fork, Q522 → Q517 / Q567) 读演员页条目共演者的两条, 排在演员页重读之后的那一遍
+    assert {"cast-q517-strangers", "cast-q567-counter"} <= set(second.payload["rule_change_ids"])
     assert not set(waiting) & set(first.payload["rule_change_ids"])
     assert second.payload["rule_change_ids"] == waiting
     # (审查第 3 轮) 用到演员结果的影片登记在每位演员都做完之后才重算, 分类又在它之后

@@ -2,10 +2,11 @@
 
 import asyncio
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from amane.api.routes import test_mode as test_mode_routes
 from amane.db.models import TaskStatus, TaskType
 from amane.library import fsops
 from amane.library.journal import get_journal
@@ -28,6 +29,17 @@ async def _library_with_video(client: AsyncClient, root: Path) -> tuple[int, Pat
     return int(created.json()["id"]), video
 
 
+async def _seen(client: AsyncClient) -> dict[str, int]:
+    """(fork) 状态页上看到的账本."""
+    return {"through_seq": (await client.get("test-mode")).json()["through_seq"]}
+
+
+async def _listed(client: AsyncClient) -> dict[str, list[str]]:
+    """(fork) 状态页上列出的残留 (没有时给一个不存在的占位)."""
+    found = [r["path"] for r in (await client.get("test-mode")).json()["residues"]]
+    return {"paths": found or ["-"]}
+
+
 @pytest.mark.asyncio(loop_scope="function")
 async def test_status_reflects_journal_and_switch(client: AsyncClient, safe_path: Path) -> None:
     empty = (await client.get("test-mode")).json()
@@ -36,8 +48,10 @@ async def test_status_reflects_journal_and_switch(client: AsyncClient, safe_path
         "entries": 0,
         "libraries": [],
         "storage_bytes": 0,
+        "undo_held": False,
         "undo_running": False,
         "residues": [],
+        "through_seq": 0,
     }
 
     root = safe_path / "lib"
@@ -66,14 +80,14 @@ async def test_undo_submits_one_task_and_blocks_commit(
     get_journal().set_active(True)
     fsops.remove(video, library_root=root)
 
-    first = await client.post("test-mode/undo")
+    first = await client.post("test-mode/undo", json=await _seen(client))
     assert first.status_code == 202
     task = await repo.get_task(first.json()["task_id"])
     assert task is not None and task.type is TaskType.TEST_MODE_UNDO
 
-    assert (await client.post("test-mode/undo")).status_code == 409
+    assert (await client.post("test-mode/undo", json=await _seen(client))).status_code == 409
     assert (await client.get("test-mode")).json()["undo_running"] is True
-    assert (await client.post("test-mode/commit")).status_code == 409
+    assert (await client.post("test-mode/commit", json=await _seen(client))).status_code == 409
     assert (root / UNDO_DIRNAME).is_dir()  # 被拒绝的清空没有动存放处
 
 
@@ -95,7 +109,7 @@ async def test_undo_rejected_while_other_tasks_queued(
         await repo.delete_task(task.id)
     await repo.create_task(task_type=task_type, payload={})
 
-    resp = await client.post("test-mode/undo")
+    resp = await client.post("test-mode/undo", json=await _seen(client))
     assert resp.status_code == 409
     assert "任务队列" in resp.json()["detail"]
     assert "更新文件标记" in resp.json()["detail"]
@@ -114,8 +128,9 @@ async def test_commit_rejected_while_file_marks_queued(
         await repo.delete_task(task.id)
     await repo.create_task(task_type=TaskType.FILE_MARKS, payload={"media_file_id": 1})
 
-    for url in ("test-mode/commit", "test-mode/clear-residues"):
-        resp = await client.post(url)
+    bodies = {"test-mode/commit": {"through_seq": 0}, "test-mode/clear-residues": {"paths": ["x"]}}
+    for url, body in bodies.items():
+        resp = await client.post(url, json=body)
         assert resp.status_code == 409
         assert "更新文件标记" in resp.json()["detail"]
 
@@ -128,7 +143,7 @@ async def test_undo_task_restores_file_end_to_end(client: AsyncClient, repo: Rep
     fsops.remove(video, library_root=root)
     assert not video.exists()
 
-    task_id = (await client.post("test-mode/undo")).json()["task_id"]
+    task_id = (await client.post("test-mode/undo", json=await _seen(client))).json()["task_id"]
     for _ in range(200):
         task = await repo.get_task(task_id)
         assert task is not None
@@ -150,14 +165,14 @@ async def test_commit_deletes_stores_and_journal(client: AsyncClient, safe_path:
     get_journal().set_active(True)
     fsops.remove(video, library_root=root)
 
-    committed = await client.post("test-mode/commit")
+    committed = await client.post("test-mode/commit", json=await _seen(client))
 
     assert committed.status_code == 200
     assert committed.json() == {"removed_stores": 1, "orphans": []}
     assert not (root / UNDO_DIRNAME).exists()
     assert (await client.get("test-mode")).json()["entries"] == 0
     # 清空后没有可撤回的记录.
-    assert (await client.post("test-mode/undo")).status_code == 409
+    assert (await client.post("test-mode/undo", json=await _seen(client))).status_code == 409
 
 
 def _residue(root: Path, name: str = "7-abcdef12") -> Path:
@@ -188,7 +203,7 @@ async def test_residues_survive_commit_and_clear_removes_only_unrecorded(client:
     fsops.remove(video, library_root=root)
     residue = _residue(root)
 
-    cleared = await client.post("test-mode/clear-residues")  # 账本里的那份原件不动
+    cleared = await client.post("test-mode/clear-residues", json=await _listed(client))  # 账本里的那份原件不动
 
     assert cleared.status_code == 200
     assert cleared.json() == {"removed": 1, "failed": []}
@@ -198,9 +213,9 @@ async def test_residues_survive_commit_and_clear_removes_only_unrecorded(client:
 
     # 清空记录之后账本不再记得存放目录, 没删净的残留仍能在状态里看到并清掉.
     stray = _residue(root, "8-0a0b0c0d")
-    assert (await client.post("test-mode/commit")).status_code == 200
+    assert (await client.post("test-mode/commit", json=await _seen(client))).status_code == 200
     assert [r["path"] for r in (await client.get("test-mode")).json()["residues"]] == [str(stray)]
-    assert (await client.post("test-mode/clear-residues")).json()["removed"] == 1
+    assert (await client.post("test-mode/clear-residues", json=await _listed(client))).json()["removed"] == 1
     assert not (root / UNDO_DIRNAME).exists()
 
 
@@ -218,13 +233,16 @@ async def test_clear_residues_refuses_symlinks_and_is_blocked_by_running_undo(
     link.parent.mkdir()
     link.symlink_to(outside, target_is_directory=True)
     assert (await client.get("test-mode")).json()["residues"] == []
-    assert (await client.post("test-mode/clear-residues")).json() == {"removed": 0, "failed": []}
+    assert (await client.post("test-mode/clear-residues", json=await _listed(client))).json() == {
+        "removed": 0,
+        "failed": [],
+    }
     assert (outside / "keep.txt").read_text() == "keep"
 
     get_journal().set_active(True)
     fsops.remove(video, library_root=root)
-    assert (await client.post("test-mode/undo")).status_code == 202
-    assert (await client.post("test-mode/clear-residues")).status_code == 409
+    assert (await client.post("test-mode/undo", json=await _seen(client))).status_code == 202
+    assert (await client.post("test-mode/clear-residues", json=await _listed(client))).status_code == 409
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -242,7 +260,10 @@ async def test_status_and_clear_agree_on_stores_of_failed_preserve(client: Async
     journal.done(seq, ok=False)
 
     assert (await client.get("test-mode")).json()["residues"] == []
-    assert (await client.post("test-mode/clear-residues")).json() == {"removed": 0, "failed": []}
+    assert (await client.post("test-mode/clear-residues", json=await _listed(client))).json() == {
+        "removed": 0,
+        "failed": [],
+    }
     assert stored.parent.is_dir()
 
 
@@ -255,3 +276,48 @@ async def test_config_switch_toggles_journal_and_status(client: AsyncClient) -> 
         assert resp.status_code == 200
         seen[enabled] = (get_journal().active, (await client.get("test-mode")).json()["enabled"])
     assert seen == {True: (True, True), False: (False, False)}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_changes_after_confirming_are_left_alone(client: AsyncClient, safe_path: Path, stop_worker: None) -> None:
+    """(fork) 确认之后账本又有新记录, 或多了残留: 不撤回、不清空, 只删列过的残留."""
+    root = safe_path / "lib"
+    _library_id, video = await _library_with_video(client, root)
+    get_journal().set_active(True)
+    seen = await _seen(client)
+    listed = _residue(root)
+    paths = await _listed(client)
+    fsops.remove(video, library_root=root)
+    later = _residue(root, "8-0a0b0c0d")
+
+    for url in ("test-mode/undo", "test-mode/commit"):
+        assert (await client.post(url, json=seen)).status_code == 409
+    assert (await client.post("test-mode/clear-residues", json=paths)).json()["removed"] == 1
+    assert not listed.exists() and later.exists()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_commit_keeps_what_was_recorded_after_the_check(
+    client: AsyncClient, safe_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(fork) 核对之后、删除之前又记了一笔 (并发写 NFO 等): 那一笔和它的原件不删."""
+    root = safe_path / "lib"
+    _library_id, video = await _library_with_video(client, root)
+    other = root / "late.nfo"
+    other.write_text("late", encoding="utf-8")
+    journal = get_journal()
+    journal.set_active(True)
+    fsops.remove(video, library_root=root)
+    body = await _seen(client)
+    real = test_mode_routes.commit_journal
+
+    def late(*args: Any) -> Any:
+        fsops.remove(other, library_root=root)
+        return real(*args)
+
+    monkeypatch.setattr(test_mode_routes, "commit_journal", late)
+    assert (await client.post("test-mode/commit", json=body)).status_code == 200
+
+    [left] = journal.entries()
+    assert left.seq > body["through_seq"]
+    assert (await client.get("test-mode")).json()["storage_bytes"] == len(b"late")

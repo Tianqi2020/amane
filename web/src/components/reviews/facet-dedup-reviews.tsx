@@ -18,7 +18,6 @@ import { useState } from "react";
 import { useUrlEnum, useUrlPage, useUrlSort } from "@/lib/url-state";
 import { useTranslation } from "react-i18next";
 import {
-  batchConfirmMutation,
   getBatchSuggestionsOptions,
   getBatchSuggestionsQueryKey,
   getConfigOptions,
@@ -29,6 +28,7 @@ import {
   rejectFacetDedupReviewMutation,
   undoFacetDedupReviewMutation,
 } from "@/client/@tanstack/react-query.gen";
+import { batchConfirm } from "@/client/sdk.gen";
 import type {
   FacetDedupReviewItem,
   FacetDedupSortField,
@@ -48,6 +48,7 @@ import { RejudgeButton } from "@/components/reviews/rejudge-button";
 import { RejudgeNote } from "@/components/reviews/rejudge-note";
 import { ReviewTabLayout } from "@/components/reviews/review-tab-layout";
 import { extractErrorMessage } from "@/lib/api-error";
+import { useUndoToast, withUndoBatch } from "@/lib/undo-toast";
 import { confirm, confirmWithCheckbox } from "@/lib/confirm";
 import { exhaustiveRecord } from "@/lib/exhaustive";
 import { toneColor } from "@/lib/ui-colors";
@@ -57,7 +58,7 @@ type View = "pending" | "history";
 const VIEWS = ["pending", "history"] as const satisfies readonly View[];
 const VIEW_STATUSES: Record<View, FacetDedupStatus[]> = {
   pending: ["pending"],
-  history: ["merged", "auto_merged", "withdrawn"],
+  history: ["merged", "auto_merged", "withdrawn", "rejected"],
 };
 /** 自填新名的单选值; 组内写法不会与它重名 (写法里不会出现这个控制字符). */
 /** 「显示全部」向接口要的影片数上限 (接口最多 500). */
@@ -118,18 +119,27 @@ export function useFacetDedupPendingCount(): number {
 const SORT_FIELDS = ["kind", "names", "verdict"] as const satisfies readonly FacetDedupSortField[];
 
 /** 建议批量确认: 大模型给过建议名、把握度达到门槛的待审组, 一键按建议名合并整批 (每组仍可单独撤销). */
-function BatchConfirmButton() {
+export function BatchConfirmButton() {
   const { t } = useTranslation(["nfoReviews", "common"]);
   const queryClient = useQueryClient();
+  const showUndo = useUndoToast();
   const { data } = useQuery(getBatchSuggestionsOptions());
   const run = useMutation({
-    ...batchConfirmMutation(),
+    mutationFn: (options: Parameters<typeof batchConfirm>[0]) =>
+      withUndoBatch(batchConfirm({ ...options, throwOnError: true })),
     onSuccess: (res) => {
       const failed = Object.keys(res.failed).length;
-      notifications.show({
-        message: t("facetDedup.batch.done", { merged: res.merged.length, failed }),
-        color: failed > 0 ? "yellow" : "teal",
-      });
+      const skipped = res.skipped?.length ?? 0;
+      showUndo(
+        [
+          t("facetDedup.batch.done", { merged: res.merged.length, failed }),
+          skipped > 0 ? t("facetDedup.batch.skipped", { skipped }) : null,
+        ]
+          .filter(Boolean)
+          .join(" "),
+        failed > 0 || skipped > 0 ? "yellow" : "teal",
+        res.undoBatch,
+      );
     },
     onError: (err) =>
       notifications.show({
@@ -144,16 +154,28 @@ function BatchConfirmButton() {
   const total = data?.total ?? 0;
   if (total === 0) return null;
   async function onClick() {
+    // 点按钮时列出的这几组; 之后新进的、超出清单上限的都不带上.
+    const listed = (data?.items ?? []).flatMap((item) =>
+      item.suggested_canonical == null
+        ? []
+        : [{ id: item.id, names: item.names, suggested_canonical: item.suggested_canonical }],
+    );
+    const rest = total - listed.length;
     const ok = await confirm({
       title: t("facetDedup.batch.confirmTitle"),
-      message: t("facetDedup.batch.confirmMessage", {
-        total,
-        threshold: Math.round((data?.threshold ?? 0.9) * 100),
-      }),
+      message: [
+        t("facetDedup.batch.confirmMessage", {
+          total: listed.length,
+          threshold: Math.round((data?.threshold ?? 0.9) * 100),
+        }),
+        rest > 0 ? t("facetDedup.batch.confirmRest", { rest }) : null,
+      ]
+        .filter(Boolean)
+        .join(" "),
       confirmLabel: t("facetDedup.batch.confirm"),
       danger: false,
     });
-    if (ok) run.mutate({ body: {} });
+    if (ok) run.mutate({ body: { items: listed } });
   }
   return (
     <Button size="sm" variant="light" loading={run.isPending} onClick={() => void onClick()}>
@@ -256,12 +278,7 @@ export function FacetDedupReviews() {
   });
   const busy = merge.isPending || reject.isPending || undo.isPending;
 
-  async function doMerge(
-    item: FacetDedupReviewItem,
-    canonical: string,
-    names: string[],
-    all: boolean,
-  ) {
+  async function doMerge(item: FacetDedupReviewItem, canonical: string, names: string[]) {
     // 只靠单个站的别名得出的建议: 先单独确认一次, 再走常规确认.
     if (item.unverified_site != null) {
       const sure = await confirm({
@@ -317,7 +334,7 @@ export function FacetDedupReviews() {
         reorganize: checked,
         // 前面已经单独确认过「未核实」, 后端对这类建议要求带上它.
         confirm_unverified: item.unverified_site != null,
-        ...(all ? {} : { names }),
+        names,
       },
     });
   }
@@ -404,8 +421,10 @@ export function FacetDedupReviews() {
                   key={item.id}
                   item={item}
                   busy={busy}
-                  onMerge={(canonical, names, all) => void doMerge(item, canonical, names, all)}
-                  onReject={() => reject.mutate({ path: { review_id: item.id } })}
+                  onMerge={(canonical, names) => void doMerge(item, canonical, names)}
+                  onReject={() =>
+                    reject.mutate({ path: { review_id: item.id }, body: { names: item.names } })
+                  }
                 />
               ) : (
                 <HistoryRow
@@ -500,7 +519,7 @@ function PendingRow({
 }: {
   item: FacetDedupReviewItem;
   busy: boolean;
-  onMerge: (canonical: string, names: string[], all: boolean) => void;
+  onMerge: (canonical: string, names: string[]) => void;
   onReject: () => void;
 }) {
   const { t } = useTranslation("nfoReviews");
@@ -638,7 +657,7 @@ function PendingRow({
             size="compact-xs"
             variant="light"
             disabled={busy || !canMerge}
-            onClick={() => onMerge(canonical, names, names.length === item.names.length)}
+            onClick={() => onMerge(canonical, names)}
           >
             {t("facetDedup.actions.merge")}
           </Button>

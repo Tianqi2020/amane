@@ -15,6 +15,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from ..sources.safeopen import sqlite_uri
 from .backup_files import write_atomic
 
 PREFIX = "manual-"
@@ -24,6 +25,7 @@ SUFFIX = ".json.gz"
 KEEP_DAYS = 365
 
 WHOLE = [
+    "cloud115_key_holds",
     "libraries",
     "schedules",
     "feeds",
@@ -126,6 +128,9 @@ OTHER = [
     "unmask_records",
     "transcode_jobs",  # 随转码功能并进来的两张表, 按主表
     "transcode_state",
+    "ui_session",  # (fork) 浏览器配对: 丢了重新配对即可
+    "unattended_grant",  # (fork) 无人模式开关记录
+    "access_state",  # (fork) 配对状态代次, 启动时与数据目录的标记文件核对
     "compilation_links",
     "movie_compilations",
     "undo_records",  # 原行在 ``archive/undo/`` 的留档里
@@ -197,7 +202,7 @@ def _names(conn: sqlite3.Connection, query: str) -> dict[object, object]:
 def collect(database: Path) -> dict[str, list[dict[str, object]]]:
     """库里现有的那些表; 列对不上的表整张导出, 宁可多带. 挂在影片、演员上的行另带番号和名字: 重建后编号会变."""
     found: dict[str, list[dict[str, object]]] = {}
-    with closing(sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True)) as conn:
+    with closing(sqlite3.connect(sqlite_uri(database, "ro"), uri=True)) as conn:
         owners = {
             "metadata_id": ("metadata_number", _names(conn, "SELECT id, number FROM metadata")),
             "actor_id": ("actor_name", _names(conn, "SELECT id, name FROM actors")),

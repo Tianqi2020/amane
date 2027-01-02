@@ -7,7 +7,7 @@ from sqlalchemy import bindparam, func, text
 from sqlalchemy import select as sa_select
 from sqlmodel import col, select
 
-from ...undo import staged  # (fork)
+from ...undo import recording, staged  # (fork)
 from ...utils.name_key import match_key
 from ..facet_names import FilmRef, RuleDiff, SitedName, SnapshotBrandId, diff_rules, evidence_identity
 from ..facet_rules import BRAND_ID_KEYS, PRIMARY_NAME_SITES, RuleEntry
@@ -219,8 +219,10 @@ class FacetNamesRepoMixin(RepositoryMixinBase):
 
     # --- 逐片结论 (facet_film_rules) ---
 
-    async def film_raw_spellings(self, kind: FacetKind, metadata_ids: Collection[int]) -> dict[int, set[str]]:
-        """这些片各站原始快照 (``Metadata.raw``) 里这个字段写过的名字 (不含空值与带下划线的内部键)."""
+    async def film_raw_spellings(
+        self, kind: FacetKind, metadata_ids: Collection[int], *, site: str | None = None
+    ) -> dict[int, set[str]]:
+        """这些片各站原始快照 (``Metadata.raw``) 里这个字段写过的名字 (不含空值与带下划线的内部键); ``site`` 给出时只看这个站的."""
         _check_kind(kind)
         out: dict[int, set[str]] = {}
         ids = sorted(set(metadata_ids))
@@ -232,7 +234,9 @@ class FacetNamesRepoMixin(RepositoryMixinBase):
                 for metadata_id, raw in rows.all():
                     if metadata_id is None:
                         continue
-                    for snap in (raw or {}).values():
+                    for key, snap in (raw or {}).items():
+                        if site is not None and key.split(":", 1)[0] != site:
+                            continue
                         if not isinstance(snap, dict) or snap.get("_stale") is not None:
                             continue  # 过期的快照可能是别的片的
                         identity = snap.get("_identity")
@@ -341,16 +345,19 @@ class FacetNamesRepoMixin(RepositoryMixinBase):
                     session.add(row)
                     done += 1
             # 同一部片同一个字段的结论只有一个去向: 别的来源名的结论跟着改成新目标, 来源名恰好等于新目标的 (会把新值改回去) 删掉.
-            for metadata_id in sorted({m for m, s, t in items if s != t}):
-                target = next(t for m, s, t in sorted(set(items)) if m == metadata_id and s != t)
-                siblings = (
-                    await session.exec(
-                        select(FacetFilmRule).where(
-                            col(FacetFilmRule.kind) == kind, col(FacetFilmRule.metadata_id) == metadata_id
-                        )
-                    )
-                ).all()
-                for sibling in siblings:
+            targets: dict[int, str] = {}
+            for metadata_id, source, target in sorted(set(items)):
+                if source != target:
+                    targets.setdefault(metadata_id, target)
+            siblings: dict[int, list[FacetFilmRule]] = {}
+            for chunk in chunks(sorted(targets)):
+                stmt = select(FacetFilmRule).where(
+                    col(FacetFilmRule.kind) == kind, col(FacetFilmRule.metadata_id).in_(chunk)
+                )
+                for found in (await session.exec(stmt.order_by(col(FacetFilmRule.id)))).all():
+                    siblings.setdefault(found.metadata_id, []).append(found)
+            for metadata_id, target in sorted(targets.items()):
+                for sibling in siblings.get(metadata_id, []):
                     if sibling.source_name == target:
                         if task_id is not None:  # 删之前记下, 撤回这次同步时补回
                             session.add(
@@ -511,6 +518,9 @@ class FacetNamesRepoMixin(RepositoryMixinBase):
         _check_kind(kind)
         spec = SCALAR_FACETS[kind]
         wanted = set(keys)
+        asked: dict[tuple[str, str], list[tuple[str, str]]] = {}  # (fork) 番号忽略大小写: 折叠后的键 -> 传入的键
+        for key in wanted:
+            asked.setdefault((key[0].casefold(), key[1]), []).append(key)
         out: dict[tuple[str, str], tuple[int, str | None]] = {}
         async with self._session() as session:
             conn = await session.connection()
@@ -518,13 +528,14 @@ class FacetNamesRepoMixin(RepositoryMixinBase):
                 rows = (
                     await conn.execute(
                         sa_select(col(Metadata.id), col(Metadata.number), col(Metadata.variant), spec.meta_col).where(
-                            col(Metadata.number).in_(chunk)
+                            col(Metadata.number).collate("NOCASE").in_(chunk)
                         )
                     )
                 ).all()
                 for metadata_id, number, variant, value in rows:
-                    key = (str(number), str(variant or ""))
-                    if key in wanted and metadata_id is not None:
+                    if metadata_id is None:
+                        continue
+                    for key in asked.get((str(number).casefold(), str(variant or "")), ()):
                         out[key] = (int(metadata_id), str(value) if value is not None else None)
         return out
 
@@ -847,11 +858,20 @@ class FacetNamesRepoMixin(RepositoryMixinBase):
 
     async def clear_revert(self, revert_id: int) -> bool:
         """清掉一个「撤销过」标记 (之后的同步重新按规则处理这些牌子); 没有这个标记返回 ``False``."""
-        async with self._write_session() as session:
+        async with (
+            self._write_session() as session,
+            recording(  # (fork) 清掉的标记能在修改记录里放回
+                session,
+                kind="facet_name_revert_clear",
+                title=f"清掉「撤销过」标记 #{revert_id}",
+                action="delete",
+            ) as rec,
+        ):
             await acquire_write_lock(session)
             row = await session.get(FacetNameRevert, revert_id)
             if row is None:
                 return False
+            await rec.capture(str(FacetNameRevert.__tablename__), [revert_id])
             await session.delete(row)
-            await session.commit()
+            await rec.commit()
         return True

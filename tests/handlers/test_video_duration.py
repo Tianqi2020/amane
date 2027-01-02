@@ -30,7 +30,7 @@ from amane.handlers.identity import identity_gate, record_identity
 from amane.library import LibraryFileKind, LibraryHit
 from amane.observability.models import OrganizeConflictReason
 from amane.parsing import VideoSize, judge_duration_group
-from tests.helpers import NUMBER_ONLY_TEMPLATE
+from tests.helpers import NUMBER_ONLY_TEMPLATE, wait_until
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -74,6 +74,16 @@ class _Probe:
             return self.sizes.get(path.name)
         finally:
             self.running -= 1
+
+
+class _StopsAfterThree(_Probe):
+    """前三个文件照常读出, 之后的一直不返回: 取消一定落在补录做到一半时."""
+
+    async def __call__(self, path: Path) -> VideoSize | None:
+        if len(self.calls) >= 3:
+            self.calls.append(path.name)
+            await asyncio.Event().wait()
+        return await super().__call__(path)
 
 
 def _patch(monkeypatch: pytest.MonkeyPatch, probe: _Probe) -> None:
@@ -642,15 +652,19 @@ async def test_backfill_concurrency_setting_and_library_scope(
 
 @pytest.mark.asyncio
 async def test_backfill_resumes_after_cancel(repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    probe = _Probe({f"X-{i}.mp4": _size(100.0) for i in range(6)}, delay=0.05)
-    _patch(monkeypatch, probe)
+    sizes: dict[str, VideoSize | None] = {f"X-{i}.mp4": _size(100.0) for i in range(6)}
+    _patch(monkeypatch, _StopsAfterThree(sizes))
     lib = await repo.create_library(video_template=NUMBER_ONLY_TEMPLATE, name="t", path=str(tmp_path))
     assert lib.id is not None
     for i in range(6):
         await repo.create_media_file(lib.id, path=str(tmp_path / f"X-{i}.mp4"))
     handler = VideoInfoBackfillHandler(repo, HotSettings(video_info=VideoInfoConfig(probe_concurrency=1)))
     task = asyncio.create_task(handler.handle(VideoInfoBackfillPayload()))
-    await asyncio.sleep(0.13)  # 约读完 2 个
+
+    async def some_stored() -> bool:
+        return any(m.duration is not None for m in await repo.list_media_files(limit=None))
+
+    await wait_until(some_stored)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
@@ -658,7 +672,8 @@ async def test_backfill_resumes_after_cancel(repo: Repository, tmp_path: Path, m
     got = sum(d is not None for d in stored)
     assert 1 <= got < 6
 
-    probe.calls.clear()
+    probe = _Probe(sizes)
+    _patch(monkeypatch, probe)
     result = await VideoInfoBackfillHandler(repo, HotSettings()).handle(VideoInfoBackfillPayload())
     assert result.result is not None
     assert (result.result.skipped, result.result.probed) == (got, 6 - got)

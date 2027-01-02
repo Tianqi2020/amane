@@ -1,21 +1,41 @@
+import re
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 from difflib import SequenceMatcher
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+import structlog
 from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy.sql.selectable import ScalarSelect
 from sqlmodel import col, func, or_, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from ...aggregate.actor_identity import FILL_ONLY
+from ... import failures, operator_context  # (fork, Q336)
+from ...aggregate.actor_identity import FILL_ONLY, source_group
 from ...aggregate.actor_merge import costar_pieces
 from ...aggregate.rescue import ESTABLISHED_MIN_FILMS, CostarReason
 from ...crawlers.actor.film_numbers import expand_listed_numbers  # (fork)
 from ...crawlers.cast_names import stored_cast_names  # (fork)
 from ...crawlers.parsing import NumberMatch, fold_number, number_match
 from ...enums import ActorGender, SiteName
+from ...lineage import append_only as ao  # (fork, Q336)
+from ...lineage import trigger as cast_trigger  # (fork, Q336)
+from ...lineage.cast_changes import (  # (fork, Q336)
+    CastChange,
+    CastTrigger,
+    ChangeKind,
+    CostarTransition,
+    CoverageGap,
+    HighBasis,
+    LowBasis,
+    Reason,
+    TriggerKind,
+    costar_anchor,
+    person_key,
+    render_reason_text,
+)
+from ...observability import get_task_id  # (fork, Q336)
 from ...parsing.actor_name import split_actor_aliases
 from ...parsing.file_info import ContentType
 from ...undo import staged  # (fork)
@@ -37,6 +57,7 @@ from ..models import (
     Metadata,
     MetadataActor,
     SortOrder,
+    metadata_number_predicate,
 )
 from ..repo_types import _utcnow
 from ..review_sort import CostarSortField, order_clauses
@@ -44,6 +65,10 @@ from .actor_merge_memory import split_away_names  # (fork)
 from .actor_page_claims import not_fill_only
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 from .orphans import prune_recorded, scan_orphans
+from .ownership import library_numbers
+from .review_record import ReviewRecord, reviewing  # (fork)
+
+logger = structlog.get_logger()
 
 NFO_SOURCE = str(SiteName.LOCAL_NFO)
 """``field_sources`` 里旧 NFO 的来源名."""
@@ -58,6 +83,83 @@ APPROVED = "approved"
 PREVIOUSLY_LISTED = "previously_listed"
 """``reason``: 库里原来有、这次名单里没有、而来源快照列了的人. (fork) 已停产: 库里的旧值不是证据, 名单只由网上来源决定 (``find_extra_costars`` /
 ``judge_costar``); 存量行不再受保护, 下次刮削 / 共演重审时按现行规则重判 (同一人撤回, 其余按单一来源 / 多源口径)."""
+
+
+_NUMBERED = re.compile(r"^(.*\D)(\d+)$")
+
+
+def _neighbors(listed: Sequence[str], number: str | None) -> tuple[str, ...]:
+    """(fork, Q336) 作品表里与 ``number`` 同前缀、在它两侧最近的已列番号 (下侧、上侧)."""
+    target = _NUMBERED.match(fold_number(number)) if number else None
+    if target is None:
+        return ()
+    prefix, own = target[1], int(target[2])
+    below: tuple[int, str] | None = None
+    above: tuple[int, str] | None = None
+    for item in listed:
+        found = _NUMBERED.match(fold_number(item))
+        if found is None or found[1] != prefix:
+            continue
+        value = int(found[2])
+        if value < own and (below is None or value > below[0]):
+            below = (value, item)
+        elif value > own and (above is None or value < above[0]):
+            above = (value, item)
+    return tuple(side[1] for side in (below, above) if side is not None)
+
+
+def _next_basis(
+    entry: Mapping[str, Any], row: CostarRecord, before: tuple[str, str | None, str | None] | None
+) -> str | None:
+    """(fork, Q336) 整组替换时这一行的依据: 条目给了就用; 没给而状态与原因都没变, 保留原有的."""
+    if basis := entry.get("basis"):
+        return basis
+    if before is not None and before[:2] == (str(row.status), row.reason):
+        return before[2]
+    return None
+
+
+def _transition(row: CostarRecord, before: tuple[str, str | None, str | None] | None) -> CostarTransition:
+    """(fork, Q336)"""
+    return CostarTransition(
+        record_id=row.id,
+        status_before=before[0] if before else None,
+        status_after=str(row.status),
+        reason_before=before[1] if before else None,
+        reason_after=row.reason,
+        basis=row.basis,
+    )
+
+
+def costar_change_trigger(origin: str, kind: TriggerKind) -> CastTrigger:
+    """(fork, Q336) 共演记录状态变化的触发 (待审 / 重审 / 刮削没给触发时)."""
+    task_id = get_task_id()
+    operator = operator_context.or_current("manual")
+    try:
+        return cast_trigger.trigger_for_origin(origin, task_id=task_id, operator=operator)
+    except NotImplementedError:  # S1 合入前
+        return CastTrigger(kind=kind, task_id=task_id, operator=operator, refs={"origin": origin})
+
+
+async def _commit_costar_decision(
+    session: AsyncSession,
+    keep: ReviewRecord,
+    row: CostarRecord,
+    status: CostarStatus,
+    reason: str | None,
+    verb: str,
+) -> None:
+    """(fork) 人定的一条共演决定: 改状态并记进修改记录 (提交事务). 结论没变的不记."""
+    assert row.id is not None
+    if (row.status, row.reason) != (status, reason):
+        await keep.watch("costar_records", row.id)
+    row.status = status
+    row.reason = reason
+    row.updated_at = _utcnow()
+    session.add(row)
+    number = (await session.exec(select(Metadata.number).where(col(Metadata.id) == row.metadata_id))).first()
+    await keep.commit(f"共演待审{verb}: {number} {row.name}", "metadata", row.metadata_id)
+    await session.refresh(row)
 
 
 def _protected(row: CostarRecord) -> bool:
@@ -232,7 +334,7 @@ PAGE_ADDED = "actor_pages"
 
 
 def page_listed() -> ColumnElement[bool]:
-    """(fork) 名单里只凭演员资料页补进的人: ``ADOPTED`` 的, 和认不出页面条目是不是本片、但没自动撤下在等人定的."""
+    """(fork) 名单里只凭演员资料页补进的人: ``ADOPTED`` 的, 和当初这样补进、后来认不出页面条目或有反证而撤下在等人定的 (Q517、Q567)."""
     added = (col(CostarRecord.status) == CostarStatus.ADOPTED) & (col(CostarRecord.reason) == PAGE_ADDED)
     return or_(added, col(CostarRecord.reason) == CostarReason.PAGE_UNMATCHED_LISTED)
 
@@ -283,8 +385,49 @@ async def _studio_spellings(session: AsyncSession) -> dict[str, list[str]]:
     return out
 
 
-async def _kin(session: AsyncSession, actor: Actor, names: Collection[str]) -> tuple[str, ...]:
-    """(fork) 别名或站点编号和她重合的另外几位演员 (展示名)."""
+def _provider_pairs(actor: Actor) -> list[tuple[str, str]]:
+    """(fork) 能认人的 ``provider_ids``: (站, 编号), 不含拿名字当编号的站与空值."""
+    return [
+        (site, person)
+        for site, person in (actor.provider_ids or {}).items()
+        if site not in _NAME_KEYED_PROVIDERS and person
+    ]
+
+
+async def _provider_kin(session: AsyncSession, actors: Iterable[Actor]) -> dict[tuple[str, str], set[int]]:
+    """(fork) 这些演员的 ``provider_ids`` 各自还记在哪几位演员身上: (站, 编号) -> 演员 id (含本人).
+
+    整批只扫一次 ``actors`` 表 (``json_extract`` 没有索引), 不按每个编号各扫一次."""
+    wanted: dict[str, set[str]] = {}
+    for actor in actors:
+        for site, person in _provider_pairs(actor):
+            wanted.setdefault(site, set()).add(person)
+    if not wanted:
+        return {}
+    stmt = select(col(Actor.id), col(Actor.provider_ids)).where(
+        or_(
+            *(
+                func.json_extract(col(Actor.provider_ids), f'$."{site}"').in_(list(persons))
+                for site, persons in wanted.items()
+            )
+        )
+    )
+    out: dict[tuple[str, str], set[int]] = {}
+    for actor_id, ids in (await session.exec(stmt)).all():
+        for site, persons in wanted.items():
+            person = (ids or {}).get(site)
+            if isinstance(person, str | int | float) and person in persons and actor_id is not None:
+                out.setdefault((site, person), set()).add(actor_id)
+    return out
+
+
+async def _kin(
+    session: AsyncSession,
+    actor: Actor,
+    names: Collection[str],
+    provider_kin: Mapping[tuple[str, str], Collection[int]],
+) -> tuple[str, ...]:
+    """(fork) 别名或站点编号和她重合的另外几位演员 (展示名). ``provider_kin`` 是 ``_provider_kin`` 的结果 (要含她)."""
     found: set[int] = set()
     stmt = select(col(ActorSiteId.site), col(ActorSiteId.site_person_id)).where(col(ActorSiteId.actor_id) == actor.id)
     for site, person in (await session.exec(stmt)).all():
@@ -292,11 +435,8 @@ async def _kin(session: AsyncSession, actor: Actor, names: Collection[str]) -> t
             col(ActorSiteId.site) == site, col(ActorSiteId.site_person_id) == person
         )
         found.update((await session.exec(same)).all())
-    for site, person in (actor.provider_ids or {}).items():
-        if site in _NAME_KEYED_PROVIDERS or not person:
-            continue
-        same = select(col(Actor.id)).where(func.json_extract(col(Actor.provider_ids), f'$."{site}"') == person)
-        found.update(i for i in (await session.exec(same)).all() if i is not None)
+    for pair in _provider_pairs(actor):
+        found.update(provider_kin.get(pair, ()))
     for batch in chunks(list(names)):
         found.update(
             (await session.exec(select(col(ActorAlias.actor_id)).where(col(ActorAlias.name).in_(batch)))).all()
@@ -360,12 +500,25 @@ def _own_page_names(raw: Mapping[str, Any] | None, sites: Collection[str]) -> tu
 
 
 class CostarsRepoMixin(RepositoryMixinBase):
+    if TYPE_CHECKING:
+
+        async def actor_ids_by_name(self, names: Collection[str]) -> dict[str, int]: ...
+
     async def replace_costar_records(
-        self, metadata_id: int, entries: Sequence[Mapping[str, Any]], entity_ids: Mapping[str, int] | None = None
+        self,
+        metadata_id: int,
+        entries: Sequence[Mapping[str, Any]],
+        entity_ids: Mapping[str, int] | None = None,
+        *,
+        summaries: Mapping[str, str] | None = None,
+        trigger: CastTrigger | None = None,
     ) -> None:
         """这部的共演处置记录整组替换 (``ScrapeHandler`` 写库之后调用): 每次刮削按当时的 raw 重算; 用户决定过的行 (撤回 / 采纳) 保留, 同一人的新行不再写.
 
-        (fork) 「同一人」按演员库实体 / 别名判 (``_same_person``, ``entity_ids`` 是调用方查好的名字 -> 演员 id), 不只比写法; 「库里原来有、这次被去掉」的待审行 (``previously_listed``) 不再保留或产生."""
+        (fork) 「同一人」按演员库实体 / 别名判 (``_same_person``, ``entity_ids`` 是调用方查好的名字 -> 演员 id), 不只比写法; 「库里原来有、这次被去掉」的待审行 (``previously_listed``) 不再保留或产生.
+
+        (fork, Q336) 提交后状态变了 (含新建) 的行各记一条 ``costar_status`` (``trigger`` 是这次刮削的触发); ``summaries`` (名字 -> 依据摘要) 只写给
+        新建或状态 / 原因变了、且自己没有依据的行; 状态与原因都没变的行, 来的依据为空时保留原有的."""
         version = get_version()
         async with self._write_session() as session, staged(session) as records:
             await acquire_write_lock(session)
@@ -375,6 +528,8 @@ class CostarsRepoMixin(RepositoryMixinBase):
             kept += closed
             stale = {r.name: r for r in rows if not _protected(r) and r not in closed}
             dropped_names = set(stale)
+            previous = {r.id: (str(r.status), r.reason, r.basis) for r in rows}  # (fork, Q336)
+            touched: list[CostarRecord] = []  # (fork, Q336)
             now = _utcnow()
             for entry in entries:
                 held = next((r for r in kept if _same_person(r.name, entry["name"], entity_ids)), None)
@@ -385,10 +540,11 @@ class CostarsRepoMixin(RepositoryMixinBase):
                         held.sources = list(entry.get("sources", ()))
                         held.groups = list(entry.get("groups", ()))
                         held.written = dict(entry.get("written", {}))
-                        held.basis = entry.get("basis")
+                        held.basis = _next_basis(entry, held, previous.get(held.id))  # (fork, Q336)
                         held.code_version = version
                         held.updated_at = now
                         session.add(held)
+                        touched.append(held)
                     continue
                 row = stale.pop(entry["name"], None) or CostarRecord(
                     metadata_id=metadata_id, name=entry["name"], status=CostarStatus.PENDING, created_at=now
@@ -398,10 +554,11 @@ class CostarsRepoMixin(RepositoryMixinBase):
                 row.sources = list(entry.get("sources", ()))
                 row.groups = list(entry.get("groups", ()))
                 row.written = dict(entry.get("written", {}))
-                row.basis = entry.get("basis")
+                row.basis = _next_basis(entry, row, previous.get(row.id))  # (fork, Q336)
                 row.code_version = version
                 row.updated_at = now
                 session.add(row)
+                touched.append(row)
             # (fork) 本次没有的旧行不删: 记撤回并写明原因
             for row in stale.values():
                 if row.status is CostarStatus.WITHDRAWN:
@@ -411,7 +568,20 @@ class CostarsRepoMixin(RepositoryMixinBase):
                 row.reason = SUPERSEDED if replaced else NO_LONGER_CONFLICT
                 row.updated_at = now
                 session.add(row)
+                touched.append(row)
+            # (fork, Q336) 新建或状态 / 原因变了、还没有依据的行写一句摘要; 状态变了的行记下前后
+            for row in touched:
+                before = previous.get(row.id) if row.id is not None else None
+                changed = before is None or before[:2] != (str(row.status), row.reason)
+                if changed and not row.basis and summaries and (text := summaries.get(row.name)):
+                    row.basis = text
+                    session.add(row)
             await session.flush()
+            transitions = [
+                (metadata_id, row.name, _transition(row, previous.get(row.id)))
+                for row in touched
+                if (before := previous.get(row.id)) is None or before[0] != str(row.status)
+            ]
             if dropped_names:
                 # (fork) 这些待审行挡着的演员 (写入影片时名单换掉的旧名字, 例如被旧规则拆坏的写法) 现在没有人护着了: 按空条目清理, 判定与影片写入后的局部清理一致
                 scans = await scan_orphans(
@@ -424,6 +594,137 @@ class CostarsRepoMixin(RepositoryMixinBase):
                     context = f"{number} 共演处置时清掉" if number else "共演处置时清掉"
                     await prune_recorded(session, scans, records, context=context, number=number)
             await records.commit()
+        if transitions:  # (fork, Q336)
+            await self.note_costar_transitions(
+                transitions,
+                reason=Reason.COSTAR_RECOMPUTED,
+                trigger=trigger or costar_change_trigger("scrape", TriggerKind.SCRAPE),
+                entity_ids=entity_ids,
+            )
+
+    async def note_costar_restored(self, restored: Sequence[tuple[Mapping[str, Any], Mapping[str, Any]]]) -> None:
+        """(fork) 从修改记录放回的共演决定 (放回前, 放回后的行) 记进第二层的演员表改动."""
+        transitions: list[tuple[int, str, CostarTransition]] = []
+        for before, after in restored:
+            row = await self.get_costar_record(after["id"])
+            if row is None:
+                continue
+            was = (str(CostarStatus[before["status"]]), before["reason"], row.basis)
+            if was[:2] != (str(row.status), row.reason):
+                transitions.append((row.metadata_id, row.name, _transition(row, was)))
+        if transitions:
+            await self.note_costar_transitions(
+                transitions,
+                reason=Reason.COSTAR_DECIDED,
+                trigger=costar_change_trigger("costar_decision", TriggerKind.COSTAR_DECISION),
+            )
+
+    async def note_costar_transitions(
+        self,
+        transitions: Sequence[tuple[int, str, CostarTransition]],
+        *,
+        reason: Reason,
+        trigger: CastTrigger,
+        entity_ids: Mapping[str, int] | None = None,
+        detail: str | None = None,
+    ) -> None:
+        """(fork, Q336) 共演记录状态变化 (影片 id, 名字, 前后) 记进第二层的演员表改动; 提交成功后调. 任何失败只记 error, 不挡业务."""
+        # 在函数里导入: ``lineage.runtime`` 带进 ``lineage/store.py``, 仓库层在模块层导入它会成环
+        from ...lineage import runtime as lineage_runtime
+
+        try:
+            names = [name for _, name, _ in transitions]
+            ids = {**await self.actor_ids_by_name(names), **(entity_ids or {})}
+            films: dict[int, tuple[str, str, tuple[str, ...]]] = {}
+            groups: dict[tuple[int, str], Sequence[str]] = {}  # (fork, Q462)
+            async with self._session() as session:
+                for metadata_id in dict.fromkeys(mid for mid, _, _ in transitions):
+                    meta = await session.get(Metadata, metadata_id)
+                    if meta is None:
+                        continue
+                    films[metadata_id] = (meta.number, meta.variant or "", tuple(meta.actors))
+                    rows = await session.exec(select(CostarRecord).where(col(CostarRecord.metadata_id) == metadata_id))
+                    groups |= {(metadata_id, row.name): list(row.groups) for row in rows.all()}
+            decided_by = trigger.operator or operator_context.or_current("manual")
+            now = ao.now_iso()
+            changes: list[CastChange] = []
+            for metadata_id, name, costar in transitions:
+                if metadata_id not in films:
+                    continue
+                number, variant, listed = films[metadata_id]
+                actor_id = ids.get(name)
+                # (fork, Q462) 三条写记录的路径都带站点组: 任务清理后也要查得回当时是哪些组
+                site_groups = f"站点组：{'、'.join(groups.get((metadata_id, name), ())) or '无'}"
+                text = render_reason_text(
+                    reason,
+                    status_before=costar.status_before or "无记录",
+                    status_after=costar.status_after,
+                    decided_by=decided_by,
+                    detail=f"{detail or costar.reason_after or '状态变化'}；{site_groups}",
+                )
+                if reason is Reason.COSTAR_DECIDED:  # 模板里没有 {detail}: 它和补记共用, 站点组接在后面
+                    text = f"{text}；{site_groups}"
+                changes.append(
+                    CastChange(
+                        metadata_id=metadata_id,
+                        number=number,
+                        variant=variant,
+                        change=ChangeKind.COSTAR_STATUS,
+                        person=name,
+                        person_key=person_key(name, actor_id),
+                        actor_id=actor_id,
+                        before_list=listed,
+                        after_list=listed,
+                        reason=reason,
+                        reason_text=text,
+                        signal=costar.reason_after,
+                        costar=costar,
+                        triggered_by=trigger,
+                        task_id=trigger.task_id,
+                        occurred_at=now,
+                        anchor=costar_anchor(costar.status_before, costar.status_after, now),
+                        source="costar",
+                        decided_by=decided_by,
+                    )
+                )
+            await lineage_runtime.record_cast_changes(changes)
+        except Exception as exc:
+            logger.error("costar status record failed", exc_info=True)
+            failures.lost("cast_changes", "演员表改动记录没写进第二层", exc)
+
+    async def get_movie_cast_members(self, metadata_id: int) -> list[tuple[str, int | None]]:
+        """(fork, Q336) 库里这部片的演员名单 (按名单顺序), 每个写法带它连着的演员 id (对不上连接的为 ``None``); 只读."""
+        async with self._session() as session:
+            meta = await session.get(Metadata, metadata_id)
+            if meta is None:
+                return []
+            linked = dict(
+                (
+                    await session.exec(
+                        select(col(Actor.name), col(Actor.id))
+                        .join(MetadataActor, col(MetadataActor.actor_id) == col(Actor.id))
+                        .where(col(MetadataActor.metadata_id) == metadata_id)
+                    )
+                ).all()
+            )
+            if ids := [i for i in linked.values() if i is not None]:
+                rows = await session.exec(
+                    select(col(ActorAlias.name), col(ActorAlias.actor_id)).where(col(ActorAlias.actor_id).in_(ids))
+                )
+                for alias, actor_id in rows.all():
+                    if alias in meta.actors:
+                        linked.setdefault(alias, actor_id)
+            return [(name, linked.get(name)) for name in meta.actors]
+
+    async def _note_costar_decision(self, row: CostarRecord, before: tuple[str, str | None, str | None]) -> None:
+        """(fork, Q336) 人 (界面 / 脚本) 在共演待审里定的: 状态或原因变了才记."""
+        if before[:2] == (str(row.status), row.reason):
+            return
+        await self.note_costar_transitions(
+            [(row.metadata_id, row.name, _transition(row, before))],
+            reason=Reason.COSTAR_DECIDED,
+            trigger=costar_change_trigger("costar_decision", TriggerKind.COSTAR_DECISION),
+        )
 
     async def actor_strong_links(self, pairs: Sequence[tuple[str, str]]) -> dict[tuple[str, str], str]:
         """两个名字是不是「同一人」的强证据 (只读): 只靠别名表或比对键撞上的不算.
@@ -570,6 +871,24 @@ class CostarsRepoMixin(RepositoryMixinBase):
         """用户撤回过的补入共演 (重刮不再补)."""
         return await self._costar_names(metadata_id, CostarStatus.REVOKED)
 
+    async def costar_films_basis_contains(self, text: str) -> set[int]:
+        """(fork) 有一条共演记录的依据里含 ``text`` 的影片."""
+        async with self._session() as session:
+            rows = await session.exec(
+                select(col(CostarRecord.metadata_id)).where(col(CostarRecord.basis).contains(text))
+            )
+            return set(rows.all())
+
+    async def costar_films_pending(self, reasons: Collection[str]) -> set[int]:
+        """(fork) 有这几类原因的共演待审的影片."""
+        async with self._session() as session:
+            rows = await session.exec(
+                select(col(CostarRecord.metadata_id)).where(
+                    col(CostarRecord.status) == CostarStatus.PENDING, col(CostarRecord.reason).in_(sorted(reasons))
+                )
+            )
+            return set(rows.all())
+
     async def approved_costar_names(self, metadata_id: int) -> list[str]:
         """用户在待审里采纳的共演 (重刮时来源里有他就补进名单)."""
         async with self._session() as session:
@@ -591,26 +910,42 @@ class CostarsRepoMixin(RepositoryMixinBase):
             )
             return list(rows.all())
 
-    async def set_costar_decision(self, record_id: int, decision: CostarStatus) -> CostarRecord | None:
-        """用户对一条记录的决定: ``REVOKED`` 撤回 / ``ADOPTED`` 采纳 (记 ``reason=approved``, 下次重刮补进名单). 记录不存在返回空."""
+    async def set_costar_decision(
+        self,
+        record_id: int,
+        decision: CostarStatus,
+        *,
+        pending_name: str | None = None,
+        pending_only: bool = False,
+        batch: str | None = None,
+    ) -> CostarRecord | None:
+        """用户对一条记录的决定: ``REVOKED`` 撤回 / ``ADOPTED`` 采纳 (记 ``reason=approved``, 下次重刮补进名单). 记录不存在返回空.
+
+        (fork) 批量处理在写锁内复核: ``pending_only`` 时记录不是待审就不动; ``pending_name`` (整组处理) 还要求在这个名字下.
+        不动时返回空. 决定记进修改记录, 可放回待审; 批量操作给同一个 ``batch`` 就能整批放回.
+        """
         if decision is CostarStatus.PENDING:
             raise ValueError("pending is not a decision")
-        async with self._write_session() as session:
+        async with self._write_session() as session, reviewing(session, "review_costar", batch=batch) as keep:
             await acquire_write_lock(session)
             row = await session.get(CostarRecord, record_id)
             if row is None:
                 return None
-            row.status = decision
-            row.reason = APPROVED if decision is CostarStatus.ADOPTED else None
-            row.updated_at = _utcnow()
-            session.add(row)
-            await session.commit()
-            await session.refresh(row)
-            return row
+            if (pending_only or pending_name is not None) and row.status is not CostarStatus.PENDING:
+                return None  # (fork)
+            if pending_name is not None and row.name != pending_name:
+                return None  # (fork)
+            before = (str(row.status), row.reason, row.basis)  # (fork, Q336)
+            adopted = decision is CostarStatus.ADOPTED
+            await _commit_costar_decision(
+                session, keep, row, decision, APPROVED if adopted else None, "采纳" if adopted else "撤回"
+            )
+        await self._note_costar_decision(row, before)  # (fork, Q336)
+        return row
 
     async def revoke_costar(self, metadata_id: int, name: str) -> bool:
         """按名字撤回一条共演记录 (已补入或待审): 置为 ``REVOKED``; 下次重刮不再补这个人. 记录不存在返回假."""
-        async with self._write_session() as session:
+        async with self._write_session() as session, reviewing(session, "review_costar") as keep:  # (fork)
             await acquire_write_lock(session)
             row = (
                 await session.exec(
@@ -621,26 +956,23 @@ class CostarsRepoMixin(RepositoryMixinBase):
             ).first()
             if row is None:
                 return False
-            row.status = CostarStatus.REVOKED
-            row.reason = None
-            row.updated_at = _utcnow()
-            session.add(row)
-            await session.commit()
-            return True
+            before = (str(row.status), row.reason, row.basis)  # (fork, Q336)
+            await _commit_costar_decision(session, keep, row, CostarStatus.REVOKED, None, "撤回")
+        await self._note_costar_decision(row, before)  # (fork, Q336)
+        return True
 
     async def unrevoke_costar(self, record_id: int) -> bool:
         """撤销撤回: 记录转为 ``WITHDRAWN`` (``unrevoked``, 不删), 下次重刮按规则重新判定. 不是撤回状态的记录不动, 返回假."""
-        async with self._write_session() as session:
+        async with self._write_session() as session, reviewing(session, "review_costar") as keep:  # (fork)
             await acquire_write_lock(session)
             row = await session.get(CostarRecord, record_id)
             if row is None or row.status is not CostarStatus.REVOKED:
                 return False
-            row.status = CostarStatus.WITHDRAWN  # (fork) 不删: 留记录
-            row.reason = UNREVOKED
-            row.updated_at = _utcnow()
-            session.add(row)
-            await session.commit()
-            return True
+            before = (str(row.status), row.reason, row.basis)  # (fork, Q336)
+            # (fork) 不删: 留记录
+            await _commit_costar_decision(session, keep, row, CostarStatus.WITHDRAWN, UNREVOKED, "撤销撤回")
+        await self._note_costar_decision(row, before)  # (fork, Q336)
+        return True
 
     async def get_actor_page_film_sites(self, actor_ids: Collection[int], number: str) -> dict[int, frozenset[str]]:
         """演员 id -> 演员资料站里页面作品列表 (``Actor.raw[站].film_numbers``) 列了这个番号、且该站身份核对已采用 (``actor_identity_records``
@@ -680,7 +1012,7 @@ class CostarsRepoMixin(RepositoryMixinBase):
         wanted = set(names)
         async with self._session() as session:
             persons: dict[str, set[str]] = {}
-            for raw in (await session.exec(select(Metadata.raw).where(Metadata.number == number))).all():
+            for raw in (await session.exec(select(Metadata.raw).where(metadata_number_predicate(number)))).all():
                 for snap in (raw or {}).values():
                     for item in snap.get("actors") or [] if isinstance(snap, Mapping) else []:
                         if not (pid := item.get("source_person_id")):
@@ -763,6 +1095,27 @@ class CostarsRepoMixin(RepositoryMixinBase):
             )
             return [row.name for row in (await session.exec(stmt)).all() if len(set(row.groups or [])) == 1]
 
+    async def films_with_page_only_outsiders(self) -> set[int]:
+        """(fork) 没弃置的影片里: 挂着的某位演员资料页列了本片, 又有没挂上的演员只有一个来源组的页面列了本片. 挑重算范围用, 宁可多."""
+        async with self._session() as session:
+            index = actor_film_index(session)
+            linked: dict[int, set[int]] = {}
+            for metadata_id, actor_id in (
+                await session.exec(select(col(MetadataActor.metadata_id), col(MetadataActor.actor_id)))
+            ).all():
+                linked.setdefault(metadata_id, set()).add(actor_id)
+            films = select(col(Metadata.id), col(Metadata.number)).where(col(Metadata.discarded_at).is_(None))
+            found: set[int] = set()
+            for metadata_id, number in (await session.exec(films)).all():
+                if metadata_id is None or not (cast := linked.get(metadata_id)):
+                    continue
+                groups: dict[int, set[str]] = {}
+                for actor_id, site, _written in await index.listings(session, number):
+                    groups.setdefault(actor_id, set()).add(source_group(site))
+                if cast & groups.keys() and any(len(g) == 1 for a, g in groups.items() if a not in cast):
+                    found.add(metadata_id)
+            return found
+
     async def get_film_page_people(
         self, number: str, official_has: Callable[[str], Awaitable[bool]] | None = None
     ) -> list[FilmPageRow]:
@@ -774,7 +1127,7 @@ class CostarsRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             listings = await actor_film_index(session).listings(session, number)
             stmt = select(col(Metadata.release), col(Metadata.title), col(Metadata.external_ids)).where(
-                col(Metadata.number) == number
+                metadata_number_predicate(number)
             )
             film = (await session.exec(stmt)).first()
             release, title, external = film or (None, None, None)
@@ -825,6 +1178,7 @@ class CostarsRepoMixin(RepositoryMixinBase):
                 for record in (await session.exec(stmt)).all():
                     accepted.setdefault(record.actor_id, {})[record.site] = record
             spellings = await _studio_spellings(session) if found else {}
+            provider_kin = await _provider_kin(session, (actors[i] for i in sorted(found)))
             out: list[FilmPageRow] = []
             for actor_id in sorted(found):
                 actor = actors[actor_id]
@@ -846,13 +1200,17 @@ class CostarsRepoMixin(RepositoryMixinBase):
                 dated = select(col(Metadata.id), col(Metadata.release)).join(
                     MetadataActor, col(MetadataActor.metadata_id) == col(Metadata.id)
                 )
-                dated = dated.where(col(MetadataActor.actor_id) == actor_id, col(Metadata.number) != number)
+                dated = dated.where(
+                    col(MetadataActor.actor_id) == actor_id, col(Metadata.number).collate("NOCASE") != number
+                )
                 others = [str(day) for film, day in (await session.exec(dated)).all() if day and film not in added]
                 works = (
                     await session.exec(
                         select(col(Metadata.release), col(Metadata.studio))
                         .join(MetadataActor, col(MetadataActor.metadata_id) == col(Metadata.id))
-                        .where(col(MetadataActor.actor_id) == actor_id, col(Metadata.number) != number)
+                        .where(
+                            col(MetadataActor.actor_id) == actor_id, col(Metadata.number).collate("NOCASE") != number
+                        )
                     )
                 ).all()
                 released = sorted(str(day)[:10] for day, _ in works if day)
@@ -894,7 +1252,7 @@ class CostarsRepoMixin(RepositoryMixinBase):
                         released[0] if released else "",
                         released[-1] if released else "",
                         tuple(studios),
-                        await _kin(session, actor, names),
+                        await _kin(session, actor, names, provider_kin),
                         _own_page_names(actor.raw, sites),
                     )
                 )
@@ -1010,16 +1368,7 @@ class CostarsRepoMixin(RepositoryMixinBase):
         for name, found in ids_by_name.items():
             recs = [r for i in found for r in records.get(i, ())]
             accepted = [r for r in recs if r.status == "accepted"]
-            # (fork) 放行未核对的站也看作品列表; 这个人有被判不是他的站点结果时不看
-            denied = any(r.status in _DENIED for r in recs)
-            usable = accepted if denied else [r for r in recs if r.status in ("accepted", "unchecked")]
-            usable = [r for r in usable if not (r.detail or {}).get(FILL_ONLY)]  # 只填空页的作品表不作证
-            sites = frozenset(
-                r.site
-                for r in usable
-                if folded in {fold_number(n) for n in _listed(raws.get(r.actor_id, {}).get(r.site))}
-                and not _all_listed_later(r.site, raws.get(r.actor_id, {}).get(r.site), release, margin)
-            )
+            sites = self._confirming_sites(recs, raws, folded, release, margin)
             contradicted = (
                 bool(accepted)
                 and not sites
@@ -1043,6 +1392,58 @@ class CostarsRepoMixin(RepositoryMixinBase):
             for name, found in ids_by_name.items():
                 if halves & set(found):
                     out[name] = ("unknown", frozenset())
+        return out
+
+    @staticmethod
+    def _confirming_sites(
+        recs: Sequence[ActorIdentityRecord],
+        raws: Mapping[int, dict[str, Any]],
+        folded: str,
+        release: str | None,
+        margin: int,
+    ) -> frozenset[str]:
+        """作品表里列了本片的站 (``costar_identity_check`` 与 ``costar_coverage_gaps`` 共用)."""
+        accepted = [r for r in recs if r.status == "accepted"]
+        # (fork) 放行未核对的站也看作品列表; 这个人有被判不是他的站点结果时不看
+        denied = any(r.status in _DENIED for r in recs)
+        usable = accepted if denied else [r for r in recs if r.status in ("accepted", "unchecked")]
+        usable = [r for r in usable if not (r.detail or {}).get(FILL_ONLY)]  # 只填空页的作品表不作证
+        return frozenset(
+            r.site
+            for r in usable
+            if folded in {fold_number(n) for n in _listed(raws.get(r.actor_id, {}).get(r.site))}
+            and not _all_listed_later(r.site, raws.get(r.actor_id, {}).get(r.site), release, margin)
+        )
+
+    async def costar_coverage_gaps(
+        self, ids_by_name: Mapping[str, Collection[int]], number: str, *, exclude_metadata_id: int | None = None
+    ) -> dict[str, tuple[CoverageGap, ...]]:
+        """(fork, Q336) ``costar_identity_check`` 判反证的那些缺口 (同一口径与同一批输入), 按名字; 只读. 没有反证的名字不出现."""
+        ids = sorted({i for found in ids_by_name.values() for i in found})
+        if not ids:
+            return {}
+        folded = fold_number(number)
+        records: dict[int, list[ActorIdentityRecord]] = {}
+        raws: dict[int, dict[str, Any]] = {}
+        async with self._session() as session:
+            for batch in chunks(ids):
+                for rec in (
+                    await session.exec(select(ActorIdentityRecord).where(col(ActorIdentityRecord.actor_id).in_(batch)))
+                ).all():
+                    records.setdefault(rec.actor_id, []).append(rec)
+                for actor in (await session.exec(select(Actor).where(col(Actor.id).in_(batch)))).all():
+                    if actor.id is not None:
+                        raws[actor.id] = actor.raw or {}
+        release, library_dates = await self._costar_release_context(number, exclude_metadata_id, ids, raws, records)
+        margin = self.actor_rules().costar_oldest_margin_days
+        out: dict[str, tuple[CoverageGap, ...]] = {}
+        for name, found in ids_by_name.items():
+            recs = [r for i in found for r in records.get(i, ())]
+            if self._confirming_sites(recs, raws, folded, release, margin):
+                continue
+            accepted = [r for r in recs if r.status == "accepted" and not (r.detail or {}).get(FILL_ONLY)]
+            if gaps := self._coverage_gaps(accepted, raws, release, library_dates, number=number):
+                out[name] = tuple(gaps)
         return out
 
     async def _split_counterparts_on(self, metadata_id: int) -> set[int]:
@@ -1084,24 +1485,31 @@ class CostarsRepoMixin(RepositoryMixinBase):
             if exclude_metadata_id is not None:
                 row = (await session.exec(select(Metadata.release).where(Metadata.id == exclude_metadata_id))).first()
             else:
-                row = (await session.exec(select(Metadata.release).where(Metadata.number == number))).first()
+                row = (await session.exec(select(Metadata.release).where(metadata_number_predicate(number)))).first()
             release = str(row)[:10] if row else None
             if release is None:
                 return None, library
+            by_fold: dict[str, list[str]] | None = None
             for actor_id in ids:
                 for rec in records.get(actor_id, ()):
                     if rec.status != "accepted":
                         continue
-                    numbers = _listed(raws.get(actor_id, {}).get(rec.site))
+                    folded = {fold_number(n) for n in _listed(raws.get(actor_id, {}).get(rec.site))}
+                    if by_fold is None:
+                        by_fold = await library_numbers(session)
+                    stored = list(dict.fromkeys(n for key in folded for n in by_fold.get(key, ())))
                     dates: list[str] = []
-                    for batch in chunks(numbers):
-                        dates += [
-                            str(r)[:10]
-                            for r in (
-                                await session.exec(select(Metadata.release).where(col(Metadata.number).in_(batch)))
-                            ).all()
-                            if r
-                        ]
+                    seen: set[int] = set()  # (fork) 只差大小写的几种写法可能分在两批里
+                    for batch in chunks(stored):
+                        found = await session.exec(
+                            select(Metadata.id, Metadata.release).where(
+                                col(Metadata.number).collate("NOCASE").in_(batch)
+                            )
+                        )
+                        for film_id, day in found.all():
+                            if day and film_id is not None and film_id not in seen:
+                                seen.add(film_id)
+                                dates.append(str(day)[:10])
                     library[(actor_id, rec.site)] = dates
         return release, library
 
@@ -1112,6 +1520,18 @@ class CostarsRepoMixin(RepositoryMixinBase):
         release: str | None,
         library_dates: Mapping[tuple[int, str], Sequence[str]],
     ) -> bool:
+        """被接受的资料站列了作品却没有本片, 即反证 (判定与缺口明细见 ``_coverage_gaps``)."""
+        return bool(CostarsRepoMixin._coverage_gaps(accepted, raws, release, library_dates))
+
+    @staticmethod
+    def _coverage_gaps(
+        accepted: Sequence[ActorIdentityRecord],
+        raws: Mapping[int, dict[str, Any]],
+        release: str | None,
+        library_dates: Mapping[tuple[int, str], Sequence[str]],
+        *,
+        number: str | None = None,
+    ) -> list[CoverageGap]:
         """被接受的资料站列了作品却没有本片, 且至少一个这样的站的作品表覆盖本片发行日所在的时期: 反证.
 
         只认作品表按时间连续的站 (``TIME_ORDERED_FILM_SITES``: 分页从新到旧; 或站点自己声明列全, ``films_complete``). 编辑手录的站
@@ -1119,8 +1539,9 @@ class CostarsRepoMixin(RepositoryMixinBase):
         覆盖期: 下限取站点给的 ``films_oldest`` 与库里能对上的作品里最早的; 上限取 min(快照取回日 (旧快照没有就用判定日), 库里能对上的作品里最晚的发行日):
         快照之后才发行的片, 表里本来就不会有. 本片没有发行日、作品表没有任何日期时不判反证.
         """
+        gaps: list[CoverageGap] = []
         if not release:
-            return False
+            return gaps
         for rec in accepted:
             snap = raws.get(rec.actor_id, {}).get(rec.site) or {}
             if not snap.get("film_numbers"):
@@ -1138,7 +1559,34 @@ class CostarsRepoMixin(RepositoryMixinBase):
             fetched = (
                 snap.get("fetched_at") or rec.snapshot_fetched_at or rec.assessed_at.isoformat()
             )  # 旧快照没记取回日时用判定日
-            highs = [str(d)[:10] for d in (fetched, max(dates) if dates else None) if d]
+            latest = max(dates) if dates else None
+            highs = [str(d)[:10] for d in (fetched, latest) if d]
             if highs and low <= release <= min(highs):  # 没有任何上限依据时不判: 不知道快照覆盖到哪天
-                return True
-        return False
+                if latest and str(latest)[:10] < str(fetched)[:10]:
+                    high_basis = HighBasis.LIBRARY_LATEST
+                elif snap.get("fetched_at"):
+                    high_basis = HighBasis.CONTENT_FETCHED_AT
+                elif rec.snapshot_fetched_at:
+                    high_basis = HighBasis.RECORD_SNAPSHOT_FETCHED_AT
+                else:
+                    high_basis = HighBasis.ASSESSED_AT
+                url = snap.get("source_url")
+                provider_ids = snap.get("provider_ids")
+                person_id = provider_ids.get(rec.site) if isinstance(provider_ids, Mapping) else None
+                listed = _listed(snap)
+                gaps.append(
+                    CoverageGap(
+                        site=rec.site,
+                        actor_id=rec.actor_id,
+                        person_id=str(person_id) if person_id else None,
+                        url=str(url) if url else None,
+                        low=str(low),
+                        low_basis=LowBasis.FILMS_OLDEST if oldest and low == oldest else LowBasis.LIBRARY_OLDEST,
+                        high=min(highs),
+                        high_basis=high_basis,
+                        release=release,
+                        listed_count=len(listed),
+                        neighbors=_neighbors(listed, number),
+                    )
+                )
+        return gaps

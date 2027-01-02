@@ -153,6 +153,8 @@ async def import_site_cookies(
     if runtime.sessions is not None:
         runtime.sessions.release_login(key)
         suspended_until = runtime.sessions.suspension(key)  # 账号停用不因导入解除
+    connection_log().forget_failure(key)  # (fork) 状态页不再按旧 cookie 的结果显示未登录、已暂停
+    await announce_connections_changed(runtime.event_bus)
     logger.info(
         "site cookies imported",
         site=key,

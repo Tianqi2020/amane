@@ -66,7 +66,7 @@ async def test_costar_withdraw_retag_and_rescrape(repo: Repository) -> None:
 
 
 async def test_unmask_only_counts(repo: Repository) -> None:
-    """标签补回不在离线重算范围: 词表版本变了要重刮, 没变保持; 文本字段仍有人工才能定的处也保持."""
+    """标签补回不在离线重算范围: 词表版本变了要重刮, 没变保持; 文本字段离线定不了的处只计数 (要大模型), 不动."""
     from amane.aggregate.unmask import load_lexicon
 
     meta = await repo.upsert_metadata("UM-1", title="妖●な人妻")
@@ -86,7 +86,7 @@ async def test_unmask_only_counts(repo: Repository) -> None:
             UnmaskRecord(
                 metadata_id=meta.id,
                 field=MetadataField.TITLE,
-                original="妖●な人妻",  # 单一候选但紧挨的汉字不在词里: 新规则下仍要人看
+                original="妖●な人妻",  # 单一候选但紧挨的汉字不在词里: 交大模型问是不是审查打码 (Q568)
                 restored="妖●な人妻",
                 pending=1,
                 lexicon_version=load_lexicon().version,
@@ -94,7 +94,7 @@ async def test_unmask_only_counts(repo: Repository) -> None:
         )
         await session.commit()
     p = await preview(repo, RejudgeKind.UNMASK)
-    assert p.counts["needs_rescrape"] == 1 and p.counts["keep"] == 1
+    assert p.counts["needs_rescrape"] == 1 and p.counts["needs_model"] == 1 and p.counts.get("keep", 0) == 0
     result = await run(repo, RejudgeKind.UNMASK, token=p.token)
     assert result.applied == {} and result.follow_up_task_ids == []
     result = await run(repo, RejudgeKind.UNMASK, rescrape_needed=True)
@@ -126,33 +126,81 @@ async def test_costar_noted_names_withdraw_or_need_rescrape(repo: Repository) ->
     await assert_no_forbidden_tasks(repo)
 
 
-async def test_costar_in_list_even_when_list_came_from_legacy_nfo_is_withdrawn(repo: Repository) -> None:
-    """第六批 D 路 (HUNT-978 的「鶴田かな」): 名单后来由旧 NFO 并进了她, 网上来源 (avbase) 也列了她 -> 补她进名单什么都不变, 撤回."""
-    meta = await repo.upsert_metadata("HU-1", actors=["鶴田かな", "乙"], field_sources={"actors": "local_nfo"})
+@pytest.mark.parametrize(
+    ("field_source", "groups", "withdrawn"),
+    [
+        ("local_nfo", ["avbase"], False),  # 名单只靠旧 NFO + 单一来源: 不撤回
+        ("local_nfo", ["avbase", "local_nfo"], False),  # 旧 NFO 不算一个站点组
+        ("local_nfo", ["avbase", "javbus"], True),  # 两个站点组都列了: 撤回
+        ("avbase", ["avbase"], True),  # 名单来自网上来源: 撤回
+    ],
+)
+async def test_costar_in_list_from_legacy_nfo_needs_two_web_groups_to_withdraw(
+    repo: Repository, field_source: str, groups: list[str], withdrawn: bool
+) -> None:
+    """旧 NFO 不作判定依据: 名单来自旧 NFO 时, 只有一个网上来源组列了的人不能因「已在名单里」撤回."""
+    meta = await repo.upsert_metadata("HU-1", actors=["鶴田かな", "乙"], field_sources={"actors": field_source})
     assert meta.id is not None
     await repo.replace_costar_records(
         meta.id,
         [
             {
-                "name": "鶴田かな",
+                "name": name,
                 "status": "pending",
                 "reason": "single_source",
-                "sources": ["avbase"],
-                "groups": ["avbase"],
-                "written": {"avbase": "鶴田かな"},
-            },
-            {  # 写法不同 (全角空格 / 半角) 但规范化后相同
-                "name": "乙　",
-                "status": "pending",
-                "reason": "single_source",
-                "sources": ["avbase"],
-                "groups": ["avbase"],
-                "written": {"avbase": "乙"},
-            },
+                "sources": groups,
+                "groups": groups,
+                "written": dict.fromkeys(groups, written),
+            }
+            # 第二条写法不同 (全角空格) 但规范化后相同
+            for name, written in (("鶴田かな", "鶴田かな"), ("乙　", "乙"))
         ],
     )
     p = await preview(repo, RejudgeKind.COSTAR)
-    assert p.counts["withdraw"] == 2
+    assert p.counts.get("withdraw", 0) == (2 if withdrawn else 0)
+    if not withdrawn:  # 按单一来源没有冲突走现行规则: 要重刮把他补进名单
+        assert any(s.subject.endswith("鶴田かな") for s in p.samples["needs_rescrape"])
+
+
+@pytest.mark.parametrize(("field_source", "withdrawn"), [("local_nfo", False), ("avbase", True)])
+async def test_costar_same_entity_listed_by_legacy_nfo_alone_is_not_withdrawn(
+    repo: Repository, field_source: str, withdrawn: bool
+) -> None:
+    """名单里是他的另一个写法 (演员库同一实体), 名单只靠旧 NFO: 同样不撤回."""
+    meta = await repo.upsert_metadata("HU-1B", actors=["旧芸名花子"], field_sources={"actors": field_source})
+    assert meta.id is not None
+    [actor] = await repo.get_actors_by_names(["旧芸名花子"])
+    assert actor.id is not None and await repo.add_actor_alias(actor.id, "新芸名桜子")
+    await repo.replace_costar_records(meta.id, [_entry("新芸名桜子", groups=["javbus"])])
+    p = await preview(repo, RejudgeKind.COSTAR)
+    assert p.counts.get("withdraw", 0) == (1 if withdrawn else 0)
+    assert p.counts.get("needs_rescrape", 0) == (0 if withdrawn else 1)
+
+
+@pytest.mark.parametrize("other", ["甲野花子", "乙川春子"])
+async def test_costar_other_names_in_legacy_nfo_list_do_not_change_the_verdict(repo: Repository, other: str) -> None:
+    """名单来自旧 NFO 时, 官方名单核对用网上快照里的名字: 只换旧 NFO 名单里的另一个名字, 结果不变."""
+    meta = await repo.upsert_metadata(
+        "HU-1C",
+        actors=[other, "丙田夏子"],
+        field_sources={"actors": "local_nfo"},
+        raw={"dmm": {"actors": [{"name": "甲野花子"}]}, "avbase": {"actors": [{"name": "丙田夏子"}]}},
+    )
+    assert meta.id is not None
+    await repo.replace_costar_records(meta.id, [_entry("丙田夏子", groups=["avbase"])])
+    p = await preview(repo, RejudgeKind.COSTAR)
+    assert {k: v for k, v in p.counts.items() if v} == {"keep": 1}  # 官方名单没列他, 仍待审
+
+
+async def test_costar_ambiguous_row_on_legacy_nfo_list_does_not_go_to_entity_pick(repo: Repository) -> None:
+    """同名多人指认 + 名单只靠旧 NFO + 一个站点组 (两种写法): 不当「已在名单里」, 不进指认分支, 仍待审."""
+    meta = await repo.upsert_metadata("HU-1D", actors=["佐藤花子"], field_sources={"actors": "local_nfo"})
+    assert meta.id is not None
+    entry = _entry("佐藤花子", groups=["avbase"], reason="identity_ambiguous")
+    entry["written"] = {"avbase": "佐藤花子", "avbase:en": "佐藤はなこ"}
+    await repo.replace_costar_records(meta.id, [entry])
+    p = await preview(repo, RejudgeKind.COSTAR)
+    assert {k: v for k, v in p.counts.items() if v} == {"keep": 1}
 
 
 async def test_costar_only_from_legacy_nfo_is_not_evidence(repo: Repository) -> None:
@@ -459,6 +507,30 @@ async def test_pending_costar_male_but_protected_stays_pending(repo: Repository)
     rows = [r.record for r in (await repo.list_costar_rows(status=CostarStatus.PENDING, offset=0, limit=10))[0]]
     verdicts = await CostarRejudger(repo, HotSettings()).judge_rows(rows)
     assert {v.outcome for v in verdicts} == {RejudgeOutcome.RETAG}
+
+
+@pytest.mark.parametrize(
+    "snapshot",
+    [{"tags": ["ニューハーフ"], "title": "題"}, {"placeholder_values": {"actor_marks": ["大沢真司:TS"]}}],
+    ids=["tags", "actor_marks"],
+)
+async def test_pending_costar_male_is_not_protected_by_legacy_nfo_alone(
+    repo: Repository, snapshot: dict[str, object]
+) -> None:
+    """只有旧 NFO 带变性题材标签 / 演员标记时, 男优照常撤回: 旧 NFO 不作判定依据."""
+    from amane.config import HotSettings
+    from amane.reviews.rejudge.costar import CostarRejudger
+
+    meta_id, _, _ = await _recheck_setup(repo, "RQ-10", with_file=True, entry_name="大沢真司")
+    await repo.upsert_metadata("RQ-10", raw={"local_nfo": snapshot})
+    await repo.upsert_metadata(
+        "RQ-10M",
+        raw={"javdb": {"actors": [{"name": "女優Z", "gender": "female"}, {"name": "大沢真司", "gender": "male"}]}},
+    )
+    await repo.replace_costar_records(meta_id, [_entry("大沢真司", groups=["wayback_dmm"])])
+    rows = [r.record for r in (await repo.list_costar_rows(status=CostarStatus.PENDING, offset=0, limit=10))[0]]
+    verdicts = await CostarRejudger(repo, HotSettings()).judge_rows(rows)
+    assert [v.outcome for v in verdicts] == [RejudgeOutcome.WITHDRAW]
 
 
 async def test_noted_name_already_settled_after_cleaning_is_withdrawn(repo: Repository) -> None:

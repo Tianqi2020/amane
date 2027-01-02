@@ -10,7 +10,10 @@ import os
 import uuid
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from collections.abc import Collection
 
 import structlog
 
@@ -69,9 +72,13 @@ def mark_kept(token: str | None, reason: str, *, offline: bool = False) -> None:
         logger.warning("op intent not marked", token=token, error=str(exc))
 
 
-def dismiss_kept() -> int:
+def dismiss_kept(listed: Collection[str] | None = None) -> int:
     """用户处理完了: 删掉标了保留的记录 (只删记录, 不碰任何文件); 盘读不到的那些不删. 返回条数."""
-    tokens = [record["token"] for record in pending() if record.get("kept") and not record.get("offline")]
+    tokens = [
+        record["token"]
+        for record in pending()
+        if record.get("kept") and not record.get("offline") and (listed is None or record["token"] in listed)
+    ]
     for token in tokens:
         done(token)
     return len(tokens)
@@ -85,7 +92,7 @@ def pending() -> list[dict[str, Any]]:
         try:
             out.append(json.loads(path.read_text(encoding="utf-8")))
         except OSError, ValueError:
-            logger.error("op intent unreadable", path=str(path))
+            logger.error("op intent unreadable", path=str(path), exc_info=True)
     return out
 
 

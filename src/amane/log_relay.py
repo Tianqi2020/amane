@@ -1,13 +1,17 @@
 """(fork) 本机翻译服务的日志转写: 从标准输入读, 按大小轮转写进日志文件.
 
 Windows 上 ``cmd`` 的 ``>>`` 重定向打开的日志, 运行中既改不了名也截不断 (实测), 只能在写入端轮转.
-作为脚本单独运行 (``python -I log_relay.py <日志>``), 只用标准库. 顺带丢掉状态查询成功的访问记录 (几分钟一次, 没有信息量).
+作为脚本单独运行 (``python -I log_relay.py <日志>``), 只用标准库; 打包版里由主程序带 ``--log-relay <日志>`` 启动. 顺带丢掉状态查询成功的访问记录 (几分钟一次, 没有信息量).
 """
 
+import contextlib
 import re
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import BinaryIO
+
+FLAG = "--log-relay"
 
 MAX_BYTES = 50 * 1024 * 1024
 BACKUPS = 3
@@ -51,9 +55,20 @@ def relay(source: BinaryIO, path: Path, *, max_bytes: int = MAX_BYTES, backups: 
                 out.close()
                 out = None
         except OSError:
+            if out is not None:  # (fork) 不关掉的话磁盘满时每行漏一个句柄
+                with contextlib.suppress(OSError):
+                    out.close()
             out = None
     if out is not None:
         out.close()
+
+
+def run_if_requested(args: Sequence[str]) -> bool:
+    """打包版的入口: 参数是 ``--log-relay <日志>`` 时转写标准输入直到结束, 返回真; 别的参数不动, 返回假."""
+    if len(args) != 2 or args[0] != FLAG:
+        return False
+    relay(sys.stdin.buffer, Path(args[1]))
+    return True
 
 
 if __name__ == "__main__":

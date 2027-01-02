@@ -20,8 +20,8 @@ from typing import TYPE_CHECKING
 import structlog
 
 from .. import failures
-from ..net.anon_wall import SKIP_DETAILS_ALL
-from ..net.errors import BROWSER_PAUSED_DETAIL, FailureReason
+from ..net.anon_wall import UNSENT_DETAILS
+from ..net.errors import FailureReason
 from ..net.exit_errors import proxy_was_down
 from ..observability.models import SiteOutcomeKind, SiteOutcomeRecord
 from ..sources.actor_answers import miss_ttl
@@ -35,15 +35,6 @@ if TYPE_CHECKING:
 
 NOT_REQUEST_PROBLEMS: frozenset[str] = frozenset({FailureReason.NOT_FOUND, FailureReason.NO_USABLE_METADATA})
 """页面本身没有这个人 / 没有可用资料: 重试没有意义."""
-UNSENT_DETAILS: frozenset[str] = SKIP_DETAILS_ALL | {
-    "cooldown",
-    "exits_cooling",
-    "exits_down",
-    "queue_timeout",
-    BROWSER_PAUSED_DETAIL,
-}
-"""``SiteOutcomeRecord.detail``: 出口全在冷却 / 不可达、排队超时或被闸门拦下, 没有真正发出请求."""
-
 UNSENT_REQUEUE_MARK = "requeue:unsent_first_fetch"
 """``actor_site_backfills`` 里记「旧版本按失败记下的没发请求的站已重新排过」的标记 (不是站名)."""
 

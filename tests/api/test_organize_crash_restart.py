@@ -112,7 +112,9 @@ async def test_killed_after_video_move_ends_complete_or_marked_unfinished(
 ) -> None:
     data_dir = tmp_path / "data"
     files_dir = tmp_path / "files"
-    app = make_app(HotSettings(), data_dir, tmp_path / "logs", files_dir)  # 建好空库与配置, 尚未启动
+    hot = HotSettings()
+    hot.worker.resume_on_start = "ask"  # (Q617) 默认已是直接接着做, 本测试要停下来看补排的整理
+    app = make_app(hot, data_dir, tmp_path / "logs", files_dir)  # 建好空库与配置, 尚未启动
     lib_root = files_dir / "lib"
     lib_root.mkdir()
     link_template = str(files_dir / "links" / "{number}.strm") if crash_point == "after_link" else ""
@@ -172,3 +174,30 @@ async def test_killed_after_video_move_ends_complete_or_marked_unfinished(
         await repo.create_library(name="after", path=str(tmp_path / "other"))  # 没有遗留写锁
     finally:
         await ctx.__aexit__(None, None, None)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_default_policy_leaves_held_organize_queued(tmp_path: Path) -> None:
+    """(Q617) 默认直接接着做时, 整理被设成暂不执行的, 对账补排的整理仍停在队列里."""
+    data_dir = tmp_path / "data"
+    files_dir = tmp_path / "files"
+    hot = HotSettings()
+    hot.worker.held_types = [TaskType.ORGANIZE]
+    app = make_app(hot, data_dir, tmp_path / "logs", files_dir)
+    lib_root = files_dir / "lib"
+    lib_root.mkdir()
+    proc = subprocess.run(
+        [sys.executable, "-c", _CRASH_SCRIPT, str(data_dir / "amane.db"), str(lib_root), "write_nfo_file", ""],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    assert proc.returncode == 9, proc.stdout + proc.stderr
+    async with app.router.lifespan_context(app):
+        runtime = app.state.runtime
+        assert runtime.worker.is_paused is False
+        await asyncio.sleep(1)
+        assert _queued_organize(await runtime.repo.list_tasks(task_types=[TaskType.ORGANIZE]), 1)
+        assert not (lib_root / "Studio" / "NSFS-039" / "NSFS-039.nfo").exists()  # 补写 NFO 的那个任务没跑

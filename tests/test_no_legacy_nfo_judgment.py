@@ -50,13 +50,16 @@ DISK_READERS: dict[str, str] = {
 
 # 二、用 local_nfo 这个来源键 / 常量
 KEY_USERS: dict[str, str] = {
+    "aggregate/latest_stage_name.py": "排除: 旧 NFO 的名字不算来源、不计数、不当第二来源, 它的内容也不能用来否掉别的来源给的名字",
     "aggregate/barred.py": "排除: 找「被判为另一部片的站供过的图片」时, 旧 NFO 快照不当作还在用的来源",
     "handlers/preferred_content_id.py": "排除: 数认过身份的网上来源时不算旧 NFO",
     "handlers/online_check.py": "被排除: 列能给某一项的站时不含旧 NFO",
     "handlers/source_gap_detail.py": "被排除: 列问过的站时不含旧 NFO",
     "handlers/source_gap_classify.py": "排除: 取自旧 NFO 的简介仍按缺判, 旧 NFO 快照不算网上给过值 (清单 A-16 / A-17, 网上一给就换)",
     "handlers/source_gaps.py": "排除: 旧 NFO 兜底的简介不算「找到了」",
+    "db/repos/tag_translations.py": "排除: 给撤回映射用的在线原文里滤掉旧 NFO 快照 (online_raw_tags / source_raw_tags 不含它)",
     "db/repos/source_gaps.py": "兜底: 挑出简介取自旧 NFO 的片, 好让网上来源照常补问 (不读旧 NFO 的值)",
+    "db/repos/compilations.py": "排除: 片名来源是旧 NFO 时合集判定不用库里的片名",
     "handlers/legacy_nfo.py": "兜底: 网上没有值时取旧 NFO 的值 (fill_missing)",
     "handlers/scrape.py": "兜底 + 导入记录: 兜底入口与 local_nfo 快照的存取",
     "handlers/sources_backfill.py": "导入记录: 补存量的 local_nfo 快照",
@@ -180,6 +183,12 @@ def test_legacy_nfo_only_in_whitelisted_modules(label: str, pattern: re.Pattern[
     assert not extra, f"这些模块新出现了「{label}」, 不在白名单里: {extra}\n{RULE}"
     stale = sorted(allowed.keys() - found)
     assert not stale, f"白名单里这些文件已不再有「{label}」, 请从名单里删掉: {stale}"
+
+
+def test_no_tag_list_that_mixes_in_legacy_nfo() -> None:
+    """经「所有来源的标签原文」间接用旧 NFO (键扫描扫不到): 不许有 ``raw_tags`` 这种含旧 NFO 的字段或读法 (Q571)."""
+    bad = sorted(_scan(re.compile(r"(?<![a-z_])raw_tags\b")))
+    assert not bad, f"这些模块用了含旧 NFO 的标签原文 (改用 online_raw_tags): {bad}\n{RULE}"
 
 
 def test_duplicate_version_marks_never_read_backups() -> None:

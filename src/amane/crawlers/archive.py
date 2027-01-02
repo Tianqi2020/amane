@@ -24,6 +24,7 @@ from urllib.parse import urlencode
 from weakref import WeakKeyDictionary
 
 from ..concurrency.net_activity import net_waiting  # (fork) 任务层让位
+from ..live_setting import live
 from ..net.errors import FailureReason, RequestError, SourceError
 from .archive_pool import ArchiveGatePool, pooled_plan  # (fork) 多出口
 from .http import capture_response
@@ -257,8 +258,12 @@ def _gate_for(client: HttpClient) -> ArchiveGate:
 
 def rate_limit_wait(retry_after: float | None) -> float:
     """429 后在门内等的秒数: 取 ``Retry-After``, 没有就 ``RATE_LIMIT_DEFAULT_WAIT``, 封顶 ``RATE_LIMIT_MAX_WAIT``."""
-    wait = RATE_LIMIT_DEFAULT_WAIT if retry_after is None or retry_after <= 0 else retry_after
-    return min(wait, RATE_LIMIT_MAX_WAIT)
+    wait = (
+        live("network.archive_429_wait_seconds", RATE_LIMIT_DEFAULT_WAIT)
+        if retry_after is None or retry_after <= 0
+        else retry_after
+    )
+    return min(wait, live("network.archive_429_wait_max_seconds", RATE_LIMIT_MAX_WAIT))
 
 
 async def _gated[T](client: HttpClient, request: Callable[[], Awaitable[T]], *, url: str) -> T:
@@ -281,8 +286,10 @@ async def _gated[T](client: HttpClient, request: Callable[[], Awaitable[T]], *, 
             if exc.http_status != 429:
                 raise
             retry_after = exc.failure.retry_after if exc.failure else None
-            if retry_after is not None and retry_after > RATE_LIMIT_MAX_WAIT:
-                gate.cool_down(min(retry_after, COOLDOWN_MAX))
+            if retry_after is not None and retry_after > live(
+                "network.archive_429_wait_max_seconds", RATE_LIMIT_MAX_WAIT
+            ):
+                gate.cool_down(min(retry_after, live("network.archive_cooldown_max_seconds", COOLDOWN_MAX)))
                 raise
             await _sleep(rate_limit_wait(retry_after))
             try:
@@ -290,20 +297,35 @@ async def _gated[T](client: HttpClient, request: Callable[[], Awaitable[T]], *, 
             except RequestError as again:
                 if again.http_status == 429:
                     second = again.failure.retry_after if again.failure else None
-                    gate.cool_down(min(second if second is not None else COOLDOWN_DEFAULT, COOLDOWN_MAX))
+                    gate.cool_down(
+                        min(
+                            second
+                            if second is not None
+                            else live("network.archive_cooldown_seconds", COOLDOWN_DEFAULT),
+                            live("network.archive_cooldown_max_seconds", COOLDOWN_MAX),
+                        )
+                    )
                 raise
 
-    limit = GATE_QUEUE_LIMIT
+    limit = live("network.archive_queue_limit_seconds", GATE_QUEUE_LIMIT)
     clock = current_queue_clock()
     if clock is not None:
-        limit = min(limit, max(0.0, QUEUE_TOTAL_LIMIT - clock.waited()))
+        limit = min(limit, max(0.0, live("network.archive_queue_total_seconds", QUEUE_TOTAL_LIMIT) - clock.waited()))
     if pooled is not None:  # (fork) 多出口: 每个 (出口组, 主机) 一道子门, 429 立刻换出口, 不持门干等
         router, plan, host = pooled
         pool = router.health.extra("archive_gates", ArchiveGatePool)
         return await pool.run(
-            router, plan, host, request, interval=ARCHIVE_MIN_INTERVAL, queue_limit=limit, sleep=_sleep
+            router,
+            plan,
+            host,
+            request,
+            interval=live("network.archive_min_interval_seconds", ARCHIVE_MIN_INTERVAL),
+            queue_limit=limit,
+            sleep=_sleep,
         )
-    return await gate.run(ARCHIVE_MIN_INTERVAL, attempt, queue_limit=limit)
+    return await gate.run(
+        live("network.archive_min_interval_seconds", ARCHIVE_MIN_INTERVAL), attempt, queue_limit=limit
+    )
 
 
 def recovery_wait(client: HttpClient, url: str) -> float:

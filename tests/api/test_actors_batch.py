@@ -50,6 +50,13 @@ class TestActorBatchClearPerson:
         resp = await client.post("actors/batch", json={"ids": [ids["BatchA"], 999_999], "action": "clear_person"})
         assert resp.status_code == 200
         assert resp.json() == {"changed": 0, "unchanged": 0, "cleared": 1, "missing": 1, "skipped": 0}
+        assert resp.headers["X-Undo-Batch"]  # (fork, Q404) 界面据此弹「撤销」
+        undone = await client.post(f"undo/batch/{resp.headers['X-Undo-Batch']}/restore")
+        assert undone.status_code == 200
+        restored = await seed_library.get_actor(ids["BatchA"])
+        assert restored is not None and restored.birthday == "1991-01-01"
+        redo = await client.post("actors/batch", json={"ids": [ids["BatchA"]], "action": "clear_person"})
+        assert redo.status_code == 200
 
         cleared = await seed_library.get_actor(ids["BatchA"])
         assert cleared is not None

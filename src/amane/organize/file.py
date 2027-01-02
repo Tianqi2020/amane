@@ -4,6 +4,7 @@ from pathlib import Path
 
 import structlog
 
+from ..concurrency import stall  # (fork, Q425)
 from ..enums import MoveMode
 from ..library import fsops
 from ..library.rules import POINTER_EXTENSIONS
@@ -109,7 +110,8 @@ def execute_organize(
     例外是 `.strm` 指针: 目标由源重建, 内容不同即换掉.
     无法判定时返回 FAILED 并带上错误说明, 不改动磁盘.
     """
-    disk_source = existing_disk_path(source)
+    with stall.watched(source, target_dir):  # (fork, Q425)
+        disk_source = existing_disk_path(source)
     if disk_source is None:
         logger.warning("organize source not found", source=str(source))
         return OrganizeResult(outcome=PlaceOutcome.FAILED, error=f"源文件不存在: {source}")
@@ -117,7 +119,8 @@ def execute_organize(
     try:
         fsops.mkdir(target_dir, library_root=library_root)
         dest = video_dest(target_dir, target_stem, disk_source, suffix)
-        check = target_state.sync(disk_source, dest)
+        with stall.watched(disk_source, dest):  # (fork, Q425)
+            check = target_state.sync(disk_source, dest)
         match check.state:
             case TargetState.SAME:
                 # 已就位则无需动作.
@@ -159,5 +162,5 @@ def execute_organize(
         return OrganizeResult(outcome=PlaceOutcome.PLACED, dest=dest)
 
     except Exception as e:
-        logger.error("organize failed", source=str(source), target_dir=str(target_dir), error=str(e))
+        logger.error("organize failed", source=str(source), target_dir=str(target_dir), error=str(e), exc_info=True)
         return OrganizeResult(outcome=PlaceOutcome.FAILED, error=str(e))

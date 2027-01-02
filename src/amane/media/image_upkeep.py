@@ -15,17 +15,17 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, fields
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 import structlog
 
 from .. import failures
 from ..aggregate.actor_merge import OFFICIAL_ACTOR_SITES
-from ..aggregate.media_urls import known_ids, trailer_matches
+from ..aggregate.media_urls import known_ids, maker_image_codes, trailer_matches
 from ..db.models import TaskStatus, TaskType
 from ..enums import DownloadableResource
 from ..handlers.models import ScrapePart, ScrapePayload
@@ -101,18 +101,25 @@ def _official_covers(meta: Metadata) -> list[str]:
     return out
 
 
-def _known_numbers(meta: Metadata) -> set[str]:
+def known_numbers(meta: Metadata, raw: Mapping[str, Any] | None = None, *, images_too: bool = True) -> set[str]:
+    """本片的已知编号. ``raw`` 给出时用它代替库里的快照; ``images_too=False`` 不从图片网址里认编号 (核对一张图网址时不能自己给自己作证)."""
+    raw = (meta.raw or {}) if raw is None else raw
     numbers = [meta.number, *(str(v) for v in (meta.external_ids or {}).values())]
     images = [*(meta.thumb_urls or []), *(meta.poster_urls or [])]
     for urls in (meta.extrafanart_urls or {}).values():
         images.extend(urls)
-    for snap in (meta.raw or {}).values():
+    for snap in raw.values():
         if not isinstance(snap, Mapping):
             continue
         numbers.extend(str(snap[k]) for k in ("number", "external_id") if snap.get(k))
         for field in ("thumb_urls", "poster_urls", "extrafanart"):
             images.extend(u for u in snap.get(field) or [] if isinstance(u, str))
-    return known_ids(numbers, images)
+    pages = (
+        (key.split(":", 1)[0], [u for u in snap.get("thumb_urls") or [] if isinstance(u, str)])
+        for key, snap in raw.items()
+        if isinstance(snap, Mapping)
+    )
+    return known_ids([*numbers, *maker_image_codes(pages)], images if images_too else [])
 
 
 async def image_redo_reasons(
@@ -130,7 +137,7 @@ async def image_redo_reasons(
     ):
         reasons.append("stills_incomplete")
     if DownloadableResource.trailer in kinds and trailers:
-        known = _known_numbers(meta)
+        known = known_numbers(meta)
         if not all(trailer_matches(u, known) for u in trailers):
             reasons.append("trailer_mismatch")
         elif not any(u in rows for u in trailers):
@@ -283,12 +290,12 @@ async def run_image_upkeep(
     repo: Repository,
     store: ResourceStore,
     client: WebClient | None,
-    config: HotSettings,
+    config: Callable[[], HotSettings],
     data_dir: Path,
     *,
     delay: float = START_DELAY_SECONDS,
 ) -> None:
-    """做完还没做的几步; 中途被取消下次启动接着做. 没有网络栈时只体检, 不重取也不排任务. (fork) 出错进告警栏, 不往外抛."""
+    """做完还没做的几步; 中途被取消下次启动接着做. 没有网络栈时只体检, 不重取也不排任务. (fork) 出错进告警栏, 不往外抛. ``config`` 每轮现取当前设置."""
     try:
         with failures.watch("image_upkeep", "图片体检停了", threshold=1, hint=failures.NEXT_START):
             await _upkeep(repo, store, client, config, data_dir, delay=delay)
@@ -300,7 +307,7 @@ async def _upkeep(
     repo: Repository,
     store: ResourceStore,
     client: WebClient | None,
-    config: HotSettings,
+    config: Callable[[], HotSettings],
     data_dir: Path,
     *,
     delay: float,
@@ -316,7 +323,7 @@ async def _upkeep(
     if client is None:
         return
     while not state.queued:
-        counts = await queue_batch(repo, store, config, ids, state, path)
+        counts = await queue_batch(repo, store, config(), ids, state, path)
         if counts["films"]:
             logger.info("image redo queued", **counts)
         if not state.queued:

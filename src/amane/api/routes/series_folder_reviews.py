@@ -21,6 +21,7 @@ from ...db.repos import SeriesFolderReviewRow
 from ...db.review_sort import SeriesFolderReviewSortField
 from ...handlers.models import OrganizePayload
 from ...handlers.series_folder import current_mismatched_folder, folder_name_for
+from ...operator_context import refuse_unattended_organize  # (fork)
 from ...organize.series_folder import folder_key
 from ..deps import RepoDep
 from ..models.series_folder_reviews import (
@@ -157,16 +158,19 @@ async def resolve_series_folder_review(
     if library is None:
         raise HTTPException(status_code=404, detail="媒体库不存在")
     library_root = Path(library.root_for(media.path))
+    if library.auto_organize:  # (fork, Q505) 处理完会接着排整理
+        refuse_unattended_organize()
 
     match req.action:
         case SeriesFolderAction.KEEP_FOLDER:
             stale = await _stale_conflict(repo, review, metadata, media, library_root)
             if stale is not None:
                 return stale
-            updated = await repo.update_metadata(metadata.id, mode=WriteMode.MANUAL, series=review.folder_name)
-            if updated is None:
-                raise HTTPException(status_code=404, detail="影片不存在")
-            resolved = await repo.resolve_series_folder(review_id, SeriesFolderResolution.KEEP_FOLDER)
+            async with repo.series_folder_review_record(review_id, metadata.id):  # (fork, Q592) 可在修改记录里撤销
+                updated = await repo.update_metadata(metadata.id, mode=WriteMode.MANUAL, series=review.folder_name)
+                if updated is None:
+                    raise HTTPException(status_code=404, detail="影片不存在")
+                resolved = await repo.resolve_series_folder(review_id, SeriesFolderResolution.KEEP_FOLDER)
         case SeriesFolderAction.ACCEPT_NEW:
             stale = await _stale_conflict(repo, review, metadata, media, library_root)
             if stale is not None:
@@ -180,9 +184,10 @@ async def resolve_series_folder_review(
                     or review.folder_name
                 )
                 return await _refresh_and_conflict("系列已变化, 请重新确认", repo, metadata, media, folder)
-            resolved = await repo.resolve_series_folder(
-                review_id, SeriesFolderResolution.ACCEPT_NEW, approved_series=name
-            )
+            async with repo.series_folder_review_record(review_id, metadata.id):  # (fork, Q592)
+                resolved = await repo.resolve_series_folder(
+                    review_id, SeriesFolderResolution.ACCEPT_NEW, approved_series=name
+                )
         case SeriesFolderAction.RECHECK:
             folder = await current_mismatched_folder(repo, Path(media.path), metadata, library_root)
             if folder is not None:

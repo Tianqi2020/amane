@@ -489,7 +489,9 @@ class TestGroupApi:
         ).json()
         await _set(repo, failing["task_ids"][0], status=TaskStatus.FAILED, finished_at=_utcnow())
 
-        res = (await client.post("task-groups/clear", json={})).json()
+        assert (await client.post("task-groups/clear", json={})).status_code == 422
+        listed = (await client.get("task-groups/clear/scope")).json()["group_ids"]
+        res = (await client.post("task-groups/clear", json={"group_ids": listed})).json()
         # 按任务清: 完成的清掉 (3 个), 失败 / 排队的留下, 清空的组 (1 个) 连组行一起删.
         assert (res["cleared"], res["skipped"], res["deleted_tasks"]) == (1, 2, 3)
         assert res["skipped_status"] == 2  # 混合组里排队的 1 个 + 失败组里失败的 1 个
@@ -499,7 +501,12 @@ class TestGroupApi:
         assert await repo.get_task(mixed["task_ids"][1]) is not None
         assert await repo.get_task(failing["task_ids"][0]) is not None
 
-        res = (await client.post("task-groups/clear", json={"include_failed": True})).json()
+        listed = (await client.get("task-groups/clear/scope")).json()["group_ids"]
+        later_gid, later_ids = await self._batch(client, 1)  # (fork) 取清单之后新出现的请求
+        await _set(repo, later_ids[0], status=TaskStatus.DONE, finished_at=_utcnow())
+        body = {"group_ids": listed, "include_failed": True}
+        res = (await client.post("task-groups/clear", json=body)).json()
+        assert await repo.get_task_group(later_gid) is not None
         assert res["cleared"] == 1 and res["skipped"] == 1 and res["deleted_tasks"] == 1
 
     @pytest.mark.usefixtures("retain_nothing")

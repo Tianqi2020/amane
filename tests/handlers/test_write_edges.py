@@ -17,6 +17,7 @@ from amane.handlers._common import LibraryTaskLocks
 from amane.organize import worklog
 from amane.utils.settle import settle_before_cancel
 from tests.handlers.test_nfo_field_sync import NEW, NFO, OLD, _film
+from tests.helpers import wait_until
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -70,8 +71,7 @@ async def test_sync_reads_file_list_after_taking_the_lock(repo: Repository, tmp_
 
     async with lock:
         task = asyncio.create_task(NfoFieldSyncHandler(repo, HotSettings(), library_locks=locks).handle(payload))
-        for _ in range(20):
-            await asyncio.sleep(0.01)
+        await wait_until(lambda: lock._waiters)
         moved = root / "moved"
         nfo.parent.rename(moved)
         await repo.update_media_file(media_id, path=str(moved / "NFS-101.mp4"))
@@ -93,10 +93,10 @@ async def test_sync_reads_film_names_after_taking_the_lock(repo: Repository, tmp
         renames=[FacetRename(kind=FacetKind.TAG, old="条件", new="新名")], metadata_ids=[meta_id]
     )
 
-    async with await locks.get(library.id):
+    lock = await locks.get(library.id)
+    async with lock:
         task = asyncio.create_task(NfoFieldSyncHandler(repo, HotSettings(), library_locks=locks).handle(payload))
-        for _ in range(20):
-            await asyncio.sleep(0.01)
+        await wait_until(lambda: lock._waiters)
         await repo.upsert_metadata("NFS-201", tags=["新名", "條件"])
         nfo.write_text("<movie>\n  <tag>新名</tag>\n  <tag>條件</tag>\n</movie>\n", encoding="utf-8")
     await task

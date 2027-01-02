@@ -66,7 +66,8 @@ from ..repo_types import _utcnow
 from ..series_state import active_names
 from .actor_field_reviews import SPLIT_REVIEW_FIELD, ActorFieldReviewDraft, draft_fingerprint
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
-from .review_record import reviewing  # (fork)
+from .review_record import ADOPT_ACTION, REVIEW_ACTOR, reviewing  # (fork)
+from .undo import _actor_scrape_running  # (fork)
 
 ALL_KINDS: frozenset[UnresolvedKind] = frozenset(UnresolvedKind)
 
@@ -134,6 +135,13 @@ TAB_BY_KIND: dict[UnresolvedKind, str] = {
 
 class ActorFieldAlreadyResolved(Exception):
     """演员字段待审已经被处理过."""
+
+
+class ActorScrapeRunning(Exception):
+    """(fork) 这位演员正在刮削: 它开跑时读了判定与现值, 跑完整份覆盖, 现在确认会被冲掉."""
+
+    def __init__(self) -> None:
+        super().__init__("这位演员的资料正在刮削, 等它跑完再确认 (现在确认会被这次刮削冲掉)")
 
 
 @dataclass(frozen=True)
@@ -679,10 +687,10 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
     ) -> tuple[list[int], list[int]]:
         """人工放行: 给有未决项的片记下放行快照 (已放行过的换成新快照). 返回 (放行的, 跳过的: 没有未决项或影片不存在)."""
         ids = sorted(set(metadata_ids))
-        items = await self.unresolved_items(ids, kinds)
-        released = [i for i in ids if items.get(i)]
         async with self._write_session() as session:
             await acquire_write_lock(session)
+            items = await self.unresolved_items(ids, kinds)  # 锁里取: 快照记的是落库时的未决项
+            released = [i for i in ids if items.get(i)]
             now = _utcnow()
             for metadata_id in released:
                 row = (
@@ -1009,17 +1017,24 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
             blocked.update(r[0] for r in rows.all())
         return [f for f in files if f.path in blocked]
 
-    async def resolve_actor_field_review(self, review_id: int, resolution: str = "kept") -> ActorFieldReview | None:
+    async def resolve_actor_field_review(
+        self, review_id: int, resolution: str = "kept", *, batch: str | None = None
+    ) -> ActorFieldReview | None:
         """人工确认「保留库里现值」: 待审行结案并记下结论与时间 (之后的演员刮削候选没变就不重开).
 
         不存在返回 ``None``; 已经不是待审抛 ``ActorFieldAlreadyResolved`` (并发重复点击在写事务里判, 不重复写)."""
-        async with self._write_session() as session, reviewing(session, "review_actor") as keep:  # (fork)
+        async with self._write_session() as session, reviewing(session, REVIEW_ACTOR, batch=batch) as keep:  # (fork)
             await acquire_write_lock(session)
             row = await session.get(ActorFieldReview, review_id)
             if row is None:
                 return None
             if row.status is not ActorFieldReviewStatus.PENDING:
                 raise ActorFieldAlreadyResolved(review_id)
+            actor = await session.get(Actor, row.actor_id)
+            basis = actor is not None and row.field in VOTE_FIELDS and getattr(actor, row.field, None) not in (None, "")
+            # (fork) 只有「用户保留现值」会写依据, 在跑的刮削按开跑时读到的 field_sources 整份写回; 拆分结案不写依据, 不拦
+            if basis and resolution == "kept" and await _actor_scrape_running(session, row.actor_id):
+                raise ActorScrapeRunning
             await keep.watch("actor_field_reviews", review_id)
             await keep.watch("actors", row.actor_id)
             now = _utcnow()
@@ -1032,8 +1047,8 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
             row.resolved_at = now
             row.updated_at = now
             session.add(row)
-            actor = await session.get(Actor, row.actor_id)
-            if actor is not None and row.field in VOTE_FIELDS and getattr(actor, row.field, None) not in (None, ""):
+            if basis:
+                assert actor is not None
                 # 用户确认保留的库内现值 = 人工审定: 记依据, 之后的表决里它算一票 (aggregate.actor_basis, Q207)
                 sources = dict(actor.field_sources or {})
                 sources[basis_key(row.field)] = encode_basis(
@@ -1046,13 +1061,16 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
             await session.refresh(row)
             return row
 
-    async def adopt_actor_source(self, review_id: int) -> ActorFieldReview | None:
+    async def adopt_actor_source(self, review_id: int, *, batch: str | None = None) -> ActorFieldReview | None:
         """(fork) 人工 / 建议批量确认「这个站点页面就是这个演员」(演员资料来源待审的「是同一人」): 与 ``resolve_actor_field_review`` 对称的另一个方向.
 
         待审行结案 (``resolution='adopted'``); 这个站的身份判定记 ``accepted`` 并带 ``detail['adopted']`` 标记 (之后每次演员刮削按它认, 不会被
         重判成未采用, 见 ``resolve_site_results`` 的 ``adopted_sites``), 页面作品表对库里影片零重合 (``foreign``) 的判定不能靠它翻过来.
         不是来源待审 (``source:`` 开头) 抛 ``ValueError``; 不存在返回 ``None``; 已处理抛 ``ActorFieldAlreadyResolved``. 之后要排一次演员刮削 (按缓存) 才会并进字段."""
-        async with self._write_session() as session, reviewing(session, "review_actor") as keep:  # (fork)
+        async with (
+            self._write_session() as session,
+            reviewing(session, REVIEW_ACTOR, batch=batch, action=ADOPT_ACTION) as keep,  # (fork)
+        ):
             await acquire_write_lock(session)
             row = await session.get(ActorFieldReview, review_id)
             if row is None:
@@ -1072,6 +1090,8 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
             ).first()
             if record is not None and record.status == "foreign":
                 raise ValueError("这个站的页面作品与库里影片零重合, 不能确认是同一人")
+            if await _actor_scrape_running(session, row.actor_id):  # (fork)
+                raise ActorScrapeRunning
             await keep.watch("actor_field_reviews", review_id)
             await keep.watch("actors", row.actor_id)
             now = _utcnow()
@@ -1106,6 +1126,7 @@ __all__ = [
     "ALL_KINDS",
     "TAB_BY_KIND",
     "ActorFieldAlreadyResolved",
+    "ActorScrapeRunning",
     "GateState",
     "ReleaseFilter",
     "UnresolvedItem",

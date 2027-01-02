@@ -13,7 +13,8 @@
     "permission": {
       "title": "Agent permissions",
       "body": "The agent can perform every operation the built-in assistant can, and does so without approval. The skill instructs it to ask for your consent before any modifying operation, but that is a text-level constraint only. Use a model that follows instructions well; a careless one can lose data."
-    }
+    },
+    "copyFailed": "Copy failed; select the text and copy it manually"
   },
   "semantic": {
     "title": "Semantic search",

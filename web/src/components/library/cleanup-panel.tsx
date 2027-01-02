@@ -135,7 +135,9 @@ function RulesTab({ library, enabled, onDone }: TabProps) {
           {scanning ? (
             <Stack gap={6} align="center">
               <Loader size="sm" />
-              <Text size="sm">{t("cleanup.scanning")}</Text>
+              <Text size="sm">
+                {t(inventory?.scan_held ? "cleanup.scanHeld" : "cleanup.scanning")}
+              </Text>
               <Text size="xs" c="dimmed">
                 {t("cleanup.scanningHint")}
               </Text>

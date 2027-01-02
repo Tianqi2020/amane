@@ -7,6 +7,8 @@ import httpx2
 import pytest
 
 from amane.config import HotSettings
+from amane.db.repository import Repository
+from amane.enums import TaskType
 from amane.sr import gpu_guard
 from amane.sr.gpu_guard import GpuGate, GuardState, HttpOllamaApi, clear_gpu
 
@@ -110,3 +112,12 @@ async def test_unknown_local_state_is_not_free(
     gate = GpuGate(config, repo=None)  # pyright: ignore[reportArgumentType]
     assert await gate.wait(datetime.now().astimezone() + timedelta(hours=1), []) == expected
     assert (gate.busy_detail is not None) is (expected is not None)
+
+
+@pytest.mark.asyncio
+async def test_queued_tasks_of_held_types_do_not_keep_the_gpu_busy(repo: Repository) -> None:
+    """(Q556) 暂缓的类型 (如一直挂着的整理) 排队任务等的是放行, 不占 GPU."""
+    await repo.create_task(TaskType.ORGANIZE, {"library_id": 1})
+    held = HotSettings.model_validate({"worker": {"held_types": ["organize"]}})
+    assert not await GpuGate(held, repo).translation_busy()
+    assert await GpuGate(HotSettings.model_validate({"worker": {"held_types": []}}), repo).translation_busy()

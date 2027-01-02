@@ -7,12 +7,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence
 from datetime import date, timedelta
 from typing import TYPE_CHECKING
 
 from parsel import Selector
 
+from ..aggregate import unmask_guards
+from ..aggregate.actor_conflict_settle import library_birthday_unbacked  # (fork)
 from ..aggregate.actor_dup import normalize_id
 from ..aggregate.actor_identity import (
     CLAIM_HELD,
@@ -31,6 +34,7 @@ from ..aggregate.actor_identity import (
     identity_key,
     is_other_birthday,
     is_unnamed_page,
+    known_name_origins,
     second_source_tier,
     source_group,
     witness_group,
@@ -38,21 +42,32 @@ from ..aggregate.actor_identity import (
 from ..aggregate.actor_identity_rules import IdentityRules
 from ..aggregate.actor_merge import (
     ACTOR_MIN_INDEPENDENT_SOURCES,
+    CAST_CLEANED_SITES,
+    LEGACY_NFO_KEY,
     NON_INDEPENDENT_SITES,
     OFFICIAL_ACTOR_SITES,
+    corroborate_only,
+    is_role_name,
     site_group,
 )
 from ..aggregate.actor_overview_pick import has_facts, is_thin_overview
 from ..aggregate.actor_pair_settle import page_ref, pages_listing_both
 from ..aggregate.actor_second_evidence import Side, trusted_snapshots
-from ..aggregate.actor_unverified import ChainKind, other_owner_birthday, unbacked_generic_chain
-from ..aggregate.actor_vote import holds_level_figure  # (fork)
+from ..aggregate.actor_unverified import AUTO_UNVERIFIED, ChainKind, other_owner_birthday, unbacked_generic_chain
+from ..aggregate.actor_vote import heights_apart, holds_level_figure  # (fork)
 from ..aggregate.birthday_precision import PlaceholderTable, lone_new_year, table_from_entries
 from ..aggregate.birthday_slip import EARLY_DAY_SITES, SLIP_DAYS, days_apart
 from ..aggregate.cast_counter import MIN_NAME_PART
-from ..aggregate.cast_ruling import named_in, writing_key
+from ..aggregate.cast_ruling import is_stand_in, named_in, writing_key
 from ..aggregate.costar_gate import COMPLETE_CAST_SITES, weakly_supported
-from ..aggregate.edition_decision import evidence_snapshots, snapshot_kinds
+from ..aggregate.edition_decision import (
+    DEFAULT_TOLERANCE,
+    EditionFacts,
+    EditionTolerance,
+    conflicting_minutes,
+    evidence_snapshots,
+    snapshot_kinds,
+)
 from ..aggregate.engine import ARCHIVE_RESCUE_SITES, EDITION_COVER_SITES, void_rule_marks
 from ..aggregate.given_name import given_only
 from ..aggregate.identity import (
@@ -66,6 +81,7 @@ from ..aggregate.identity import (
 from ..aggregate.latest_stage_name import (
     LATER_MARK,
     ONE_OFF_MARK,
+    SHORT_NAME_MARK,
     may_have_newer_name,
     name_usage,
     overlapping_periods,
@@ -75,42 +91,76 @@ from ..aggregate.name_strength import is_generic_name, is_short_kana, is_weak_na
 from ..aggregate.rescue import MIN_COSTAR_GROUPS, CostarReason, RescueReason
 from ..aggregate.series_gate import not_a_series_reason
 from ..aggregate.special_edition import SPECIAL_EDITION_TAG
-from ..aggregate.stale import IDENTITY_MARK, STALE_MARK, retry_decision
-from ..aggregate.tunables import actor_settings  # (fork)
+from ..aggregate.stale import IDENTITY_MARK, REASON_NOT_FETCHED, STALE_MARK, retry_decision, stale_reason
+from ..aggregate.title_completion import is_truncated
+from ..aggregate.tunables import actor_settings, llm_settings, scraping_settings, unmask_settings  # (fork)
 from ..aggregate.unmask import (
-    UNRECOGNIZED_SCHOOL,
+    REFERENCE_METHODS,
+    SERIES_NAME_REASONS,
+    UNEQUAL_SOURCE_REASON,
+    UNRECOGNIZED_COUNT,
+    UNRECOGNIZED_GENERIC,
+    UNRECOGNIZED_LATIN,
+    UNRECOGNIZED_MARKS,
+    UNRECOGNIZED_NAME,
+    UNRECOGNIZED_PENDING,
+    UNRECOGNIZED_PLACE,
     UNRECOGNIZED_UNKNOWN,
     UNSEEN_REASON,
+    FieldUnmask,
     Lexicon,
+    UnmaskMethod,
+    UnmaskOptions,
     UnmaskSpan,
+    UnmaskStatus,
+    dmm_series_id_of,
     load_lexicon,
     new_rules_touch,
+    unmask_value,
 )
-from ..aggregate.unmask_llm import askable
+from ..aggregate.unmask_llm import (
+    UNMASK_REASK_REASON,
+    askable,
+    concerned,
+    keeps_open,
+    recorded_answer,
+    recorded_declined,
+    refused,
+)
 from ..config import HotSettings
 from ..crawlers.actor import ActorMetadata
 from ..crawlers.actor.avbase_credits import label_alias
 from ..crawlers.actor.minnano_overview import parse_minnano_overview
-from ..crawlers.editions import EditionKind
+from ..crawlers.editions import FORMAT_KINDS, EditionKind, marker_kind, strip_edition_markers
 from ..crawlers.models import FilmActor, MediaMetadata
 from ..crawlers.parsing import fold_number
+from ..crawlers.same_number import norm_text
+from ..crawlers.site_roles import RESCUE_SOURCE_IDS, STUDIO_OFFICIAL_SITES
 from ..db.actor_person import locked_fields_of
-from ..db.models import ActorFieldReviewStatus, CostarStatus
-from ..db.repos.actor_field_reviews import NAME_OVERLAP_FIELD
-from ..enums import ActorField, ActorGender, MetadataField, SiteName
+from ..db.models import ActorFieldReviewStatus, CostarStatus, FacetDedupStatus, FacetKind
+from ..db.repos.actor_field_reviews import AUTO_MAJORITY, NAME_OVERLAP_FIELD
+from ..enums import ActorField, ActorGender, Language, MetadataField, SiteName
 from ..lineage.first_layer import held_in_current
 from ..lineage.recompute import RESULTS, differs_movie_ids
+from ..lineage.rule_changes_movie import MOVIE_RULES_REPARSE
 from ..lineage.store import TRANSLATIONS, VALUES
 from ..lineage.translation_link import made_from_voided_text
-from ..media.cover_orient import digital_over_dvd_possible, is_dmm_dvd, is_dmm_normal, is_hd_host
-from ..media.duga_cover import DIFFERENT_PICTURE_NOTE, USED_NOTE
+from ..llm.translator import echoes_source
+from ..media.cover_orient import hd_cover_group, is_dmm_dvd, is_hd_host
+from ..media.duga_cover import DIFFERENT_PICTURE_NOTE, UNREADABLE_NOTE, USED_NOTE
+from ..media.pipeline import first_samples
+from ..media.placeholders import is_placeholder_url
 from ..parsing.bio_template import figures_only  # (fork)
-from ..parsing.bio_text import not_intro_tagline
+from ..parsing.bio_text import corrected_birthday, not_intro_tagline
 from ..parsing.duration import MGS_RUNTIME_SITES
+from ..release_version.detect import usable_snapshots
+from ..release_version.service import load_file_facts
+from ..sources.reparse import films_reparse_would_change
 from ..sources.reparse_actor import OLD_FILM_LIST_CAP
 from ..utils.dates import date_precision
+from ..utils.language import is_chinese_with_kana  # (fork)
 from ..utils.name_key import has_han_or_kana, match_key
-from ..utils.text import normalize_long_text
+from ..utils.text import normalize_long_text, strip_promo_boilerplate
 from . import actor_work_index
 from .actor_alias_clean import stored_minnano_page
 from .actor_avatar import borrowed_image_owner
@@ -351,12 +401,12 @@ async def _films_numbered(repo: Repository, found: Collection[str]) -> set[int]:
 
 
 async def _duga_compared(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
-    """现行封面记录里比过 DUGA 图、且结论可能因比对规则改变的片: 换上了, 或被判成不是同一张."""
+    """现行封面记录里比过 DUGA 图、且结论可能因比对规则改变的片: 换上了, 被判成不是同一张, 或图读不出没比成."""
     conn = await lineage.connection()
     async with conn.execute(
         f"SELECT DISTINCT number FROM {VALUES} WHERE superseded_by IS NULL AND field = 'thumb_urls' "
-        "AND (instr(steps, ?) > 0 OR instr(steps, ?) > 0)",
-        (USED_NOTE, DIFFERENT_PICTURE_NOTE),
+        "AND (instr(steps, ?) > 0 OR instr(steps, ?) > 0 OR instr(steps, ?) > 0)",
+        (USED_NOTE, DIFFERENT_PICTURE_NOTE, UNREADABLE_NOTE),
     ) as cursor:
         found = {str(number) for (number,) in await cursor.fetchall()}
     return await _films_numbered(repo, found)
@@ -411,28 +461,22 @@ async def split_hd_cover_films(repo: Repository) -> tuple[set[int], set[int]]:
     现用是高清图而高清候选都下过的照挑 (正面与 DMM 普通图不是同一幅的会换回普通图).
     现用是配信版、候选里有 DMM DVD 商品图的也挑 (正面不同的换回 DVD 封套), DVD 图没下过的归第二组."""
     films = [
-        (metadata_id, [url for url in urls if url.startswith("http")])
+        (metadata_id, http)
         async for metadata_id, urls in repo.iter_cover_urls()
-        if (any(map(is_hd_host, urls)) and any(map(is_dmm_normal, urls))) or any(map(is_dmm_dvd, urls))
+        if hd_cover_group(http := [url for url in urls if url.startswith("http")], ()) is not None
+        or any(map(is_hd_host, http))  # 现用已是高清图、别的都下过的要读缓存才知道
     ]
-    films = [
-        (metadata_id, urls)
-        for metadata_id, urls in films
-        if (any(map(is_hd_host, urls)) and any(map(is_dmm_normal, urls))) or digital_over_dvd_possible(urls)
-    ]
-
-    def needed(urls: list[str]) -> list[str]:
-        dvd = digital_over_dvd_possible(urls)
-        return [u for u in urls if is_hd_host(u) or (dvd and is_dmm_dvd(u))]
-
-    cached = await repo.cached_resource_urls([url for _, urls in films for url in needed(urls)])
+    cached = await repo.cached_resource_urls(
+        [url for _, urls in films for url in urls if is_hd_host(url) or is_dmm_dvd(url)]
+    )
     offline: set[int] = set()
     download: set[int] = set()
     for metadata_id, urls in films:
-        if all(url in cached for url in needed(urls)):
-            offline.add(metadata_id)
-        elif not is_hd_host(urls[0]) or digital_over_dvd_possible(urls):
-            download.add(metadata_id)
+        match hd_cover_group(urls, cached):
+            case "offline":
+                offline.add(metadata_id)
+            case "download":
+                download.add(metadata_id)
     return offline, download
 
 
@@ -483,6 +527,11 @@ async def _coverless_films(repo: Repository, lineage: LineageStore, sources: Sou
     }
 
 
+async def _sample_jacket_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork, Q625) 封套空着、有 DMM 剧照首张的片: 首张是不是本片封套要看图 (``cover_orient.sample_jacket``), 重算时按缓存判."""
+    return {metadata_id for metadata_id, stills in await repo.coverless_stills() if first_samples(stills)}
+
+
 async def _legacy_marked_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
     """有快照带没记理由的旧身份标记 (``identity.is_legacy_mark``) 的片."""
     return {
@@ -504,6 +553,10 @@ async def _rerun_gap_films(repo: Repository, lineage: LineageStore, sources: Sou
     return (merged | listed | await differs_movie_ids(lineage)) & set(await repo.live_metadata_ids())
 
 
+_REVIEW_CHAR = "幼"
+"""登记 unmask-review 改过词表填法的字."""
+
+
 def _unmask_changed(rows: Sequence[tuple[int, str, Sequence[Mapping[str, object]]]], lexicon: Lexicon) -> set[int]:
     found: set[int] = set()
     for metadata_id, original, spans in rows:
@@ -512,9 +565,13 @@ def _unmask_changed(rows: Sequence[tuple[int, str, Sequence[Mapping[str, object]
         for span in spans:
             options = span.get("options")
             unseen_single = span.get("reason") == UNSEEN_REASON and isinstance(options, list) and len(options) == 1
-            young = "幼" in str(span.get("fill") or "") and span.get("method") in ("lexicon", "context", "rule")
-            only_young = options == ["幼"] and span.get("status") == "review"
-            if span.get("reason") == UNRECOGNIZED_UNKNOWN or unseen_single or young or only_young:
+            char_filled = _REVIEW_CHAR in str(span.get("fill") or "") and span.get("method") in (
+                "lexicon",
+                "context",
+                "rule",
+            )
+            only_char = options == [_REVIEW_CHAR] and span.get("status") == "review"
+            if span.get("reason") == UNRECOGNIZED_UNKNOWN or unseen_single or char_filled or only_char:
                 found.add(metadata_id)
                 break
         else:
@@ -524,24 +581,28 @@ def _unmask_changed(rows: Sequence[tuple[int, str, Sequence[Mapping[str, object]
 
 
 async def _unmask_review_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
-    """现行打码还原记录里有旧的「没有能填的词」保留项、单一候选的「全库没见过」待审项 (现在要问模型)、按词表填的「幼」(#454 当时改成保留打码, 已由 ``unmask-school-restore`` 撤回) 的片, 与原文里有
-    切开打码段、新增的词、跨段填词能对上的打码处的片."""
+    """现行打码还原记录里有「没有能填的词」保留项、单一候选的「全库没见过」待审项 (要问模型)、词表 / 上下文 / 规则填的「幼」或只有它一个
+    候选的待审项的片, 与原文里有切开打码段、新增的词、跨段填词能对上的打码处的片."""
     rows = await repo.list_unmask_originals()
     return await asyncio.to_thread(_unmask_changed, rows, load_lexicon())
 
 
-def _askable_films(rows: Sequence[tuple[int, str, Sequence[Mapping[str, object]]]]) -> set[int]:
+def _askable_films(rows: Sequence[tuple[int, str, Sequence[Mapping[str, object]]]], min_fill: float) -> set[int]:
     return {
         metadata_id
         for metadata_id, _original, spans in rows
-        if any(askable(UnmaskSpan.model_validate(span)) for span in spans)
+        if any(askable(UnmaskSpan.model_validate(span), min_fill) for span in spans)
     }
 
 
 async def _unmask_scored_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
     """现行打码还原记录里有要问模型的待审处的片 (按各候选把握度重新定; 已填的处只有更高的把握度才换, 不用挑)."""
     rows = await repo.list_unmask_originals()
-    return await asyncio.to_thread(_askable_films, rows)
+    return await asyncio.to_thread(_askable_films, rows, unmask_settings().min_fill_confidence)
+
+
+_OLD_KEPT_BY_CONTENT = re.compile(r"涉及.*的字, 保留打码")
+"""记录里以「涉及…的字, 保留打码」为理由的处: 现行规则不给这个理由, 这些处按依据重算. 别的保留理由没有以「涉及」开头的."""
 
 
 def _school_kept(rows: Sequence[tuple[int, str, Sequence[Mapping[str, object]]]]) -> set[int]:
@@ -555,15 +616,269 @@ def _school_kept(rows: Sequence[tuple[int, str, Sequence[Mapping[str, object]]]]
                 and isinstance(options, list)
                 and len(options) == 1
             )
-            if span.get("reason") == UNRECOGNIZED_SCHOOL or unseen_single:
+            reason = span.get("reason")
+            if (isinstance(reason, str) and _OLD_KEPT_BY_CONTENT.match(reason)) or unseen_single:
                 found.add(metadata_id)
                 break
     return found
 
 
+_REFERENCE_METHODS = ("lexicon", "context", "rule", "evidence")
+
+
+def _reference_filled(rows: Sequence[tuple[int, str, Sequence[Mapping[str, object]]]]) -> set[int]:
+    return {
+        metadata_id
+        for metadata_id, _original, spans in rows
+        if any(span.get("status") == "applied" and span.get("method") in _REFERENCE_METHODS for span in spans)
+    }
+
+
+async def _unmask_reference_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(Q406) 现行打码还原记录里有按词表唯一 / 上下文 / 规则 / 同片证据直接填的处的片 (现在只作参考交大模型判)."""
+    rows = await repo.list_unmask_originals()
+    return await asyncio.to_thread(_reference_filled, rows)
+
+
+def _keep_open_films(rows: Sequence[tuple[int, str, Sequence[Mapping[str, object]]]], min_fill: float) -> set[int]:
+    found: set[int] = set()
+    for metadata_id, _original, spans in rows:
+        parsed = (UnmaskSpan.model_validate(span) for span in spans)
+        if any(keeps_open(span, min_fill) and askable(span, min_fill) for span in parsed):
+            found.add(metadata_id)
+    return found
+
+
+async def _unmask_keep_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(Q568) 现行打码还原记录里有没有可用候选的待审处的片: 没有任何候选、词表只给出盖不住紧挨汉字的一个候选、模型已把候选都否掉
+    (现在交大模型问是不是审查打码)."""
+    rows = await repo.list_unmask_originals()
+    return await asyncio.to_thread(_keep_open_films, rows, unmask_settings().min_fill_confidence)
+
+
+def _never_asked_films(rows: Sequence[tuple[int, str, Sequence[Mapping[str, object]]]]) -> set[int]:
+    return {
+        metadata_id
+        for metadata_id, _original, spans in rows
+        if any(
+            span.get("status") == UnmaskStatus.REVIEW.value
+            and span.get("reason") == UNRECOGNIZED_PENDING
+            and not span.get("options")
+            and not span.get("sources")
+            and not span.get("scores")
+            for span in spans
+        )
+    }
+
+
+async def _unmask_pending_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(Q406 追加) 现行打码还原记录里停着「判不出」待审处的片: 没有候选、没有来源写法、模型从没打过分 (清单 A-32, 装后交大模型重算)."""
+    rows = await repo.list_unmask_originals()
+    return await asyncio.to_thread(_never_asked_films, rows)
+
+
+def _same_rules_span(span: Mapping[str, object], min_fill: float, min_confidence: float) -> bool:
+    """这一处记录要不要重算: 等重问的; 待审没分数、且要问模型的; 待审记着分数、理由像没作答的; 模型填着字或判为保留、
+    记下的答复 (新旧格式都认, 见 ``recorded_answer``) 按现行门槛算没作答的 (运行时不沿用、要重问).
+
+    「待审、没分数、能问的处」一律挑中是近似: 迁移清掉没作答的分数时没留标记, 事后分不出这一处是被清过的还是本来就没问过;
+    多挑的只是重问一次 (问过的有留存答复可复用), 不会改动已定的内容. 不另加标记."""
+    if span.get("reason") == UNMASK_REASK_REASON:
+        return True
+    if span.get("status") == UnmaskStatus.REVIEW.value:
+        parsed = UnmaskSpan.model_validate(span)
+        if not parsed.scores:
+            return askable(parsed, min_fill)
+        said, _, _ = recorded_answer(parsed)
+        # 理由像没作答的都挑 (只在门槛下才算没作答的迁移不清, 运行时不沿用, 要重问); 有把握的唯一赢家、现行规则算作答的,
+        # 那次的分数照旧, 重算时按现行规则重新判
+        return refused(said) or concerned(said)
+    if span.get("method") != UnmaskMethod.LLM.value:
+        return False
+    return recorded_declined(UnmaskSpan.model_validate(span), min_fill, min_confidence)
+
+
+def _same_rules_recorded(
+    rows: Sequence[tuple[int, str, Sequence[Mapping[str, object]]]], min_fill: float, min_confidence: float
+) -> set[int]:
+    return {
+        metadata_id
+        for metadata_id, _original, spans in rows
+        if any(_same_rules_span(span, min_fill, min_confidence) for span in spans)
+    }
+
+
+_NOW_UNFILLED_REASONS = frozenset(
+    {unmask_guards.ASK_MODEL_REASON, unmask_guards.WEAK_KANA_REASON, unmask_guards.LETTER_DIGIT_REASON}
+)
+"""现行规则不直接给字、停在这几道上的处 (只露一个假名、交模型看、紧挨字母数字)."""
+
+
+def _no_longer_filled(
+    films: Sequence[tuple[int, Mapping[str, Mapping[str, object]], str | None, FieldUnmask]], options: UnmaskOptions
+) -> set[int]:
+    """``films`` = (条目 id, 来源快照, 本字段来源, 现行记录): 规则填着字的处里, 按现行规则在同一处重判已经不给字、
+    停在「只露一个假名」一类的片."""
+    lexicon = load_lexicon()
+    found: set[int] = set()
+    for metadata_id, raw, own, record in films:
+        if metadata_id in found:
+            continue
+        _, spans = unmask_value(record.original, raw, record.field, own, options, lexicon=lexicon)
+        now = {
+            (span.start, span.masked)
+            for span in spans
+            # 停在这几道上, 或走同片证据 (EVIDENCE) 的: 现行规则在那处不按词表唯一 / 上下文 / 规则直接给字
+            if (span.method is None and span.reason in _NOW_UNFILLED_REASONS) or span.method is UnmaskMethod.EVIDENCE
+        }
+        if any(
+            span.method in REFERENCE_METHODS
+            and span.method is not UnmaskMethod.EVIDENCE
+            and (span.start, span.masked) in now
+            for span in record.spans
+        ):
+            found.add(metadata_id)
+    return found
+
+
+_SAME_RULES_BATCH = 200
+"""挑片时一批读几部: 读完就判、判完就放, 不把全部来源快照攒在内存里."""
+
+
+async def _unmask_same_rules_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(清单 A-33) 登记 unmask-same-rules 要重算的片: 记录上看得出要重问的处 (``_same_rules_span``), 以及词表唯一 / 上下文 /
+    规则填着字、现行规则在那处已经不这样给字的处 (``_no_longer_filled``)."""
+    rows = await repo.list_unmask_originals()
+    hot = unmask_settings()
+    found = await asyncio.to_thread(_same_rules_recorded, rows, hot.min_fill_confidence, hot.min_confidence)
+    # 同片证据填的处 _no_longer_filled 不挑, 只有它的片不用读来源快照
+    methods = {method.value for method in REFERENCE_METHODS if method is not UnmaskMethod.EVIDENCE}
+    candidates = sorted(
+        {
+            metadata_id
+            for metadata_id, _original, spans in rows
+            if metadata_id not in found and any(span.get("method") in methods for span in spans)
+        }
+    )
+    options = UnmaskOptions(lexicon_auto=hot.lexicon_auto, maker_masks=hot.maker_masks)
+    for at in range(0, len(candidates), _SAME_RULES_BATCH):
+        batch = candidates[at : at + _SAME_RULES_BATCH]
+        records = await repo.list_unmask_records_map(batch)
+        metas = await repo.list_raws_with_sources(batch)  # 一批一次读, 不逐片查
+        films: list[tuple[int, Mapping[str, Mapping[str, object]], str | None, FieldUnmask]] = []
+        for metadata_id in batch:
+            meta = metas.get(metadata_id)
+            if meta is None:
+                continue
+            raw, field_sources = meta
+            for row in records.get(metadata_id, []):
+                if row.field is MetadataField.TAGS:
+                    continue
+                record = FieldUnmask(
+                    field=row.field,
+                    original=row.original,
+                    restored=row.restored,
+                    spans=[UnmaskSpan.model_validate(span) for span in row.spans],
+                )
+                films.append((metadata_id, raw, field_sources.get(str(row.field)), record))
+        found |= await asyncio.to_thread(_no_longer_filled, films, options)
+    return found
+
+
+_NO_WORD_REASONS = frozenset(
+    {
+        UNRECOGNIZED_GENERIC,
+        UNRECOGNIZED_LATIN,
+        UNRECOGNIZED_MARKS,
+        UNRECOGNIZED_NAME,
+        UNRECOGNIZED_PENDING,
+        UNRECOGNIZED_PLACE,
+        UNRECOGNIZED_UNKNOWN,
+        UNRECOGNIZED_COUNT,
+    }
+)
+"""词表里没有能填的词、也没有等长来源明文的 ● (``unmask._unrecognized`` 记的理由)."""
+
+
+async def _unmask_unequal_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(Q524) 现行打码还原记录里有词表没词可填、也没有等长来源明文的 ● (当泛指占位保留或判不出待审), 按库里快照重判后
+    同片别的来源在这处写了字数不同的明文的片 (现在进审核)."""
+    rows = await repo.list_unmask_originals()
+    candidates = {
+        metadata_id
+        for metadata_id, _original, spans in rows
+        if any(span.get("reason") in _NO_WORD_REASONS and set(str(span.get("masked") or "")) == {"●"} for span in spans)
+    }
+    lexicon = load_lexicon()
+    options = UnmaskOptions()
+    found: set[int] = set()
+    records = await repo.list_unmask_records_map(sorted(candidates))
+    for metadata_id in sorted(candidates):
+        meta = await repo.get_metadata(metadata_id)
+        if meta is None:
+            continue
+        for record in records.get(metadata_id, []):
+            if record.field is MetadataField.TAGS:
+                continue
+            own = (meta.field_sources or {}).get(str(record.field))
+            _, spans = unmask_value(record.original, meta.raw or {}, record.field, own, options, lexicon=lexicon)
+            if any(span.reason == UNEQUAL_SOURCE_REASON for span in spans):
+                found.add(metadata_id)
+                break
+    return found
+
+
+async def _unmask_official_series_films(
+    repo: Repository, lineage: LineageStore, sources: SourcesStore | None
+) -> set[int]:
+    """(Q524) 系列名的打码还原记录里还没填上、按库里快照与系列目录重判能取官方系列名的片."""
+    rows = await repo.list_unmask_originals()
+    candidates = {
+        metadata_id
+        for metadata_id, _original, spans in rows
+        if any(
+            span.get("status") != UnmaskStatus.APPLIED.value and set(str(span.get("masked") or "")) == {"●"}
+            for span in spans
+        )
+    }
+    options = UnmaskOptions()
+    lexicon = load_lexicon()
+    found: set[int] = set()
+    records = await repo.list_unmask_records_map(sorted(candidates))
+    for metadata_id in sorted(candidates):
+        series = [r for r in records.get(metadata_id, []) if r.field is MetadataField.SERIES]
+        meta = await repo.get_metadata(metadata_id) if series else None
+        if meta is None:
+            continue
+        dmm_series_id = dmm_series_id_of(meta.raw or {})
+        catalog = await repo.series_catalog_mgstage_name(dmm_series_id) if dmm_series_id else ""
+        for record in series:
+            own = (meta.field_sources or {}).get(str(record.field))
+            _, spans = unmask_value(
+                record.original, meta.raw or {}, record.field, own, options, lexicon=lexicon, catalog_name=catalog
+            )
+            if any(span.reason in SERIES_NAME_REASONS for span in spans):
+                found.add(metadata_id)
+    return found
+
+
+def _single_archive_tags(rows: Sequence[Mapping[str, object]]) -> bool:
+    return any(
+        item.get("status") == "applied" and item.get("grade") == "archive_single" and not item.get("manual")
+        for item in rows
+    )
+
+
+async def _single_archive_tag_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(Q500) 现行补回类别记录里有只凭一个第三方收录站补上的类别的片 (现在不补, 记待审)."""
+    rows = await repo.list_unmask_span_rows(tags=True)
+    found = {row.metadata_id for row in rows if _single_archive_tags(row.spans)}
+    return found & set(await repo.live_metadata_ids())
+
+
 async def _unmask_school_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
-    """现行打码还原记录里有「涉及学段、年龄或长相的字, 保留打码」的处 (现在照常还原), 或单一候选的「全库没见过」待审处
-    (其中涉及这类字的以前不问模型, 现在问) 的片."""
+    """现行打码还原记录里有「涉及…的字, 保留打码」的处 (``_OLD_KEPT_BY_CONTENT``, 按依据重算), 或单一候选的「全库没见过」
+    待审处 (交模型问) 的片."""
     rows = await repo.list_unmask_originals()
     return await asyncio.to_thread(_school_kept, rows)
 
@@ -647,8 +962,7 @@ async def _void_marked_films(repo: Repository, lineage: LineageStore, sources: S
 
 async def _catalog_cover_missed(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
     """DMM 最近一次没搜到、系列清单封面文件夹编号与商品编号不同的片."""
-    if sources is None:
-        raise RuntimeError("来源库未就绪, 规则重跑留到下次")  # 抛出 = 登记不记完成
+    sources = await _require_sources(sources)
     listed = await repo.catalog_mono_cover_numbers()
     missed = {number.upper() for _, number in await sources.latest_missed("dmm")}
     return await _films_numbered(repo, missed & listed)
@@ -740,6 +1054,46 @@ async def _voided_plot_films(repo: Repository, lineage: LineageStore, sources: S
         if made_from_voided_text(meta.plot, text, olds, outputs, required, optional):
             found.add(metadata_id)
     return found
+
+
+async def _echoed_translation_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork, Q480) 标题或简介是模型原样吐回的带假名原文的片.
+
+    两种依据: 现行译文记录的译文与送去的原文一字不差; 库里的简介 (标题只看有过标题译文记录的片, 不译标题的库里标题本来就是原文)
+    去掉空白与标点后与某站快照的原文一样."""
+    echoed: set[int] = set()
+    titled: set[int] = set()
+    for row in await lineage.rows(TRANSLATIONS):
+        field, metadata_id = str(row["field"]), row["metadata_id"]
+        if metadata_id is None or field not in (str(MetadataField.TITLE), str(MetadataField.PLOT)):
+            continue
+        if field == str(MetadataField.TITLE):
+            titled.add(int(metadata_id))
+        output = str(row["output"] or "")
+        if (
+            row["input_sha256"] == row["output_sha256"]
+            and echoes_source(output, output)
+            and not is_chinese_with_kana(output)  # 原文本来就是中文: 原样返回是对的
+        ):
+            echoed.add(int(metadata_id))
+    live: set[int] = set()
+    async for metadata_id, title, plot, raw in repo.iter_live_texts():
+        live.add(metadata_id)
+        # 不译简介 (翻译关着、简介不在翻译字段里、或简介要日文) 的库里, 简介与原文相同本来就对
+        llm = llm_settings()
+        translated = llm.enabled and MetadataField.PLOT in llm.translate_fields
+        plot_target = scraping_settings().field_language.get(MetadataField.PLOT)
+        values = [("plot", plot)] if translated and plot_target not in (None, Language.JP) else []
+        values += [("title", title)] if metadata_id in titled else []
+        for key, value in values:
+            texts = (snap.get(key) for snap in raw.values() if isinstance(snap, Mapping))
+            if value and any(
+                echoes_source(value, text) or echoes_source(value, strip_promo_boilerplate(text) or "")
+                for text in texts
+                if isinstance(text, str) and not is_chinese_with_kana(text)
+            ):
+                echoed.add(metadata_id)
+    return echoed & live
 
 
 _SPLIT_SLACK = 10
@@ -850,7 +1204,7 @@ async def _figures_only_overviews(repo: Repository, actor_ids: Sequence[int]) ->
 
 
 async def _lone_new_year_birthdays(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
-    """(fork) 某个站单独写着 1 月 1 日, 库内生日是它、只有年份或为空的. 与运行时 (``_demote_birthdays``) 一样只看可用的页:
+    """(fork) 某个站单独写着 1 月 1 日, 库内生日是它、只有年份或为空的. 与运行时 (``demote_birthdays``) 一样只看可用的页:
     身份核对没采用的 (``FOREIGN`` / ``HELD`` 等) 页面不算."""
     wanted = set(actor_ids)
     unused: dict[int, set[str]] = {}
@@ -1719,6 +2073,22 @@ async def series_evidence_films(repo: Repository) -> list[tuple[str, ContentType
     return found
 
 
+async def _edition_conflict_films(
+    repo: Repository,
+    lineage: LineageStore,
+    sources: SourcesStore | None,
+    tolerance: EditionTolerance = DEFAULT_TOLERANCE,
+) -> set[int]:
+    """(fork) 文件片长与网上每个来源都对不上的片 (``conflicting_minutes``): 要记版次待审."""
+    found: set[int] = set()
+    async for metadata_id, _tags, raw in repo.iter_live_raws():
+        facts = await load_file_facts(repo, metadata_id)
+        edition = EditionFacts(seconds=facts.seconds, height=facts.height, name=facts.name, tolerance=tolerance)
+        if conflicting_minutes(usable_snapshots(raw), edition) is not None:
+            found.add(metadata_id)
+    return found
+
+
 MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None], Awaitable[set[int]]]] = {
     "PR425-cast2": _costar_pages,
     "lineage-sources": _unmatched_records,
@@ -1743,10 +2113,13 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "cast-b23": _single_source_films,
     "series-title-a21": _shared_series_films,
     "unmask-option-scores": _unmask_scored_films,
+    "unmask-ask-reference": _unmask_reference_films,
+    "tag-single-archive": _single_archive_tag_films,
     "nfo-tags-unused": _nfo_sourced_tags,
     "mgstage-version-a08": _mgstage_films,
     "cast-page-seat": _single_page_films,
     "cast-page-entry-mismatch": _single_page_films,
+    "edition-file-conflict": _edition_conflict_films,
     "disc-before-streaming": _disc_before_streaming_films,
     "dmm-catalog-dvd-cid": _catalog_dvd_missed,
     "rejudge-void-stale-marks": _void_marked_films,
@@ -1755,6 +2128,7 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "cover-hd-first": _hd_cover_films,
     "cover-hd-first-download": _hd_cover_download_films,
     "portrait-cover-rescue": _coverless_films,
+    "sample-picture-jacket": _sample_jacket_films,
     "costar-given-full": _given_cast_films,
     "costar-cast-notes": _noted_page_costar_films,
     "costar-group-notes": _noted_page_costar_films,
@@ -1762,6 +2136,12 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "cast-same-seat": _two_group_single_films,
     "cast-romaji-credit": _romaji_credit_films,
     "rescue-reissue-page": _rescue_reissue_films,
+    "translate-echo": _echoed_translation_films,
+    "unmask-keep-exit": _unmask_keep_films,
+    "unmask-unequal-source": _unmask_unequal_films,
+    "unmask-official-series": _unmask_official_series_films,
+    "unmask-pending-reask": _unmask_pending_films,
+    "unmask-same-rules": _unmask_same_rules_films,
 }
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
     "actor-films-cap-rest": _truncated_sougouwiki,
@@ -1835,14 +2215,22 @@ ACTOR_TARGETS["actor-id-vote"] = _split_page_ids
 
 
 async def movie_targets(
-    rule_ids: Collection[str], repo: Repository, lineage: LineageStore, sources: SourcesStore | None
+    rule_ids: Collection[str],
+    repo: Repository,
+    lineage: LineageStore,
+    sources: SourcesStore | None,
+    *,
+    edition_tolerance: EditionTolerance = DEFAULT_TOLERANCE,
 ) -> set[int]:
     """这几条影片登记影响的影片 id."""
     if unknown := set(rule_ids) - MOVIE_TARGETS.keys():
         raise ValueError(f"这些登记没有写怎么挑受影响的影片: {'、'.join(sorted(unknown))}")
     found: set[int] = set()
     for rule_id in rule_ids:
-        found |= await MOVIE_TARGETS[rule_id](repo, lineage, sources)
+        if MOVIE_TARGETS[rule_id] is _edition_conflict_films:  # 按设置里的版次容差挑
+            found |= await _edition_conflict_films(repo, lineage, sources, edition_tolerance)
+        else:
+            found |= await MOVIE_TARGETS[rule_id](repo, lineage, sources)
     return found
 
 
@@ -1951,3 +2339,507 @@ async def _followed_avatars(repo: Repository, actor_ids: Sequence[int]) -> set[i
 
 
 ACTOR_TARGETS["actor-avatar-follows-link"] = _followed_avatars
+
+
+async def _q319_conflicts(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 编号与采用页给的值不全相同的、有认领页记录的、有没采用但网址还链着的页的演员."""
+    found: set[int] = set()
+    for pick in (_split_page_ids, _claim_held_actors, _unadopted_page_links):
+        found |= await pick(repo, actor_ids)
+    return found
+
+
+ACTOR_TARGETS["actor-q319-conflicts"] = _q319_conflicts
+
+
+async def _hmv_cast_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork) 库里 HMV 快照带出演者的片 (清单 A-39): 只有这些片的名单可能靠 HMV 一家进人."""
+    return {
+        metadata_id
+        async for metadata_id, _, raw in repo.iter_live_raws()
+        if any(
+            corroborate_only(key) and isinstance(snapshot, Mapping) and snapshot.get("actors")
+            for key, snapshot in (raw or {}).items()
+        )
+    }
+
+
+MOVIE_TARGETS["costar-hmv-corroborate"] = _hmv_cast_films
+
+
+async def _sougou_work_entry_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork, Q522) sougouwiki 演员页快照记了作品条目里其他出演者的演员: 只有这些页要用存着的原文重读 (漏掉的「?」新建链接名字)."""
+    return {
+        actor.id
+        for actor in await repo.get_actors(actor_ids)
+        if actor.id is not None
+        and isinstance(page := (actor.raw or {}).get(SiteName.SOUGOUWIKI), Mapping)
+        and page.get("film_costars")
+    }
+
+
+ACTOR_TARGETS["actor-q522-sougou-add-links"] = _sougou_work_entry_pages
+
+
+async def _q529_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork, Q529) 有 minnano / DMM 女优页快照的演员 (重读别名与读音)."""
+    return {
+        actor.id
+        for actor in await repo.get_actors(actor_ids)
+        if actor.id is not None and {SiteName.MINNANO, SiteName.DMM} & set(actor.raw or {})
+    }
+
+
+ACTOR_TARGETS["actor-q529-profile-fields"] = _q529_pages
+
+
+async def _q529_doubtful_fanza(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork, Q529) 库里女优编号从没以她本人的名字署过名、而别的官方编号署过的演员: 要取库里编号的 DMM 女优页核对 (存疑的记待审,
+    ``handlers/actor_scrape._fanza_doubt``; 口径两边一致)."""
+    accepted: dict[int, set[str]] = {}
+    for row in await repo.list_actor_identity_records():
+        if row.status == SiteStatus.ACCEPTED and row.site != SiteName.DMM:
+            accepted.setdefault(row.actor_id, set()).add(row.site)
+    found: set[int] = set()
+    for actor in await repo.get_actors(actor_ids):
+        if actor.id is None or not (kept := normalize_id("fanza", (actor.provider_ids or {}).get("fanza"))):
+            continue
+        names = [actor.name, *await repo.get_actor_aliases(actor.id)]
+        for site in accepted.get(actor.id, ()):
+            page = (actor.raw or {}).get(site)
+            if isinstance(page, Mapping) and isinstance(name := page.get("name"), str):
+                names.append(name)
+        credited = await repo.get_actor_credit_ids(actor.id, names)
+        if credited and kept not in credited and kept not in await repo.get_actor_recorded_dmm_ids(actor.id):
+            found.add(actor.id)
+    return found
+
+
+ACTOR_TARGETS["actor-q529-fanza-check"] = _q529_doubtful_fanza
+
+
+async def _q535_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork, Q535) 官方署名全是占位 / 只写名 / 角色名形态而别的来源写着别人的片, 与网上名单里有连写共演名的片."""
+    found: set[int] = set()
+    async for metadata_id, _, raw in repo.iter_live_raws():
+        official: set[str] = set()
+        others: set[str] = set()
+        joined = False
+        for key, snapshot in (raw or {}).items():
+            site = key.split(":", 1)[0]
+            if site == LEGACY_NFO_KEY or not isinstance(snapshot, Mapping):
+                continue
+            names = [str(a.get("name") or "") for a in snapshot.get("actors") or () if isinstance(a, Mapping)]
+            (official if site in OFFICIAL_ACTOR_SITES else others).update(n for n in names if n)
+            joined = joined or (site in CAST_CLEANED_SITES and any("・" in n or "･" in n for n in names))
+        stand_ins = bool(official) and all(is_role_name(n) or is_stand_in(n) for n in official)
+        if joined or (stand_ins and others - official):
+            found.add(metadata_id)
+    return found
+
+
+MOVIE_TARGETS["cast-q535-stand-in"] = _q535_films
+
+
+async def _xslist_birthday_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork, Q538) xslist 页给了生日的演员."""
+    return {
+        actor.id
+        for actor in await repo.get_actors(actor_ids)
+        if actor.id is not None
+        and isinstance(page := (actor.raw or {}).get(SiteName.XSLIST), Mapping)
+        and page.get("birthday")
+    }
+
+
+ACTOR_TARGETS["actor-q538-xslist-birthday"] = _xslist_birthday_pages
+
+
+async def _q527_overviews(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork, Q527) 简介只有名字、身材、日期、出道引退一栏的, 与取自 minnano 而不成介绍、不含经历事实的."""
+    found = await _figures_only_overviews(repo, actor_ids)
+    for actor in await repo.get_actors(actor_ids):
+        text = actor.overview
+        if actor.id is None or not text or (actor.field_sources or {}).get("overview") != SiteName.MINNANO:
+            continue
+        if is_thin_overview(text) and not has_facts(text):
+            found.add(actor.id)
+    return found
+
+
+ACTOR_TARGETS["actor-q527-bio"] = _q527_overviews
+
+
+async def _q566_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork, Q566) 身份待审里的同号候选标题只差版次附注的片: 按现行挑法重刮."""
+    found: set[int] = set()
+    for review in await repo.list_pending_identity_reviews():
+        titles = {
+            norm_text(strip_edition_markers(parts[4]))
+            for row in review.differences or []
+            if len(parts := str(row.get("online") or "").split(" / ", 4)) == 5
+        }
+        if review.metadata_id is not None and len(titles) == 1 and len(review.differences or []) > 1:
+            found.add(review.metadata_id)
+    return found
+
+
+MOVIE_TARGETS["film-q566-editions"] = _q566_films
+
+
+async def _q517_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork, Q517) 共演记录写明「已在名单里」而照旧保留的片 (零交集反证或认不出是本片)."""
+    return await repo.costar_films_basis_contains("已在名单里")
+
+
+MOVIE_TARGETS["cast-q517-strangers"] = _q517_films
+
+
+async def _q531_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork, Q531) 有资料页简介写明生日改正的, 与各站身高相差到进审核门槛 (设置 ``height_review_gap_cm``) 的演员."""
+    gap = actor_settings().height_review_gap_cm
+    found: set[int] = set()
+    for actor in await repo.get_actors(actor_ids):
+        pages = [page for page in (actor.raw or {}).values() if isinstance(page, Mapping)]
+        heights = [h for page in pages if isinstance(h := page.get("height"), int)]
+        if actor.id is not None and (
+            any(corrected_birthday(str(page.get("overview") or "")) for page in pages)
+            or (heights and max(heights) - min(heights) >= gap)
+        ):
+            found.add(actor.id)
+    return found
+
+
+ACTOR_TARGETS["actor-q531-stated-dissent"] = _q531_pages
+
+
+async def _q600_labels(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork, Q600) 头像来源记号指着一张图也没留下的站的演员 (手填的除外)."""
+    found: set[int] = set()
+    for actor in await repo.get_actors(actor_ids):
+        origin = (actor.field_sources or {}).get("image_urls")
+        if actor.id is None or not origin or not actor.image_urls or origin.split(":", 1)[0] == "manual":
+            continue
+        page = _stored_snapshot((actor.raw or {}).get(origin))
+        if page is None or not set(page.image_urls) & set(actor.image_urls):
+            found.add(actor.id)
+    return found
+
+
+ACTOR_TARGETS["actor-q600-avatar-label"] = _q600_labels
+
+
+async def _q595_unchecked(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork, Q595) 性别已知而判定记录里还有 ``unchecked`` 站的演员."""
+    unchecked = {row.actor_id for row in await repo.list_actor_identity_records() if row.status == SiteStatus.UNCHECKED}
+    return {
+        actor.id
+        for actor in await repo.get_actors([i for i in actor_ids if i in unchecked])
+        if actor.id is not None and actor.gender is not ActorGender.UNKNOWN
+    }
+
+
+ACTOR_TARGETS["actor-q595-gender-settled"] = _q595_unchecked
+
+
+async def _q567_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork, Q567) 共演待审因「有反证 / 发行早于出道 / 只有镜像站写」挂着的片 (按现行规则重判, 定不定得下由规则决定)."""
+    return await repo.costar_films_pending(("page_counter", "before_debut", "mirror_unchecked"))
+
+
+MOVIE_TARGETS["cast-q567-counter"] = _q567_films
+
+
+async def _page_seat_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork) 名单上有人的资料页列了本片, 另有名单外的人只有一个来源的页面列了 (``cast_ruling._seat_held`` 可能拦下的补入)."""
+    return await repo.films_with_page_only_outsiders()
+
+
+MOVIE_TARGETS["cast-page-same-seat"] = _page_seat_films
+
+
+_ANGLE_WORD = re.compile(r"<[A-Za-z][^<>]{0,30}>")
+
+
+async def _lost_angle_words(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork, Q528) 现行译文记录里有、库里简介缺了的尖括号词 (以前当网页标签删掉了) 的片."""
+    wanted: dict[int, set[str]] = {}
+    for row in await lineage.rows(TRANSLATIONS, {"field": str(MetadataField.PLOT)}):
+        if (metadata_id := row["metadata_id"]) is None:
+            continue
+        kept = normalize_long_text(str(row["output"] or "")) or ""
+        if words := set(_ANGLE_WORD.findall(kept)):
+            wanted.setdefault(int(metadata_id), set()).update(words)
+    live = set(await repo.live_metadata_ids())
+    found: set[int] = set()
+    for meta in await repo.get_metadata_by_ids(sorted(live & wanted.keys())):
+        if meta.id is not None and meta.plot and any(word not in meta.plot for word in wanted[meta.id]):
+            found.add(meta.id)
+    return found
+
+
+MOVIE_TARGETS["angle-word-restore"] = _lost_angle_words
+
+
+def _films_reparse_changes(
+    rule_id: str,
+) -> Callable[[Repository, LineageStore, SourcesStore | None], Awaitable[set[int]]]:
+    """(fork) 这条登记要重新解析的来源里, 现行解析会读出不同取值的片."""
+
+    async def pick(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+        if sources is None:
+            return set()
+        live = {metadata_id async for metadata_id, _, _ in repo.iter_live_raws()}
+        return await films_reparse_would_change(sources, MOVIE_RULES_REPARSE[rule_id], live)
+
+    return pick
+
+
+async def _part7a_aggregate_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork) 有存档 MGS 评分、官网图名带编号的 nagae 快照、或标题带蓝光 / 租赁标记的快照的片."""
+    out: set[int] = set()
+    async for metadata_id, _, raw in repo.iter_live_raws():
+        for key, snapshot in (raw or {}).items():
+            if not isinstance(snapshot, Mapping):
+                continue
+            site = key.split(":", 1)[0]
+            if (
+                (site == "wayback_mgstage" and snapshot.get("score") is not None)
+                or site == "nagae"
+                or marker_kind(snapshot.get("title")) in FORMAT_KINDS
+                or (site in STUDIO_OFFICIAL_SITES and is_truncated(str(snapshot.get("title") or "")))
+            ):
+                out.add(metadata_id)
+                break
+    return out
+
+
+MOVIE_TARGETS["part7a-parsers"] = _films_reparse_changes("part7a-parsers")
+MOVIE_TARGETS["part7a-aggregate"] = _part7a_aggregate_films
+MOVIE_TARGETS["part7a-reparse-gaps"] = _films_reparse_changes("part7a-reparse-gaps")
+
+
+async def _placeholder_covered_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork, Q573) 首张封面 / 海报网址下不出图、而第二层记过这个字段有过别的首选网址的片 (能不能换回由 ``restored_images`` 定)."""
+    conn = await lineage.connection()
+    earlier: dict[tuple[str, str, str], set[str]] = {}
+    async with conn.execute(
+        f"SELECT number, variant, field, value FROM {VALUES} "
+        "WHERE field IN ('thumb_urls', 'poster_urls') AND item_index = 0 AND value IS NOT NULL"
+    ) as cursor:
+        async for number, variant, field, value in cursor:
+            earlier.setdefault((number, variant, field), set()).add(json.loads(value))
+    doubtful: dict[int, set[str]] = {}
+    async for metadata_id, number, variant, thumb, poster in repo.iter_live_covers():
+        for field, url in (("thumb_urls", thumb), ("poster_urls", poster)):
+            if url and url.startswith("http") and earlier.get((number, variant, field), set()) - {url}:
+                doubtful.setdefault(metadata_id, set()).add(url)
+    fine = await repo.urls_with_image({url for urls in doubtful.values() for url in urls})
+    return {
+        metadata_id
+        for metadata_id, urls in doubtful.items()
+        if any(is_placeholder_url(u) or u not in fine for u in urls)
+    }
+
+
+MOVIE_TARGETS["part7a-placeholder-cover"] = _placeholder_covered_films
+
+
+async def _q525_short_names(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork, Q525) 现名之后的单人作品署通用短名、会提现名待审的演员."""
+    await _require_work_index()
+    updater = StageNameUpdater(repo, HotSettings())
+    unsure = await _other_solo_names(repo, actor_ids)
+    found: set[int] = set()
+    for actor in await repo.get_actors(actor_ids):
+        if actor.id is None or actor.id not in unsure:
+            continue
+        raw = dict(actor.raw or {})
+        if (page := await _stored_name_page(actor.id, raw.get(str(SiteName.AVBASE)))) is not None:
+            raw[str(SiteName.AVBASE)] = page
+        sougouwiki = _stored_snapshot(raw.get(str(SiteName.SOUGOUWIKI)))
+        current = await updater.latest_name(actor.model_copy(update={"raw": raw}), sougouwiki)
+        if current is not None and SHORT_NAME_MARK in current.basis:
+            found.add(actor.id)
+    return found
+
+
+ACTOR_TARGETS["actor-q525-short-name"] = _q525_short_names
+
+
+async def _q587_heights(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork, Q587) 身高按多数自动结案、别的来源给的身高差到了进审核门槛的演员."""
+    wanted = set(actor_ids)
+    gap = HotSettings().actor_scraping.height_review_gap_cm
+    return {
+        row.actor_id
+        for row in await repo.list_actor_field_reviews()
+        if row.actor_id in wanted
+        and row.field == "height"
+        and row.resolution == AUTO_MAJORITY
+        and heights_apart(row.candidates, gap)
+    }
+
+
+ACTOR_TARGETS["actor-q587-height-majority"] = _q587_heights
+
+
+async def _q329_marked_fallbacks(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork, Q329) 兜底站快照带着「没取到」记号的片."""
+    found: set[int] = set()
+    async for metadata_id, _tags, raw in repo.iter_live_raws():
+        if any(
+            key.split(":", 1)[0] in RESCUE_SOURCE_IDS
+            and isinstance(snap, Mapping)
+            and stale_reason(snap) == REASON_NOT_FETCHED
+            for key, snap in raw.items()
+        ):
+            found.add(metadata_id)
+    return found
+
+
+MOVIE_TARGETS["movie-q329-unasked-fallback"] = _q329_marked_fallbacks
+
+
+async def _q334_substituted_seats(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork, Q334) 片页里某个混着两个人的资料页所在的站拿乙顶了甲位置的片."""
+    return await repo.substituted_seat_films()
+
+
+MOVIE_TARGETS["movie-q334-substituted-seat"] = _q334_substituted_seats
+
+
+async def _q320_closed_record_text(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork, Q320) 来源已按「无证据」结案、身份记录还写着「请人核对」的演员."""
+    asking = {(r.actor_id, r.site) for r in await repo.list_actor_identity_records() if "请人核对" in r.reason}
+    closed = {
+        row.actor_id
+        for row in await repo.list_actor_field_reviews()
+        if row.resolution in AUTO_UNVERIFIED and (row.actor_id, row.field.partition(":")[2]) in asking
+    }
+    return closed & set(actor_ids)
+
+
+ACTOR_TARGETS["actor-q320-record-text"] = _q320_closed_record_text
+
+
+async def _q530_borrowed_images(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork, Q530) gfriends 图片文件名是另一位演员 (含别名互写但生日年份差得远) 的演员."""
+    found: set[int] = set()
+    for actor in await repo.get_actors(sorted(actor_ids)):
+        assert actor.id is not None
+        page = _stored_snapshot((actor.raw or {}).get(SiteName.GFRIENDS))
+        if page is not None and await borrowed_image_owner(
+            repo, actor, page, aliases=await repo.get_actor_aliases(actor.id)
+        ):
+            found.add(actor.id)
+    return found
+
+
+ACTOR_TARGETS["actor-q530-borrowed-image"] = _q530_borrowed_images
+
+
+async def _q325_rescue_and_remaster(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork, Q325) 带着片名总时数当片长、被打了身份标记的快照, 或混着重制版与原版两种快照的片."""
+    found: set[int] = set()
+    async for metadata_id, _tags, raw in repo.iter_live_raws():
+        titles = [(snap, str(snap.get("title") or "")) for snap in raw.values() if isinstance(snap, Mapping)]
+        remaster = {"リマスター" in title for _, title in titles if title}
+        marked = any(
+            snap.get(IDENTITY_MARK)
+            and (hours := re.search(r"全\s*(\d{1,2})\s*時間", title))
+            and snap.get("runtime") == int(hours[1]) * 60
+            for snap, title in titles
+        )
+        if marked or remaster == {True, False}:
+            found.add(metadata_id)
+    return found
+
+
+MOVIE_TARGETS["movie-q325-rescue-remaster"] = _q325_rescue_and_remaster
+
+
+async def _q603_official_compilation(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork, Q603) 片商官网快照标了「総集編」的片."""
+    found: set[int] = set()
+    async for metadata_id, _tags, raw in repo.iter_live_raws():
+        if any(
+            key.split(":", 1)[0] in STUDIO_OFFICIAL_SITES
+            and isinstance(snap, Mapping)
+            and any("総集編" in str(tag) for tag in snap.get("tags") or ())
+            for key, snap in raw.items()
+        ):
+            found.add(metadata_id)
+    return found
+
+
+MOVIE_TARGETS["movie-q603-official-compilation"] = _q603_official_compilation
+
+
+async def _q526_unbacked_birthday(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork, Q526) 库里生日只有只凭名字采用的页面写着、作品核对通过的页面写别的日期的演员."""
+    confirmed: dict[int, set[str]] = {}
+    for record in await repo.list_actor_identity_records():
+        if record.evidence == Evidence.CONFIRMED:
+            confirmed.setdefault(record.actor_id, set()).add(record.site)
+    found: set[int] = set()
+    for actor in await repo.get_actors(sorted(actor_ids)):
+        assert actor.id is not None
+        if actor.birthday is None:
+            continue
+        pages = {
+            site: str(page.birthday)
+            for site, raw in (actor.raw or {}).items()
+            if (page := _stored_snapshot(raw)) is not None and page.birthday
+        }
+        evidence = dict.fromkeys(confirmed.get(actor.id, ()), Evidence.CONFIRMED)
+        if library_birthday_unbacked(str(actor.birthday), pages, evidence):
+            found.add(actor.id)
+    return found
+
+
+ACTOR_TARGETS["actor-q526-unbacked-birthday"] = _q526_unbacked_birthday
+
+
+async def _b07_second_source_rename(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork, B-07) 现名是按单人作品时间自动改来的演员: 新名只有一个独立来源的要改回."""
+    rows, _ = await repo.list_facet_dedup_reviews(
+        statuses=[FacetDedupStatus.AUTO_MERGED], kind=FacetKind.ACTOR, limit=100_000
+    )
+    renamed = {
+        r.decided_canonical
+        for r in rows
+        if len(r.names) == 2 and r.names[1] == r.decided_canonical and "单人作品 (含素人)" in r.reason
+    }
+    return {a.id for a in await repo.get_actors(sorted(actor_ids)) if a.id is not None and a.name in renamed}
+
+
+ACTOR_TARGETS["actor-b07-second-source"] = _b07_second_source_rename
+
+
+async def _q327_self_alias_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork, Q327) 有一页只填空、这页带 DMM 女优编号、页面主名是只由本站 (同一来源组) 记过的别名的演员."""
+    wanted = set(actor_ids)
+    filled: dict[int, set[str]] = {}
+    for record in await repo.list_actor_identity_records():
+        if record.actor_id in wanted and (record.detail or {}).get(FILL_ONLY):
+            filled.setdefault(record.actor_id, set()).add(record.site)
+    found: set[int] = set()
+    for actor in await repo.get_actors(sorted(filled)):
+        if actor.id is None:
+            continue
+        raw = (actor.raw or {}).items()
+        stored = {site: page for site, snapshot in raw if (page := _stored_snapshot(snapshot)) is not None}
+        origins = known_name_origins(await repo.get_actor_aliases(actor.id), stored)
+        for site in filled[actor.id]:
+            page = stored.get(site)
+            if page is None or not page.name or not (page.provider_ids or {}).get("fanza"):
+                continue
+            key = identity_key(page.name)
+            origin = {s for alias, sites in origins.items() if identity_key(alias) == key for s in sites}
+            if origin and all(source_group(s) == source_group(site) for s in origin):
+                found.add(actor.id)
+    return found
+
+
+ACTOR_TARGETS["actor-q327-self-alias-dmm-page"] = _q327_self_alias_pages

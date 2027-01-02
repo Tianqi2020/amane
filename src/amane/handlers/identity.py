@@ -4,7 +4,7 @@ import dataclasses
 from collections.abc import Collection, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
-from ..aggregate.identity import FALLBACK_DIMENSION, RESCUE_UNVERIFIED_DIMENSION
+from ..aggregate.identity import FALLBACK_DIMENSION, RESCUE_UNVERIFIED_DIMENSION, USER_WITNESS_BASIS
 from ..aggregate.identity_corroboration import corroborating_sites  # (fork)
 from ..aggregate.reconcile import DifferenceReason
 from ..crawlers.same_number import UNDECIDED_DIMENSION
@@ -58,7 +58,10 @@ WITNESS_OVERRIDE_PREFIX = "用户文件的证据推翻了网上来源的多数"
 """(旧记录) 用户文件证据参与站级核对留下的待审理由的开头 (站级部分的一行); 现在不再产生, 只为认得旧待审行."""
 UNVERIFIED_REASON_PREFIX = "兜底来源"
 """主链全部落空、兜底结果没有参照也没凑够独立佐证时的待审理由开头 (站级部分的一行)."""
+USER_UNMATCHED_PREFIX = "你手改的"
+"""(fork, Q591) 手改锁定的值与所有来源都对不上时待审理由的开头 (站级部分的一行)."""
 _SITE_REASON_PREFIXES = (
+    USER_UNMATCHED_PREFIX,
     SOURCE_REASON_PREFIX,
     FALLBACK_REASON_PREFIX,
     WITNESS_CONFLICT_PREFIX,
@@ -85,6 +88,7 @@ _DIMENSION_LABEL = {
     "runtime": "时长",
     "actors": "演员",
     "title": "标题",
+    "maker": "片商",
     FALLBACK_DIMENSION: "兜底放行",
     RESCUE_UNVERIFIED_DIMENSION: "兜底结果未印证",
     UNDECIDED_DIMENSION: "同号多部未定",
@@ -104,11 +108,17 @@ def source_identity_finding(
     fallback_sites: list[str] = []
     unverified_sites: list[str] = []
     undecided_sites: list[str] = []
+    user_sites: list[str] = []
+    user_fields: list[str] = []
     differences: list[dict[str, Any]] = []
     for item in disputes:
         dimensions: list[str] = list(item.get("dimensions", []))
         differences.extend(dict(row) for row in item.get("differences", []))
         main = "、".join(item.get("conflicts_with", []))
+        if item.get("basis") == USER_WITNESS_BASIS:  # (fork, Q591)
+            user_sites.append(item["site"])
+            user_fields.extend(_DIMENSION_LABEL.get(d, d) for d in dimensions)
+            continue
         if RESCUE_UNVERIFIED_DIMENSION in dimensions:
             unverified_sites.append(item["site"])
             continue
@@ -122,6 +132,11 @@ def source_identity_finding(
         main = main or "其余来源"
         parts.append(f"{item['site']} 与 {main} 不是同一部 ({labels})")
     lines = []
+    if user_sites:
+        lines.append(
+            f"{USER_UNMATCHED_PREFIX}{'、'.join(dict.fromkeys(user_fields)) or '字段'}与所有来源都对不上 ({'、'.join(user_sites)}): "
+            "各来源的值照常使用, 锁定的字段保持你改的值; 是同一部就选「是网上那部」, 不是就改番号重刮"
+        )
     if parts:
         lines.append(f"{SOURCE_REASON_PREFIX}, 没有足够把握判断哪边对: " + "; ".join(parts))
     if fallback_sites:

@@ -1,6 +1,6 @@
 #!/usr/bin/env pwsh
 # Windows-only: build Amane/ with PyInstaller (onedir) + Native AOT tray/supervisor.
-# Not for macOS/Linux. Expects: Windows, .venv with pyinstaller, web/dist built, .NET 8 SDK.
+# Not for macOS/Linux. Expects: Windows, .venv with pyinstaller, web/dist built, .NET 10 SDK.
 # Prefer: just windows-app (sync + frontend build + this script).
 #
 # Env:
@@ -37,7 +37,7 @@ if (-not (Test-Path (Join-Path $Root "assets\app.ico"))) {
 }
 
 if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) {
-    Write-Error "dotnet SDK missing (need .NET 8+ for Native AOT)"
+    Write-Error "dotnet SDK missing (need .NET 10+ for Native AOT)"
     exit 1
 }
 
@@ -110,12 +110,14 @@ if ($LASTEXITCODE -ne 0 -or -not $Version) {
 }
 
 $ShellOut = Join-Path $Work "shell"
+# MSBuild 只认 SemVer: PEP 440 的预发布版本号 (1.0.0rc1) 要写成 1.0.0-rc1.
+$ShellVersion = $Version -replace '^(\d+\.\d+\.\d+)(a|b|rc)(\d+)$', '$1-$2$3'
 dotnet publish (Join-Path $Root "winapp\Amane.csproj") `
     -c Release `
     -r win-x64 `
     --self-contained `
     -o $ShellOut `
-    /p:Version="$Version"
+    /p:Version="$ShellVersion"
 if ($LASTEXITCODE -ne 0) {
     Write-Error "dotnet publish failed"
     exit 1

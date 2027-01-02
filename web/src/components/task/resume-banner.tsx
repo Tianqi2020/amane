@@ -81,6 +81,19 @@ export function ResumeBanner() {
   if (!data?.pending) return null;
 
   const decide = (action: TaskResumeRequest["action"]) => mutation.mutate({ body: { action } });
+  // (fork) 重新开始会清审核、解锁、重提整理且撤不回, 先确认.
+  const restart = async () => {
+    const ok = await confirm({
+      title: t("resume.restartTitle"),
+      message: t("resume.restartMessage", {
+        scrape: data.scrape ?? 0,
+        organize: data.organize ?? 0,
+        refresh: data.refresh ?? 0,
+      }),
+      confirmLabel: t("resume.restart"),
+    });
+    if (ok) decide("restart");
+  };
   const discard = async () => {
     const ok = await confirm({
       title: t("resume.discardTitle"),
@@ -105,6 +118,16 @@ export function ResumeBanner() {
             actor: data.actor_scrape ?? 0,
           })}
           {(data.refresh ?? 0) > 0 ? t("resume.refreshExtra", { n: data.refresh }) : ""}
+          {Object.keys(data.others ?? {}).length > 0
+            ? t("resume.othersExtra", {
+                list: Object.entries(data.others ?? {})
+                  .map(
+                    ([type, n]) =>
+                      `${t(`filters.${type as "scrape"}`, { defaultValue: type })} ${n}`,
+                  )
+                  .join(t("resume.listSeparator")),
+              })
+            : ""}
           {t("resume.sentenceEnd")}
           {t("resume.paused")}
         </Text>
@@ -119,7 +142,7 @@ export function ResumeBanner() {
               size="xs"
               variant="light"
               loading={mutation.isPending}
-              onClick={() => decide("restart")}
+              onClick={() => void restart()}
             >
               {t("resume.restart")}
             </Button>

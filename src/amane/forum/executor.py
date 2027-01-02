@@ -23,6 +23,7 @@ import structlog
 
 from .. import task_issues  # (fork)
 from ..db.repos import LinkRow, ResourceRow, TrackingRow
+from ..enums import ForumPostOrder
 from .backfill import MARKER_NAME, backfill_local
 from .codes import number_key, safe_dir_name, title_matches_number
 from .errors import ForumStopped, ItemFailed, StopReason
@@ -31,7 +32,6 @@ from .gateway import MAX_ATTACHMENT_BYTES, Downloaded
 from .hub import DOWNLOADS_SUBDIR
 from .ingest import relative_path, store_extraction
 from .plan import (
-    ORIGIN_DOWNLOAD,
     ORIGIN_MANUAL,
     ORIGIN_WANTED,
     RESULT_BELOW_TARGET,
@@ -43,6 +43,7 @@ from .plan import (
     initial_schedule,
     next_after_search,
 )
+from .quality import parse_quality
 from .target import links_meet_target
 
 if TYPE_CHECKING:
@@ -67,12 +68,20 @@ type Progress = Callable[[int, int, str], Awaitable[None]]
 
 
 SUBTITLE_BOARD_MARKS = ("外挂字幕", "外掛字幕")
-"""板块名含这些词的是「外挂字幕」板块 (只认这个全名, 免得别的含「字幕」的板块也被提前), 那里的帖附件 zip 里有字幕文件: 优先下载 (用户 12-16: 有外挂字幕的版本优先)."""
+"""板块名含这些词的是「外挂字幕」板块 (只认这个全名, 免得别的含「字幕」的板块也被提前), 那里的帖附件 zip 里有字幕文件 (用户 12-16: 有外挂字幕的版本优先)."""
 
 
-def subtitle_first(hits: Sequence[SearchHit]) -> list[SearchHit]:
-    """候选帖排序: 板块名含「外挂字幕」的在前, 其余保持原顺序 (稳定排序); 次数不够时优先把次数花在字幕帖上."""
-    return sorted(hits, key=lambda hit: not any(mark in (hit.board_name or "") for mark in SUBTITLE_BOARD_MARKS))
+def order_hits(hits: Sequence[SearchHit], cfg: ForumConfig) -> list[SearchHit]:
+    """候选帖的下载次序 (稳定排序), 与链接清单同一套设置 (``forum.post_order`` / ``quality_priority``, 用户 12-17): 次数不够时花在排前面的帖上.
+    下载前只看得到标题和板块名: 清晰度从标题认, 有没有外挂字幕按板块名认."""
+    rank = {quality: index for index, quality in enumerate(cfg.ordered_qualities())}
+
+    def key(hit: SearchHit) -> tuple[int, int]:
+        quality = rank[parse_quality(hit.title)]
+        no_subtitle = int(not any(mark in (hit.board_name or "") for mark in SUBTITLE_BOARD_MARKS))
+        return (no_subtitle, quality) if cfg.post_order is ForumPostOrder.SUBTITLE_FIRST else (quality, no_subtitle)
+
+    return sorted(hits, key=key)
 
 
 @dataclass(frozen=True, slots=True)
@@ -256,43 +265,33 @@ class ForumExecutor:
                     last_result=RESULT_EXPIRED if schedule.next_search_at is None else None,
                 )
             )
+        await self._repo.forum_tracking_add_missing(rows)
         for number in unknown:
             row = existing[number]
             release = releases.get(number)
             if release is None or row.last_searched_at is not None or row.found:
                 continue
             schedule = initial_schedule(ORIGIN_WANTED, release, now)
-            rows.append(
-                TrackingRow(
-                    number,
-                    ORIGIN_WANTED,
-                    release,
-                    row.added_at,
-                    schedule.next_search_at,
-                    stop_after=schedule.stop_after,
-                    last_result=RESULT_EXPIRED if schedule.next_search_at is None else None,
-                )
+            await self._repo.forum_tracking_update(  # 只写发售日与排期; 期间被下载接管 / 删掉的不动
+                number,
+                expect_origin=[ORIGIN_WANTED],
+                release_date=release,
+                next_search_at=schedule.next_search_at,
+                stop_after=schedule.stop_after,
+                last_result=RESULT_EXPIRED if schedule.next_search_at is None else None,
             )
-        for number in dict.fromkeys(manual):
-            schedule = initial_schedule(ORIGIN_MANUAL, None, now)
-            if (current := existing.get(number)) is not None and current.origin == ORIGIN_DOWNLOAD:
-                # 下载列表接管的番号: 来源不改成手动 (取消时要还原), 只让它立即到期
-                await self._repo.forum_tracking_update(
-                    number, found=False, next_search_at=schedule.next_search_at, stop_after=schedule.stop_after
-                )
-                continue
-            rows.append(
-                TrackingRow(
-                    number,
-                    ORIGIN_MANUAL,
-                    releases.get(number),
-                    now,
-                    schedule.next_search_at,
-                    stop_after=schedule.stop_after,
-                )
+        schedule = initial_schedule(ORIGIN_MANUAL, None, now)
+        await self._repo.forum_tracking_add_manual(  # 已有行的来源与搜索记录保留, 只让它立即到期
+            TrackingRow(
+                number,
+                ORIGIN_MANUAL,
+                releases.get(number),
+                now,
+                schedule.next_search_at,
+                stop_after=schedule.stop_after,
             )
-        if rows:
-            await self._repo.forum_tracking_save(rows)
+            for number in dict.fromkeys(manual)
+        )
         logger.info("forum tracking synced", added=len(fresh), removed=len(gone), manual=len(set(manual)))
 
     async def _due(self, manual: Sequence[str]) -> list[TrackingRow]:
@@ -396,7 +395,7 @@ class ForumExecutor:
         await self._pace()
         hits = await self._gateway.search(number)
         self.report.searched += 1
-        candidates = subtitle_first([hit for hit in hits if title_matches_number(hit.title, number)])
+        candidates = order_hits([hit for hit in hits if title_matches_number(hit.title, number)], self._cfg)
         self.report.candidates += len(candidates)
         logger.info("forum searched", number=number, hits=len(hits), candidates=len(candidates))
         if not candidates:
@@ -450,8 +449,13 @@ class ForumExecutor:
             return False
         dest = self._data_dir / DOWNLOADS_DIR / safe_dir_name(number) / safe_dir_name(hit.resource_id)
 
+        asked: tuple[str, str] | None = None  # 点下载前问过的板块 (id, 名称)
+
         def allow(page: ResourcePage) -> bool:
+            nonlocal asked
             board = board_id or page.board_id
+            if board:
+                asked = (board, hit.board_name or page.board_name or "")
             if page.remaining is not None and page.remaining <= 0:
                 if board:
                     pool = self._pool(board)
@@ -460,7 +464,13 @@ class ForumExecutor:
             return not self._exhausted(board)
 
         await self._pace()
-        downloaded = await self._gateway.download(hit.resource_id, dest, allow=allow)
+        try:
+            downloaded = await self._gateway.download(hit.resource_id, dest, allow=allow)
+        except ItemFailed as failure:
+            # 按钮点下去了、文件没保存成: 站方可能已扣, 按扣了计次
+            if failure.clicked and asked is not None:
+                self._count_use(*asked)
+            raise
         if downloaded.body_text is not None:
             await self._ingest_body(
                 number, hit, downloaded.page, downloaded.body_text
@@ -497,12 +507,15 @@ class ForumExecutor:
             return False
         board = board_id or downloaded.page.board_id
         if board:
-            pool = self._pool(board)
-            self._used[pool] = self._used.get(pool, 0) + 1
-            self._board_names.setdefault(board, hit.board_name or downloaded.page.board_name or "")
+            self._count_use(board, hit.board_name or downloaded.page.board_name or "")
         self.report.downloaded += 1
         await self._ingest(number, hit, downloaded.page, downloaded.path)
         return True
+
+    def _count_use(self, board_id: str, name: str) -> None:
+        pool = self._pool(board_id)
+        self._used[pool] = self._used.get(pool, 0) + 1
+        self._board_names.setdefault(board_id, name)
 
     async def _reject(self, number: str, hit: SearchHit, downloaded: Downloaded) -> None:
         """附件被拒收 (如超过大小上限): 终态. 记 ``downloaded_at`` 与原因, 以后不再下载; 已点下载的计入次数."""
@@ -534,13 +547,17 @@ class ForumExecutor:
             )
         )
 
-    async def _ingest_body(self, number: str, hit: SearchHit, page: ResourcePage, text: str) -> None:
-        """没有附件区、链接写在第一楼正文里: 直接从正文文字抽链接入库 (没有下载物)."""
-        key = number_key(number)
-        found, password = extract_text(text)
-        links = [
-            LinkRow(key, hit.resource_id, link.source.value, link.value, link.extract_code, password) for link in found
-        ]
+    async def _save_ingested(
+        self,
+        key: str,
+        hit: SearchHit,
+        page: ResourcePage,
+        links: list[LinkRow],
+        *,
+        download_file: str | None = None,
+        error: str | None = None,
+    ) -> int:
+        """链接与帖子记为已下载, 返回新增的链接数."""
         added = await self._repo.forum_links_add(links)
         self.report.links += added
         await self._repo.forum_resource_save(
@@ -551,8 +568,20 @@ class ForumExecutor:
                 hit.board_name or page.board_name,
                 hit.title,
                 downloaded_at=self._now(),
+                download_file=download_file,
+                last_error=error,
             )
         )
+        return added
+
+    async def _ingest_body(self, number: str, hit: SearchHit, page: ResourcePage, text: str) -> None:
+        """没有附件区、链接写在第一楼正文里: 直接从正文文字抽链接入库 (没有下载物)."""
+        key = number_key(number)
+        found, password = extract_text(text)
+        links = [
+            LinkRow(key, hit.resource_id, link.source.value, link.value, link.extract_code, password) for link in found
+        ]
+        added = await self._save_ingested(key, hit, page, links)
         logger.info("forum body links ingested", number=key, resource=hit.resource_id, links=len(links), new=added)
 
     async def _ingest(self, number: str, hit: SearchHit, page: ResourcePage, path: Path) -> None:
@@ -583,20 +612,7 @@ class ForumExecutor:
             )
         if error is not None:
             self.report.fail(error)
-        added = await self._repo.forum_links_add(links)
-        self.report.links += added
-        await self._repo.forum_resource_save(
-            ResourceRow(
-                hit.resource_id,
-                key,
-                hit.board_id or page.board_id,
-                hit.board_name or page.board_name,
-                hit.title,
-                downloaded_at=self._now(),
-                download_file=relative,
-                last_error=error,
-            )
-        )
+        added = await self._save_ingested(key, hit, page, links, download_file=relative, error=error)
         logger.info("forum resource ingested", number=key, resource=hit.resource_id, links=len(links), new=added)
         if error is None:
             try:  # 入库之后才写标记 (写失败不能让入库失败)

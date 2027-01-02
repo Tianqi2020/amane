@@ -27,6 +27,7 @@ import structlog
 from pydantic import BaseModel, ValidationError
 
 from .. import failures  # (fork)
+from ..concurrency import stall  # (fork, Q425)
 from ..utils.path import is_name_surrogate
 from .rules import RESERVED_DIRNAMES, TRASH_DIRNAME
 
@@ -228,7 +229,7 @@ def store_refusal(path: Path, library_root: Path) -> str | None:
     return None
 
 
-def tree_size(path: Path) -> int:
+def tree_size(path: Path, on_entry: Callable[[], None] | None = None) -> int:
     """文件大小, 或目录下全部普通文件之和; 不跟随链接, 读不到的子项按 0 算 (只用于记账与统计)."""
     try:
         st = path.lstat()
@@ -246,6 +247,9 @@ def tree_size(path: Path) -> int:
         except OSError:
             continue
         for child in children:
+            stall.beat()  # (fork, Q425)
+            if on_entry is not None:  # (fork)
+                on_entry()
             try:
                 child_stat = child.stat(follow_symlinks=False)
             except OSError:
@@ -258,11 +262,12 @@ def tree_size(path: Path) -> int:
 
 
 def _is_link(st: os.stat_result) -> bool:
-    return stat.S_ISLNK(st.st_mode)
+    # (fork) Windows 的 junction/挂载点 lstat 是目录, 也按链接算: 台账记链接, 不遍历、不计目标的大小.
+    return stat.S_ISLNK(st.st_mode) or is_name_surrogate(st)
 
 
 def _is_real_dir(st: os.stat_result) -> bool:
-    return stat.S_ISDIR(st.st_mode) and not stat.S_ISLNK(st.st_mode)
+    return stat.S_ISDIR(st.st_mode) and not _is_link(st)
 
 
 MAX_OVERFLOW_BATCHES = 1000
@@ -387,7 +392,7 @@ def _read_side_registry() -> set[str]:
         return set()
 
 
-def _note_side_trash(trash_dir: Path) -> None:
+def note_side_trash(trash_dir: Path) -> None:
     with _side_lock:
         if _side_registry is None or str(trash_dir) in _side_known:
             return
@@ -421,16 +426,16 @@ def recycle(path: Path, *, library_root: Path | None, batch: RecycleBatch, name_
                 _rename_exclusive(path, dest)
         except FileExistsError:
             if overflow >= MAX_OVERFLOW_BATCHES:
-                _discard_if_unused(batch_dir)
+                discard_if_unused(batch_dir)
                 raise
             overflow += 1
             continue
         except OSError:
-            _discard_if_unused(batch_dir)
+            discard_if_unused(batch_dir)
             raise
         break
     if library_root is None or trash_dir != library_root / TRASH_DIRNAME:
-        _note_side_trash(trash_dir)  # (fork)
+        note_side_trash(trash_dir)  # (fork)
     try:
         with failures.watch("trash_ledger", "回收台账写不进"):
             original = (
@@ -471,7 +476,7 @@ def batch_originals(batch_dir: Path) -> list[str]:
     return out
 
 
-def remove_batch(batch_dir: Path, remove_child: Callable[[Path], None]) -> None:
+def remove_batch(batch_dir: Path, remove_child: Callable[[Path], None], *, check_child: Callable[[Path], None]) -> None:
     """永久删除一个批次: 先改名成 ``.purging-*``, 再逐个删内容 (``remove_child``), 最后才删台账与清单和目录.
 
     改名让同一时刻正在进行的零散删除另开新批次, 不会把东西挪进正在清理的目录. 中途失败 (文件被占用等) 时
@@ -480,6 +485,10 @@ def remove_batch(batch_dir: Path, remove_child: Callable[[Path], None]) -> None:
     """
     if is_reparse(batch_dir):
         raise ValueError(f"批次目录是链接, 不清理: {batch_dir}")
+    # (fork, Q553) 改名与删除之前先逐项预查 (挂载点等): 查出来就抛错, 一个也不删, 批次原样可重试
+    for child in sorted(batch_dir.iterdir()):
+        if child.name not in BATCH_META_NAMES:
+            check_child(child)
     if not batch_dir.name.startswith(PURGING_PREFIX):
         counter = 0
         while True:
@@ -528,7 +537,7 @@ def _rename_exclusive(path: Path, dest: Path) -> None:
     path.rename(dest)
 
 
-def _discard_if_unused(batch_dir: Path) -> None:
+def discard_if_unused(batch_dir: Path) -> None:
     """挪动失败后, 批次目录里只有自己刚写的清单时把它清掉 (空批次没有用处, 也不会被列出); 回收目录随之只剩 ``.ignore`` 也一并清掉."""
     try:
         names = {child.name for child in batch_dir.iterdir()}

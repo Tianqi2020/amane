@@ -1,6 +1,6 @@
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class SuspectedPlaceholder(BaseModel):
@@ -43,6 +43,8 @@ class PlaceholderVerdictResponse(BaseModel):
 
 
 class PlaceholderScanRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # (fork) 写错键名回 422, 不按「没给」执行
+
     mark: bool = Field(default=False, description="为真才打标记 / 记进待审清单; 默认只出清单")
 
 
@@ -90,7 +92,18 @@ class PlaceholderAutoVerdict(BaseModel):
 
 
 class PlaceholderAutoUndoRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # (fork)
+
     rule: Literal["calibrated", "same_as_other_site", "shared_url"]
+    seen: str = Field(description="(fork) ``GET auto-undo`` 给的清单版本; 之后清单变了返回 409")
+
+
+class PlaceholderAutoUndoPreview(BaseModel):
+    """(fork) 撤销这条规则会动多少."""
+
+    verdicts: int
+    rows: int
+    seen: str
 
 
 class PlaceholderAutoUndoResponse(BaseModel):

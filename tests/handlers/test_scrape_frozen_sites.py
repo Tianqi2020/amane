@@ -208,3 +208,29 @@ async def test_circuit_skip_does_not_refresh_failure_cooldown(repo: Repository, 
     javdb.calls = 0
     await _run(handler, use_cache={CacheKind.metadata, CacheKind.trans})  # 没有 fresh_sites
     assert javdb.calls == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("payload", [ONLY, {"use_cache": {CacheKind.metadata, CacheKind.trans}}], ids=["only", "full"])
+@pytest.mark.parametrize("marked", [False, True], ids=["clean", "marked-earlier"])
+async def test_untriggered_fallback_snapshot_is_not_marked_not_fetched(
+    repo: Repository, resource_store: ResourceStore, payload: dict[str, Any], marked: bool
+) -> None:
+    """(fork, Q329) 兜底没触发 = 没发请求: 兜底站的旧快照不打 ``not_fetched``; 以前打上的撤掉."""
+    javdb, dmm = _Site("javdb title"), _Site("dmm title")
+    fallback = _Site("fallback title")
+    handler = _handler(repo, resource_store, javdb=javdb, dmm=dmm, avbase=fallback)
+    await _run(handler)
+    first = await repo.get_metadata_by_number("MIDV-123")
+    assert first is not None
+    snap = {"number": "MIDV-123", "title": "fallback title", "actors": ["Actor A"]}
+    if marked:
+        snap[STALE_MARK] = {"at": "2026-12-01T00:00:00+00:00", "reason": "not_fetched"}
+    await repo.upsert_metadata(number="MIDV-123", raw={**first.raw, "avbase": snap})
+    fallback.calls = 0
+    await _run(handler, **payload)
+    after = await repo.get_metadata_by_number("MIDV-123")
+    assert after is not None
+    # 全量刮削 (用缓存) 遇到带记号的旧快照照常重取一次, 这是原有行为
+    assert fallback.calls == int(marked and "fresh_sites" not in payload and "use_cache" in payload)
+    assert STALE_MARK not in after.raw["avbase"]

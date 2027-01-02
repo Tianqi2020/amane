@@ -2,13 +2,14 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Response
 
-from ...db.models import CostarStatus, SortOrder, TaskType
+from ...db.models import CostarStatus, SortOrder
 from ...db.repository import Repository  # (fork)
 from ...db.review_sort import CostarSortField
 from ...handlers.rule_rerun import adopt_payload  # (fork)
-from ..deps import RepoDep
+from ...undo import new_batch  # (fork)
+from ..deps import RepoDep, RuntimeDep
 from ..models.costars import (
     CostarDecisionResponse,
     CostarGroup,
@@ -18,7 +19,8 @@ from ..models.costars import (
     CostarGroupListResponse,
     CostarListResponse,
 )
-from ..support.costars import costar_item
+from ..support.costars import costar_item, lineage_changes
+from ..support.undo_header import offer_undo  # (fork)
 
 router = APIRouter(prefix="/costars", tags=["costars"])
 
@@ -26,6 +28,7 @@ router = APIRouter(prefix="/costars", tags=["costars"])
 @router.get("")
 async def list_costar_records(
     repo: RepoDep,
+    runtime: RuntimeDep,
     status: CostarStatus | None = None,
     metadata_id: int | None = None,
     offset: Annotated[int, Query(ge=0)] = 0,
@@ -36,8 +39,13 @@ async def list_costar_records(
     rows, total = await repo.list_costar_rows(
         status=status, offset=offset, limit=limit, metadata_id=metadata_id, sort=sort, order=order
     )
+    changes = await lineage_changes(runtime.lineage_store, [row.record.metadata_id for row in rows])  # (fork)
     return CostarListResponse(
-        items=[costar_item(row.record, number=row.number, title=row.title) for row in rows], total=total
+        items=[
+            costar_item(row.record, number=row.number, title=row.title, changes=changes.get(row.record.metadata_id, ()))
+            for row in rows
+        ],
+        total=total,
     )
 
 
@@ -81,26 +89,36 @@ async def _recompute_films(repo: Repository, metadata_ids: set[int]) -> None:
     for metadata_id in sorted(metadata_ids):
         meta = await repo.get_metadata(metadata_id)
         if meta is not None:
-            await repo.create_task(task_type=TaskType.SCRAPE, payload=adopt_payload(meta))
+            await repo.submit_adopt_scrapes([adopt_payload(meta)], source="costar_adopt")  # (fork, Q337)
 
 
 @router.post("/groups/decide")
-async def decide_costar_group(req: CostarGroupDecisionRequest, repo: RepoDep) -> CostarGroupDecisionResponse:
-    """整组采纳 / 驳回: 这个名字的所有待审记录一起处理 (与逐条 adopt / revoke 同一路径; 采纳的片各排一次缓存重算)."""
-    rows = (await _pending_by_name(repo)).get(req.name)
-    if not rows:
-        raise HTTPException(status_code=404, detail="这个名字已经没有待审的共演记录了, 请刷新")
+async def decide_costar_group(
+    req: CostarGroupDecisionRequest, repo: RepoDep, response: Response
+) -> CostarGroupDecisionResponse:
+    """整组采纳 / 驳回: 处理请求点名的记录 (与逐条 adopt / revoke 同一路径; 采纳的片各排一次缓存重算).
+
+    只处理写入那一刻仍是待审、且仍在这个名字下的记录; 其余记进 ``skipped``. 一条都处理不了时 404.
+    整组的决定记在同一个修改记录批次 (应答头 ``X-Undo-Batch``), 可整批撤销.
+    """
+    batch = new_batch()  # (fork)
     status = CostarStatus.ADOPTED if req.action == "adopt" else CostarStatus.REVOKED
     done = 0
+    skipped: list[int] = []
     adopted: set[int] = set()
-    for row in rows:
-        assert row.record.id is not None
-        if await repo.set_costar_decision(row.record.id, status) is not None:
-            done += 1
-            if status is CostarStatus.ADOPTED:
-                adopted.add(row.record.metadata_id)
+    for record_id in dict.fromkeys(req.record_ids):
+        row = await repo.set_costar_decision(record_id, status, pending_name=req.name, batch=batch)
+        if row is None:
+            skipped.append(record_id)
+            continue
+        done += 1
+        if status is CostarStatus.ADOPTED:
+            adopted.add(row.metadata_id)
+    if not done:
+        raise HTTPException(status_code=404, detail="这些共演记录已经不是待审了, 请刷新")
     await _recompute_films(repo, adopted)  # (fork)
-    return CostarGroupDecisionResponse(action=req.action, records=done)
+    offer_undo(response, batch, done)
+    return CostarGroupDecisionResponse(action=req.action, records=done, skipped=skipped)
 
 
 @router.post("/{record_id}/adopt")

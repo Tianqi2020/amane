@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from ... import failures  # (fork)
 from ...db.task_group_context import as_system_origin
 from ...dependencies.fetch import WebFetch
 from ...dependencies.programs import ProgramError
@@ -126,6 +127,8 @@ class SoundService:
         self._known = _Known()
         self._later: dict[str, datetime] = {}
         """过一会再看的文件."""
+        self._absent: dict[tuple[str, int], str] = {}
+        """(fork, Q611) 哪一份视频都不在的分集 → 最大那份的路径. 用户要求的核对不记做完, 原因经接口给界面."""
         self._stalled: dict[str, datetime] = {}
         """没有响应的盘 (``Path.anchor``) 过多久再读. 别的盘照常读."""
         self._no_ffmpeg_until: datetime | None = None
@@ -158,6 +161,10 @@ class SoundService:
         asked = await self.store.asked()
         return SoundStatus(self.phase, self._number, await self.store.usage(), self._waiting, len(asked))
 
+    def waiting_for_files(self) -> list[tuple[str, int, str]]:
+        """(fork, Q611) 视频不在、还在等的分集: (番号键, 分集, 路径)."""
+        return [(film, part, path) for (film, part), path in sorted(self._absent.items())]
+
     async def asked(self, number: str) -> bool:
         """用户要求核对这部合集, 还没做完."""
         return number_key(number) in await self.store.asked()
@@ -170,6 +177,7 @@ class SoundService:
         key = number_key(film.number)
         await self.store.ask(key, self._around(await self._look([key]), key))
         self._later.clear()
+        self._absent.clear()
         self._stalled.clear()
         self._no_ffmpeg_until = None
         self.wake()
@@ -181,7 +189,9 @@ class SoundService:
         while True:
             again = False
             try:
-                again = await self.step()
+                # (fork) 连着几轮出错进告警栏, 做成一轮自动撤掉.
+                with failures.watch("compilation_sound", "合集声纹比对一直出错"):
+                    again = await self.step()
             except Exception:
                 logger.exception("sound print step failed")
                 self.phase = SoundPhase.IDLE
@@ -205,6 +215,11 @@ class SoundService:
             self.phase, self._waiting = SoundPhase.IDLE, 0
             return False
         known = await self._look(asked)
+        self._absent = {  # (fork, Q611) 片库里已经没有这个分集了的不再等
+            (film, part): path
+            for (film, part), path in self._absent.items()
+            if any(f.part == part for f in known.files.get(film, ()))
+        }
         rush, fill = await self._to_take(known, asked, lengths)
         self._waiting = len(fill)
         if cfg.sound_find or asked:
@@ -220,7 +235,8 @@ class SoundService:
         elif fill:
             idle = SoundPhase.OFF_HOURS
         self.phase = idle
-        compared = [film for film in asked if not {take.film for take in rush} & set(self._around(known, film))]
+        blocked = {take.film for take in rush} | {film for film, _ in self._absent}  # (fork, Q611)
+        compared = [film for film in asked if not blocked & set(self._around(known, film))]
         await self._send()
         if compared and await self.store.unjudged() is None:  # 结果写进合集才算核对完, 否则用户看到的仍是旧名单
             for film in compared:
@@ -239,12 +255,12 @@ class SoundService:
             LibraryFilm(
                 id=row.id,
                 number=row.number,
-                title=row.title or "",
-                release=row.release,
-                runtime=row.runtime,
-                studio=row.studio or "",
+                title=row.judging_title,
+                release=row.judging_release,
+                runtime=row.judging_runtime,
+                studio=row.judging_studio,
                 series=row.series or "",
-                actors=row.actors,
+                actors=row.judging_actors,
             )
             async for page in self._repo.compilation_film_pages(with_raw=False)
             for row in page
@@ -333,9 +349,18 @@ class SoundService:
 
     async def _read(self, take: _Take, path: Path) -> SoundPhase | None:
         file = take.file
-        if not await self._there(path):
+        for candidate in (file, *file.fallbacks):  # (fork, Q611) 最大那份不在就换同一分集里在的下一份
+            path = Path(candidate.path)
+            if await self._there(path):
+                break
+        else:
             self._later[file.path] = datetime.now(UTC) + _PAUSE
+            if (take.film, file.part) not in self._absent:
+                logger.info("sound print source missing", number=file.number, path=file.path)
+            self._absent[take.film, file.part] = file.path
             return None
+        self._absent.pop((take.film, file.part), None)
+        file = candidate
         if path.suffix.lower() in UNREADABLE:
             await self.store.fail(take.film, file.part, "光盘镜像或网址文件, 取不了声音")
             return None

@@ -12,12 +12,16 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+import structlog
+
 from .enums import TaskType
 from .handlers.protocol import RetryPlan, TaskResult
 from .handlers.site_failures import UNSENT_DETAILS, unsent_text
 from .net.errors import FailureReason
 from .task_warnings import TaskWarning
 from .transient import NETWORK_SITE_REASONS, network_reason
+
+logger = structlog.get_logger()
 
 type Result = Mapping[str, Any]
 
@@ -140,7 +144,7 @@ RULES: dict[TaskType, Rule] = {
         _simple(("unreadable",), ("probed",), "视频读不出 (盘没挂上或文件坏了)"), "视频信息一个也没读出来"
     ),
     TaskType.NFO_FIELD_SYNC: Rule(
-        _simple(("failed", "not_found"), ("patched", "unchanged"), "NFO 找不到或写不进"), "NFO 一个也没改成"
+        _simple(("failed", "not_found"), ("patched", "unchanged"), "NFO 找不到或写不进", "problems"), "NFO 一个也没改成"
     ),
     TaskType.SERIES_REFRESH: Rule(
         _simple(
@@ -223,7 +227,10 @@ NO_COUNTS: dict[TaskType, str] = {
     TaskType.SCRAPE: "处理器自己判: 一个来源也没给出结果即失败, 全是连不上时说「连不上」",
     TaskType.REFRESH: _BY_EXCEPTION + " (扫描整库是一件事)",
     TaskType.RESCRAPE: _BY_EXCEPTION + " (只排后继, 各后继自己记)",
-    TaskType.R18_IMPORT: _BY_EXCEPTION + " (下载或导入没成即失败; 没配下载地址按设置跳过)",
+    TaskType.R18_IMPORT: _BY_EXCEPTION
+    + " (下载、核对或导入没成即失败; 没配下载地址时结果带「已跳过」警告, 不算更新成功; 外部导入的库: 核对过 / 没有上一版"
+    + "带「已跳过」警告, 核对完算成功, 有查不到的带警告; 读不了上一版或核对期间又换库即失败)",  # (fork)
+    TaskType.R18_ROLLBACK: _BY_EXCEPTION + " (只改库名, 哪步失败都改回)",  # (fork)
     TaskType.SEMANTIC_BENCHMARK: _BY_EXCEPTION,
     TaskType.PERFORMER_FLAG_RECOMPUTE: _BY_EXCEPTION,
     TaskType.COMPILATION_SYNC: _BY_EXCEPTION + " (补查提前结束的原因写在 stopped, 没查完的下次接着查)",
@@ -260,7 +267,8 @@ def apply(
     if counts.failed <= 0:
         return result
     reason = counts.reason or "原因见任务日志"
-    by_network = network is not None or _is_network(reason)
+    # (fork, Q515) 以失败条目自己的原因为准; 条目说不清时才看途中记到的「服务连不上」(那一次多半已经重试救回, 或是别的条目的)
+    by_network = _is_network(counts.reason) if counts.reason else network is not None
     plan = result.retry
     if counts.done <= 0:
         if plan is None and not rule.handler_plans and (rule.redo or by_network):
@@ -277,6 +285,22 @@ def apply(
             plan = RetryPlan(reason, {**payload, "only_sites": sites}, counts.failed, network=False)
         else:
             plan = RetryPlan(reason, payload, counts.failed, network=by_network)
-    result.warnings.append(TaskWarning(step="部分没做成", subject=f"{counts.failed} 项", reason=reason))
+    result.warnings.append(
+        TaskWarning(step="部分没做成", subject=f"{counts.failed} 项", reason=reason, count=counts.failed)
+    )
     result.retry = plan
     return result
+
+
+def judge(
+    task_type: TaskType, payload: dict, result: TaskResult[Any], *, network: str | None = None
+) -> TaskResult[Any]:
+    """``apply``, 判定本身出错时按处理器给的结果收尾: 活已经做完了, 不能记成崩溃、丢掉后继任务."""
+    try:
+        return apply(task_type, payload, result, network=network)
+    except Exception as exc:
+        logger.exception("judging task result failed", task_type=str(task_type))
+        result.warnings.append(
+            TaskWarning(step="结果核对", reason=f"没能判断有没有没做成的部分, 看任务日志 ({type(exc).__name__})")
+        )
+        return result

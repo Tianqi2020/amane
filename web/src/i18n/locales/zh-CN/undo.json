@@ -134,6 +134,8 @@
     },
     "rescue": "恢复已自动关闭的失败记录",
     "rescueConfirm": "把因为别处已经补上而自动关闭的失败记录重新标成未解决?",
+    "rescueCount": "现在有 {{value}} 行.",
+    "placeholdersCount": "现在有 {{verdicts}} 条裁决、{{rows}} 条资源标记.",
     "rescueDone": "恢复了 {{value}} 条记录",
     "withdraw": "恢复本次撤回的别名与字段",
     "withdrawConfirm": "把这次刮削撤回的别名与字段恢复回来? 之后又改过的保留现在的值.",
@@ -188,6 +190,7 @@
     "cd": "分集号",
     "checked_at": "检查时间",
     "child_task_id": "子任务编号",
+    "file_marks_pending": "文件标记待补做",
     "chinese_subtitle": "中文字幕",
     "choice": "选择",
     "chosen_at": "选定时间",
@@ -521,6 +524,7 @@
     "CLEANUP": "清理",
     "UPSCALE": "超分",
     "R18_IMPORT": "R18 导入",
+    "R18_ROLLBACK": "R18 退回上一版",
     "ACTOR_SCRAPE": "演员资料",
     "RESCRAPE": "重新刮削",
     "SCAN_INVALID": "扫描失效",
@@ -684,6 +688,7 @@
     "FILL": "填回",
     "KEEP_MASKED": "保留打码",
     "SKIP_CATEGORY": "跳过这一类",
+    "APPLY_CATEGORY": "补上这类",
     "ORIGINAL": "单体作品",
     "SPLIT": "分割版",
     "COMPILATION": "总集编",
@@ -730,7 +735,8 @@
   },
   "views": {
     "records": "改动记录",
-    "operations": "接口写请求"
+    "operations": "接口写请求",
+    "cast": "演员表改动"
   },
   "operations": {
     "total": "共 {{total}} 条",

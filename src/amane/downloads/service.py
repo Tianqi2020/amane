@@ -3,7 +3,7 @@
 状态机 (请求只存 active / canceled / done, 见 ``db/download_models``):
 
 - 加入 (``add``): 只把这部片放进下载列表 (``search_mode=listed``) 并排一次 JavLibrary「我想要」写入, **不触发搜索** (用户 12-18: 在链接清单的下载列表里选马上开始还是加入定时任务).
-  片库里已有这部片的视频 -> 拒绝 (``in_library``); 弃置过 (``Metadata.discarded_at``) -> ``redownload`` (角标「重下」).
+  片库里已有这部片的视频 -> 拒绝 (``in_library``); 弃置了且 115 上有存档 -> 算已拥有, 拒绝 (``archived``, 用「撤销弃置」取回); 其余弃置过 (``Metadata.discarded_at``) -> ``redownload`` (角标「重下」).
 - 马上开始 / 加入定时任务 (``schedule``): 在论坛追踪里建 / 接管这个番号 (来源 ``download``, 之前的来源记在 ``prev_origin``), 立即到期; 马上开始再由接口入队一个只搜这些番号的论坛任务.
 - 重新搜索 (``research``): 放回「只在列表里」, 追踪项还原 / 删除; 失败的 JL 写入也重置.
 - 取消 (``cancel``) / 入库 (``reconcile``): 追踪项还原 (之前是想要 / 手动的改回去, 否则删, 链接留在清单), JL 想要按状态撤 (见 ``release_jl``).
@@ -50,6 +50,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
 
     from ..config import ForumConfig
+    from ..db.repos import LibraryInfo
     from ..db.repository import Repository
 
 logger = structlog.get_logger()
@@ -64,6 +65,8 @@ MODE_SCHEDULED = "scheduled"
 ADDED = "added"
 ALREADY = "already"
 IN_LIBRARY = "in_library"
+ARCHIVED = "archived"
+ON_CLOUD = "on_cloud"
 EMPTY = "empty"
 
 
@@ -138,31 +141,50 @@ class DownloadService:
             if info is not None and info.has_video:
                 out.append(ActionResult(key, IN_LIBRARY))
                 continue
-            if old is not None and old.status == STATUS_ACTIVE:
-                out.append(ActionResult(key, ALREADY))
+            if info is not None and info.archived and (old is None or old.status != STATUS_ACTIVE):
+                out.append(ActionResult(key, ARCHIVED))
                 continue
-            kind = KIND_REDOWNLOAD if info is not None and info.discarded else KIND_DOWNLOAD
-            new_state = jl_state_on_add(old.jl_state if old is not None else JL_NONE)
-            if jl_override is not None and new_state == JL_PENDING_ADD:
-                new_state = jl_override
-            row = DownloadRow(
-                number=key,
-                kind=kind,
-                status=STATUS_ACTIVE,
-                search_mode=MODE_LISTED,
-                metadata_id=info.metadata_id if info is not None else None,
-                source=source,
-                jl_state=new_state,
-                jl_intent=old.jl_intent if old is not None and new_state in {JL_WRITING, JL_PENDING_ADD} else None,
-                jl_video_code=old.jl_video_code if old is not None else None,
-                created_at=now,
-            )
-            await self._repo.download_save(row, now)
-            logger.info("download added", number=key, kind=kind, source=source, jl_state=row.jl_state)
-            out.append(ActionResult(key, ADDED))
+            if info is not None and info.cloud_only and (old is None or old.status != STATUS_ACTIVE):
+                out.append(ActionResult(key, ON_CLOUD))
+                continue
+            # 读到行之后 WANT 可能改了状态: 条件写入, 没写上就重读再算, 不按旧值整行覆盖
+            while old is None or old.status != STATUS_ACTIVE:
+                row = self._added_row(key, info, old, source, jl_override, now)
+                if await self._repo.download_replace(row, now, old):
+                    logger.info("download added", number=key, kind=row.kind, source=source, jl_state=row.jl_state)
+                    out.append(ActionResult(key, ADDED))
+                    break
+                old = await self._repo.download_get(key)
+            else:
+                out.append(ActionResult(key, ALREADY))
         # 想要的片预先刮削 (只有资料, 不写 NFO)
         await queue_prescrape(self._repo, [r.number for r in out if r.result == ADDED])
         return out
+
+    def _added_row(
+        self,
+        key: str,
+        info: LibraryInfo | None,
+        old: DownloadRow | None,
+        source: str,
+        jl_override: str | None,
+        now: datetime,
+    ) -> DownloadRow:
+        new_state = jl_state_on_add(old.jl_state if old is not None else JL_NONE)
+        if jl_override is not None and new_state == JL_PENDING_ADD:
+            new_state = jl_override
+        return DownloadRow(
+            number=key,
+            kind=KIND_REDOWNLOAD if info is not None and info.discarded else KIND_DOWNLOAD,
+            status=STATUS_ACTIVE,
+            search_mode=MODE_LISTED,
+            metadata_id=info.metadata_id if info is not None else None,
+            source=source,
+            jl_state=new_state,
+            jl_intent=old.jl_intent if old is not None and new_state in {JL_WRITING, JL_PENDING_ADD} else None,
+            jl_video_code=old.jl_video_code if old is not None else None,
+            created_at=now,
+        )
 
     # --- 取消 ---
 
@@ -182,20 +204,29 @@ class DownloadService:
     async def _finish(self, row: DownloadRow, status: str, now: datetime, *, library: bool) -> None:
         """结束一个请求 (取消 / 入库): 请求置终态, 追踪项还原, JL 想要按状态撤."""
         await self._release_tracking(row)
-        released = jl_state_on_release(row.jl_state, library=library, resumed=row.jl_intent == INTENT_ADD_RESUME)
-        changes: dict[str, Any] = {
-            "status": status,
-            "jl_state": released,
-            "jl_intent": row.jl_intent if released == JL_WRITING else None,
-            "jl_next_at": None,
-            "prev_origin": None,
-            "search_mode": MODE_LISTED,
-        }
-        if status == STATUS_CANCELED:
-            changes["canceled_at"] = now
-        else:
-            changes["done_at"] = now
-        await self._repo.download_update(row.number, now, **changes)
+        current: DownloadRow | None = row
+        # 读到行之后 WANT 可能改了状态: 条件更新, 没改上就重读再算
+        while current is not None and current.status == row.status:
+            released = jl_state_on_release(
+                current.jl_state, library=library, resumed=current.jl_intent == INTENT_ADD_RESUME
+            )
+            changes: dict[str, Any] = {
+                "status": status,
+                "jl_state": released,
+                "jl_intent": current.jl_intent if released == JL_WRITING else None,
+                "jl_next_at": None,
+                "prev_origin": None,
+                "search_mode": MODE_LISTED,
+            }
+            if status == STATUS_CANCELED:
+                changes["canceled_at"] = now
+            else:
+                changes["done_at"] = now
+            if await self._repo.download_update(
+                row.number, now, expect_jl={current.jl_state}, expect_status={row.status}, **changes
+            ):
+                return
+            current = await self._repo.download_get(row.number)
 
     async def _release_tracking(self, row: DownloadRow) -> None:
         """把论坛追踪项还原: 来源还是 download 的, 之前有来源就改回去 (想要 / 手动), 没有就删 (已抽出的链接留在清单)."""
@@ -265,6 +296,15 @@ class DownloadService:
             if row.jl_state in {JL_FAILED, JL_NOT_ON_SITE}:
                 changes.update(jl_state=JL_PENDING_ADD, jl_intent=None, jl_attempts=0, jl_error=None, jl_next_at=None)
             await self._repo.download_update(key, now, **changes)
+            logger.info(
+                "download research requested",
+                number=key,
+                previous_search_mode=row.search_mode,
+                previous_jl_state=row.jl_state,
+                previous_jl_attempts=row.jl_attempts,
+                previous_jl_error=row.jl_error,
+                jl_reset="jl_state" in changes,
+            )
             out.append(ActionResult(key, MODE_LISTED))
         return out
 

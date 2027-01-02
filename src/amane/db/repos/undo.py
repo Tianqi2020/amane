@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
+import structlog
 from sqlalchemy import func, or_
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -27,18 +28,21 @@ from ...undo import (
     undo_dir,
 )
 from ...undo.legacy import import_orphan_archives
-from ...undo.restore import YIELD_SECONDS
+from ...undo.restore import YIELD_SECONDS, return_files
 from ...undo.rows import select_rows
-from ...undo.store import ArchiveBroken
+from ...undo.store import ArchiveBroken, new_name
 from ...undo.translations import KIND, backup_translations
-from ..models import Metadata
+from ..models import Metadata, Task, TaskStatus, TaskType
 from ..undo_models import UndoRecord
 from .base import RepositoryMixinBase, acquire_write_lock
 from .merge_record import MERGE_KIND, restore_merge
-from .review_record import reviewing
+from .review_record import ALIASES_ACTION, REVIEW_ACTOR, is_adoption, is_adoption_aliases, reviewing
 
 if TYPE_CHECKING:
     from ..repository import Repository
+
+
+logger = structlog.get_logger()
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,10 +95,12 @@ def _drop_orphans(directory: Path, known: set[str], cutoff: float) -> int:
     return dropped
 
 
-async def _flush_to_disk(session: AsyncSession) -> None:
-    """主库是 WAL + ``synchronous=NORMAL``, 提交不强制落盘; 做一次检查点把刚提交的记录写实."""
-    await (await session.connection()).exec_driver_sql("PRAGMA wal_checkpoint(FULL)")
+async def _flush_to_disk(session: AsyncSession) -> bool:
+    """主库是 WAL + ``synchronous=NORMAL``, 提交不强制落盘; 做一次检查点把刚提交的记录写实. 返回检查点是否做完."""
+    result = await (await session.connection()).exec_driver_sql("PRAGMA wal_checkpoint(FULL)")
+    row = result.first()
     await session.commit()
+    return row is None or not row[0]
 
 
 def _damaged(directory: Path, row: UndoRecord, decode: bool) -> bool:
@@ -112,7 +118,40 @@ def _damaged(directory: Path, row: UndoRecord, decode: bool) -> bool:
     return False
 
 
+ACTOR_SCRAPING = "这位演员的资料正在刮削, 等它跑完再放回 (跑到一半放回, 它会按放回前的判定把这个站重新采用)"
+
+
+async def _actor_scrape_running(session: AsyncSession, actor_id: int) -> bool:
+    """(fork) 这位演员有没有正在跑的演员刮削 (在调用方的写事务里查: 任务开跑要写库, 查完到放回提交之间开不了跑)."""
+    stmt = (
+        select(Task.id)
+        .where(
+            col(Task.type) == TaskType.ACTOR_SCRAPE,
+            col(Task.status) == TaskStatus.RUNNING,
+            func.json_extract(col(Task.payload), "$.actor_id") == actor_id,
+        )
+        .limit(1)
+    )
+    return (await session.exec(stmt)).first() is not None
+
+
+def _add_result(total: RestoreResult, one: RestoreResult) -> None:
+    total.already = total.already and one.already
+    total.restored += one.restored
+    total.missing += one.missing
+    total.skipped += one.skipped
+    total.notes += one.notes
+    total.renames += one.renames
+    total.films += one.films
+    total.libraries_restored += one.libraries_restored
+    total.merges_undone += one.merges_undone
+    total.reverted += one.reverted
+    total.inserted += one.inserted
+
+
 class UndoRepoMixin(RepositoryMixinBase):
+    _undo_files: asyncio.Lock | None = None  # (fork) 放回撤销记录时搬文件用, 第一次用时建
+
     async def list_undo_records(
         self,
         *,
@@ -165,49 +204,108 @@ class UndoRepoMixin(RepositoryMixinBase):
                 return record, None
 
     async def restore_undo(self, record_id: int, *, keep_marked: bool = True) -> RestoreResult | None:
-        """(fork) ``keep_marked`` 见 ``undo/restore.py::restore``."""
+        """(fork) ``keep_marked`` 见 ``undo/restore.py::restore``. 演员待审「是同一人」那一条连同之后记下的别名一起放回 (``_restore_adoption``)."""
         async with self._session() as session:
             record = await session.get(UndoRecord, record_id)
         if record is None:
             return None
         if record.kind == MERGE_KIND:
             return await self._restore_merge(record)
-        # 程序内的写锁全程持着 (别的写入排队等); 大批量时分批提交, 别的进程也写得进库
-        async with self._write_session() as session:
-            await acquire_write_lock(session)
-            result = await restore(session, record_id, chunked=True, keep_marked=keep_marked)
+        if is_adoption(record):
+            return await self._restore_adoption(record, keep_marked=keep_marked)
+        # (fork) 同时只放回一条: 搬文件在写锁外, 两次点击不能交错着搬
+        if self._undo_files is None:
+            self._undo_files = asyncio.Lock()
+        async with self._undo_files:
+            # (fork) 文件先搬回来: 网络盘没响应时不占写锁
+            files = await return_files(self._session, self._write_session, record_id)
+            # 程序内的写锁全程持着 (别的写入排队等); 大批量时分批提交, 别的进程也写得进库
+            async with self._write_session() as session:
+                await acquire_write_lock(session)
+                result = await restore(session, record_id, chunked=True, keep_marked=keep_marked, files=files)
         if result is not None:
-            for table, row, _ in result.inserted:
-                if table == "metadata":
-                    await self.notify_media_changed(row["id"])
+            await self._notify_inserted(result)
         return result
 
+    async def _notify_inserted(self, result: RestoreResult) -> None:
+        for table, row, _ in result.inserted:
+            if table == "metadata":
+                await self.notify_media_changed(row["id"])
+
+    async def _restore_adoption(self, record: UndoRecord, *, keep_marked: bool) -> RestoreResult:
+        """(fork) 撤销「是同一人」: 先放回确认本身; 放回了 (或早已放回), 再把这位演员在它之后记下的别名变化 (``ALIASES_ACTION``,
+        不论批次) 按时间倒序放回. 别名行是整表替换的, 只有从最新一条往回逐条放, 每条才对得上它写完时的样子.
+
+        - 确认被挡下 (之后又改过) 时别名一条不动: 确认还在, 之后的刮削照样往里记.
+        - 这位演员的刮削正在跑时不放回: 它开跑时读的身份判定里这个站还是采用的, 跑完会把采用写回去、把这个站的别名并进来.
+        - 全程持程序内的写锁: 放回途中演员刮削不会开跑, 也写不进别名 (放回之后再写的查不到这次确认, 不再记)."""
+        assert record.id is not None and record.entity_id is not None
+        if self._undo_files is None:
+            self._undo_files = asyncio.Lock()
+        async with self._undo_files, self._write_session() as session:
+            await acquire_write_lock(session)
+            current = await session.get(UndoRecord, record.id, populate_existing=True)
+            if current is None:
+                return RestoreResult(already=True)
+            if current.restored_at is None and await _actor_scrape_running(session, record.entity_id):
+                raise RestoreBlocked(ACTOR_SCRAPING)
+            total = await restore(session, record.id, chunked=True, keep_marked=keep_marked) or RestoreResult()
+            await session.commit()  # 挡下 / 早已放回时 ``restore`` 不提交: 结束这个写事务
+            current = await session.get(UndoRecord, record.id, populate_existing=True)
+            if current is None or current.restored_at is None:
+                return total
+            later = (
+                await session.exec(
+                    select(UndoRecord.id)
+                    .where(
+                        col(UndoRecord.entity_id) == record.entity_id,
+                        col(UndoRecord.entity) == "actors",
+                        col(UndoRecord.kind) == REVIEW_ACTOR,
+                        col(UndoRecord.action) == ALIASES_ACTION,
+                        col(UndoRecord.id) > record.id,
+                        col(UndoRecord.restored_at).is_(None),
+                    )
+                    .order_by(col(UndoRecord.id).desc())
+                )
+            ).all()
+            await session.commit()  # 结束上面的读事务, 每条放回各开一个写事务
+            for alias_id in later:
+                if alias_id is None:
+                    continue
+                await acquire_write_lock(session)
+                try:
+                    one = await restore(session, alias_id, chunked=True, keep_marked=keep_marked)
+                except RestoreBlocked as exc:  # 留档不在等: 记下来, 别的照放
+                    one = None
+                    total.already = False
+                    total.notes.append(f"第 {alias_id} 条 (确认之后并进的别名) 没能放回: {exc}")
+                await session.commit()  # 挡下 / 没有变化时 ``restore`` 不提交: 结束这个写事务
+                if one is not None:
+                    _add_result(total, one)
+        await self._notify_inserted(total)
+        return total
+
     async def restore_undo_batch(self, batch: str) -> RestoreResult | None:
-        """整批放回 (后做的先放, 每条一个事务); 没有这个批次返回 None."""
+        """整批放回 (后做的先放, 每条一个事务); 没有这个批次返回 None.
+        (fork) 确认「是同一人」之后记下的别名随它的确认放回 (``_restore_adoption``), 不单独放: 确认被挡下时别名不动."""
         async with self._session() as session:
-            stmt = select(UndoRecord.id).where(col(UndoRecord.batch) == batch).order_by(col(UndoRecord.id).desc())
-            ids = [i for i in (await session.exec(stmt)).all() if i is not None]
-        if not ids:
+            stmt = select(UndoRecord).where(col(UndoRecord.batch) == batch).order_by(col(UndoRecord.id).desc())
+            rows = list((await session.exec(stmt)).all())
+        if not rows:
             return None
         total = RestoreResult(already=True)
-        for record_id in ids:
+        for row in rows:
+            if row.id is None or is_adoption_aliases(row):
+                continue
             try:
-                one = await self.restore_undo(record_id)
+                one = await self.restore_undo(row.id)
             except Exception as exc:  # 一条出错记下来, 别的照放
                 total.already = False
-                total.notes.append(f"第 {record_id} 条没能放回: {exc}")
+                total.notes.append(f"第 {row.id} 条没能放回: {exc}")
                 continue
             if one is None:
                 continue
-            total.already = total.already and one.already
-            total.restored += one.restored
-            total.missing += one.missing
-            total.skipped += one.skipped
-            total.notes += one.notes
-            total.renames += one.renames
-            total.films += one.films
-            total.libraries_restored += one.libraries_restored
-            total.merges_undone += one.merges_undone
+            _add_result(total, one)
             await asyncio.sleep(YIELD_SECONDS)  # 给别的进程留写库的空当
         return total
 
@@ -226,6 +324,21 @@ class UndoRepoMixin(RepositoryMixinBase):
                 title = f"封面待审: {film.number if film else metadata_id}"
                 await keep.commit(title, "metadata", metadata_id)
 
+    @asynccontextmanager
+    async def series_folder_review_record(self, review_id: int, metadata_id: int) -> AsyncGenerator[None]:
+        """(fork, Q592) 系列文件夹待审的处理: 改系列和改待审状态分两个事务, 前后各取一次像, 处理成功才记; 放回后系列、锁、待审一起还原."""
+        async with self._session() as session, reviewing(session, "review_series_folder") as keep:
+            await keep.watch("metadata", metadata_id)
+            await keep.watch("series_folder_reviews", review_id)
+            await session.commit()  # 结束读事务: 中间的处理在别的事务里写
+            yield
+            async with self._write_session() as after:
+                await acquire_write_lock(after)
+                keep.bind(after)
+                film = await after.get(Metadata, metadata_id)
+                title = f"系列文件夹待审: {film.number if film else metadata_id}"
+                await keep.commit(title, "metadata", metadata_id)
+
     async def _restore_merge(self, record: UndoRecord) -> RestoreResult:
         """合并记录的放回走查重合并的撤销 (它自己开写事务)."""
         if record.restored_at is not None:
@@ -238,12 +351,24 @@ class UndoRepoMixin(RepositoryMixinBase):
         await self.mark_undo_restored(record.id or 0)
         return result
 
-    async def clear_undo(self) -> UndoCleanup:
-        """全部记录与留档删掉 (数据占用页, 用户确认过)."""
+    async def undo_watermark(self) -> tuple[int, datetime | None]:
+        """(fork) 现有记录里最大的 id 与最晚的时间; 没有记录为 ``(0, None)``."""
+        async with self._session() as session:
+            stmt = select(func.max(UndoRecord.id), func.max(UndoRecord.created_at))
+            through_id, through_at = (await session.exec(stmt)).one()
+        return through_id or 0, through_at
+
+    async def clear_undo(self, *, through_id: int, through_at: datetime | None) -> UndoCleanup:
+        """删掉记录与留档 (数据占用页, 用户确认过). (fork) 只删用户统计时就有的 (``undo_watermark``).
+
+        时间也要核: 删过最大号的记录后, 新记录可能复用那个号."""
+        if through_at is None:
+            return UndoCleanup(0, 0)
         async with self._write_session() as session:
             await acquire_write_lock(session)
             directory = undo_dir(session)
-            rows = list((await session.exec(select(UndoRecord))).all())
+            stmt = select(UndoRecord).where(col(UndoRecord.id) <= through_id, col(UndoRecord.created_at) <= through_at)
+            rows = list((await session.exec(stmt)).all())
             for row in rows:
                 await session.delete(row)
             await session.commit()
@@ -254,17 +379,37 @@ class UndoRepoMixin(RepositoryMixinBase):
         """清空译文缓存之前: 整库备一份并记一条. 备不成抛 ``UndoWriteError``, 调用方不清."""
         if not translations_db.is_file():
             return
+        async with self._session() as session:
+            directory = undo_dir(session)
+        # 整库备份放在写锁外; 名字照留档的起法, 中途退出留下的由清孤儿文件那一步收走
+        staging = directory / f"{new_name()}.db"
+        try:
+            await asyncio.to_thread(backup_translations, translations_db, staging)
+            await self._record_translation_backup(staging)
+            await self._make_durable()  # 之后就清缓存了: 记录要先落盘
+        finally:
+            staging.unlink(missing_ok=True)
+
+    async def _make_durable(self) -> None:
+        async with self._session() as session:
+            if await _flush_to_disk(session):
+                return
+        async with self._write_session() as session:  # 被别的连接挡住没做完: 占住写锁再做一次
+            if not await _flush_to_disk(session):
+                logger.warning("undo record not flushed to disk, checkpoint busy")
+
+    async def _record_translation_backup(self, staging: Path) -> None:
         async with (
             self._write_session() as session,
             recording(
                 session, kind=KIND, title="清空译文缓存", action="clear_translation_cache", entity="translations"
             ) as rec,
         ):
-            await asyncio.to_thread(backup_translations, translations_db, rec.side_path)
+            rec.side_path.parent.mkdir(parents=True, exist_ok=True)
+            staging.replace(rec.side_path)
             directory = undo_dir(session)
             rec.payload["backup"] = rec.side_path.relative_to(directory).as_posix()
             await rec.commit()
-            await _flush_to_disk(session)  # 之后就清缓存了: 记录要先落盘
 
     async def import_legacy_orphan_archives(self) -> int:
         """启动时把上一版空条目清理的 jsonl 留档转成撤销记录 (见 ``undo.legacy``)."""
@@ -301,11 +446,16 @@ class UndoRepoMixin(RepositoryMixinBase):
         self, *, data_dir: Path, urls: list[str], files: list[Path], title: str, batch: str | None
     ) -> list[Path]:
         """要删的缓存: 资源行记进修改记录, 文件挪到记录旁边. 记录写成了才动文件. 返回挪不动 (被占着) 的文件."""
-        moves = [
-            {"from": path.relative_to(data_dir).as_posix(), "kept": f"{index}{path.suffix}"}
-            for index, path in enumerate(dict.fromkeys(files))
-            if path.is_file() and path.is_relative_to(data_dir)
-        ]
+
+        def scan() -> tuple[list[dict[str, str]], int]:
+            found = [
+                {"from": path.relative_to(data_dir).as_posix(), "kept": f"{index}{path.suffix}"}
+                for index, path in enumerate(dict.fromkeys(files))
+                if path.is_file() and path.is_relative_to(data_dir)
+            ]
+            return found, sum((data_dir / m["from"]).stat().st_size for m in found)
+
+        moves, size = await asyncio.to_thread(scan)  # 查盘放在写锁外
         if not urls and not moves:
             return []
         async with (
@@ -323,11 +473,11 @@ class UndoRepoMixin(RepositoryMixinBase):
                 rec.add({"t": "resources", "before": row, "after": None, "root": True})
             record = await rec.stage()
             if record is not None:
-                record.bytes += sum((data_dir / m["from"]).stat().st_size for m in moves)
+                record.bytes += size
             rec.committed = True
             await session.commit()
             directory = undo_dir(session)
-            await _flush_to_disk(session)  # 之后就挪文件了: 记录要先落盘
+        await self._make_durable()  # 之后就挪文件了: 记录要先落盘
         if record is None:
             return []
         return await asyncio.to_thread(move_files, data_dir, files_dir(directory, record.file), moves)

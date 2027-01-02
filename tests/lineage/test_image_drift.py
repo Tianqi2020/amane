@@ -283,3 +283,43 @@ def test_hd_digest_covers_dvd_candidates_and_the_rule_version(monkeypatch: pytes
     assert "thumb_urls" in image_drift(stored, with_dvd, materialized=record)
     monkeypatch.setattr("amane.lineage.image_drift.HD_COMPARE_VERSION", -1)
     assert hd_digest(with_dvd) != before
+
+
+@pytest.mark.parametrize(
+    ("poster", "expected"),
+    [
+        pytest.param("https://s/small.jpg", set(), id="只有预告片候选变了-别的图不算过时"),
+        pytest.param("https://s/other.jpg", {"poster_urls", "extrafanart_urls"}, id="别的候选也变了-照常比"),
+    ],
+)
+def test_new_trailer_candidates_alone_do_not_redo_other_images(poster: str, expected: set[str]) -> None:
+    """重新解析只给快照补上预告片地址时, 上次按同样的图片候选挑出的海报 (兜底补来的) 与后面组的剧照不算过时."""
+    before = AggregatedMetadata(
+        number="ABC-001",
+        poster_urls=["https://s/small.jpg"],
+        extrafanart_urls={"javbus": ["https://s/gone-1.jpg"], "javdb": ["https://s/live-1.jpg"]},
+    )
+    stored = Metadata(
+        number="ABC-001",
+        poster_urls=["https://s/large.jpg"],
+        extrafanart_urls={"javdb": ["https://s/live-1.jpg"]},
+    )
+    record = Materialized(inputs=inputs_digest(before), outputs=outputs_digest(stored))
+    after = replace(before, trailer_urls=["https://s/t.mp4"], poster_urls=[poster])
+
+    assert set(image_drift(stored, after, materialized=record)) == expected
+
+
+def test_a_kept_extra_cover_does_not_drift_again_from_the_same_candidates() -> None:
+    """(fork, Q550) 现用的就是最优先的 DUGA / 版次官网封面, 上次按这些候选留用了它: 没记比对也不再算差异."""
+    duga = "https://pic.duga.jp/unsecure/maker/0001/noauth/jacket.jpg"
+    official = "https://official.invalid/jacket.jpg"
+    stored = Metadata(number="X-1", thumb_urls=[duga, PICS])
+    candidate = AggregatedMetadata(number="X-1", thumb_urls=[PICS], duga_covers=[duga])
+    record = Materialized(inputs=inputs_digest(candidate), outputs=outputs_digest(stored), covers="other")
+
+    assert image_drift(stored, candidate, materialized=record) == {}
+    stale = Materialized(inputs="old", outputs=outputs_digest(stored), covers="other")
+    assert "thumb_urls" in image_drift(stored, candidate, materialized=stale)
+    preferred = AggregatedMetadata(number="X-1", thumb_urls=[PICS], duga_covers=[duga], edition_covers=[official])
+    assert "thumb_urls" in image_drift(stored, preferred, materialized=record)

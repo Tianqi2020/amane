@@ -1,6 +1,8 @@
+import contextlib
 import json
 import unicodedata
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import AsyncGenerator, Callable, Collection, Mapping, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, NamedTuple, Unpack, cast
@@ -30,7 +32,7 @@ from ...aggregate.actor_merge import (
     site_group,
 )
 from ...aggregate.actor_second_evidence import PairCast
-from ...aggregate.rescue import ESTABLISHED_MIN_FILMS, REFERENCE_ONLY_GROUPS, CostarReason
+from ...aggregate.rescue import ESTABLISHED_MIN_FILMS, NOT_ENOUGH_ALONE_GROUPS, CostarReason
 from ...aggregate.stale import current_sources
 from ...crawlers.parsing import fold_number
 from ...enums import ActorField, ActorGender, SiteName
@@ -151,6 +153,7 @@ from .facet_helpers import (
     replace_actor_aliases,
     set_facets_favorite,
 )
+from .facet_link_check import FacetLinkMismatch, find_facet_link_mismatches
 from .facet_rename_record import (  # (fork)
     FACET_TABLES,
     RENAME_KIND,
@@ -164,6 +167,7 @@ from .facet_rename_record import (  # (fork)
 from .facet_rename_record import (
     snapshot as rename_snapshot,
 )
+from .review_record import ALIASES_ACTION, REVIEW_ACTOR, open_adoption, reviewing  # (fork)
 from .undoable import capture_links, in_recorded_batches, note_new_links
 
 
@@ -256,6 +260,7 @@ def _sorted_hits(hits: Mapping[str, Collection[str]]) -> tuple[tuple[str, tuple[
 
 # 查性别证据时按子串粗筛影片的写法个数上限; 超过 (多为整批写出) 就整库读出影片快照, 不拼过长的 OR.
 _EVIDENCE_PATTERN_LIMIT = 128
+_EVIDENCE_FETCH_SIZE = 200
 GENDER_AWARE_SITES = frozenset({"javdb", "avbase", "r18dev", "avwiki_perfect", "minnano_film", "theporndb"})
 """(fork) 影片名单里分得出性别的来源 (能分别标男 / 女); 其余来源 (wayback_dmm 等) 名单一律默认标女, 它们的「女」不当证据."""
 
@@ -376,6 +381,24 @@ def _clear_record(actors: Sequence[Actor], batch: str | None) -> dict[str, Any]:
         "entity_id": actors[0].id if len(actors) == 1 else None,
         "batch": batch,
     }
+
+
+@asynccontextmanager
+async def _recording_aliases(session: AsyncSession, actor_id: int, record: bool) -> AsyncGenerator[None]:
+    """(fork) 正常走完才提交. ``record`` 且这位演员还有没放回的「是同一人」确认 (``open_adoption``) 时, 别名行的变化记进修改记录
+    (批次同那次确认); 撤销确认时, 确认之后各次记下的别名变化按时间倒序一起退回 (``UndoRepoMixin._restore_adoption``).
+
+    要不要记按演员在修改记录里查, 不靠任务载荷带批次号: 哪条任务 (确认排的、并进去的、派生的) 来写都一样记,
+    确认放回之后就查不到, 不用去清排着的任务. 调用方须已取得写锁: 查询与放回都在写锁下, 放回提交之后写的一定查不到."""
+    adoption = await open_adoption(session, actor_id) if record else None
+    if adoption is None:
+        yield
+        await session.commit()
+        return
+    async with reviewing(session, REVIEW_ACTOR, batch=adoption.batch, action=ALIASES_ACTION) as keep:
+        await keep.watch_aliases(actor_id)
+        yield
+        await keep.commit(f"确认同一人之后并进的别名: 演员 {actor_id}", "actors", actor_id)
 
 
 async def _write_actor_person(session: AsyncSession, actor: Actor) -> Actor | None:
@@ -688,17 +711,17 @@ class FacetsRepoMixin(RepositoryMixinBase):
                 index.setdefault(key, set()).add(name)
         aware_male: dict[str, int] = {}
         aware_female: set[str] = set()
-        for _number, raw in await self._films_mentioning(
-            {p for n in rest for p in (n, *split_actor_aliases(n)[0:1], *split_actor_aliases(n)[1])}
-        ):
-            for site, label, gender in film_gender_labels(raw):
-                if site.split(":", 1)[0] not in GENDER_AWARE_SITES:
-                    continue
-                for name in {n for key in name_keys(label) for n in index.get(key, ())}:
-                    if gender == ActorGender.MALE:
-                        aware_male[name] = aware_male.get(name, 0) + 1
-                    elif gender == ActorGender.FEMALE:
-                        aware_female.add(name)
+        terms = {p for n in rest for p in (n, *split_actor_aliases(n)[0:1], *split_actor_aliases(n)[1])}
+        async with contextlib.aclosing(self._films_mentioning(terms)) as films:
+            async for _number, raw in films:
+                for site, label, gender in film_gender_labels(raw):
+                    if site.split(":", 1)[0] not in GENDER_AWARE_SITES:
+                        continue
+                    for name in {n for key in name_keys(label) for n in index.get(key, ())}:
+                        if gender == ActorGender.MALE:
+                            aware_male[name] = aware_male.get(name, 0) + 1
+                        elif gender == ActorGender.FEMALE:
+                            aware_female.add(name)
         return males | {n for n in rest if aware_male.get(n) and n not in aware_female}
 
     async def get_films_actor_genders(self, metas: Sequence[Metadata]) -> dict[int, dict[str, ActorGender]]:
@@ -798,15 +821,16 @@ class FacetsRepoMixin(RepositoryMixinBase):
             for key in (k for n in names for k in name_keys(n)):
                 index.setdefault(key, set()).add(name)
         terms = {t for names in names_of.values() for t in names}
-        for number, raw in await self._films_mentioning(terms):
-            for site, label, gender in film_gender_labels(raw):
-                if gender == ActorGender.MALE and not male:
-                    continue
-                for name in {n for key in name_keys(label) for n in index.get(key, ())}:
-                    target = evidence[name].male if gender == ActorGender.MALE else evidence[name].female
-                    target.add(f"{site}@{number}")
+        async with contextlib.aclosing(self._films_mentioning(terms)) as films:
+            async for number, raw in films:
+                for site, label, gender in film_gender_labels(raw):
+                    if gender == ActorGender.MALE and not male:
+                        continue
+                    for name in {n for key in name_keys(label) for n in index.get(key, ())}:
+                        target = evidence[name].male if gender == ActorGender.MALE else evidence[name].female
+                        target.add(f"{site}@{number}")
 
-    async def _films_mentioning(self, terms: Collection[str]) -> list[tuple[str, Mapping[str, object]]]:
+    async def _films_mentioning(self, terms: Collection[str]) -> AsyncGenerator[tuple[str, Mapping[str, object]]]:
         """站点快照可能提到这些名字的影片 (番号, raw).
 
         先按子串粗筛 (库里的 JSON 有 ``\\uXXXX`` 转义与原文两种写法, 都试), 写法太多时整库读出.
@@ -822,7 +846,10 @@ class FacetsRepoMixin(RepositoryMixinBase):
             text = sa_cast(col(Metadata.raw), String)
             stmt = stmt.where(or_(*(func.instr(text, p) > 0 for p in sorted(patterns))))
         async with self._session() as session:
-            return [(number, raw or {}) for number, raw in (await session.exec(stmt)).all()]
+            # 分批取: 不加条件时是整表, 一次读进内存会把每部片的快照全留着
+            result = await session.stream(stmt.execution_options(yield_per=_EVIDENCE_FETCH_SIZE))
+            async for number, raw in result:
+                yield number, raw or {}
 
     async def relink_unlinked_actor_films(self) -> int:
         """存量补挂 (Q185): 名单里有名字没挂上演员实体、而这个名字现在已经能解析到演员的影片, 重做关联行; 返回有变化的影片数. 不联网、不重刮."""
@@ -831,6 +858,11 @@ class FacetsRepoMixin(RepositoryMixinBase):
             changed = await relink_unlinked_actor_films(session, await film_ids_with_unlinked_actor_names(session))
             await session.commit()
         return len(changed)
+
+    async def check_facet_links(self) -> list[FacetLinkMismatch]:
+        """(fork) 只读: 名单 / 标签文字与关联行对不上的影片 (``facet_link_check.py``)."""
+        async with self._session() as session:
+            return await find_facet_link_mismatches(session)
 
     async def get_actor_film_numbers(self, actor_id: int) -> list[str]:
         """该演员出演的影片番号 (按番号升序); 演员不存在或没有影片为空."""
@@ -856,7 +888,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
             stmt = (
                 select(Metadata.raw)
                 .join(MetadataActor, col(MetadataActor.metadata_id) == col(Metadata.id))
-                .where(col(MetadataActor.actor_id) == actor_id, col(Metadata.number) != number)
+                .where(col(MetadataActor.actor_id) == actor_id, col(Metadata.number).collate("NOCASE") != number)
             )
             for raw in (await session.exec(stmt)).all():
                 for snapshot in (raw or {}).values():
@@ -1108,7 +1140,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
 
     @staticmethod
     async def _reference_only_keys(session: AsyncSession, film_ids: list[int]) -> dict[int, frozenset[str]]:
-        """(fork) 影片 -> 只有参考站 (``REFERENCE_ONLY_GROUPS``) 列了、没进名单的人的名字比对键: 待审的 ``reference_only``, 与用户撤回的."""
+        """(fork) 影片 -> 只有参考站或佐证站 (``NOT_ENOUGH_ALONE_GROUPS``) 列了、没进名单的人的名字比对键: 待审的 ``reference_only``, 与用户撤回的."""
         out: dict[int, set[str]] = {}
         stmt = select(CostarRecord).where(
             col(CostarRecord.metadata_id).in_(film_ids),
@@ -1119,7 +1151,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
             ),
         )
         for row in (await session.exec(stmt)).all():
-            if row.groups and set(row.groups) <= REFERENCE_ONLY_GROUPS:
+            if row.groups and set(row.groups) <= NOT_ENOUGH_ALONE_GROUPS:
                 keys = {key for text in (row.name, *row.written.values()) if (key := identity_key(text))}
                 out.setdefault(row.metadata_id, set()).update(keys)
         return {film_id: frozenset(keys) for film_id, keys in out.items()}
@@ -1182,6 +1214,30 @@ class FacetsRepoMixin(RepositoryMixinBase):
                     if owner is not None and display.get(owner) in page:
                         keys.setdefault(owner, set()).update(page)
         return keys
+
+    async def get_actor_nfo_only_names(self, actor_id: int, names: Collection[str]) -> frozenset[str]:
+        """(fork) ``names`` 里只在她影片的旧 NFO (``local_nfo``) 出演名单里出现过、网上来源的名单都没写过的."""
+        keys = {name: identity_key(name) for name in names}
+        async with self._session() as session:
+            films = (
+                await session.exec(
+                    select(Metadata.raw)
+                    .join(MetadataActor, col(MetadataActor.metadata_id) == col(Metadata.id))
+                    .where(col(MetadataActor.actor_id) == actor_id)
+                )
+            ).all()
+        old: set[str] = set()
+        web: set[str] = set()
+        for raw in films:
+            for source, snapshot in (raw or {}).items():
+                entries = snapshot.get("actors") if isinstance(snapshot, Mapping) else None
+                if isinstance(entries, list):
+                    (old if source.split(":", 1)[0] == SiteName.LOCAL_NFO else web).update(
+                        identity_key(entry["name"])
+                        for entry in entries
+                        if isinstance(entry, Mapping) and isinstance(entry.get("name"), str)
+                    )
+        return frozenset(name for name, key in keys.items() if key in old and key not in web)
 
     async def get_actor_film_casts(self, actor_id: int) -> list[FilmCast]:
         """(fork, 用户 12-21 第 2 轮) 她的多人影片 (还挂着别的非男演员, 性别未定也算) 的出演情况, 供 ``unproven_films`` 判共演巧合.
@@ -1462,27 +1518,29 @@ class FacetsRepoMixin(RepositoryMixinBase):
         rebase: Callable[[list[str]], tuple[list[str], Sequence[ActorCorrectionDraft]]],
         batch_id: str,
         applied_by: str,
+        record_aliases: bool = False,
     ) -> tuple[Actor | None, ActorCorrectionResult]:
         """(fork) 同 ``save_actor(aliases=...)``, 但既有别名行在同一个写事务里 (持写锁) 重读: ``rebase(当前行)`` 给出写回的既有行与
         要移进 ``actor_corrections`` 的纠正; 纠正、演员字段与别名行一起提交.
 
         刮削期间别的任务加的别名 (年份同名写法、手动加的、合并带来的) 不会被刮削开始时读的旧行冲掉; 中途出错整体回滚,
         不会出现「脏行已删、改写的写法还没写」. 别名已锁时不动别名行、不记纠正.
+        (fork) ``record_aliases``: 见 ``_recording_aliases`` (演员刮削传真).
         """
         result = ActorCorrectionResult()
         if actor.id is None:
             return None, result
         async with self._write_session() as session:
             await acquire_write_lock(session)
-            db = await _write_actor_person(session, actor)
-            if db is None:
-                return None, result
-            if ActorField.ALIASES not in locked_fields_of(db):
-                kept, drafts = rebase(await list_actor_aliases(session, actor.id))
-                if drafts:
-                    result = await apply_corrections_in_session(session, batch_id, drafts, applied_by=applied_by)
-                await replace_actor_aliases(session, db, [*kept, *site_aliases])
-            await session.commit()
+            async with _recording_aliases(session, actor.id, record_aliases):
+                db = await _write_actor_person(session, actor)
+                if db is None:
+                    return None, result
+                if ActorField.ALIASES not in locked_fields_of(db):
+                    kept, drafts = rebase(await list_actor_aliases(session, actor.id))
+                    if drafts:
+                        result = await apply_corrections_in_session(session, batch_id, drafts, applied_by=applied_by)
+                    await replace_actor_aliases(session, db, [*kept, *site_aliases])
             await session.refresh(db)
             return db, result
 
@@ -1691,7 +1749,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
                 if exclude_metadata_id is not None:
                     films = films.where(col(MetadataActor.metadata_id) != exclude_metadata_id)
                 if number is not None:
-                    films = films.where(col(Metadata.number) != number)
+                    films = films.where(col(Metadata.number).collate("NOCASE") != number)
                 for actor_id, release, sources in (await session.exec(films)).all():
                     if str((sources or {}).get("actors", "")).split(",")[0].split(":", 1)[0] == NFO_SOURCE:
                         continue
@@ -1869,13 +1927,13 @@ class FacetsRepoMixin(RepositoryMixinBase):
         )
         return written, len(ids) - written
 
-    async def batch_clear_actor_person(self, actor_ids: Sequence[int]) -> tuple[int, int]:
+    async def batch_clear_actor_person(self, actor_ids: Sequence[int], *, batch: str | None = None) -> tuple[int, int]:
         """批量清空人物档案, 返回 ``(清空数, 不存在的 id 数)``.
 
         (fork) 每 200 人一个写事务、一条撤销记录 (同一批次号).
         """
         ids = unique_ids(actor_ids)
-        batch = new_batch() if len(ids) > 1 else None
+        batch = batch or (new_batch() if len(ids) > 1 else None)
         cleared = 0
         for start in range(0, len(ids), BATCH_SIZE):
             part = ids[start : start + BATCH_SIZE]
@@ -2065,7 +2123,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
             target = await session.get(UserTag, target_id)
             if target is None:
                 return FacetChange()
-            sources = await _load_named_sources(session, UserTag, source_ids, "标签")
+            sources = await _load_named_sources(session, UserTag, source_ids, "用户标签")
             rec.record.title = f"合并用户标签: {'、'.join(s.name for s in sources)} → {target.name}"
             for table, column in referencing("user_tags"):
                 await rec.capture_rows(table, column, [target_id])

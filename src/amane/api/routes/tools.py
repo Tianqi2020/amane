@@ -18,16 +18,26 @@
 from typing import Any
 
 import structlog
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request  # (fork)
 from pydantic import ValidationError
 
-from ...agent.external import ToolCallContext, catalog, dispatch, validated_args
-from ...agent.external_guard import CONFIRM_ARG, needs_confirm, targets
+from ...agent.external import ToolCallContext, catalog, dispatch, validated_args  # (fork)
+from ...agent.external_guard import CONFIRM_ARG, needs_confirm, submission_syncs_nfo, targets
 from ...agent.schema_docs import build_schema_docs
-from ...agent.tools import AgentDeps
+from ...agent.tools import (
+    AgentDeps,
+    nfo_sync_enabled,  # (fork)
+)
+from ...enums import TaskType  # (fork)
+from ...operator_context import refuse_unattended_organize  # (fork)
 from ...version import get_version
 from ..deps import AgentDep, ConfigDep
-from ..human_only import GUARDED_TASK_TYPES, require_approval, touches_library_guard  # (fork)
+from ..human_only import (  # (fork)
+    GUARDED_TASK_TYPES,
+    require_approval,
+    syncs_nfo,
+    touches_library_guard,
+)
 from ..models.tools import (
     RuntimePaths,
     ToolCallRequest,
@@ -87,7 +97,7 @@ async def get_db_schema() -> dict[str, str]:
 
 
 @router.post("/tools/{name}")
-async def call_tool(name: str, body: ToolCallRequest, agent: AgentDep, request: Request) -> Any:
+async def call_tool(name: str, body: ToolCallRequest, agent: AgentDep, request: Request) -> Any:  # (fork)
     """派发一次工具调用.
 
     上下文固定为「已批准」且无会话: 外部通道没有可等用户点击的界面, 审批只对内置助理生效;
@@ -107,8 +117,9 @@ async def call_tool(name: str, body: ToolCallRequest, agent: AgentDep, request: 
         session_id=None,
         sql_timeout_ms=agent.config.sql_timeout_ms,
         bridge=agent.bridge,
+        external=True,  # (fork)
     )
-    args = dict(body.args)
+    args = dict(body.args)  # (fork)
     confirmed = args.pop(CONFIRM_ARG, False) is True
     ids = targets(args)
     checked = validated_args(registry, name, args)
@@ -120,7 +131,7 @@ async def call_tool(name: str, body: ToolCallRequest, agent: AgentDep, request: 
             detail=f"工具 {name} 会删除记录或改动文件: 向用户确认后, 在入参里加 {CONFIRM_ARG}: true 再调用",
         )
     try:
-        result = await dispatch(registry, name, args, ToolCallContext(deps=deps, tool_call_approved=True))
+        result = await dispatch(registry, name, args, ToolCallContext(deps=deps, tool_call_approved=True))  # (fork)
     except ValidationError as exc:
         logger.info("external tool rejected", tool=name, outcome="invalid_args", fields=list(body.args))
         raise HTTPException(422, detail=_format_validation_error(exc)) from exc
@@ -128,7 +139,7 @@ async def call_tool(name: str, body: ToolCallRequest, agent: AgentDep, request: 
         # 工具抛出未被处理的异常时也要留痕: 否则这次调用只剩请求日志里的路径,
         # 事后无法回答「被拒的是哪个工具」.
         logger.info(
-            "external tool called",
+            "external tool called",  # (fork)
             tool=name,
             group=registry[name].group,
             outcome="exception",
@@ -144,7 +155,7 @@ async def call_tool(name: str, body: ToolCallRequest, agent: AgentDep, request: 
         group=registry[name].group,
         outcome="error" if isinstance(result, dict) and "error" in result else "ok",
         fields=sorted(body.args),
-        targets=ids,
+        targets=ids,  # (fork)
     )
     return result
 
@@ -154,17 +165,38 @@ async def _check_approval(name: str, args: dict[str, Any], deps: AgentDeps, requ
     match name:
         case "submit_task":
             submission = args.get("submission")
-            if isinstance(submission, dict) and str(submission.get("type")) in GUARDED_TASK_TYPES:
+            if isinstance(submission, dict) and (
+                str(submission.get("type")) in GUARDED_TASK_TYPES
+                or (nfo_sync_enabled(deps) and await submission_syncs_nfo(submission, deps.repo))
+            ):
+                organize = isinstance(submission, dict) and str(submission.get("type")) == TaskType.ORGANIZE
+                require_approval(request, organize=organize)
+        case "enqueue_actor_scrape":
+            if nfo_sync_enabled(deps):
                 require_approval(request)
         case "retry_task":
             task_id = args.get("task_id")
             task = await deps.repo.get_task(task_id) if isinstance(task_id, int) else None
-            if task is not None and task.type in GUARDED_TASK_TYPES:
-                require_approval(request)
+            if task is not None and (
+                task.type in GUARDED_TASK_TYPES or (nfo_sync_enabled(deps) and syncs_nfo(task.type, task.payload))
+            ):
+                require_approval(request, organize=task.type == TaskType.ORGANIZE)
+        case "create_schedule":
+            submission = args.get("submission")
+            if isinstance(submission, dict) and str(submission.get("type")) in GUARDED_TASK_TYPES:
+                require_approval(request, organize=str(submission.get("type")) == TaskType.ORGANIZE)
+        case "update_schedule" | "trigger_schedule":
+            schedule_id = args.get("schedule_id")
+            schedule = await deps.repo.get_schedule(schedule_id) if isinstance(schedule_id, int) else None
+            if schedule is not None and str(schedule.task_type) in GUARDED_TASK_TYPES:
+                require_approval(request, organize=str(schedule.task_type) == TaskType.ORGANIZE)
+        case "create_library":  # 口径同 REST: 建开着自动整理的库不在无人模式之内
+            if args.get("auto_organize"):
+                refuse_unattended_organize()
         case "update_library":
             patch = args.get("patch")
             if isinstance(patch, dict) and touches_library_guard(patch):
-                require_approval(request)
+                require_approval(request, organize=True)
 
 
 def _format_validation_error(exc: ValidationError) -> str:

@@ -5,6 +5,10 @@
 整条接口受限的列在 ``HUMAN_ONLY`` / ``HUMAN_ONLY_TOOLS``. 按请求内容判断的 (``GUARDED_TASK_TYPES``、
 ``touches_library_guard``、``provenance/redo`` 的 ``nfo_write``、``requeue-organize`` 的实际执行) 在路由里调 ``require_approval``.
 
+「界面」只认配对过的浏览器凭据 (``api/ui_session.py``), 请求头自称浏览器不算. ``UI_ONLY`` 与放行整理类型的请求只认界面
+(``require_ui``), 原话和无人模式都不行. 无人模式 (``api/unattended.py``) 开着时, 本机脚本报了名字即可过 ``require_approval``,
+整理 (``organize=True``) 与不可恢复的永久删除 (``ATTENDED_ONLY``) 除外.
+
 每个 ``/api`` 写接口须在 ``HUMAN_ONLY`` 或 ``SCRIPT_ALLOWED`` 里, 工具派发的每个工具须在 ``HUMAN_ONLY_TOOLS`` 或
 ``SCRIPT_TOOLS`` 里 (``tests/api/test_human_only.py``). 路径是带 ``/api`` 的路由模板.
 """
@@ -15,10 +19,15 @@ from typing import TYPE_CHECKING, Any, Final
 
 from fastapi import HTTPException
 from fastapi.routing import iter_route_contexts
+from pydantic import BaseModel
 from starlette.requests import HTTPConnection
 
+from ..config.access import is_loopback_client
 from ..enums import TaskType
-from ..operator_context import AUTOMATION, UI, approval_text, classify, declared_name
+from ..operator_context import AUTOMATION, UI, UNATTENDED, approval_text, declared_name, mark_consent
+from .client_access import scope_client_host
+from .ui_session import request_operator, ui_verdict
+from .unattended import describe
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -28,12 +37,59 @@ E2E_ENV: Final = "AMANE_E2E"
 REFUSAL: Final = (
     "这一步是标记 / 人工判定，只认界面里点的，或带上用户同意的原话（X-Amane-Approval）和名字（X-Amane-Operator）"
 )
+UI_ONLY_REFUSAL: Final = "这一步只认界面里点的（已配对的浏览器），原话和无人模式都不行"
+UI_STATE_HEADER: Final = "X-Amane-UI-Session"
+"""因界面凭据缺失或失效被拒时带上: 前端据此续取令牌或弹配对框."""
 TOOL_ROUTE: Final = ("POST", "/api/tools/{name}")
 """工具派发: 按工具名判定 (``HUMAN_ONLY_TOOLS``)."""
 GUARDED_TASK_TYPES: Final[frozenset[TaskType]] = frozenset(
-    {TaskType.ORGANIZE, TaskType.DELETE, TaskType.LEGACY_CLEANUP}
+    {
+        TaskType.ORGANIZE,
+        TaskType.DELETE,
+        TaskType.LEGACY_CLEANUP,
+        TaskType.DISCARD,
+        TaskType.DISCARD_RESTORE,
+        TaskType.DISCARD_MOVIE_NFO,
+        TaskType.DISCARD_DATA_PACK,
+        TaskType.TEST_MODE_UNDO,
+        TaskType.NFO_FIELD_SYNC,
+        TaskType.FILE_MARKS,
+        TaskType.TRANSCODE_REPLACE,
+        TaskType.CLOUD115_APPLY,
+        # 改分类与演员资料、改图、写 Emby、删库记录和缓存
+        TaskType.GENRE_CANONICALIZE,
+        TaskType.FACET_NAMES_SYNC,
+        TaskType.FACET_DEDUP,
+        TaskType.ACTOR_DUP_MERGE,
+        TaskType.POSTER_UPSCALE,
+        TaskType.UPSCALE,
+        TaskType.ACTOR_PUSH,
+        TaskType.CLEANUP,
+    }
 )
-"""会挪动或删除片库文件的任务类型: 提交、重试、重做都只认本人."""
+"""会改写、挪动或删除片库与 115 上文件的任务类型: 提交、重试、重做都只认本人."""
+_NFO_BY_FIELD: Final = frozenset(
+    {TaskType.ACTOR_SCRAPE, TaskType.ACTOR_DUP_MERGE, TaskType.FACET_DEDUP, TaskType.REVIEW_REJUDGE}
+)
+_NFO_ALWAYS: Final = frozenset({TaskType.NFO_TAG_REPAIR, TaskType.TAG_TRANSLATION_REPAIR})
+NFO_SYNC_TASK_TYPES: Final = _NFO_BY_FIELD | _NFO_ALWAYS | {TaskType.TAG_TRANSLATE_LEFTOVER}
+"""做的过程中可能自己再排 NFO 同步 (改库目录里的 NFO) 的任务类型; 设置 ``facet_dedup.sync_nfo`` 开着时, 见 ``syncs_nfo``."""
+
+
+def syncs_nfo(task_type: TaskType, payload: BaseModel | Mapping[str, Any] | None) -> bool:
+    """这个任务做下去会不会自己排 NFO 同步 (不看设置开关). 内部排出的同步任务沿用发起时的审批, 所以在发起处查."""
+    if task_type not in NFO_SYNC_TASK_TYPES:
+        return False
+    if task_type in _NFO_ALWAYS:
+        return True
+    fields = payload.model_dump() if isinstance(payload, BaseModel) else dict(payload or {})
+    if task_type == TaskType.TAG_TRANSLATE_LEFTOVER:
+        return not fields.get("dry_run", False)
+    if task_type == TaskType.ACTOR_DUP_MERGE:
+        return bool(fields.get("sync_nfo")) and not fields.get("dry_run", True)
+    return bool(fields.get("sync_nfo")) and not fields.get("dry_run", False)
+
+
 _LIBRARY_GUARDED_FIELDS: Final = frozenset(
     {
         "path",
@@ -131,9 +187,37 @@ HUMAN_ONLY: Final[frozenset[tuple[str, str]]] = frozenset(
             "/cloud115/apply",
             "/cloud115/batches/{batch}/undo",
             "/cloud115/repack/originals/{original_id}/undo",
+            "/cloud115/repack/holds/confirm",
+            # 永久删库里的回收目录、把弃置的片放回片库、让弃置包永久解不开、确认或移除封存的备份 (之后会真删)
+            "/data-usage/clear",
+            "/cloud115/jobs/undiscard",
+            "/discard/keys/{key_id}/retire",
+            "/data-usage/backups/confirm",
+            "/data-usage/backups/sealed/remove",
+            # 改写或永久删片库里的文件: NFO 与海报批量改写、补写弃置片的 movie.nfo、测试模式撤回与清残留
+            "/media/batch/restore-nfo",
+            "/media/batch/update-file-marks",
+            "/media/batch/update-nfo-rating",
+            "/metadata/discard/movie-nfo/backfill",
+            "/metadata/discard/data-pack/backfill",  # 往 115 待上传目录写数据包
+            "/test-mode/undo",
+            "/test-mode/clear-residues",
             # 清空回收站: 永久删除
             "/libraries/{library_id}/image-trash/purge",
+            # 写外部账号 (JavLibrary「我想要」)、写 115 (重新打包、上传)、跑外来代码 (装插件、装卸依赖)
+            "/downloads",
+            "/downloads/cancel",
+            "/downloads/research",
+            "/cloud115/repack/start",
+            "/transcode/upload",
+            "/plugins",
+            "/dependencies/{name}/{action}",
+            "/system/restart",
+            # 记成导出过的钥匙视为已备份, 之后后台会删 115 上的原件
+            "/discard/keys/export",
+            "/discard/keys/export/saved",
         ),
+        *_routes("DELETE", "/downloads/{number}"),
         *_routes("DELETE", "/media/{media_id}", "/libraries/{library_id}"),
         # 影片与文件
         *_routes("PATCH", "/metadata/{metadata_id}", "/media/{media_id}", "/cloud115/files/{file_id}"),
@@ -151,6 +235,7 @@ HUMAN_ONLY: Final[frozenset[tuple[str, str]]] = frozenset(
         *_routes(
             "DELETE",
             "/metadata/{metadata_id}",
+            "/discard/keys/{key_id}",
             "/metadata/discarded-data",
             "/metadata/{metadata_id}/discarded-data",
             "/metadata/{metadata_id}/pinned-urls/{site}",
@@ -172,12 +257,38 @@ HUMAN_ONLY: Final[frozenset[tuple[str, str]]] = frozenset(
             "/cloud115/repack/originals/retry",
             "/cloud115/repack/originals/ignore",
             "/cloud115/jobs/{job_id}/accept",
+            "/cloud115/jobs/{job_id}/replace-old-task",  # (fork) 撤 115 上的离线任务, 放不回
             "/javlibrary-sync/decisions",  # (fork) 差异决定: 人工判定
         ),
         # 应用内智能体的对话回合: 用户在界面里叫它改
         *_routes("POST", "/agent/sessions/{session_id}/agui"),
+        # (Q501) 只认界面那一档 (``UI_ONLY``)
+        *_routes("POST", "/ui-session/approve", "/ui-session/sessions/revoke-others", "/unattended/enable"),
+        *_routes("DELETE", "/ui-session/sessions/{session_id}"),
     ]
 )
+
+UI_ONLY: Final[frozenset[tuple[str, str]]] = frozenset(
+    [
+        # 批准别的浏览器、撤销已配对的浏览器、打开无人模式: 脚本做得到就等于没拦
+        *_routes("POST", "/ui-session/approve", "/ui-session/sessions/revoke-others", "/unattended/enable"),
+        *_routes("DELETE", "/ui-session/sessions/{session_id}"),
+        # 应用内智能体的对话回合: 回合里会通过待批准的工具调用
+        *_routes("POST", "/agent/sessions/{session_id}/agui"),
+    ]
+)
+"""``HUMAN_ONLY`` 的子集: 只认界面. 放行整理类型 (``/tasks/worker/release``、``PATCH /config``) 按请求内容在路由里调 ``require_ui``."""
+
+ATTENDED_ONLY: Final[frozenset[tuple[str, str]]] = frozenset(
+    [
+        # 永久删除、不可恢复: 无人模式也要逐次带原话
+        *_routes("POST", "/test-mode/commit", "/test-mode/clear-residues", "/data-usage/clear"),
+        *_routes("POST", "/libraries/{library_id}/image-trash/purge", "/discard/keys/{key_id}/retire"),
+        *_routes("POST", "/cloud115/repack/holds/confirm"),
+        *_routes("DELETE", "/discard/keys/{key_id}"),
+    ]
+)
+"""``HUMAN_ONLY`` 的子集: 无人模式不放行."""
 
 HUMAN_ONLY_TOOLS: Final[frozenset[str]] = frozenset(
     {
@@ -252,8 +363,33 @@ SCRIPT_TOOLS: Final[frozenset[str]] = READ_ONLY_TOOLS | frozenset(
     }
 )
 
+READ_ONLY_POSTS: Final[tuple[str, ...]] = (  # (fork, Q620) 不进修改记录 (``api/middleware.py``)
+    "/transcode/originals",
+    "/cloud115/originals",
+    "/libraries/{library_id}/cleanup/selection",
+    "/media/batch/nfo-backups",
+    "/sources/duplicate-pages/preview",
+    "/data-usage/backups/sealed/contents",
+    "/data-usage/backups/confirm-preview",
+    "/localized-names/lookup",
+)
+"""用 POST 传参数的只读查询: 不改任何东西."""
 SCRIPT_ALLOWED: Final[tuple[tuple[str, tuple[tuple[str, str], ...]], ...]] = (
+    ("只读查询: 用 POST 传参数, 不改任何东西", tuple(_routes("POST", *READ_ONLY_POSTS))),
     ("工具派发: 本身按工具名判定, 受限任务类型与媒体库字段另查", (TOOL_ROUTE,)),
+    (
+        "界面配对的发起与领取; 本身不给脚本任何权限. 无人模式只给关 (收紧)",
+        tuple(
+            _routes(
+                "POST",
+                "/ui-session/launch",
+                "/ui-session/pair",
+                "/ui-session/requests",
+                "/ui-session/requests/claim",
+                "/unattended/disable",
+            )
+        ),
+    ),
     (
         "设置与登录: 程序运行参数, 不是对影片、演员、分类的判定",
         (
@@ -267,6 +403,8 @@ SCRIPT_ALLOWED: Final[tuple[tuple[str, tuple[tuple[str, str], ...]], ...]] = (
                 "/cloud115/login/password",
                 "/cloud115/login/sms",
                 "/cloud115/login/qrcode",
+                "/cloud115/login/qrcode/confirm",  # (fork, Q606) 登录与检查登录从 GET 改成写请求
+                "/cloud115/login/check",
                 "/forum/login",
             ),
             *_routes("DELETE", "/config/sites/{site}/login", "/cloud115/login", "/forum/login"),
@@ -296,8 +434,6 @@ SCRIPT_ALLOWED: Final[tuple[tuple[str, tuple[tuple[str, str], ...]], ...]] = (
                 "/online-backfill/nosource/rescan",
                 "/metadata/{metadata_id}/source-gaps/retry",
                 "/metadata/batch/scrape",
-                "/metadata/discard/movie-nfo/backfill",
-                "/metadata/discard/data-pack/backfill",
                 "/metadata/{metadata_id}/discard/restore-internal",
                 "/nfo-reviews/readjudicate",
                 "/nfo-reviews/retry",
@@ -327,7 +463,6 @@ SCRIPT_ALLOWED: Final[tuple[tuple[str, tuple[tuple[str, str], ...]], ...]] = (
                 "/performer-flag/sync",
                 "/outputs/check",
                 "/outputs/stale-check",
-                "/localized-names/lookup",
                 "/localized-names/generate",
                 "/localized-names/refresh-wiki",
             ),
@@ -340,9 +475,6 @@ SCRIPT_ALLOWED: Final[tuple[tuple[str, tuple[tuple[str, str], ...]], ...]] = (
         (
             *_routes(
                 "POST",
-                "/downloads",
-                "/downloads/cancel",
-                "/downloads/research",
                 "/downloads/start",
                 "/forum/run",
                 "/forum/tracking",
@@ -354,7 +486,7 @@ SCRIPT_ALLOWED: Final[tuple[tuple[str, tuple[tuple[str, str], ...]], ...]] = (
                 "/series-catalogs/by-series/{series_id}/subscription",
             ),
             *_routes("PATCH", "/feeds/{feed_id}"),
-            *_routes("DELETE", "/downloads/{number}", "/forum/tracking/{number}", "/feeds/{feed_id}"),
+            *_routes("DELETE", "/forum/tracking/{number}", "/feeds/{feed_id}"),
         ),
     ),
     (
@@ -364,33 +496,28 @@ SCRIPT_ALLOWED: Final[tuple[tuple[str, tuple[tuple[str, str], ...]], ...]] = (
                 "POST",
                 "/cloud115/scan",
                 "/cloud115/scan/stop",
-                "/cloud115/originals",
                 "/cloud115/jobs/pause",
                 "/cloud115/jobs/resume",
                 "/cloud115/jobs/cancel",
                 "/cloud115/jobs/retry",
                 "/cloud115/jobs/upload",
-                "/cloud115/jobs/undiscard",
                 "/cloud115/jobs/fetch",
                 "/cloud115/jobs/relocate",
                 "/cloud115/jobs/cloud",
                 "/cloud115/jobs/{job_id}/another-post",
                 "/cloud115/jobs/{job_id}/fetch",
                 "/cloud115/jobs/cloud-move",
-                "/cloud115/repack/start",
                 "/cloud115/repack/pause",
                 "/cloud115/repack/abort",
                 "/cloud115/repack/check",
                 "/transcode/pause",
                 "/transcode/resume",
-                "/transcode/originals",
                 "/transcode/originals/move",
                 "/transcode",
                 "/transcode/retry",
                 "/transcode/cancel",
                 "/transcode/recompare",
                 "/transcode/{job_id}/top",
-                "/transcode/upload",
                 "/transcode/drop-output",
             ),
         ),
@@ -400,15 +527,8 @@ SCRIPT_ALLOWED: Final[tuple[tuple[str, tuple[tuple[str, str], ...]], ...]] = (
         (
             *_routes(
                 "POST",
-                "/libraries/{library_id}/cleanup/selection",
                 "/libraries/{library_id}/image-trash/restore",
                 "/libraries/{library_id}/legacy-cleanup/preview",
-                "/media/batch/nfo-backups",
-                "/media/batch/restore-nfo",
-                "/media/batch/update-file-marks",
-                "/media/batch/update-nfo-rating",
-                "/test-mode/undo",
-                "/test-mode/clear-residues",
                 "/webhooks/clouddrive",
             ),
             *_routes("PATCH", "/libraries/{library_id}"),
@@ -420,7 +540,6 @@ SCRIPT_ALLOWED: Final[tuple[tuple[str, tuple[tuple[str, str], ...]], ...]] = (
             *_routes(
                 "POST",
                 "/sources/purge",
-                "/sources/duplicate-pages/preview",
                 "/sources/duplicate-pages/remove",
                 "/sources/purges/{purge_id}/restore",
                 "/sources/backfill",
@@ -430,13 +549,8 @@ SCRIPT_ALLOWED: Final[tuple[tuple[str, tuple[tuple[str, str], ...]], ...]] = (
                 "/maintenance/rescue-filled/revert",
                 "/placeholders/scan",
                 "/placeholders/auto-undo",
-                "/data-usage/clear",
-                "/data-usage/backups/sealed/contents",
-                "/data-usage/backups/sealed/remove",
                 "/data-usage/backups/dismiss",
                 "/data-usage/backups/dismiss-missing",
-                "/data-usage/backups/confirm-preview",
-                "/data-usage/backups/confirm",
             ),
         ),
     ),
@@ -445,27 +559,22 @@ SCRIPT_ALLOWED: Final[tuple[tuple[str, tuple[tuple[str, str], ...]], ...]] = (
         (
             *_routes(
                 "POST",
-                "/plugins",
                 "/plugins/reload",
                 "/dependencies/check",
-                "/dependencies/{name}/{action}",
                 "/connections/{item_id}/check",
                 "/network/check",
                 "/llm/service/start",
                 "/llm/service/stop",
                 "/llm/service/restart",
                 "/semantic/release",
-                "/system/restart",
                 "/system/alerts/manual-ops/dismiss",
                 "/system/alerts/manual-ops/retry",
                 "/system/alerts/background/dismiss",
                 "/system/startup-steps/{key}/retry",
-                "/discard/keys/{key_id}/retire",
-                "/discard/keys/export",
                 "/discard/keys/import",
             ),
             *_routes("PATCH", "/plugins/{plugin_id}"),
-            *_routes("DELETE", "/plugins/{plugin_id}", "/discard/keys/{key_id}"),
+            *_routes("DELETE", "/plugins/{plugin_id}"),
         ),
     ),
     (
@@ -503,15 +612,63 @@ def is_human_only(method: str, template: str, path_params: Mapping[str, Any]) ->
     return (method, template) in HUMAN_ONLY
 
 
-def require_approval(connection: HTTPConnection) -> None:
-    """界面请求放行; 脚本要同时报名字并带同意原话, 否则 403. 放行脚本时把原话记在 ``state.amane_approval``, 由总记录写库."""
-    operator = classify(connection.headers)
-    if operator == UI or (operator == AUTOMATION and e2e_mode()):
+def _accept(connection: HTTPConnection, consent: str, approval: str | None = None) -> None:
+    connection.state.amane_consent = consent
+    if approval is not None:
+        connection.state.amane_approval = approval
+    mark_consent(consent, approval)
+
+
+def _refused(connection: HTTPConnection, detail: str) -> HTTPException:
+    headers = None
+    status = ui_verdict(connection).status
+    if status != "ok" and declared_name(connection.headers) is None:  # 像是浏览器发的: 告诉前端为什么
+        headers = {UI_STATE_HEADER: status}
+    return HTTPException(status_code=403, detail=detail, headers=headers)
+
+
+def _ui_consent(connection: HTTPConnection) -> str | None:
+    operator = request_operator(connection)
+    if operator == UI:
+        return "ui"
+    return "e2e" if operator == AUTOMATION and e2e_mode() else None
+
+
+def require_ui(connection: HTTPConnection) -> None:
+    """只认界面: 原话和无人模式都不行."""
+    consent = _ui_consent(connection)
+    if consent is None:
+        raise _refused(connection, UI_ONLY_REFUSAL)
+    _accept(connection, consent)
+
+
+def require_approval(connection: HTTPConnection, *, organize: bool = False, attended: bool = False) -> None:
+    """界面请求放行; 脚本要同时报名字并带同意原话; 无人模式开着时本机脚本报名字即可 (``organize``、``attended`` 为真时不行); 否则 403.
+
+    放行脚本时把原话 (或无人模式说明) 记在 ``state.amane_approval``, 由总记录写库.
+    """
+    if (consent := _ui_consent(connection)) is not None:
+        _accept(connection, consent)
         return
+    named = declared_name(connection.headers) is not None
     approval = approval_text(connection.headers)
-    if approval is None or declared_name(connection.headers) is None:
-        raise HTTPException(status_code=403, detail=REFUSAL)
-    connection.state.amane_approval = approval
+    if named and approval is not None:
+        _accept(connection, "approval", approval)
+        return
+    if named and not organize and not attended and is_loopback_client(scope_client_host(connection.scope)):
+        grant = connection.scope["app"].state.runtime.unattended.current()
+        if grant is not None:
+            _accept(connection, UNATTENDED, describe(grant))
+            return
+    raise _refused(connection, REFUSAL)
+
+
+def require_nfo_approval(
+    connection: HTTPConnection, enabled: bool, task_type: TaskType, payload: BaseModel | Mapping[str, Any] | None
+) -> None:
+    """``enabled``: 设置 ``facet_dedup.sync_nfo``. 脚本发起会同步 NFO 的事要带同意原话."""
+    if enabled and syncs_nfo(task_type, payload):
+        require_approval(connection)
 
 
 async def require_human(connection: HTTPConnection) -> None:
@@ -524,5 +681,9 @@ async def require_human(connection: HTTPConnection) -> None:
     if templates is None:
         templates = app.state.route_templates = route_templates(app)
     template = templates.get(id(scope.get("route")))
-    if template is not None and is_human_only(scope["method"], template, connection.path_params):
-        require_approval(connection)
+    if template is None:
+        return
+    if (scope["method"], template) in UI_ONLY:
+        require_ui(connection)
+    elif is_human_only(scope["method"], template, connection.path_params):
+        require_approval(connection, attended=(scope["method"], template) in ATTENDED_ONLY)

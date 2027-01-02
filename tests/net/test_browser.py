@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
+import json
 import time
 import types
 from collections.abc import Callable, Sequence
@@ -41,10 +43,11 @@ class _Resp:
         self._payload = payload
         self.status_code = status_code
 
-    def json(self) -> object:
+    @property
+    def content(self) -> bytes:  # (fork) JSON 经 response_json 从字节解析
         if isinstance(self._payload, ValueError):
-            raise self._payload
-        return self._payload
+            return str(self._payload).encode()
+        return json.dumps(self._payload).encode()
 
 
 class _FakeWeb:
@@ -804,7 +807,7 @@ async def test_solver_forwards_http_failure():
     html, returned = await solver.get_page("https://a.example/", scope="site-a")
 
     assert html is None
-    assert returned is failure
+    assert returned == dataclasses.replace(failure, solver_unreachable=True)  # (fork) R-57: 连不上过盾服务另记一笔
 
 
 _SOLVER_MALFORMED: list[tuple[object, str]] = [
@@ -2116,7 +2119,14 @@ async def test_solver_reports_site_error_statuses_as_failures(status: int, body:
     assert classify_request_error(failure) is reason
 
 
-# (fork) ``solver_only`` 来源 (xslist): 只走 solver.
+# (fork) ``solver_only`` 来源: 只走 solver. 现在没有来源声明它, 用改了声明的 xslist 测这套机制.
+
+
+def _force_solver_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    from amane.crawlers.actor.sites.xslist import XsListActorCrawler
+
+    profile = dataclasses.replace(XsListActorCrawler.profile(), solver_only=True)
+    monkeypatch.setattr(XsListActorCrawler, "profile", classmethod(lambda cls: profile))
 
 
 def _solver_only_setup(
@@ -2137,6 +2147,7 @@ def _solver_only_setup(
     )
     engine = _ScriptedBackend([("<html>engine</html>", None)])
     _install(monkeypatch, pool, {_S: solver, _P: engine})
+    _force_solver_only(monkeypatch)
     configs = {"javlibrary": SiteConfig()}
     if xslist:
         configs["xslist"] = SiteConfig(**xslist)

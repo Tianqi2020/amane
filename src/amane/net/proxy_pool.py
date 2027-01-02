@@ -32,10 +32,13 @@ from curl_cffi import CurlError
 from ..account_keys import SITES_WITH_ACCOUNTS, account_key, split_account_key
 from ..concurrency.priority import PrioritySemaphore
 from ..crawlers.queue_clock import queue_wait, queued_semaphore
+from ..enums import CLEARANCE_SITES, SITES_WITHOUT_EXIT_SCOPE
+from ..live_setting import live
 from .errors import FailureKind, FailureReason, RequestFailure
 from .exit_errors import ExitsUnavailable
-from .http import _DOMAIN_KEY_PREFIX
+from .http import _DOMAIN_KEY_PREFIX, HostPace
 from .limiter_book import LIMITER_BOOK_KEY, LimiterBook
+from .original_route import note_exit_use
 from .site_session import bound_session
 
 if TYPE_CHECKING:
@@ -132,6 +135,48 @@ def exit_key(name: str, proxy: str | None) -> str:
     return f"{name}-{hashlib.sha1(proxy.encode(), usedforsecurity=False).hexdigest()[:8]}"
 
 
+def _proxy_address(url: str) -> str:
+    """(fork) 代理的「主机 + 端口」; 账号密码与协议都不参与 (mixed-port 在同一端口上同时接 http 与 socks). 没写端口按协议补默认
+    (https 443, 其余 1080, 同 curl). ``localhost`` 与 ``127.0.0.1`` 是同一台. 端口写错 (设置校验不查端口) 时退回去掉账号密码的
+    原文参与归组, 不抛出: 归组在每次建网络栈时跑, 抛出会让程序起不来."""
+    parts = urlsplit(url if "://" in url else f"http://{url}")
+    try:
+        port = parts.port
+    except ValueError:
+        return parts.netloc.rpartition("@")[2].lower()
+    host = (parts.hostname or "").lower()
+    if port is None:
+        port = 443 if parts.scheme.lower() == "https" else 1080
+    return f"{'127.0.0.1' if host == 'localhost' else host}:{port}"
+
+
+def _down_key(spec: ExitSpec) -> str:
+    """(fork) 不可达标记按什么记: 代理地址 (同一地址起几个名字时, 一个连不上就都算); 直连按出口键."""
+    return spec.key if spec.proxy is None else _proxy_address(spec.proxy)
+
+
+def _shared_groups(network: NetworkConfig) -> dict[str, str]:
+    """(fork) 代理地址 → 池里给这个地址显式填的出口分组 (几个都填了取先列的)."""
+    shared: dict[str, str] = {}
+    first: dict[str, str] = {}  # 地址 → 先列的那个出口名
+    for name, cfg in network.proxy_exits.items():
+        if cfg.enabled and cfg.egress_group:
+            address, group = _proxy_address(cfg.url), f"g:{cfg.egress_group}"
+            if shared.setdefault(address, group) != group:
+                logger.warning("proxy exit same address in different groups", exit=name, other=first[address])
+            first.setdefault(address, name)
+    return shared
+
+
+def _address_group(proxy: str | None, shared: Mapping[str, str]) -> str:
+    """(fork, Q485) 没填出口分组时按实际代理地址归组: 同一个地址起几个名字 (含全局代理、站点专用代理) 是同一个公网 IP,
+    限速与冷却合并计算. 没有代理就是直连."""
+    if not proxy:
+        return EXIT_DIRECT
+    address = _proxy_address(proxy)
+    return shared.get(address) or f"a:{hashlib.sha1(address.encode(), usedforsecurity=False).hexdigest()[:8]}"
+
+
 # ---- 健康状态 ----
 
 
@@ -142,7 +187,7 @@ class _Streak:
 
 
 class ExitHealth:
-    """出口 × host 的限速冷却与不可达标记. 冷却按 (``ExitSpec.group``, host) 记 (同一公网 IP 合并), 不可达按 (``ExitSpec.key``, host) 记.
+    """出口 × host 的限速冷却与不可达标记. 冷却按 (``ExitSpec.group``, host) 记 (同一公网 IP 合并), 不可达按 (代理地址, host) 记 (同一地址起几个名字时一起算).
 
     会话级: ``AppRuntime`` 持有, 热重载重建网络栈时原样传入, 冷却记录跨重建保留. 时钟可注入 (测试用).
     """
@@ -181,7 +226,8 @@ class ExitHealth:
         groups = {spec.group for spec in keep.values()}
         self._specs = keep
         self._cool = {k: v for k, v in self._cool.items() if k[0] in groups}
-        self._down = {k: v for k, v in self._down.items() if k[0] in keep}
+        addresses = {_down_key(spec) for spec in keep.values()}
+        self._down = {k: v for k, v in self._down.items() if k[0] in addresses}
         self._rejects = {k: v for k, v in self._rejects.items() if k[0] in groups}
         self._reject_rungs = {k: v for k, v in self._reject_rungs.items() if k[0] in groups}
         self._ok_at = {k: v for k, v in self._ok_at.items() if k[0] in groups}
@@ -238,14 +284,14 @@ class ExitHealth:
         """因整站暂停而不能请求的来源."""
         return frozenset(site for host in self.paused_hosts() for site in self._paused_sites.get(host, ()))
 
-    def down_in(self, key: str, host: str) -> float:
-        """该出口在 host 上还要标记不可达多少秒; 0 = 未标记. 按 (出口, host) 记: 一个 host 的隧道失败不连累别的 host."""
-        entry = self._down.get((key, host))
+    def down_in(self, spec: ExitSpec, host: str) -> float:
+        """该出口在 host 上还要标记不可达多少秒; 0 = 未标记. 按 (地址, host) 记: 一个 host 的隧道失败不连累别的 host."""
+        entry = self._down.get((_down_key(spec), host))
         return max(0.0, entry.until - self.clock()) if entry is not None else 0.0
 
     def available_in(self, spec: ExitSpec, host: str) -> float:
         """出口在 host 上最早可用的等待秒数 (取冷却与不可达的较大者)."""
-        return max(self.ready_in(spec.group, host), self.down_in(spec.key, host))
+        return max(self.ready_in(spec.group, host), self.down_in(spec, host))
 
     def cool(
         self,
@@ -276,7 +322,7 @@ class ExitHealth:
         if spec.proxy is None:
             return 0.0
         self.remember(spec)
-        entry = self._down.setdefault((spec.key, host), _Streak())
+        entry = self._down.setdefault((_down_key(spec), host), _Streak())
         seconds = DOWN_LADDER[min(entry.count, len(DOWN_LADDER) - 1)]
         entry.count += 1
         entry.until = self.clock() + seconds
@@ -293,8 +339,8 @@ class ExitHealth:
         self._blocked_rungs.pop((spec.group, host), None)
         self._blocked_until.pop((spec.group, host), None)
         self._ok_at[(spec.group, host)] = self.clock()
-        if (spec.key, host) in self._down:
-            del self._down[(spec.key, host)]
+        if (down := (_down_key(spec), host)) in self._down:
+            del self._down[down]
             self._notes.pop(spec.key, None)
 
     def reject(self, spec: ExitSpec, host: str, others: Iterable[ExitSpec]) -> float | None:
@@ -372,7 +418,7 @@ class ExitHealth:
                 for (group, host), entry in self._cool.items()
                 if group == spec.group and entry.until > now
             }
-            down_s = max((self.down_in(key, host) for (k, host) in self._down if k == key), default=0.0)
+            down_s = max((self.down_in(spec, host) for (k, host) in self._down if k == _down_key(spec)), default=0.0)
             rows.append(
                 {
                     "name": spec.name,
@@ -478,6 +524,31 @@ def missing_image(host: str | None, url: str, status: int | None, challenged: bo
 EXIT_PACED_HOSTS: Mapping[str, float] = {host: limits.interval for host, limits in HOST_LIMITS.items()}
 """(fork) 主机门 (``crawlers/host_gate.py``) 按出口各算间隔的主机 → 同一个 IP 相邻两次发出请求的最小间隔 (秒). 站点按出口限速且有几个出口能用时,
 各个出口的请求可以同时进行, 每个 IP 仍不快过这个间隔; 其余主机整站一个一个来."""
+# (fork, Q576) 设置里能改的那几项: 主机 -> (间隔字段, 整站倍数字段)
+_LIMIT_SETTINGS = {
+    "www.minnano-av.com": ("network.minnano_interval_seconds", "network.minnano_total_multiple"),
+    "seesaawiki.jp": ("network.seesaawiki_interval_seconds", None),
+}
+
+
+def host_interval(host: str, constant: float) -> float:
+    """(fork, Q576) ``host`` 的每 IP 间隔: 有设置项的按设置, 否则是调用方给的 ``constant``."""
+    fields = _LIMIT_SETTINGS.get(host)
+    return live(fields[0], constant) if fields else constant
+
+
+def host_limits(host: str) -> HostLimits | None:
+    """(fork, Q576) ``HOST_LIMITS`` 里这个主机现在生效的限速层次 (按设置)."""
+    limits = HOST_LIMITS.get(host)
+    if limits is None or host not in _LIMIT_SETTINGS:
+        return limits
+    interval_field, multiple_field = _LIMIT_SETTINGS[host]
+    multiple = limits.total_multiple
+    if multiple_field is not None:
+        multiple = live(multiple_field, multiple)
+    return replace(limits, interval=live(interval_field, limits.interval), total_multiple=multiple)
+
+
 EXIT_SINGLE_FLIGHT_HOSTS = frozenset(host for host, limits in HOST_LIMITS.items() if limits.single_flight)
 """(fork) 按出口各算时, 每个 IP 同时在途最多一个请求的主机."""
 DIRECT_AND_DEFAULT_SITES: Mapping[str, tuple[str, ...]] = {
@@ -742,6 +813,18 @@ class ExitLease:
             seconds = health.cool(spec, host, None, ladder=BLOCK_LADDER, cap=BLOCK_LADDER[-1], note=note)
             logger.warning("proxy exit account blocked", exit=self.name, host=host, pause_s=seconds, reason=note)
 
+    def rest_alone(self, seconds: float) -> bool:
+        """(fork, Q374) 只让这个出口休息 (正文里认出的人机验证页); 没有别的 IP 可用、指定出口或账号 / 粘性计划时不动, 返回假."""
+        if self.pinned or self.plan.sticky or self.plan.accounts:
+            return False
+        plan, health = self.router.plan_for(self.host), self.router.health
+        if plan is None or not any(
+            o.group != self.spec.group and health.available_in(o, self.host) <= 0 for o in plan.exits
+        ):
+            return False
+        health.cool(self.spec, self.host, seconds, note="challenge")
+        return True
+
     def release(self) -> None:
         if not self._released:
             self._released = True
@@ -766,8 +849,10 @@ class ExitRouter:
         network_rates: Mapping[str, float] | None = None,
         account_exits: Mapping[str, ExitSpec] | None = None,
         account_hosts: Mapping[str, str] | None = None,
+        shared_groups: Mapping[str, str] | None = None,  # (fork, Q485) 代理地址 → 显式填的出口分组
     ) -> None:
         self._plans = dict(plans)
+        self._shared_groups = dict(shared_groups or {})
         self._account_exits = dict(account_exits or {})
         """(fork) 多账号: 会话键 (``javdb`` / ``javdb@<名>``) → 该账号固定的出口."""
         self._current_exits = health.extra(ACCOUNT_EXITS_KEY, dict[str, str])
@@ -835,7 +920,7 @@ class ExitRouter:
     def note_limited(self, lease: ExitLease, retry_after: float | None) -> bool:
         """(fork) ``lease`` 收到 429 或人机验证. 标了 ``pause_all`` 的主机上几个 IP 接连如此就整站暂停; 返回整站是否在暂停."""
         host = lease.host
-        limits = HOST_LIMITS.get(host)
+        limits = host_limits(host)
         if limits is None or not limits.pause_all:
             return False
         if self.health.paused_in(host) > 0:
@@ -859,7 +944,7 @@ class ExitRouter:
 
     def halted_for(self, host: str | None) -> float:
         """(fork) ``pause_all`` 的主机还要整站暂停多少秒; 别的主机与没有暂停时为 0."""
-        limits = HOST_LIMITS.get(host) if host else None
+        limits = host_limits(host) if host else None
         return self.health.paused_in(host) if host and limits is not None and limits.pause_all else 0.0
 
     def halted(self, source: str) -> bool:
@@ -900,13 +985,6 @@ class ExitRouter:
 
     def _moved(self, key: str, spec: ExitSpec) -> bool:
         return self._current_exits.get(key, spec.key) != spec.key
-
-    def exit_names(self) -> list[str]:
-        """全部出现过的出口名 (去重, 保序)."""
-        names: dict[str, None] = {}
-        for plan in self._plans.values():
-            names.update(dict.fromkeys(spec.name for spec in plan.exits))
-        return list(names)
 
     # -- 分配 --
 
@@ -973,14 +1051,14 @@ class ExitRouter:
                 return self._lease(plan, spec, host, pinned=True)
             if wait > ALL_COOLING_WAIT_MAX:
                 logger.warning("proxy exit account cooling", host=host, exit=spec.name, wait_s=round(wait, 1))
-                raise _cooling_error(host, wait, down=self.health.down_in(spec.key, host) > 0)
+                raise _cooling_error(host, wait, down=self.health.down_in(spec, host) > 0)
             with queue_wait():
                 await asyncio.sleep(wait)
         raise _cooling_error(host, 0.0, down=False)
 
     def _choose(self, plan: SitePlan, host: str) -> tuple[ExitSpec | None, float, bool]:
         """(选中的出口, 否则最早可用的等待秒数, 等待是否因为全部不可达)."""
-        usable = [spec for spec in plan.exits if self.health.down_in(spec.key, host) <= 0]
+        usable = [spec for spec in plan.exits if self.health.down_in(spec, host) <= 0]
         candidates = usable
         if plan.sticky and usable:
             candidates = [self._sticky_exit(plan, usable)]
@@ -1029,7 +1107,9 @@ class ExitRouter:
         self._occupy(spec)
         if host in EXIT_SINGLE_FLIGHT_HOSTS:  # (fork)
             self._host_busy[(host, spec.group)] = self._host_busy.get((host, spec.group), 0) + 1
-        return ExitLease(self, plan, spec, host, pinned=pinned)
+        lease = ExitLease(self, plan, spec, host, pinned=pinned)
+        note_exit_use(lease)  # (fork, Q374)
+        return lease
 
     def _occupy(self, spec: ExitSpec) -> None:
         use = self._use.setdefault(spec.key, _ExitUse())
@@ -1060,13 +1140,31 @@ class ExitRouter:
             return self.limiters.get(host)
         return self._exit_limiter(plan, host, lease.spec)
 
+    def rendered_limiter(self, host: str, proxy: str | None) -> SpacedLimiter | None:
+        """(fork, G-14 / Q485) 不走出口路由的请求 (浏览器 / solver) 经 ``proxy`` (``None`` = 直连) 发出时该占哪个桶:
+        与从同一个出口组直连的请求同一个. ``None`` = 整站那一个 (不按出口限速的计划、主账号的出口、计划里没有这个 IP).
+
+        层次与依据: 站点层按 IP 还是整站由计划的 ``scope`` 定 (用户 12-30, 见 ``_whole_site``); 账号层另算 (非主账号
+        按它的出口组一份, 会话的请求预算照旧另计). ``proxy`` 是按设置推的: 过盾请求和复用直连没指定代理时按直连算."""
+        plan = self.plan_for(host)
+        if plan is None or plan.scope != "exit":
+            return None
+        group = _address_group(proxy, self._shared_groups)
+        for spec in plan.exits:
+            if spec.group == group:
+                if plan.accounts and plan.is_primary(spec):
+                    return None
+                return self._exit_limiter(plan, host, spec)
+        return None
+
     def _exit_limiter(self, plan: SitePlan, host: str, spec: ExitSpec) -> SpacedLimiter:
         key = (host, spec.group)
         found = self._limiters.get(key)
         if found is None:
             rate = self._network_rates.get(host, plan.rate)
             if host in EXIT_PACED_HOSTS:
-                rate = min(rate, 1 / EXIT_PACED_HOSTS[host])
+                limits = host_limits(host)
+                rate = min(rate, 1 / (limits.interval if limits is not None else EXIT_PACED_HOSTS[host]))
             found = self._limiters[key] = self._book.limiter(
                 key, rate, 0.0 if host in self._network_rates else plan.jitter, generation=self._generation
             )
@@ -1132,8 +1230,7 @@ class ExitRouter:
                 if pages:  # 填了 ``base_url`` 时请求发往它
                     own = httpx.URL(cfg.base_url).host if cfg.base_url else None
                     account_hosts[site] = own if own in pages else pages[0]
-                rate = cfg.rate_limit if cfg.rate_limit is not None else network.default_rate_limit
-                pace = (rate, cfg.jitter_seconds, cfg.max_concurrency or None)
+                pace = (cfg.rate_limit, cfg.jitter_seconds, cfg.max_concurrency)
                 for key in pages:
                     builders.setdefault(key, _PlanBuilder()).merge(site, specs, "exit", False, *pace, accounts=True)
                 # 图床不分账号: 与没有其他账号时一样
@@ -1154,12 +1251,11 @@ class ExitRouter:
             if not specs:
                 _warn_region_unmet(site, cfg.exit_region)
                 continue
-            scope: Scope = "site" if site in _ACCOUNT_SITES else cfg.rate_limit_scope
+            scope: Scope = "site" if _whole_site(site, cfg) else cfg.rate_limit_scope
             sticky = True if site in _ACCOUNT_SITES else cfg.sticky_exit
-            rate = cfg.rate_limit if cfg.rate_limit is not None else network.default_rate_limit
             for key in keys:
                 builders.setdefault(key, _PlanBuilder()).merge(
-                    site, specs, scope, sticky, rate, cfg.jitter_seconds, cfg.max_concurrency or None
+                    site, specs, scope, sticky, cfg.rate_limit, cfg.jitter_seconds, cfg.max_concurrency
                 )
         shared = _merge_direct_and_default(  # (fork) 这些主机走直连加默认出口
             builders, hot, site_urls, asset_domains, defaulted, named, direct, global_spec
@@ -1173,12 +1269,11 @@ class ExitRouter:
             free = [key for key in keys if key not in reserved and key not in shared]
             if not specs or not free:
                 continue
-            rate = cfg.rate_limit if cfg.rate_limit is not None else network.default_rate_limit
             for key in free:
                 builders.setdefault(key, _PlanBuilder()).merge(
-                    site, specs, "exit", False, rate, cfg.jitter_seconds, cfg.max_concurrency or None
+                    site, specs, "exit", False, cfg.rate_limit, cfg.jitter_seconds, cfg.max_concurrency
                 )
-        plans = {key: b.build() for key, b in builders.items()}
+        plans = {key: b.build(network.default_rate_limit) for key, b in builders.items()}
         health.retain(spec for plan in plans.values() for spec in plan.exits)
         if not plans:
             return None
@@ -1198,12 +1293,11 @@ class ExitRouter:
             network_rates=network.rate_limits,
             account_exits=account_exits,
             account_hosts=account_hosts,
+            shared_groups=_shared_groups(network),
         )
 
 
-_ACCOUNT_SITES = frozenset(
-    {"javdb", "javlibrary", "javstash", "stashdb"}
-)  # 同 ``config/proxy_exits.py::SITES_WITHOUT_EXIT_SCOPE``
+_ACCOUNT_SITES: frozenset[str] = frozenset(SITES_WITHOUT_EXIT_SCOPE)  # (fork) 账号站名单只写一份 (``enums``)
 """构建时再强制一次 (设置校验已拒绝): 账号站的限速只能整站一份, 出口必须粘性 (登录态绑定 IP)."""
 
 
@@ -1220,11 +1314,18 @@ def _site_keys(
     return list(dict.fromkeys(keys))
 
 
+def _whole_site(site: str, cfg: SiteConfig) -> bool:
+    """(fork) 限速整站一份的站: 账号站、要过盾的站、配了 cookie 或 API 密钥的站. 用户 12-30: 「这个要看它是不是要过盾，如果不是要过盾，
+    那就是每个接口分开来；如果要过盾或者是有账号的，那就是按照统一计算。」(「接口」指出口, 「它」按站理解, 只会更慢)."""
+    keyed = (cfg.api_token or "").strip() or (cfg.api_user or "").strip()
+    return site in _ACCOUNT_SITES or site in CLEARANCE_SITES or bool(cfg.cookie or keyed)
+
+
 def _takes_default_exits(site: str, cfg: SiteConfig) -> bool:
     """(fork) 站点没配自己的出口时, 是否改走 ``network.default_exits``: 只限原本走全局代理 (``use_proxy`` 开、没填专用代理)、
-    没配 cookie (登录态可能绑 IP) 和 API key (限额按账号算, 换 IP 不会多) 的无账号站. 账号站 (javdb / javlibrary) 永远不用默认出口."""
-    keyed = (cfg.api_token or "").strip() or (cfg.api_user or "").strip()
-    return site not in _ACCOUNT_SITES and cfg.use_proxy and not cfg.proxy and not cfg.cookie and not keyed
+    且限速不必整站一份 (``_whole_site``) 的站: 账号站、要过盾的站、配了 cookie (登录态可能绑 IP) 或 API key (限额按账号算,
+    换 IP 不会多) 的站都不用默认出口."""
+    return not _whole_site(site, cfg) and cfg.use_proxy and not cfg.proxy
 
 
 def _merge_direct_and_default(
@@ -1267,9 +1368,8 @@ def _merge_direct_and_default(
             continue
         for site in users:
             cfg = configs[site]
-            rate = cfg.rate_limit if cfg.rate_limit is not None else network.default_rate_limit
             builders.setdefault(host, _PlanBuilder()).merge(
-                site, specs, "exit", False, rate, cfg.jitter_seconds, cfg.max_concurrency or None
+                site, specs, "exit", False, cfg.rate_limit, cfg.jitter_seconds, cfg.max_concurrency
             )
         done.add(host)
     return done
@@ -1278,10 +1378,11 @@ def _merge_direct_and_default(
 def _known_exits(network: NetworkConfig) -> tuple[dict[str, ExitSpec], ExitSpec, ExitSpec]:
     """(池里启用的出口, 直连, 全局代理)."""
     named: dict[str, ExitSpec] = {}
+    shared = _shared_groups(network)  # (fork)
     for name, cfg in network.proxy_exits.items():
         if not cfg.enabled:
             continue
-        group = f"g:{cfg.egress_group}" if cfg.egress_group else exit_key(name, cfg.url)
+        group = f"g:{cfg.egress_group}" if cfg.egress_group else _address_group(cfg.url, shared)  # (fork)
         named[name] = ExitSpec(
             name=name,
             proxy=cfg.url,
@@ -1292,7 +1393,11 @@ def _known_exits(network: NetworkConfig) -> tuple[dict[str, ExitSpec], ExitSpec,
         )
     direct = DIRECT_EXIT
     global_key = exit_key(EXIT_GLOBAL, network.proxy)
-    return named, direct, ExitSpec(EXIT_GLOBAL, network.proxy, "unknown", global_key, global_key)
+    return (
+        named,
+        direct,
+        ExitSpec(EXIT_GLOBAL, network.proxy, "unknown", _address_group(network.proxy, shared), global_key),
+    )
 
 
 def _chosen_exits(
@@ -1382,8 +1487,8 @@ def _primary_account_exit(
             return spec
     if proxy == network.proxy:
         return global_spec
-    key = exit_key(EXIT_SITE, proxy)
-    return ExitSpec(EXIT_SITE, proxy, "unknown", key, key)
+    group = _address_group(proxy, _shared_groups(network))  # (fork)
+    return ExitSpec(EXIT_SITE, proxy, "unknown", group, exit_key(EXIT_SITE, proxy))
 
 
 def _account_plan(
@@ -1459,9 +1564,7 @@ class _PlanBuilder:
         self._exits: dict[str, ExitSpec] = {}
         self._scope: Scope = "exit"
         self._sticky = False
-        self._rate: float | None = None
-        self._jitter = 0.0
-        self._conc: int | None = None
+        self._pace = HostPace()
         self._accounts = False
 
     def merge(
@@ -1470,7 +1573,7 @@ class _PlanBuilder:
         specs: list[ExitSpec],
         scope: Scope,
         sticky: bool,
-        rate: float,
+        rate: float | None,
         jitter: float,
         concurrency: int | None,
         *,
@@ -1484,17 +1587,16 @@ class _PlanBuilder:
         if scope == "site":
             self._scope = "site"
         self._sticky = self._sticky or sticky
-        if self._rate is None:
-            self._rate, self._jitter, self._conc = rate, jitter, concurrency
+        self._pace = self._pace.merged(rate, jitter, concurrency)
 
-    def build(self) -> SitePlan:
+    def build(self, default_rate: float) -> SitePlan:
         return SitePlan(
             sites=tuple(self._sites),
             exits=tuple(self._exits.values()),
             scope=self._scope,
             sticky=self._sticky,
-            rate=self._rate if self._rate is not None else 2.0,
-            jitter=self._jitter,
-            host_concurrency=self._conc,
+            rate=default_rate if self._pace.rate is None else self._pace.rate,
+            jitter=self._pace.jitter,
+            host_concurrency=self._pace.concurrency,
             accounts=self._accounts,
         )

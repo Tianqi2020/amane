@@ -16,6 +16,7 @@ import {
   IconBan,
   IconCheck,
   IconCloudDownload,
+  IconRefreshAlert,
   IconRefresh,
 } from "@tabler/icons-react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
@@ -32,6 +33,7 @@ import { SelectionBar } from "@/components/common/selection-bar";
 import { SortableTh } from "@/components/common/sortable-th";
 import { TabToolbar } from "@/components/common/tab-toolbar";
 import { useNarrowViewport } from "@/hooks/use-narrow-viewport";
+import { confirm } from "@/lib/confirm";
 import { CLOUD115_JOB_STATUSES } from "@/lib/exhaustive-maps";
 import { toneColor, type StatusTone } from "@/lib/ui-colors";
 import { useRawSearchValue, useSearchUpdater, useUrlPage, useUrlSort } from "@/lib/url-state";
@@ -49,6 +51,7 @@ const SORT_FIELDS = [
   "status",
   "size",
   "updated_at",
+  "place", // (fork)
 ] as const satisfies readonly Cloud115JobSortField[];
 const VIEWS = ["all", ...CLOUD115_JOB_STATUSES] as const;
 
@@ -191,7 +194,7 @@ export function Cloud115TransfersTab() {
                   <SortableTh field="kind" label={t("transfers.what")} {...sort} />
                   <SortableTh field="status" label={t("repack.statusLabel")} {...sort} />
                   <SortableTh field="size" label={t("files.size")} {...sort} ta="right" />
-                  <Table.Th>{t("transfers.place")}</Table.Th>
+                  <SortableTh field="place" label={t("transfers.place")} {...sort} />
                   <SortableTh field="updated_at" label={t("repack.updated")} {...sort} />
                   <Table.Th />
                 </Table.Tr>
@@ -235,8 +238,20 @@ function JobRow({
   onCancel: () => void;
 }) {
   const { t } = useTranslation("cloud115");
-  const { anotherPost, accept, fetchCloud } = useTransferActions();
+  const { anotherPost, accept, replaceOld, fetchCloud } = useTransferActions();
   const target = { path: { job_id: job.id } };
+  const askReplaceOld = async () => {
+    const ok = await confirm({
+      title: t("cloudDownload.replaceOld"),
+      message: t("cloudDownload.replaceOldConfirm", {
+        count: job.old_tasks.length,
+        names: job.old_tasks.join(", "),
+      }),
+      confirmLabel: t("cloudDownload.replaceOld"),
+      danger: true,
+    });
+    if (ok) replaceOld.mutate({ ...target, body: { token: job.old_tasks_token } });
+  };
   return (
     <Table.Tr>
       <Table.Td>
@@ -299,6 +314,15 @@ function JobRow({
               onClick={() => accept.mutate(target)}
             >
               <IconCheck size={16} />
+            </HintedActionIcon>
+          )}
+          {job.can_replace_old && (
+            <HintedActionIcon
+              variant="subtle"
+              label={t("cloudDownload.replaceOld")}
+              onClick={() => void askReplaceOld()}
+            >
+              <IconRefreshAlert size={16} />
             </HintedActionIcon>
           )}
           {job.can_change_post && (

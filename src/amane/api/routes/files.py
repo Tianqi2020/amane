@@ -1,13 +1,16 @@
+import contextlib  # (fork)
 import os
-import sys
+import sys  # (fork)
 from datetime import UTC, datetime
+from functools import partial  # (fork)
 from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 
-from ...utils.path import is_any_descendant, is_descendant, path_is_under
+from ...concurrency.detached import Stalled, within  # (fork)
+from ...utils.path import is_any_descendant, is_literal_descendant, path_is_under  # (fork)
 from ...utils.threads import in_thread
 from ..deps import RuntimeDep
 from ..middleware import browser_source_allowed
@@ -118,14 +121,18 @@ def _drive_roots() -> list[tuple[str, DriveKind, str | None]]:
     return out
 
 
-def _browse_allowed(path: Path, safe_dirs: list[Path] | None) -> bool:
+def _browse_allowed(root: Path, kind: DriveKind, remote: str | None, safe_dirs: list[Path] | None) -> bool:
+    """(fork, Q606) 盘符根在不在放行范围内. 只按字面比, 不解析放行目录 (启动时已解析过) 和网络盘根: 解析会去碰网络盘.
+
+    映射盘解析出来是 UNC, 所以网络盘另用注册信息里的目标比一次.
+    """
     if safe_dirs is None:
         return True
-    try:
-        resolved = path.resolve()
-    except OSError:
-        resolved = path
-    return is_any_descendant(resolved, *safe_dirs)
+    candidates = [root, Path(remote)] if remote else [root]
+    if kind in ("fixed", "ram"):  # 本地盘解析不出网络访问 (``subst`` 盘指向别处)
+        with contextlib.suppress(OSError):
+            candidates.append(root.resolve())
+    return any(is_literal_descendant(c, d) for c in candidates for d in safe_dirs)
 
 
 @router.get("/roots", summary="List drives and allowed folders for the path picker")
@@ -147,15 +154,18 @@ def _list_roots_sync(safe_dirs: list[Path] | None) -> RootsResponse:
                 label=label,
                 kind=kind,
                 remote=remote,
-                allowed=_browse_allowed(Path(root), safe_dirs),
+                allowed=_browse_allowed(Path(root), kind, remote, safe_dirs),
             )
         )
     allowed_dirs: list[RootEntry] | None = None
     if safe_dirs is not None:
         allowed_dirs = []
+        # 映射盘的两种写法 (盘符、UNC) 都算同一个根
+        anchors = [anchor for root, _, remote in roots for anchor in (root, remote) if anchor]
         for d in safe_dirs:
             # 盘符根已在左栏盘符里, 不重复列.
-            if any(is_descendant(Path(root), d) and is_descendant(d, Path(root)) for root, _, _ in roots):
+            # (fork, Q606) 按字面比: 不解析网络盘
+            if any(is_literal_descendant(a, d) and is_literal_descendant(d, a) for a in anchors):
                 continue
             allowed_dirs.append(
                 RootEntry(path=_canonical_response_path(d), label=d.name or str(d), kind="folder", allowed=True)
@@ -177,9 +187,17 @@ async def list_files(
     show_hidden: Annotated[bool, Query(description="Whether to include hidden files (dotfiles).")] = False,
 ) -> FileListResponse:
     """仅允许安全目录内的路径; ``safe_dirs is None`` 时不限制."""
+    # (fork) 网络盘没有响应时放下不等, 不占线程池
+    safe_dirs = runtime.safe_dirs
     # 地址栏 / 书签, 以及在别的程序里点开的链接, 都记作 Sec-Fetch-Site: none, 来源检查放行; 不设边界时 UNC 不给这一种
     navigated = request.headers.get("sec-fetch-site", "").lower() == "none"
-    return await _list_files_sync(path, base, show_hidden, runtime.safe_dirs, navigated=navigated)
+    probe = Path(base or (safe_dirs[0] if safe_dirs else "")) / path
+    try:
+        return await within(
+            partial(_list_files_sync, path, base, show_hidden, safe_dirs, navigated=navigated), path=probe
+        )
+    except Stalled as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
 
 
 def _unc_like(raw: str) -> bool:
@@ -205,7 +223,6 @@ def _reject_unc_before_touching(raw: str | None, safe_dirs: list[Path] | None, *
     raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="不允许访问该路径")
 
 
-@in_thread
 def _list_files_sync(
     path: str, base: str | None, show_hidden: bool, safe_dirs: list[Path] | None, *, navigated: bool = False
 ) -> FileListResponse:

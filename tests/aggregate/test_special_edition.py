@@ -10,6 +10,7 @@ import pytest
 
 from amane.aggregate import aggregate
 from amane.aggregate.edition_decision import decide
+from amane.aggregate.engine import compile_priority
 from amane.aggregate.identity import WitnessDecision
 from amane.aggregate.models import AggregatedMetadata, AggregateResult
 from amane.aggregate.special_edition import (
@@ -24,7 +25,7 @@ from amane.aggregate.special_edition import (
 )
 from amane.crawlers.editions import EditionBasis, EditionKind, EditionRef
 from amane.crawlers.models import FileDuration, MediaMetadata, SearchQuery
-from amane.enums import Language
+from amane.enums import Language, MetadataField
 from amane.lineage import store as store_module
 from amane.lineage.append_only import table_sql
 from amane.lineage.product import product_key_of_snapshot
@@ -300,13 +301,52 @@ def test_special_edition_tag_obeys_the_tags_field_blacklist() -> None:
         return AggregatedMetadata(number="SDDE-733", field_sources={"title": "dmm", "runtime": "dmm"})
 
     banned = fresh()
-    assert apply_special_edition_tag(banned, {"dmm": special}, allowed_sites=["javbus"]) is False
+    assert apply_special_edition_tag(banned, {"dmm": special}, excluded_sites=["dmm"]) is False
     assert banned.tags == []
     allowed = fresh()
     assert apply_special_edition_tag(allowed, {"dmm": special}, allowed_sites=["dmm", "javbus"]) is True
     assert allowed.tags == [SPECIAL_EDITION_TAG, SPECIAL_EDITION_VARIANT_TAGS["dmm"]]
     free = fresh()
     assert apply_special_edition_tag(free, {"dmm": special}) is True
+
+
+def test_special_edition_by_engine_kinds_obeys_the_tags_field_blacklist() -> None:
+    """引擎判出的版次 (``kinds``) 同样受标签字段链约束: 来源站不在链上时不加."""
+    special = _film(_SP_TITLE, 164, "2024-08-06")
+    kinds = {"dmm": EditionKind.SPECIAL}
+
+    def fresh() -> AggregatedMetadata:
+        return AggregatedMetadata(number="SDDE-733", field_sources={"title": "dmm", "runtime": "dmm"})
+
+    banned = fresh()
+    assert apply_special_edition_tag(banned, {"dmm": special}, excluded_sites=["dmm"], kinds=kinds) is False
+    assert banned.tags == []
+    allowed = fresh()
+    assert apply_special_edition_tag(allowed, {"dmm": special}, allowed_sites=["dmm"], kinds=kinds) is True
+    assert SPECIAL_EDITION_TAG in allowed.tags
+
+
+@pytest.mark.parametrize("runtime_site", ["wayback_mgstage", "mgstage"])
+def test_special_edition_tag_from_a_site_outside_the_compiled_tags_chain(runtime_site: str) -> None:
+    """(fork, Q410 G04b-11) 标题取 dmm 普通版、片长取存档兜底站且判为特典版: 兜底站不在编译出的标签字段链上,
+    照样加「特典版」与版本标签; 只有用户在 ``field_blacklist[tags]`` 里剔掉它才不加."""
+    priority = compile_priority(["dmm", "mgstage"], {}, {MetadataField.TAGS: ["javbus"]})  # pyright: ignore[reportArgumentType]
+    assert "wayback_mgstage" not in priority[MetadataField.TAGS] and priority.excluded[MetadataField.TAGS] == {"javbus"}
+    special = _film(_SP_TITLE, 150, "2024-08-06")
+
+    def run(excluded: list[str]) -> list[str]:
+        result = AggregatedMetadata(number="ABW-265", field_sources={"title": "dmm", "runtime": runtime_site})
+        apply_special_edition_tag(
+            result,
+            {runtime_site: special},
+            allowed_sites=priority[MetadataField.TAGS],
+            excluded_sites=excluded,
+            kinds={runtime_site: EditionKind.SPECIAL},
+        )
+        return result.tags
+
+    assert run([]) == [SPECIAL_EDITION_TAG, SPECIAL_EDITION_VARIANT_TAGS["mgs"]]
+    assert run([runtime_site]) == []
 
 
 @pytest.mark.asyncio
@@ -485,3 +525,25 @@ def test_deluxe_title_judged_special_by_runtime_keeps_tag() -> None:
 )
 def test_bonus_disc_is_not_compilation(title: str, expected: bool):
     assert is_compilation(title, 300) is expected
+
+
+@pytest.mark.asyncio
+async def test_special_edition_tag_end_to_end_and_blacklisted_origin_covers_the_archive() -> None:
+    """(fork, Q410) 经 ``aggregate()``: 标题与片长取自 mgstage 特典版时加标签; 用户在标签黑名单里剔掉
+    mgstage 时不加, 网页存档里的 mgstage 旧页 (wayback_mgstage) 一起算剔掉."""
+    special = _film("【おまけ映像付き+25分】サンプル作品", 160, "2024-04-12")
+    query = SearchQuery("SDDE-733", file_duration=_file(160))
+
+    async def tags(excluded: list[str]) -> list[str]:
+        priority = compile_priority(["mgstage"], {}, {MetadataField.TAGS: excluded})  # pyright: ignore[reportArgumentType]
+        return (await aggregate(query, _crawlers(mgstage=special), priority)).metadata.tags
+
+    assert SPECIAL_EDITION_TAG in await tags([])
+    assert SPECIAL_EDITION_TAG not in await tags(["mgstage"])
+
+    for runtime_site in ("wayback_mgstage", "mgstage"):
+        result = AggregatedMetadata(number="SDDE-733", field_sources={"runtime": runtime_site})
+        added = apply_special_edition_tag(
+            result, {}, excluded_sites=["mgstage"], kinds={runtime_site: EditionKind.SPECIAL}
+        )
+        assert added is False and result.tags == []

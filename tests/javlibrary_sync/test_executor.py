@@ -994,3 +994,132 @@ async def test_a_decision_cancelled_while_the_page_is_reopened_is_not_written(re
     assert (report.added, report.failed, report.stopped) == (0, 0, None)
     row = (await repo.javlibrary_ledger())["AAA-001"]
     assert row.owned_pending is None and row.last_error is None
+
+
+# --- Q355: 半份清单、首部第二个写入失败、整表读 ---
+
+
+class Truncated(FakeGateway):
+    """「已拥有」清单第 ``empty_page`` 页解析出 0 条; ``pager`` 覆盖分页器给出的末页."""
+
+    empty_page = 0
+    pager: int | None = None
+
+    async def fetch_list(self, kind: ListKind, page: int) -> ListPage:
+        got = await super().fetch_list(kind, page)
+        if kind is not ListKind.OWNED:
+            return got
+        if page == self.empty_page:
+            got = replace(got, entries=())
+        if self.pager is not None:
+            got = replace(got, last_page=self.pager)
+        return got
+
+
+@pytest.mark.parametrize(("empty_page", "pager"), [(2, None), (3, None), (0, 1), (1, 1)])
+async def test_incomplete_list_is_not_stored_and_nothing_is_decided(
+    repo: Repository, empty_page: int, pager: int | None
+) -> None:
+    owned = [f"AAA-{i:03d}" for i in range(1, 2 * PAGE_SIZE + 6)]
+    gateway = Truncated(site={n: n for n in owned}, owned=owned)
+    gateway.empty_page, gateway.pager = empty_page, pager
+    await _decide(repo, owned[-1], DiffCategory.OWNED_CLOUD_ONLY)
+
+    report = await _executor(repo, gateway, Clock(), approve=False).run()
+
+    assert report.stopped is StopReason.PAGE_UNRECOGNIZED and gateway.writes == []
+    assert await repo.javlibrary_remote_read_at() is None
+    assert [d.status for d in await repo.javlibrary_decisions()] == ["pending"]
+
+
+async def test_second_write_of_the_first_film_fails_so_the_first_is_verified_before_it_counts(
+    repo: Repository,
+) -> None:
+    await _film(repo, "AAA-001", ajax_id="11", code=_code("AAA-001"))
+    gateway = FakeGateway(site={"AAA-001": "11"})
+    gateway.fail_write = lambda kind, *_: ItemFailed("timeout") if kind is WATCH else None
+    await _decide(repo, "AAA-001", DiffCategory.OWNED_LOCAL_ONLY)
+    await _decide(repo, "AAA-001", DiffCategory.WATCHED_LOCAL_ONLY)
+
+    report = await _executor(repo, gateway, Clock(), approve=False).run()
+
+    assert (report.added, report.failed) == (1, 1)
+    write_at = gateway.calls.index(("write", OWN, "11", True))
+    assert ("detail", _code("AAA-001")) in gateway.calls[write_at:]
+    row = (await repo.javlibrary_ledger())["AAA-001"]
+    assert (row.owned, row.owned_pending, row.last_error) == (True, None, "timeout")
+    assert sorted(d.status for d in await repo.javlibrary_decisions()) == ["done", "failed"]
+
+
+async def test_second_write_fails_and_the_first_does_not_verify_so_it_is_not_recorded_as_written(
+    repo: Repository,
+) -> None:
+    await _film(repo, "AAA-001", ajax_id="11", code=_code("AAA-001"))
+    gateway = FakeGateway(site={"AAA-001": "11"})
+    gateway.ignore_writes = True
+    gateway.fail_write = lambda kind, *_: ItemFailed("timeout") if kind is WATCH else None
+    await _decide(repo, "AAA-001", DiffCategory.OWNED_LOCAL_ONLY)
+    await _decide(repo, "AAA-001", DiffCategory.WATCHED_LOCAL_ONLY)
+
+    report = await _executor(repo, gateway, Clock(), approve=False).run()
+
+    assert report.stopped is StopReason.WRITE_UNVERIFIED and report.added == 0
+    row = (await repo.javlibrary_ledger())["AAA-001"]
+    assert (row.owned, row.owned_pending) == (None, True)
+    assert sorted(d.status for d in await repo.javlibrary_decisions()) == ["failed", "pending"]
+
+
+async def test_checking_for_cancellation_does_not_reread_all_decisions(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    numbers = ["AAA-001", "AAA-002", "AAA-003"]
+    for number in numbers:
+        await _film(repo, number, ajax_id=number, watched=False)
+        await _decide(repo, number, DiffCategory.OWNED_LOCAL_ONLY)
+    gateway = FakeGateway(site={n: n for n in numbers})
+    original = repo.javlibrary_decisions
+    reads: list[int] = []
+
+    async def counting(*args: Any) -> Any:
+        rows = await original(*args)
+        reads.append(len(rows))
+        return rows
+
+    monkeypatch.setattr(repo, "javlibrary_decisions", counting)
+    report = await _executor(repo, gateway, Clock(), approve=False).run()
+
+    assert report.added == 3 and reads == [3]
+
+
+# --- Q377 (G07-02): 决定清掉时写请求在通道里 ---
+
+
+async def test_a_write_that_went_out_after_the_cancel_stays_in_the_history(repo: Repository) -> None:
+    """``confirm`` 已经通过之后决定被清掉、写请求照样出去了: 决定历史里要有这次写入."""
+    await _film(repo, "AAA-001", ajax_id="11", watched=False)
+    await _decide(repo, "AAA-001", DiffCategory.OWNED_LOCAL_ONLY)
+
+    class Queued(FakeGateway):
+        async def write(
+            self,
+            kind: StateKind,
+            ajax_id: str,
+            *,
+            add: bool,
+            video_code: str | None = None,
+            confirm: Callable[[], Awaitable[bool]] | None = None,
+        ) -> bool:
+            if confirm is not None and not await confirm():
+                return False
+            await _cancel_all(repo)
+            return await super().write(kind, ajax_id, add=add, video_code=video_code)
+
+    gateway = Queued(site={"AAA-001": "11"})
+    report = await _executor(repo, gateway, Clock(), approve=False).run()
+
+    assert gateway.writes == [(OWN, "11", True)]
+    history = await repo.javlibrary_decisions()
+    assert [(d.number, d.status, d.error) for d in history] == [("AAA-001", "done", "cancel_too_late")]
+    # 「已取消但已写」(N-07⑧): 任务结果和账本也要算上这次写入
+    assert report.added == 1
+    assert "AAA-001" in await repo.javlibrary_ledger()

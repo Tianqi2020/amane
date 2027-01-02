@@ -180,7 +180,7 @@ function ReviewRow({
   const decide = useMutation({
     ...setGenreMappingMutation(),
     onSuccess: () => {
-      // 判定写成手动行后, 对挂这个标签的影片重算并写库 (不碰 NFO).
+      // 判定写成手动行后, 对挂这个标签的影片重算并写库 (NFO 按设置跟上).
       submit.mutate({
         body: {
           type: "genre_canonicalize",
@@ -288,6 +288,9 @@ function ReviewTab() {
       <Text size="sm" c="dimmed">
         {t("genreCanon.review.intro")}
       </Text>
+      {reviews.isError && (
+        <QueryError error={reviews.error} onRetry={() => void reviews.refetch()} />
+      )}
       <Table>
         <Table.Thead>
           <Table.Tr>
@@ -490,6 +493,8 @@ function CatalogTab() {
       <Text size="xs" c="dimmed">
         {t("genreCanon.catalog.note")}
       </Text>
+      {genres.isError && <QueryError error={genres.error} onRetry={() => void genres.refetch()} />}
+      {genres.isPending && <Loader size="sm" />}
       <TextInput
         value={search}
         onChange={(e) => {
@@ -542,7 +547,7 @@ function CatalogTab() {
   );
 }
 
-/** 分类映射、译名、显示名的改动记录 (含启动时改判的手工映射), 可撤销; 影片标签由下一次收敛跟上. */
+/** 分类映射、译名、显示名的改动记录 (含启动时改判的手工映射), 可撤销; 撤销映射时影片标签由后端当场还原. */
 function ChangesTab() {
   const { t } = useTranslation(["metadata", "common"]);
   const queryClient = useQueryClient();

@@ -103,8 +103,8 @@ def drop_conflicting_date(text: str | None, written: str | None, adopted: str | 
     out = re.sub(r"([（(])\s*[、，,；;]\s*", r"\1", out)
     out = re.sub(r"\s*[、，,；;]\s*([）)])", r"\1", out)
     out = re.sub(r"\s*[（(]\s*[-–—―~〜～−]?\s*[）)]", "", out)
-    out = re.sub(r"(^|\n)\s*[、，,。]\s*", r"\1", out)
     out = re.sub(r"(?<=\S)[ 　]+([）)])", r"\1", out)
+    out = re.sub(r"(^|\n)\s*[、，,。]\s*", r"\1", out)
     return out.strip()
 
 
@@ -135,9 +135,23 @@ _PARTIAL_ADOPTED = re.compile(r"\d{4}(?:-00-00|-\d\d-00)?")
 _NAMED_BIRTH = re.compile(rf"(?P<lead>\s*[:：]\s*){_ANY_DATE}(?:{_BIRTH_SUFFIX})(?=\s*[）)])")
 
 
+# (fork, Q527) 第一句里「名字1999年9月25日出生于日本」与「名（读音、1990年11月2日）」两种没有分隔号或「生」字样的写法
+_BORN_AT = re.compile(rf"{_ANY_DATE}\s*(?=出生[于於])")
+_AFTER_READING = re.compile(rf"(?P<head>^[^（(。\n]*[（(][^（()）。\n]*?)\s*[、，,]\s*{_ANY_DATE}(?=\s*[）)])")
+_YEAR_ONLY_NOTE = re.compile(r"\s*[（(]\s*((?:19|20)\d\d)年?\s*[-–—―~〜～−]\s*[）)]")
+
+
+def drop_other_birth_year(text: str | None, adopted: str | None) -> str | None:
+    """(fork, Q527) 一句话介绍里单独写出生年的「(1998-)」与采用的生日年份不同时去掉."""
+    year = _date_parts(adopted)[0]
+    if not text or not year:
+        return text
+    return _YEAR_ONLY_NOTE.sub(lambda m: m[0] if int(m[1]) == year else "", text).strip() or None
+
+
 def drop_other_birthday(text: str | None, adopted: str | None) -> str | None:
     """简介里写的完整生日与采用的完整生日 ``adopted`` 矛盾时去掉那个日期 (用户 2026-12-28 同意). 采用值只到年份或年月时, 只去掉月日是
-    占位写法 (11-30、01-01) 的.
+    占位写法 (11-30、01-01) 的与年份 (月份) 本身就对不上的 (Q527).
 
     只认说本人生日的写法: 开头一句里单独列出的, 与单独成句 / 成行的「生年月日: …」「…生まれ」. 正文叙述里的日期不动
     (旧名时期自报的生日、宠物的生日、出道日)."""
@@ -146,11 +160,14 @@ def drop_other_birthday(text: str | None, adopted: str | None) -> str | None:
     partial = ours is None or "00" in ours.groups()[1:]
     if not text or (partial and not _PARTIAL_ADOPTED.fullmatch(value)):
         return text
-    mine = None if partial else tuple(int(g) for g in ours.groups())  # type: ignore[union-attr]
+    mine = None if partial else tuple(int(g) for g in ours.groups())  # type: ignore[union-attr]  # partial 为假时 ours 必已匹配
 
     def other(found: re.Match[str]) -> bool:
         day = (int(found["y"]), int(found["m"]), int(found["d"]))
-        return day[1:] in _PLACEHOLDER_MONTH_DAYS if mine is None else day != mine
+        if mine is not None:
+            return day != mine
+        year, month, _ = _date_parts(value)
+        return day[1:] in _PLACEHOLDER_MONTH_DAYS or bool(year and day[0] != year) or bool(month and day[1] != month)
 
     def listed(found: re.Match[str]) -> str:
         marked = found["label"] or found["suffix"] or found["dash"]
@@ -163,7 +180,12 @@ def drop_other_birthday(text: str | None, adopted: str | None) -> str | None:
         if alone and (alone["label"] or alone["suffix"]) and other(alone):
             segments[index] = ""
     if segments and segments[0] and not _NOT_HER_BIRTHDAY.search(segments[0]):
+        first = segments[0]
         segments[0] = _LISTED_BIRTH.sub(listed, segments[0])
+        segments[0] = _BORN_AT.sub(lambda m: "" if other(m) else m[0], segments[0])
+        segments[0] = _AFTER_READING.sub(lambda m: m["head"] if other(m) else m[0], segments[0])
+        if segments[0] != first:  # 去掉日期后括号里剩下的空格
+            segments[0] = re.sub(r"(?<=\S)[ 　]+([）)])", r"\1", segments[0])
         if partial:
             segments[0] = _NAMED_BIRTH.sub(lambda m: "" if other(m) else m[0], segments[0])
     out = "".join(segments)
@@ -174,3 +196,20 @@ def drop_other_birthday(text: str | None, adopted: str | None) -> str | None:
     out = re.sub(r"\s*[（(]\s*[）)]", "", out)
     out = re.sub(r"(^|\n)\s*[、，,；;。]\s*", r"\1", out)
     return re.sub(r"\n{3,}", "\n\n", out).strip() or None
+
+
+_CORRECTED_BIRTHDAY = (
+    re.compile(r"生年月日を.{0,40}?(\d{4})年(\d{1,2})月(\d{1,2})日(?:生まれ)?に(?:訂正|修正)"),
+    re.compile(
+        r"(?:修正|订正|訂正|更正)(?:出生日期|生日)(?:为|為)?\s*(\d{4})\s*[年/.-]\s*(\d{1,2})\s*[月/.-]\s*(\d{1,2})"
+    ),
+)
+
+
+def corrected_birthday(text: str | None) -> str | None:
+    """(fork, Q531) 简介里写明「生日改正为某日」时的那个日期 (``YYYY-MM-DD``); 没写返回 ``None``."""
+    for pattern in _CORRECTED_BIRTHDAY:
+        if found := pattern.search(text or ""):
+            year, month, day = (int(x) for x in found.groups())
+            return f"{year:04d}-{month:02d}-{day:02d}"
+    return None

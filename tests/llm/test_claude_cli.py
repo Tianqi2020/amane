@@ -4,9 +4,11 @@ import asyncio
 import json
 import os
 import subprocess
+import sys
 import threading
 import time
 from datetime import UTC, datetime, timedelta, tzinfo
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -17,7 +19,7 @@ from amane.config import NfoImportConfig, NfoLlmProvider
 from amane.db.models import FacetKind
 from amane.enums import QUOTA_COOLDOWN_FAILURE, QUOTA_EXHAUSTED_FAILURE, MetadataField
 from amane.llm import claude_cli, offline
-from amane.llm import facet_dedup as facet_dedup_llm
+from amane.llm import router as router_llm
 from amane.llm.adjudicator import (
     Choice,
     ClaudeCliAdjudicator,
@@ -26,6 +28,7 @@ from amane.llm.adjudicator import (
 )
 from amane.llm.claude_cli import ClaudeCliClient, parse_reset_time, parse_result
 from amane.llm.facet_dedup import ClaudeCliFacetGrouper, DedupItem, LLMFacetGrouper, build_facet_grouper
+from amane.llm.failures import collect_failures
 from amane.llm.shared_slots import SharedModelSlots
 
 F = MetadataField
@@ -79,6 +82,7 @@ def fake_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> Any:
     def install(*responses: Any, delay: float = 0.0) -> FakeRun:
         fake = FakeRun(*responses, delay=delay)
         monkeypatch.setattr(claude_cli.subprocess, "run", fake)
+        monkeypatch.setattr(claude_cli, "_run_tree", fake)  # (fork) Windows 走它
         return fake
 
     monkeypatch.setattr(claude_cli.shutil, "which", lambda name: f"/fake/{name}")
@@ -412,7 +416,8 @@ def test_build_adjudicator_provider_switch() -> None:
 
 
 @pytest.mark.skipif(
-    not os.environ.get("AMANE_REAL_CLAUDE_CLI"), reason="set AMANE_REAL_CLAUDE_CLI=1 to call the real claude"
+    not os.environ.get("AMANE_REAL_CLAUDE_CLI"),
+    reason="真调 claude 要登录账号并产生用量, CI 不跑; 本机设 AMANE_REAL_CLAUDE_CLI=1",
 )
 @pytest.mark.asyncio(loop_scope="function")
 async def test_real_claude_cli_roundtrip(tmp_path: Any) -> None:
@@ -443,15 +448,17 @@ async def test_facet_grouper_uses_cli(fake_run: Any, tmp_path: Any) -> None:
 async def test_facet_grouper_failure_returns_none(fake_run: Any, tmp_path: Any) -> None:
     fake_run(_done(b"", 1, b"boom"))
     grouper = ClaudeCliFacetGrouper(_client(tmp_path))
-    assert await grouper.group(FacetKind.STUDIO, [DedupItem("A社", 3), DedupItem("Ａ社", 1)], []) is None
+    with collect_failures() as recorder:
+        assert await grouper.group(FacetKind.STUDIO, [DedupItem("A社", 3), DedupItem("Ａ社", 1)], []) is None
+    assert len(recorder.failures) == 1
 
 
 def test_build_facet_grouper_provider_switch(monkeypatch: pytest.MonkeyPatch) -> None:
     def no_http(*args: Any, **kwargs: Any) -> Any:
         raise AssertionError("claude_cli 方式不应构造 HTTP 模型")
 
-    monkeypatch.setattr(facet_dedup_llm, "build_model", no_http)
-    monkeypatch.setattr(facet_dedup_llm, "llm_http_client", no_http)
+    monkeypatch.setattr(router_llm, "build_model", no_http)
+    monkeypatch.setattr(router_llm, "llm_http_client", no_http)
     # 配了 api_key 也不走 API.
     cli = NfoImportConfig(llm_enabled=True, provider=NfoLlmProvider.CLAUDE_CLI, api_key="k")
     assert isinstance(build_facet_grouper(cli), ClaudeCliFacetGrouper)
@@ -655,3 +662,158 @@ async def test_timeout_logs_the_output_received_before_it(
         assert await _client(tmp_path).ask("A-1", "s", "u") == "ok"
     failed = next(e for e in logs if e["event"] == "claude cli attempt failed")
     assert failed.get("partial") == partial
+
+
+def _result(result: str = "ok", *, is_error: bool = False, **extra: Any) -> bytes:
+    obj = {"type": "result", "subtype": "success", "is_error": is_error, "result": result, **extra}
+    return json.dumps(obj, ensure_ascii=False).encode("utf-8")
+
+
+def _usage(model: str) -> dict[str, Any]:
+    return {model: {"outputTokens": 5}}
+
+
+def _option(call: dict[str, Any], name: str) -> str | None:
+    args = call["args"]
+    return args[args.index(name) + 1] if name in args else None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_model_is_given_per_call(fake_run: Any, tmp_path: Any) -> None:
+    fake = fake_run(_done(_stdout("ok")))
+    client = _client(tmp_path)
+    await client.ask("A-1", "s", "u", model="claude-opus-latest")
+    await client.ask("A-2", "s", "u", model="claude-opus-5-5")
+    await client.ask("A-3", "s", "u")
+    assert [_option(c, "--model") for c in fake.calls] == ["opus", "claude-opus-5-5", "sonnet"]
+    assert not any("--fallback-model" in c["args"] for c in fake.calls)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_asking_the_backup_is_a_fresh_identical_request(fake_run: Any, tmp_path: Any) -> None:
+    """(fork) 主用被拦后问备用: 新起进程, 命令行只有型号不同, 输入一字不差, 不续接会话."""
+    fake = fake_run(_done(_stdout(BLOCKED, is_error=True)), _done(_stdout("ok")))
+    client = _client(tmp_path)
+    assert (await client.ask_answer("A-1", "系统", "题面", model="claude-opus-5-6")).failure == "内容审核拦截"
+    assert await client.ask("A-1", "系统", "题面", model="claude-opus-5-5") == "ok"
+    first, second = fake.calls
+    assert [(a, b) for a, b in zip(first["args"], second["args"], strict=True) if a != b] == [
+        ("claude-opus-5-6", "claude-opus-5-5")
+    ]
+    assert first["input"] == second["input"] == "题面".encode()
+    assert not {"--resume", "--continue", "-r", "-c"} & set(second["args"])
+
+
+@pytest.mark.parametrize(
+    ("model", "backup", "expected"),
+    [
+        ("claude-opus-latest", "claude-opus-5-5", "claude-opus-5-5"),
+        ("claude-opus-5-5", "claude-opus-latest", "opus"),
+        ("claude-opus-latest", "opus", None),
+        ("claude-opus-5-5", "claude-opus-5-5", None),
+        ("claude-opus-5-5", None, None),
+        ("", "claude-opus-5-5", None),
+    ],
+)
+def test_fallback_model_is_passed_only_when_it_differs(model: str, backup: str | None, expected: str | None) -> None:
+    args = ClaudeCliClient(model=model)._args("claude", "sys", fallback_model=backup)
+    assert _option({"args": args}, "--fallback-model") == expected
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    ("model", "backup", "answered", "switched"),
+    [
+        ("claude-opus-latest", "claude-opus-5-5", "claude-opus-5-5", True),
+        ("claude-opus-latest", "claude-opus-5-5", "claude-opus-5-5-20260101", True),
+        ("claude-opus-latest", "claude-opus-5-5", "claude-opus-5-6", False),
+        ("claude-opus-5-5", "claude-opus-latest", "claude-opus-5-6", True),
+        ("claude-opus-5-5", "claude-opus-latest", "claude-opus-5-5[1m]", False),
+        ("claude-opus-latest", "claude-sonnet-latest", "claude-sonnet-5-6", True),
+        ("claude-opus-latest", None, "claude-opus-5-5", False),
+    ],
+)
+async def test_tells_when_claude_code_switched_by_itself(
+    fake_run: Any, tmp_path: Any, model: str, backup: str | None, answered: str, switched: bool
+) -> None:
+    fake_run(_done(_result(modelUsage=_usage(answered), stop_reason="end_turn")))
+    answer = await _client(tmp_path).ask_answer("A-1", "s", "u", model=model, fallback_model=backup)
+    assert (answer.model, answer.by_cli_fallback, answer.stop_reason) == (answered, switched, "end_turn")
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    ("response", "category", "calls"),
+    [
+        (_done(_result("There's an issue with the selected model (x).", is_error=True), 1), "型号不可用", 1),
+        (_done(_result("API Error", is_error=True, api_error_status=404), 1), "型号不可用", 1),
+        (_done(_result("API Error: 529 overloaded_error", is_error=True), 1), "过载", 2),
+        (_done(_result("API Error: 429 rate_limit_error", is_error=True), 1), "接口限流", 2),
+        (_done(b"", 1, b"API Error: Connection error."), "连不上接口", 2),
+        (_done(_result("Please run /login", is_error=True), 1), "登录或密钥被拒", 2),
+        (_done(_result("API Error: 500", is_error=True, api_error_status=500), 1), "CLI 退出码 1", 2),
+        (_done(_result("", stop_reason="refusal")), "内容审核拦截", 1),
+    ],
+)
+async def test_failure_categories_and_same_model_retry(
+    fake_run: Any, tmp_path: Any, response: Any, category: str, calls: int
+) -> None:
+    fake = fake_run(response)
+    answer = await _client(tmp_path).ask_answer("A-1", "s", "u")
+    assert (answer.text, answer.failure, len(fake.calls)) == (None, category, calls)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_failed_result_still_reports_the_model(fake_run: Any, tmp_path: Any) -> None:
+    fake_run(_done(_result("boom", is_error=True, modelUsage=_usage("claude-opus-5-5")), 1))
+    answer = await _client(tmp_path).ask_answer(
+        "A-1", "s", "u", model="claude-opus-latest", fallback_model="claude-opus-5-5"
+    )
+    assert (answer.model, answer.by_cli_fallback) == ("claude-opus-5-5", True)
+
+
+def test_env_strips_model_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
+    """(fork) 从会话里重启的开发版带着默认型号变量; 带进子进程「最新」就会被改掉."""
+    names = (
+        "ANTHROPIC_DEFAULT_OPUS_MODEL",
+        "ANTHROPIC_DEFAULT_SONNET_MODEL",
+        "ANTHROPIC_MODEL",
+        "ANTHROPIC_SMALL_FAST_MODEL",
+    )
+    for name in names:
+        monkeypatch.setenv(name, "claude-opus-5-5")
+    assert not set(names) & set(ClaudeCliClient(model="m")._env())
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows 专有: .cmd 包装")
+def test_timeout_returns_promptly_when_claude_is_a_cmd_wrapper(tmp_path: Path) -> None:
+    """超时设 1 秒: 包装底下的进程 (占着输出管道) 一起杀掉, 不等它 12 秒后自己退出."""
+    sleeper = tmp_path / "sleeper.py"
+    sleeper.write_text("import time\ntime.sleep(12)\n", encoding="utf-8")
+    wrapper = tmp_path / "claude.cmd"
+    wrapper.write_text(f'@echo off\r\n"{sys.executable}" "{sleeper}"\r\n', encoding="mbcs")
+
+    begun = time.monotonic()
+    outcome = _client(tmp_path)._run([str(wrapper)], "user", 1.0)
+
+    assert outcome.error.startswith("timeout"), outcome
+    assert time.monotonic() - begun < 9
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows 专有: taskkill")
+def test_timeout_still_returns_when_taskkill_cannot_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(*args: Any, **kwargs: Any) -> Any:
+        raise OSError("no taskkill")
+
+    monkeypatch.setattr(claude_cli.subprocess, "run", broken)
+    begun = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        claude_cli._run_tree(
+            [sys._base_executable, "-c", "import time; time.sleep(30)"],
+            input=b"",
+            timeout=1.0,
+            cwd=tmp_path,
+            env=dict(os.environ),
+            creationflags=0x08000000,
+        )
+    assert time.monotonic() - begun < 15

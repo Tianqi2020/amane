@@ -218,7 +218,8 @@ class DependencyService:
             raise DependencyBusy("上一个操作还没做完")
         operation = Operation(action=action, started_at=self.now())
         slot = self._operations[name] = _Running(operation)
-        if action is DependencyAction.UPDATE and (reason := await item.busy()):
+        # (fork) 退回同样会重启服务、换掉正在用的版本, 和更新一样要等用完
+        if action in (DependencyAction.UPDATE, DependencyAction.ROLLBACK) and (reason := await item.busy()):
             if running is not None:
                 self._operations[name] = running
             else:
@@ -228,6 +229,8 @@ class DependencyService:
 
     async def _perform(self, item: Dependency, operation: Operation) -> None:
         report = _Report(self.journal, item.name, operation)
+        key = f"dependency_operation:{item.name}"  # (fork)
+        failed = False  # (fork) 真的没做成 (程序关闭时被打断不算)
         problem = "程序关闭, 没有做完"
         try:
             if operation.action is DependencyAction.UPDATE:
@@ -237,11 +240,13 @@ class DependencyService:
                 message = operation.message or "完成"
             problem = None
             operation.message = message
+            failures.ok(key)  # (fork)
         except FetchError as exc:
-            problem = f"下载不到 ({exc})"
+            problem, failed = f"下载不到 ({exc})", True
         except DependencyError as exc:
-            problem = str(exc)
+            problem, failed = str(exc), True
         except Exception as exc:
+            failed = True
             logger.exception("dependency operation failed", dependency=item.name, action=str(operation.action))
             problem = f"意外出错: {type(exc).__name__}"
         finally:
@@ -250,6 +255,14 @@ class DependencyService:
             if problem is not None:
                 operation.message = problem
                 self.journal.write(item.name, problem, "error")
+            if problem is not None and failed:  # (fork) 自动更新没人看着, 只写依赖日志等于没说
+                failures.note(
+                    key,
+                    f"依赖项 {item.name} 的操作没有成功",
+                    problem,
+                    threshold=1,
+                    hint="请到依赖项页查看; 自动更新会在下次检查后再试",
+                )
 
     async def _update(self, item: Dependency, report: _Report) -> str:
         latest = await item.latest()
@@ -279,7 +292,20 @@ class DependencyService:
             with suppress(asyncio.CancelledError):
                 await task
 
+    async def _sweep_leftovers(self) -> None:
+        """(fork, Q616) 启动时收拾上次被强杀的下载, 并在该项的操作记录里说一句."""
+        for item in self.items:
+            try:
+                versions = await item.sweep_leftovers()
+            except Exception:
+                logger.exception("dependency leftovers sweep failed", dependency=item.name)
+                continue
+            for version in versions:
+                text = f"上次下载 {version} 时被中断, 没有装上; 半截文件已清掉"
+                await asyncio.to_thread(self.journal.write, item.name, text, "warning")
+
     async def _watch(self) -> None:
+        await self._sweep_leftovers()
         await asyncio.sleep(_FIRST_TICK_S)
         while True:
             try:

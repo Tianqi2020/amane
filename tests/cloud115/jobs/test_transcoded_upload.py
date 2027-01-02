@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from amane.cloud115.api import Rejected
+from amane.cloud115.api import Rejected, Unreachable
 from amane.cloud115.classify import match_key
 from amane.cloud115.jobs.records import CloudFile, JobFile, JobPlan, plan_of
 from amane.config.manager import DiscardConfig
@@ -439,3 +439,49 @@ async def test_an_interrupted_upload_sends_only_the_missing_pack(
     assert job.status == Cloud115JobStatus.DONE, job.detail
     assert turn_of(await _now(bench, row)).stage == TurnStage.ARCHIVED
     assert bench.courier.uploads == 2 and bench.on_cloud() == both
+
+
+async def test_cancel_leaves_no_gap_for_a_new_transfer(
+    bench: JobBench, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(Q556) 取消做到一半时服务正好在排自动上传: 件上还没记原因, 也不能再排一件."""
+    row, _video, _nfo = await _swappable(bench, tmp_path)
+    job = await _queue(bench)
+    _auto(bench)
+    others: list[asyncio.Task[None]] = []
+    drop = bench.service._drop_files
+
+    async def drop_while_the_loop_looks(job_id: int) -> None:
+        others.append(asyncio.create_task(bench.service._queue_transcoded()))
+        await asyncio.sleep(0.2)
+        await drop(job_id)
+
+    monkeypatch.setattr(bench.service, "_drop_files", drop_while_the_loop_looks)
+    assert await bench.service.cancel(job.id or 0)
+    await asyncio.gather(*others)
+
+    live = (await bench.repo.cloud115_live_jobs([job.match_key])).get(job.match_key, [])
+    assert live == []
+    assert "已取消" in turn_of(await _now(bench, row)).problem
+
+
+async def test_a_server_error_from_115_shows_on_the_job(
+    bench: JobBench, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(Q556) 115 回 5xx 时还是等一会儿再试, 但这一件不能一直显示「进行中」."""
+    await _replaced(bench, tmp_path)
+    job = await _queue(bench)
+
+    async def refuse(*_: object) -> None:
+        raise Unreachable("115 服务端出错", code=500)
+
+    monkeypatch.setattr(bench.service, "_work", refuse)
+    bench.service.start()
+    for _ in range(500):
+        row = await bench.repo.cloud115_job(job.id or 0)
+        assert row is not None
+        if row.status == Cloud115JobStatus.WAITING:
+            break
+        await asyncio.sleep(0.01)
+    assert row.status == Cloud115JobStatus.WAITING
+    assert row.detail is not None and "500" in row.detail and row.wait_until is not None

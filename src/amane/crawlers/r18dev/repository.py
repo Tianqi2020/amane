@@ -15,7 +15,9 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ... import failures  # (fork)
 from ...utils.trailer_quality import best_first  # (fork)
+from .. import partial  # (fork)
 from ..editions import EditionRef, tight_runtime
 from ..same_number import (
     Candidate,
@@ -28,8 +30,9 @@ from ..same_number import (
     year_clue,
 )
 from ..work_number import split_cid_number
+from .database import report_read_failure  # (fork)
 from .models import R18Named, R18Person, R18Product, R18SeriesWork, R18Video, R18VideoDetail, R18WorkTraits
-from .sibling_fill import fill_from_siblings
+from .sibling_fill import fill_from_siblings, same_title_start
 
 if TYPE_CHECKING:
     from ..models import FileDuration, SearchHint
@@ -37,6 +40,7 @@ if TYPE_CHECKING:
 logger = structlog.get_logger(__name__)
 
 _TITLE_SIMILARITY = 0.5
+_RESELECT_ALERT = "r18_edition_reselect"  # (fork)
 
 
 def _normalize(number: str) -> tuple[str, str] | None:
@@ -74,7 +78,7 @@ def _norm_title(value: object) -> str:
 
 
 def _same_film(main: dict, other: dict) -> bool:
-    """通販行与主行是同一部片: 厂商 ID 相同且发行年相差不超过一年, 或规范化后的日文标题相似 (相似度 >= 0.5 或前缀相同).
+    """通販行与主行是同一部片: 厂商 ID 相同且发行年相差不超过一年, 或规范化后的日文标题相似 (相似度 >= 0.5, 或短标题至少 10 字且是长标题的开头).
 
     同一 dvd_id 在 DMM 上会被不同年代 / 不同厂商的作品复用, 只凭番号命中不足以认定同一部. (fork) 同片商也可能隔几年复用番号,
     与 ``_same_row_film`` 一样要求年差 <= 1 (缺日期的行不据此否定).
@@ -87,7 +91,7 @@ def _same_film(main: dict, other: dict) -> bool:
     a, b = _norm_title(main.get("title_ja")), _norm_title(other.get("title_ja"))
     if not a or not b:
         return False
-    return a[:6] == b[:6] or difflib.SequenceMatcher(None, a, b).ratio() >= _TITLE_SIMILARITY
+    return same_title_start(a, b) or difflib.SequenceMatcher(None, a, b).ratio() >= _TITLE_SIMILARITY
 
 
 def _row_year(row: dict) -> int | None:
@@ -175,7 +179,7 @@ def _same_row_film(a: dict, b: dict) -> bool:
     """镜像里两行是同一部片: 日文标题相近; 或片商 id 相同且年份相差不超过一年; 或发售日相同且片长相差不超过 3 分
     (配信行常没有日文标题, 片商 id 也可能与通販行不同: BAZX-148 的配信 40586 / 通販 40071)."""
     ta, tb = _norm_title(a.get("title_ja")), _norm_title(b.get("title_ja"))
-    if ta and tb and (ta[:6] == tb[:6] or difflib.SequenceMatcher(None, ta, tb).ratio() >= _TITLE_SIMILARITY):
+    if ta and tb and (same_title_start(ta, tb) or difflib.SequenceMatcher(None, ta, tb).ratio() >= _TITLE_SIMILARITY):
         return True
     ya, yb = _row_year(a), _row_year(b)
     if (
@@ -560,8 +564,16 @@ class R18Repository:
                     row, mono_row, edition, candidates = await EditionLookup(self.session).reselect(
                         number, row, mono_row, file_duration, year
                     )
-            except SQLAlchemyError, OSError, TimeoutError:
+            # (fork) ↓ 没做成不能静默: 记进任务警告与告警栏, 结果打上「版次没核全」; 做成一次就撤掉告警
+            except (SQLAlchemyError, OSError, TimeoutError) as exc:
                 logger.warning("edition reselect failed, keeping the first row", number=number, exc_info=True)
+                report_read_failure("从 r18 按片长重选版本", number, exc)
+                # 原因只写异常类型和番号: 驱动异常文本带整条 SQL
+                failures.note(_RESELECT_ALERT, "r18 按片长重选版本没做成", f"{type(exc).__name__} ({number})")
+                partial.missed(partial.EDITION)
+            else:
+                failures.ok(_RESELECT_ALERT)
+            # (fork) ↑
 
         detail = await self._build_detail(row, mono_row, edition, candidates)
         return await fill_from_siblings(self, number, row, detail)  # (fork) 主记录空的导演 / 系列 / 厂牌

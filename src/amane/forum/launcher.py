@@ -126,7 +126,7 @@ def camoufox_options(profile_dir: Path, options: ForumLaunchOptions, *, display:
 def launch_camoufox(
     profile_dir: Path, options: ForumLaunchOptions, corner: CornerSpec = DEFAULT_CORNER
 ) -> AbstractAsyncContextManager[Any]:
-    from camoufox.async_api import AsyncCamoufox
+    from camoufox.async_api import AsyncCamoufox  # 可选依赖 (browser): 用到才导入, 没装的环境 (Docker) 照样能导入本模块
 
     if options.window_mode is not ForumWindowMode.HEADLESS:
         position, size = startup_window(options.window_mode, corner=corner)

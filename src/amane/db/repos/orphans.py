@@ -6,7 +6,7 @@
 用户标签 (``UserTag``) 是用户自建的, 不在范围内.
 """
 
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Final
 
@@ -568,7 +568,7 @@ async def scan_orphans(
     keep_scraped_actors: bool = False,
     retry_sites: RetrySites | None = None,
 ) -> list[OrphanKindScan]:
-    """按 ``ORPHAN_KINDS`` 顺序返回所请求种类的扫描结果. ``only`` 给出时只判定这些名字的实体 (其余种类照常按 ``kinds``).
+    """按 ``ORPHAN_KINDS`` 顺序返回所请求种类的扫描结果. ``only`` 给出时只判定这些名字的实体 (``only`` 里没有的种类不扫).
     (fork) ``keep_scraped_actors``: 刮削写入的人物资料、别名行、只撞名的标记仍保护演员 (影片写入时的局部清理用: 那里不先备份).
 
     「被影片引用」= 关联表有行 (SQL ``NOT EXISTS``), 或名字出现在任一影片的真值列里 (演员的别名也算, (fork) 别名是另一位演员的展示名时不算: 影片挂的是那一位); 二者有一即保留.
@@ -849,6 +849,7 @@ class OrphansRepoMixin(RepositoryMixinBase):
         blocking: Collection[TaskType] | None = None,  # (fork)
         held: Collection[TaskType] = (),  # (fork)
         retry_sites: RetrySites | None = None,  # (fork)
+        expect: Callable[[list[OrphanKindScan]], None] | None = None,  # (fork)
     ) -> list[OrphanKindScan]:
         """单个写事务内: 先确认没有任何排队 / 运行中的任务 (有则 ``OrphanCleanupBusy``; (fork) 定期清理用 ``blocking`` / ``held``
         只挡会改分类引用的任务), 再重新扫描并删除孤儿
@@ -862,6 +863,8 @@ class OrphansRepoMixin(RepositoryMixinBase):
             if await _active_task_exists(session, blocking, held):
                 raise OrphanCleanupBusy
             scans = await scan_orphans(session, kinds, retry_sites=retry_sites)
+            if expect is not None:  # (fork) 与用户看到的不一样就抛, 事务回滚
+                expect(scans)
             async with staged(session) as records:
                 await _delete_recorded(session, scans, records, origin)
                 await records.commit()

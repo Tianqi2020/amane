@@ -80,8 +80,10 @@ from ..parsing.version_folders import register_version_folders  # (fork) 片源�
 from ..plugins.models import PluginConfig
 from ..secret_scrub import register_secrets
 from ..sr import SrPreset
+from ..utils.lan_hosts import register_lan_hosts  # (fork)
 from ..utils.model import kv
 from ..utils.path import path_is_under  # (fork) 总集编文件夹
+from ..utils.refusal import DEFAULT_ENGLISH_MAX_CHARS, set_english_max_chars  # (fork)
 from .access import DEFAULT_ALLOWED_NETWORKS, normalize_networks  # (fork) 允许访问的网段
 from .audit import log_settings_change  # (fork) 设置改动审计
 from .clear_guard import check_clears  # (fork) 已保存的凭据与出口不被悄悄清空
@@ -89,7 +91,9 @@ from .cover_marks import CoverMarkStyle, merge_duplicate_marks  # (fork) 封面�
 from .proxy_exits import (  # (fork) 代理池
     EXIT_VISIBLE_WHEN,
     PROXY_EXITS_PATH,
+    SCOPE_VISIBLE_WHEN,
     SITES_WITH_EXIT_SCOPE,
+    SITES_WITH_SCOPE_CHOICE,
     SITES_WITHOUT_EXIT_SCOPE,
     NodeSite,
     apply_site_field_omission,
@@ -483,22 +487,81 @@ class R18Config(SettingsModel):
     read_user: str = Field(
         default="r18dev_readonly", pattern=_PG_IDENT, max_length=63, json_schema_extra=_apply(ApplyTiming.NEXT_IMPORT)
     )
-    """运行时查询使用的只读角色; 导入器自动创建并授权. 只在导入时写入数据库, 改名后须再导入一次."""
+    """运行时查询使用的只读角色; 导入器自动创建并授权. (fork) 下一次拿到远端信息的检查或导入时写入数据库."""
 
     read_password: str = Field(
         default="r18dev_readonly",
         json_schema_extra={"x-secret": True, "x-secret-bound-to": "dsn", **_apply(ApplyTiming.NEXT_IMPORT)},
     )
-    """仅本机连接, 仍不应留默认值用于公网暴露的 PG. 导入不会修改已存在角色的密码: 只改这里会让读库连接失败, 直到数据库里的角色同步更新."""
+    """仅本机连接, 仍不应留默认值用于公网暴露的 PG. (fork) 下一次拿到远端信息的检查或导入时把它写进已存在的只读角色 (角色带超级用户 / 建角色 / 建库权限, 或就是 ``dsn`` 的登录用户时不改); 在那之前读库连接会失败."""
 
     read_timeout: int = Field(default=30, ge=1, le=600, json_schema_extra=_apply(ApplyTiming.NEXT_IMPORT))
-    """只读角色 statement_timeout (秒). 只在下一次导入时写入角色."""
+    """只读角色 statement_timeout (秒). (fork) 下一次拿到远端信息的检查或导入时写入角色."""
 
     download_url: str | None = Field(default=None, json_schema_extra={"x-secret": "url"})
-    """dump 归档下载地址. 为空 = 不自动导入: 导入任务直接成功并跳过."""
+    """dump 归档下载地址. 为空 = 不自动导入: 库里没有外部导入记录时导入任务直接成功并跳过. (fork) 库由外部程序导入时也留空,
+    导入任务改为核对那次导入 (见 ``external_check_hours``)."""
+
+    external_check_hours: int = Field(default=24, ge=0, le=168)
+    """(fork) 数据包地址为空时 (库由外部程序导入), 每隔这么多小时读一次库里的导入记录, 发现新导入就核对本库影片; 0 = 不查."""
 
     psql_path: str = "psql"
     """导入 dump 经由子进程 ``psql -f``; 容器须带 postgresql-client."""
+
+    # (fork) 每周更新: 以下各项的默认值是 12-31 调研方案第 6 节第 9 题的推荐, 都能在设置页改.
+    auto_import: bool = False
+    """(fork) 定时检查发现新数据包时自动导入. 关着 (默认) 只检查, 有新包在连接页提醒, 由用户手动导入 (清单 R-61 的默认做法)."""
+
+    bucket_list_url: str = Field(
+        default="https://r18dotdev.s3.eu-west-1.wasabisys.com/?list-type=2&prefix=dumps/",
+        json_schema_extra={"x-secret": "url"},
+    )
+    """(fork) 数据包地址取不到 (入口被质询 / 连不上) 时退到这个存储桶目录, 取日期最新的一份. 为空 = 不退."""
+
+    keep_previous: bool = True
+    """(fork) 换库时把旧库改名为 ``<库名>_prev`` 留一版 (再旧的删掉), 可用「退回上一版」任务换回. 多占一份库的磁盘."""
+
+    max_row_drop_pct: float = Field(default=1.0, ge=0.0, le=100.0)
+    """(fork) 新包的影片行数比现在的库少超过这个百分比就拒绝换库."""
+
+    max_lost_hits: int = Field(default=0, ge=0, le=100000)
+    """(fork) 现在的库能查到、新包里查不到的本库影片超过这个数就拒绝换库 (清单列在任务结果里)."""
+
+    connect_timeout: int = Field(default=5, ge=1, le=120)
+    """(fork) 读库建连超时 (秒). 超时算「没取到」, 不算「没有」."""
+
+    swap_retries: int = Field(default=2, ge=0, le=10)
+    """(fork) 读库连接被断开 (换库那一刻) 时重试的次数."""
+
+    breaker_failures: int = Field(default=3, ge=1, le=100)
+    """(fork) 连续这么多次连不上就暂停读库."""
+
+    breaker_pause_minutes: int = Field(default=10, ge=1, le=1440)
+    """(fork) 连不上后暂停读库的分钟数; 暂停期间查询直接记「没取到」, 不再等超时."""
+
+    late_retry_hours: int = Field(default=6, ge=1, le=72)
+    """(fork) 该出新包 (远端最新一份已超过 ``late_after_hours``) 却还没出时, 隔这么多小时再查一次."""
+
+    late_retry_max: int = Field(default=2, ge=0, le=10)
+    """(fork) 远端还没出新包时最多再查几次."""
+
+    stale_days: int = Field(default=14, ge=7, le=365)
+    """(fork) 库里这一版的数据包日期比现在早这么多天 (连续两周没更新成功) 就在连接页标红."""
+
+    late_after_hours: int = Field(default=174, ge=24, le=720)
+    """(fork) r18.dev 每周出一份; 远端最新一份比这么多小时还老 (默认 7 天 6 小时) = 远端还没更新."""
+
+    compare_concurrency: int = Field(default=8, ge=1, le=32)
+    """(fork) 换库前比对本库影片时同时查几部. 新旧两个库各开这么多连接, 设大了要留意 PG 的连接上限 (默认 100)."""
+
+    other_instance_days: int = Field(default=30, ge=1, le=365)
+    """(fork) 另一个实例在这么多天内导入过这份库, 且本实例也开着定时导入时, 在连接页提醒."""
+
+    stale_temp_hours: int = Field(default=12, ge=1, le=720)
+    """(fork) 导入开头清掉超过这么多小时没动过的残留临时目录 (进程被强杀时留下的)."""
+
+    affected_keep: int = Field(default=12, ge=1, le=1000)
+    """(fork) ``r18_affected/`` 下的本库影片清单保留最近几份."""
 
     @property
     def enabled(self) -> bool:
@@ -519,8 +582,8 @@ class R18Config(SettingsModel):
             url = url.set(database="postgres")
         return url.render_as_string(hide_password=False)
 
-    def read_url(self, *, async_mode: bool = True) -> str:
-        """指向已导入的 db_name; 运行时查询使用."""
+    def read_url(self, *, async_mode: bool = True, database: str | None = None) -> str:
+        """指向已导入的 db_name; 运行时查询使用. (fork) ``database`` 给了就连那个库, 账号照旧."""
         if not self.dsn:
             raise ValueError("r18.dsn 未配置")
         drivername = "postgresql+asyncpg" if async_mode else "postgresql"
@@ -530,7 +593,7 @@ class R18Config(SettingsModel):
                 drivername=drivername,
                 username=self.read_user,
                 password=self.read_password,
-                database=self.db_name,
+                database=database or self.db_name,  # (fork)
             )
             .render_as_string(hide_password=False)
         )
@@ -576,6 +639,9 @@ class ColdSettings(BaseSettings):
 
     supervised: bool = False
     """为真时挂载重启端点 (AMANE_SUPERVISED=1)."""
+
+    ui_launch: bool = True
+    """(fork, Q501) 允不允许本机拉起浏览器配对 (AMANE_UI_LAUNCH=off 关掉; 没有桌面的环境如 Docker 用)."""
 
     allowed_hosts: Annotated[list[str], NoDecode] = []
     """(fork, Q501) 访问地址里另外允许的主机名 (AMANE_ALLOWED_HOSTS, 逗号分隔), 与设置 ``access.allowed_hosts`` 合用."""
@@ -722,7 +788,7 @@ class ProxyExit(SettingsModel):
     egress_group: str = Field(
         default="",
         max_length=32,
-        description="出口分组: 公网 IP 相同的出口填同一个组名, 它们的限速与冷却合并计算; 留空 = 各自独立",
+        description="出口分组: 公网 IP 相同的出口填同一个组名, 它们的限速与冷却合并计算; 留空 = 按代理地址 (协议、主机、端口) 归组",
     )
 
     @field_validator("url")
@@ -783,7 +849,7 @@ class SiteConfig(SettingsModel):
     base_url: str | None = Field(default=None, json_schema_extra={"x-secret": "url"})
     use_proxy: bool = Field(
         default=True,
-        description="关闭则该站点的域名直连, 站点代理与全局代理都不使用; 对浏览器渲染后端无效 (浏览器沿用全局代理或后端自身出口)",
+        description="关闭则该站点的域名直连, 站点代理与全局代理都不使用; 对浏览器渲染后端无效 (本机浏览器直连, solver 用它自身的出口)",
     )
     """``False`` 表示该站点的域名直连: 站点代理与全局代理都不使用. 浏览器后端不受影响."""
     proxy: str | None = Field(
@@ -1029,9 +1095,9 @@ class SiteConfig(SettingsModel):
         description="该站点直连 HTTP 请求用的出口 (有序): 出口名、direct (直连)、global (全局代理)、@pool (池里全部可用出口). 留空 = 沿用「使用代理 / 专用代理」, 无账号站另看「默认出口」. 填了之后「使用代理 / 专用代理」对直连 HTTP 不再生效; 浏览器渲染与 solver 不走出口池. javdb / javlibrary / javstash / stashdb 一个账号固定一个出口, 只能选一个",
     )
     rate_limit_scope: Literal["site", "exit"] = Field(
-        default="site",
-        json_schema_extra={"x-visible-keys": SITES_WITH_EXIT_SCOPE, "x-visible-when": EXIT_VISIBLE_WHEN},
-        description="限速按谁算: site = 整站共用一个限速; exit = 每个出口 (公网 IP) 各按站点限速算一份. 只在配了出口时有效",
+        default="exit",
+        json_schema_extra={"x-visible-keys": SITES_WITH_SCOPE_CHOICE, "x-visible-when": SCOPE_VISIBLE_WHEN},
+        description="限速按谁算: site = 整站共用一个限速; exit = 每个出口 (公网 IP) 各按站点限速算一份. 只在配了出口时有效; 账号站、要过盾的站、配了 cookie 或 API 密钥的站固定整站一份",
     )
     sticky_exit: bool = Field(
         default=True,
@@ -1058,8 +1124,11 @@ class SiteConfig(SettingsModel):
 _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
     # seesaawiki.jp 对抓取很敏感. (fork) 实际发出间隔由主机门定: 每个 IP 5 秒.
     SiteName.SOUGOUWIKI: {"rate_limit": 0.33},
-    # (fork) xslist 只经过盾服务 (solver) 取页, 不退回本机浏览器 (与 javlibrary 一样连同一个服务): 同时一个请求、约每 5 秒一次.
-    SiteName.XSLIST: {"rate_limit": 0.2, "max_concurrency": 1, "browser_backend": [BrowserBackendName.SOLVER]},
+    # (fork) xslist 默认后端只有过盾服务 (solver, 与 javlibrary 连同一个服务), 连不上服务时同 javlibrary 走角落小窗.
+    # 同时一个请求、约每 3 秒一次 (用户 12-27 定).
+    # (fork, Q391) waap 现行值 (与类默认相同); 没有站点、账号或 IP 限速的依据要降 (未核实), 用户 12-31 定保持.
+    SiteName.WAAP: {"rate_limit": 2.0},
+    SiteName.XSLIST: {"rate_limit": 0.34, "max_concurrency": 1, "browser_backend": [BrowserBackendName.SOLVER]},
     # 网页存档直连 (不走日本出口) 且每 4 秒一次 (``archive.org`` 对批量访问敏感).
     # (fork) 代理池里有可用出口时改走池, 每个出口 (公网 IP) 各按 0.25 req/s 算一份 (见 ``config/proxy_exits.py::SITE_FIELD_FILL_MISSING``); 池为空则仍直连.
     SiteName.WAYBACK_DMM: {
@@ -1087,7 +1156,7 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
     SiteName.MINNANO_FILM: {"rate_limit": 1 / 6},
     # (fork) javdatabase 直连可达 (无挑战页), 约每 5 秒一次 (与演员来源共用主机门).
     SiteName.JAVDATABASE: {"use_proxy": False, "rate_limit": 0.2},
-    # (fork) av_league 直连与日本 / 非日本代理出口都可达 (无质询、无年龄确认), 每 3 秒一次 (主机门同); 一位演员 2 次请求 (搜索 + 演员页).
+    # (fork) av_league 无质询、无年龄确认; 一位演员 2 次请求 (搜索 + 演员页).
     # (fork) av-league 搜索短时间请求太密会被站点封 IP (直连第一次请求就 429, 正文是站点自己的「ページを表示できません」页, 12-18): 与 javdb 一样慢
     # (约每 10 到 30 秒一次、同时 1 个), 走日本出口 (use_proxy; 站点或默认出口有配置时按出口算限速桶).
     SiteName.AV_LEAGUE: {"use_proxy": True, "rate_limit": 0.1, "jitter_seconds": 20, "max_concurrency": 1},
@@ -1126,19 +1195,28 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
     # (fork) stash-box 站点规则: 每分钟不超过 60 次; 取 40 次 / 分钟 (约每 1.5 秒一次), 同时只发 1 个请求.
     SiteName.JAVSTASH: {"rate_limit": 40 / 60, "max_concurrency": 1},
     SiteName.STASHDB: {"rate_limit": 40 / 60, "max_concurrency": 1},
+    # (fork, Q486) 站点层的读取间隔: 每次 5 到 7 秒 (用户 12-30: 「JavLibrary 的读取间隔就按照现行的来。」, 现行值即这两项).
     SiteName.JAVLIBRARY: {
-        "rate_limit": 0.1,
-        "jitter_seconds": 10,
+        "rate_limit": 0.2,
+        "jitter_seconds": 2,
         "max_concurrency": 1,
         "hourly_limit": 0,  # 用户 2026-12-18 要求取消每小时与每天上限
         "daily_limit": 0,
         "on_demand": True,
     },
     # (fork) javten 整站过盾取页, 连接方式与节奏照 javlibrary (用户 12-27); 不设站点代理 (过盾服务不在本机).
-    # 限速依据: 站点层没核实 (照 javlibrary 定); 账号层不适用 (不登录); IP 层 Cloudflare 门槛没核实. 说明见 ``crawlers/sites/javten.py``.
-    SiteName.JAVTEN: {"rate_limit": 0.1, "jitter_seconds": 10, "max_concurrency": 1},
+    # 节奏: 每次 5 到 7 秒, 同 javlibrary 现行值 (用户 12-30: 「JavLibrary 的读取间隔就按照现行的来。」).
+    # 归属 (用户 12-30: 「如果要过盾或者是有账号的，那就是按照统一计算。」): javten 要过盾, 全部请求整站一份 (``enums.CLEARANCE_SITES``).
+    # 依据分三层: 站点层照 javlibrary 定 (本站自己的限制没核实); 账号层不适用 (不登录); IP 层 Cloudflare 门槛没核实.
+    SiteName.JAVTEN: {"rate_limit": 0.2, "jitter_seconds": 2, "max_concurrency": 1},
 }
 """个别站点的默认站点配置, 其余站点用 ``SiteConfig`` 的默认值."""
+
+
+def default_site_rate(site: SiteName) -> float:
+    """(fork) 这个站点的默认限速 (req/s)."""
+    return SiteConfig(**_SITE_CONFIG_DEFAULTS.get(site, {})).rate_limit or 0.0
+
 
 _SITE_DEFAULTS_FILL_MISSING: frozenset[SiteName] = frozenset(
     {SiteName.JAVDB, SiteName.JAVLIBRARY, SiteName.HMV, SiteName.XSLIST, SiteName.JAVTEN}
@@ -1200,6 +1278,13 @@ DEFAULT_TITLE_NOISE_PATTERNS: tuple[str, ...] = (
 
 
 class ScrapingConfig(SettingsModel):
+    rescue_timeout_seconds: float = Field(
+        default=180.0, ge=10, le=3600, description="第三段 (缺字段才请求的来源) 取回阶段限时多少秒, 不含排队"
+    )  # (fork, Q576)
+
+    rescue_queue_max_seconds: float = Field(
+        default=1200.0, ge=0, le=86400, description="第三段排队时间最多顺延多少秒, 超过记为排队超时"
+    )  # (fork, Q576)
     download_resources: list[DownloadableResource] = Field(
         default_factory=lambda: [r for r in DownloadableResource if r != DownloadableResource.trailer],
         description="刮削时自动下载到 Resource 目录的资源类型",
@@ -1832,20 +1917,23 @@ def _require_browser_engine(
     return backend
 
 
-_DEFAULT_CORNER_SITES: tuple[str, ...] = ("javlibrary", "javten")
-"""(fork) 默认归角落小窗管的来源; javten 连接方式同 javlibrary (用户 12-27)."""
+_DEFAULT_CORNER_SITES: tuple[str, ...] = ("javlibrary", "javten", "xslist")
+"""(fork) 默认归角落小窗管的来源; javten、xslist 连接方式同 javlibrary (用户 12-27、12-25)."""
+
+_OLD_CORNER_SITES: tuple[str, ...] = ("javlibrary", "javten")
+"""(fork) 加 xslist 之前的默认名单: 已保存的名单与它一字不差才补上 xslist."""
 
 
 class CornerWindowConfig(SettingsModel):
     """(fork) 「角落小窗」: 站点的 Cloudflare 验证后台过不去 (无头浏览器、solver 都被识破) 时, 程序在屏幕角落临时开一个小浏览器窗口 (不抢焦点、不激活),
-    让验证自己通过, 拿到过盾凭证后关窗, 之后同一来源用凭证直连取页. 配了 solver 时先让 solver 过盾, solver 过不了才开窗 (过不了的来源 30 分钟内直接开窗).
-    只在 Windows 上生效, 窗口用该站「登录窗口」的同一份浏览器资料.
-    声明了 ``solver_only`` 的来源 (如 xslist) 只在远端过盾服务过验证, 不用角落小窗, 列进 ``sites`` 也不开窗."""
+    让验证自己通过, 拿到过盾凭证后关窗, 之后同一来源用凭证直连取页. 配了 solver 时先让 solver 过盾, 只有连不上 solver (连接失败 / 超时) 才开窗;
+    连得上但没过盾不开窗. 只在 Windows 上生效, 窗口用该站「登录窗口」的同一份浏览器资料.
+    声明了 ``solver_only`` 的来源只在远端过盾服务过验证, 不用角落小窗, 列进 ``sites`` 也不开窗."""
 
     enabled: bool = True
     """总开关; 关闭后 ``sites`` 里的来源照旧走 solver / 本地引擎."""
     sites: list[str] = Field(default_factory=lambda: list(_DEFAULT_CORNER_SITES))
-    """哪些来源用角落小窗过盾 (来源名, 如 javlibrary); 只走过盾服务的来源 (如 xslist) 列了也不用."""
+    """哪些来源用角落小窗过盾 (来源名, 如 javlibrary); 只走过盾服务的来源列了也不用."""
     anchor: CornerAnchor = CornerAnchor.BOTTOM_RIGHT
     """窗口贴主屏工作区的哪个角."""
     width: int = Field(default=680, ge=360, le=1600)
@@ -2011,6 +2099,70 @@ class SurfsharkConfig(SettingsModel):
 
 
 class NetworkConfig(SettingsModel):
+    minnano_interval_seconds: float = Field(
+        default=6.0,
+        ge=1,
+        le=600,
+        description="みんなのAV 每个 IP 相邻两次请求至少相隔多少秒. 默认是实测没被拦的频率, 调快没核实, 可能被按 IP 拦",
+    )  # (fork, Q576)
+
+    minnano_total_multiple: float = Field(
+        default=4.0,
+        ge=1,
+        le=64,
+        description="みんなのAV 用节点时, 整站合计频率最多是单个 IP 的几倍. 4 倍是本项目取的值, 没核实",
+    )  # (fork, Q576)
+
+    seesaawiki_interval_seconds: float = Field(
+        default=5.0,
+        ge=1,
+        le=600,
+        description="seesaawiki.jp (三个 wiki 来源合计) 每个 IP 相邻两次请求至少相隔多少秒. 默认是实测没被拦的频率, 调快没核实, 可能被按 IP 拦",
+    )  # (fork, Q576)
+
+    archive_min_interval_seconds: float = Field(
+        default=4.0, ge=0.5, le=600, description="网页存档每个出口相邻两次请求至少相隔多少秒"
+    )  # (fork, Q576)
+
+    archive_429_wait_seconds: float = Field(
+        default=30.0, ge=1, le=600, description="网页存档 429 没带等待时间时, 等多少秒再试一次"
+    )  # (fork, Q576)
+
+    archive_429_wait_max_seconds: float = Field(
+        default=60.0, ge=1, le=600, description="网页存档为一次 429 最长等多少秒"
+    )  # (fork, Q576)
+
+    archive_queue_limit_seconds: float = Field(
+        default=600.0, ge=10, le=86400, description="网页存档请求排一次队最多等多少秒"
+    )  # (fork, Q576)
+
+    archive_queue_total_seconds: float = Field(
+        default=900.0, ge=10, le=86400, description="一个兜底站一部片累计最多排队多少秒"
+    )  # (fork, Q576)
+
+    archive_cooldown_seconds: float = Field(
+        default=60.0, ge=1, le=3600, description="网页存档两次 429 且没带等待时间时, 暂停多少秒"
+    )  # (fork, Q576)
+
+    archive_cooldown_max_seconds: float = Field(
+        default=3600.0, ge=1, le=86400, description="网页存档按对方要求暂停时最长多少秒"
+    )  # (fork, Q576)
+
+    archive_all_cooling_wait_seconds: float = Field(
+        default=60.0, ge=0, le=3600, description="网页存档的出口全在休息时, 等多少秒以内就等, 否则放弃"
+    )  # (fork, Q576)
+
+    archive_exit_cooldown_seconds: float = Field(
+        default=30.0, ge=1, le=600, description="网页存档某个出口被限速后第一次休息多少秒 (之后 2 倍、4 倍)"
+    )  # (fork, Q576)
+
+    archive_exit_cooldown_max_seconds: float = Field(
+        default=600.0, ge=1, le=86400, description="网页存档单个出口最长休息多少秒"
+    )  # (fork, Q576)
+
+    archive_max_exit_tries: int = Field(
+        default=3, ge=1, le=20, description="网页存档一次请求最多换几个出口"
+    )  # (fork, Q576)
     proxy: str | None = Field(
         default=None,
         json_schema_extra={"x-secret": "url", "x-secret-bound-to": _SOLVER_URL_PATH, "x-rebind-confirm": True},
@@ -2085,13 +2237,13 @@ MAX_PARKED_LIMIT = 500  # (fork)
 
 
 class WorkerConfig(SettingsModel):
-    resume_on_start: Literal["ask", "continue", "restart"] = "ask"
+    resume_on_start: Literal["ask", "continue", "restart"] = "continue"  # (fork, Q617)
     """启动时队列里还有上次没做完的刮削 / 整理任务怎么办. ask: worker 先暂停, 在任务页问你; continue: 直接接着跑;
     restart: 取消它们, 把还没整理落盘的影片重新刮削 (不复用网页缓存, 译文缓存保留)."""
 
     concurrency: int = Field(default=10, ge=1, le=64)
     poll_interval: float = Field(default=2.0, ge=0.1, le=10, json_schema_extra={"x-hidden": True})
-    start_interval: float = Field(default=0, ge=0, le=60)
+    start_interval: float = Field(default=2, ge=0, le=60)  # (fork, Q486) 用户 12-17 定 2 秒
     """认领并启动一个任务后, 等待此秒数再认领下一个; 0 表示不等. 用于错开同时起跑的任务, 避免瞬时峰值.
     离线刮削除外 (不联网, 不等也不计时)."""
 
@@ -2110,6 +2262,10 @@ class WorkerConfig(SettingsModel):
     offline_scrape_concurrency: int = Field(default=8, ge=1, le=64)  # (fork)
     """(fork) 离线刮削 (整库重算写回等, 不联网) 同时运行的上限 (仍不超过 ``concurrency`` 与刮削的类型上限). 离线刮削不受
     ``start_interval`` 限制, 也不推迟下一次联网任务. 改动即时生效."""
+
+    library_io_timeout_seconds: int = Field(default=30, ge=1, le=600)  # (fork, Q425)
+    """(fork) 片库读写多少秒没有任何进展就当网络盘卡住. 只读的查询放下不等, 任务按盘没有响应处理; 写盘不放下, 告警栏提示、任务接着等,
+    期间这个库不起新的写任务. 改动即时生效."""
 
     fair_share: bool = True  # (fork)
     """(fork) 工作位公平分配: 每种有排队任务的类型至少保证 ``fair_share_slots`` 个工作位, 不让优先级高的大批量类型 (整批刮削) 把别的类型
@@ -2207,11 +2363,26 @@ class LoggingConfig(SettingsModel):
     """同时保存图片正文 (image/*); 对失败任务的抓包同样生效."""
     debug_capture_videos: bool = False
     """同时保存视频正文 (video/*、mp4 / m3u8 分片等); 对失败任务的抓包同样生效."""
+    capture_body_max_mb: int = Field(  # (fork)
+        default=256,
+        ge=1,
+        le=10240,
+        description="每个任务在内存里留存的 HTTP 响应正文上限 (MB); 超过后丢掉最早的正文, 只留元信息并标明",
+    )
     retention_days: int = Field(
         default=7,
         ge=1,
         le=3650,
         description="日志保留天数: 日志总量超过「这个量以内全部保留」时, 删掉早于这么多天的任务日志与轮转出去的旧日志",
+    )
+    app_log_keep_days: int = Field(
+        default=7,
+        ge=0,
+        le=3650,
+        description=(
+            "app.log / request.log 至少保留几天: 最后写入在这么多天以内的历史文件, 超过了保留个数 (AMANE_LOG_BACKUPS) 也不丢, "
+            "也不按上一项的天数清 (总量上限仍然有效). 0 = 只按个数"
+        ),
     )
     keep_below_value: float = Field(
         default=1,
@@ -2473,6 +2644,18 @@ class TrashConfig(SettingsModel):
         le=1_000_000,
         description="每个媒体库的回收目录里删除内容的容量上限 (GB), 超过时从最旧的开始永久清理. 0 表示不按容量清理",
     )
+    clear_list_timeout_seconds: int = Field(  # (fork)
+        default=30,
+        ge=1,
+        le=600,
+        description="在数据页清空媒体库回收目录时, 先列一遍目录最多等几秒; 超过就当网络盘没有响应, 这次不清",
+    )
+    clear_entry_timeout_seconds: int = Field(  # (fork)
+        default=600,
+        ge=1,
+        le=86_400,
+        description="在数据页清空媒体库回收目录时, 多少秒没有任何进展 (一个文件都没数完、删完) 就当网络盘没有响应, 停下不再删",
+    )
 
 
 class UndoConfig(SettingsModel):
@@ -2490,7 +2673,27 @@ class BackupConfig(SettingsModel):
     """(fork) 数据库备份: 每天做一次; 分层保留与自动清理 (``db/backup_retention``) 暂停用."""
 
     enabled: bool = Field(
-        default=True, description="每天自动备份主库. 目前只增不删, 旧备份要自己移走 (数据目录的 backups 子目录)"
+        default=True,
+        description="每天自动备份主库. 目前只增不删, 旧备份要自己移走 (数据目录的 backups 子目录)",
+    )
+    daily_other_max_gb: float = Field(
+        default=0,
+        ge=0,
+        le=1_000_000,
+        allow_inf_nan=False,
+        description=(
+            "默认 0 = 关 (译文、合集、声纹三个库不受这项管, 总是每天备份). 设成大于 0 后, 主库以外不超过这么大 (GB) 的库 (sources.db 等) 也每天备份, 每天新增的量约等于"
+            "这些库的大小之和 (设 2 时大约 1~4 GB). 不管这项怎么设, 升级结构前都会备份"
+        ),
+    )
+    daily_other_keep: int = Field(
+        default=0,
+        ge=0,
+        le=100,
+        description=(
+            "默认 0 = 不删, 其它库的每日备份只增不删 (译文、合集、声纹三个库例外: 和主库一套分层保留, 最近 3 份、前 4 天每天 1 份、前 3 周每周 1 份, 超备份总量上限时只留最近 3 份). 设成 N 后每个库只留最近 N 份, 更早的每日备份直接删除 "
+            "(只删这项功能做的每日副本, 不碰主库的备份和升级前备份)"
+        ),
     )
     auto_cleanup: bool = Field(
         default=False,
@@ -2526,6 +2729,20 @@ class BackupConfig(SettingsModel):
         allow_inf_nan=False,
         description="全部库的备份合计上限 (GB, 不含回收文件夹), 超过时先清其它库的旧备份, 还超才清主库的, 各库最近几份不动. "
         "0 表示不限",
+        json_schema_extra={"x-hidden": True},
+    )
+    over_keep_days: int = Field(
+        default=2,
+        ge=0,
+        le=366,
+        description="超过总量上限要减主库备份时, 最近这么多份每日备份不删 (最多到按天保留的份数)",
+        json_schema_extra={"x-hidden": True},
+    )
+    over_keep_weeks: int = Field(
+        default=1,
+        ge=0,
+        le=260,
+        description="超过总量上限要减主库备份时, 每日备份之外最近这么多份每周备份不删",
         json_schema_extra={"x-hidden": True},
     )
 
@@ -2639,7 +2856,8 @@ type TranslatableField = Literal[MetadataField.TITLE, MetadataField.PLOT, Metada
 
 
 def _default_translate_fields() -> list[TranslatableField]:
-    return [MetadataField.TITLE, MetadataField.PLOT]
+    # (fork) 默认不翻标题: NFO 标题写番号加日文原名 (要求清单 A-01)
+    return [MetadataField.PLOT, MetadataField.TAGS]
 
 
 _ENV_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -2717,8 +2935,30 @@ class LocalServiceConfig(SettingsModel):
         return value
 
 
+FALLBACK_AUTO = "auto"
+"""(fork) 备用型号的默认取值: 主用那一档的上一版; 主用不是 Claude 型号时等于不用备用."""
+
+
+def _normalize_fallback(value: str) -> str:
+    """(fork) 备用型号的写法: 去掉首尾空白, ``auto`` 不分大小写; 空串 = 不用备用, 其余当型号名原样保留."""
+    text = value.strip()
+    return FALLBACK_AUTO if text.lower() == FALLBACK_AUTO else text
+
+
 class LLMConfig(SettingsModel):
     """凭据放 Hot, 可在 UI 修改并热生效. 与 agent section 隔离."""
+
+    retry_hold_streak: int = Field(
+        default=2, ge=1, le=100, description="简介译文连续几次不合格起, 队尾的重译任务开始等"
+    )  # (fork, Q576)
+
+    retry_hold_base_seconds: float = Field(
+        default=30.0, ge=0, le=3600, description="开始等时等多少秒, 之后每再不合格一次翻倍"
+    )  # (fork, Q576)
+
+    retry_hold_max_seconds: float = Field(
+        default=300.0, ge=0, le=86400, description="重译任务最长等多少秒"
+    )  # (fork, Q576)
 
     enabled: bool = False
     """关闭时刮削管线跳过翻译步骤. 须同时配置 ``api_key`` 才会翻译, 缺密钥与关闭等效."""
@@ -2747,6 +2987,14 @@ class LLMConfig(SettingsModel):
     english_model: str = Field(default="", json_schema_extra={"x-widget": "ModelPicker"})
     """(fork) 原文是罗马字 (英文等, 没有假名与汉字) 时改用的模型, 与 ``model`` 同一服务地址与密钥; 空 = 都用 ``model``.
     只会日译中的模型 (如 sakura, 模板把一切原文当日文) 遇到英文常原样吐回. 本机服务一次只装得下一个模型时, 换模型要先卸再装 (各数秒)."""
+    fallback_model: str = Field(
+        default=FALLBACK_AUTO, json_schema_extra={"x-widget": "ModelPicker", "x-fallback-of": "model"}
+    )
+    """(fork) 主模型拒答或出错时改用的备用型号, 与 ``model`` 同一服务地址与密钥; ``english_model`` 出问题时也按这一项.
+
+    ``auto`` = 同一档的上一版 (英文模型按它自己的档算; 不是 Claude 型号时等于不用备用); 空 = 不用备用;
+    也可写具体型号或 ``claude-<档>-previous``.
+    """
     rate_limit: float = Field(default=2.0, ge=0.1, le=100)
     """与站点限速隔离."""
 
@@ -2759,12 +3007,30 @@ class LLMConfig(SettingsModel):
     本机 14B 模型翻一段简介正常 1~5 秒, 冷加载模型约 10 秒, 故默认 60 秒不取紧.
     """
 
+    refusal_english_max_chars: int = Field(default=DEFAULT_ENGLISH_MAX_CHARS, ge=80, le=5000)
+    """(fork) 开头像拒答的英文答复, 不超过这么多字符 (且不超过 4 句) 才认作拒答; 超过的当成译文写入, 包括真的长篇英文拒答."""
+
     local_service: LocalServiceConfig = Field(default_factory=LocalServiceConfig)
+
+    # (fork, E-21) 译后检查与人名保护的阈值
+    check_min_lost_number: int = Field(default=3, ge=1, le=100000)
+    """原文里不小于它的数 (年份除外) 在译文里没了就排重译."""
+
+    check_min_invented_number: int = Field(default=10, ge=1, le=100000)
+    """译文里不小于它、原文推不出的阿拉伯数字算凭空多出, 译文不采用."""
+
+    check_min_hiragana_alias: int = Field(default=4, ge=2, le=20)
+    """演员的全平假名别名至少这么长才要求译文原样保留 (短的多半和普通词同形); 来源署名用这个值减 1 (至少 2)."""
 
     @field_validator("translate_fields")
     @classmethod
     def _dedupe_fields(cls, value: list[TranslatableField]) -> list[TranslatableField]:
         return list(dict.fromkeys(value))
+
+    @field_validator("fallback_model")
+    @classmethod
+    def _strip_fallback_model(cls, value: str) -> str:
+        return _normalize_fallback(value)
 
     @field_validator("system_prompt")
     @classmethod
@@ -2935,10 +3201,7 @@ class NfoConfig(SettingsModel):
     )
     series_folder_check: bool = Field(
         default=False,
-        description=(
-            "整理前检查视频所在的「系列文件夹\\番号文件夹」: 文件夹名与系列 (或制作商、发行商) 都不一致时暂不整理, "
-            "转入待处理; 「(自定义)」开头的文件夹不检查"
-        ),
+        description=("整理前检查视频所在的「系列文件夹\\番号文件夹」: 文件夹名与系列不一致时暂不整理, 转入待处理"),
     )
     duplicate_check: bool = Field(
         default=True,
@@ -3028,6 +3291,44 @@ class NfoLlmProvider(StrEnum):
     """调用本机已登录订阅的 Claude Code 无界面模式 (``claude -p``), 不需要 api_key."""
 
 
+class LlmTask(StrEnum):
+    """(fork) 用 ``nfo_import`` 那组大模型接口的后台任务; ``nfo_import.task_models`` 的键."""
+
+    FIELDS = "fields"
+    """旧 NFO 字段裁决."""
+    UNMASK = "unmask"
+    """打码还原."""
+    REVIEW_SUGGEST = "review_suggest"
+    """共演 / 演员资料来源的待审建议."""
+    FACET_DEDUP = "facet_dedup"
+    """分类重名查重."""
+    GENRE = "genre"
+    """标签类别判定."""
+    SERIES_KIND = "series_kind"
+    """系列种类判定."""
+
+
+class TaskModel(SettingsModel):
+    """(fork) 单项任务对统一设置 (``nfo_import``) 的覆盖; 各项缺省即跟随统一. API 地址与密钥只有统一那一份."""
+
+    provider: NfoLlmProvider | None = None
+    """``None`` = 跟随统一."""
+    model: str = ""
+    """空 = 跟随统一."""
+    fallback_model: str | None = None
+    """``None`` = 跟随统一; 空串 = 这项不用备用; 其余写法同 ``NfoImportConfig.fallback_model``."""
+
+    @field_validator("model")
+    @classmethod
+    def _strip_model(cls, value: str) -> str:
+        return value.strip()
+
+    @field_validator("fallback_model")
+    @classmethod
+    def _strip_fallback_model(cls, value: str | None) -> str | None:
+        return None if value is None else _normalize_fallback(value)
+
+
 class NfoImportConfig(SettingsModel):
     """旧 NFO 导入与大模型裁决的设置; 凭据与翻译 (llm) 分开配置.
 
@@ -3048,6 +3349,23 @@ class NfoImportConfig(SettingsModel):
     base_url: str = Field(default="https://api.anthropic.com", json_schema_extra={"x-secret": "url"})
     model: str = Field(default="claude-opus-latest", json_schema_extra={"x-widget": "ModelPicker"})
     """``claude-<档>-latest`` 总是用这一档的最新型号 (``utils/claude_models.py``)."""
+    fallback_model: str = Field(
+        default=FALLBACK_AUTO, json_schema_extra={"x-widget": "ModelPicker", "x-fallback-of": "model"}
+    )
+    """(fork) 主用型号拒答或出错时改用的备用型号.
+
+    ``auto`` = 同一档的上一版 (主用不是 Claude 型号时等于不用备用); 空 = 不用备用; 也可写具体型号或 ``claude-<档>-previous``.
+    写得和主用一样时不换.
+    """
+    fallback_skip_minutes: int = Field(
+        default=30, ge=0, le=1440, description="主用型号不存在或下线后, 这么多分钟内直接用备用型号, 不再先问主用"
+    )
+    task_models: dict[LlmTask, TaskModel] = Field(
+        default_factory=dict,
+        description="各项大模型任务单独用的方式与型号; 没改的跟随统一设置",
+        json_schema_extra={"x-widget": "TaskModelTable"},
+    )
+    """(fork) 只记覆盖了的任务; 删掉某项时 PATCH 给 ``null``."""
     rate_limit: float = Field(default=2.0, ge=0.1, le=100)
     """与站点限速隔离."""
     min_confidence: float = Field(default=0.8, ge=0, le=1)
@@ -3076,6 +3394,11 @@ class NfoImportConfig(SettingsModel):
         description="claude 的工作目录, 须为空的专用目录; 留空为系统临时目录下的 amane-claude-cli",
         json_schema_extra=_visible_when("provider", [NfoLlmProvider.CLAUDE_CLI]),
     )
+
+    @field_validator("fallback_model")
+    @classmethod
+    def _strip_fallback_model(cls, value: str) -> str:
+        return _normalize_fallback(value)
 
     @field_validator("cli_path", "cli_workdir")
     @classmethod
@@ -3111,7 +3434,7 @@ class UnmaskConfig(SettingsModel):
     )
     lexicon_auto: bool = Field(
         default=True,
-        description="别的来源都没有原文时, 词表里只有一个词能填 (或按上下文规则能定) 就直接填; 关闭后这些也留给人审核",
+        description="别的来源都没有原文时, 词表唯一 / 上下文 / 规则选出的字作参考交大模型判 (不再直接填); 关闭后词表唯一选出的字不问大模型, 直接进人工审核; 上下文、规则有几个候选的照常交大模型判 (不带推荐); 同片证据选出的字仍交大模型判",
         json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
     )
     maker_masks: bool = Field(
@@ -3123,28 +3446,35 @@ class UnmaskConfig(SettingsModel):
         default=0.8,
         ge=0,
         le=1,
-        description="问大模型时它给每个候选打把握度: 恰好一个达到这个值就填它, 两个以上达到则进待审, 一个都没达到填最高的 (并列进待审)",
+        description="问大模型时它给每个候选打把握度: 恰好一个达到这个值就填它, 两个以上达到则进待审; 一个都没达到时, 最高分不低于「最低填入把握度」才填最高的 (并列进待审)",
+        json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
+    )
+    min_fill_confidence: float = Field(  # (fork)
+        default=0.2,
+        ge=0,
+        le=1,
+        description="问大模型时, 没有候选达到「直接填的把握度」, 最高分也要不低于这个值才填它; 低于它进待审 (模型认为都不对; 库里已有旧字的审核期间保留旧字). 用户 12-31 定下限 0.2",
         json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
     )
     tags: bool = Field(
         default=True,
-        description="补回来源站整词删掉的敏感类别 (DMM 日文分类不给 レイプ、輪姦、痴漢 等): 片商官网、DMM 系自己的类别或收录站给了就补, 依据 (来源与分级) 记在还原记录里",
+        description="补回来源站整词删掉的敏感类别 (DMM 日文分类不给 レイプ、輪姦、痴漢 等): 片商官网或 DMM 系 (DMM、r18dev、MGS) 自己的类别给了就补, 收录站要两个以上给了才补, 只有一个收录站给的不补、记待审 (审核页可逐条补上); 依据 (来源与分级) 记在还原记录里",
         json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
     )
-    minor_words: bool = Field(
-        default=True,
-        description="(已弃用, 恒为开) 中学生、JK、ロリ 等是营销话术, 与别的词一样照常还原; 这个开关不再起作用",
-        json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
+    fallback_model: str = Field(
+        default="claude-sonnet-5-5",
+        description="打码还原的备用型号: 裁决型号这次没给出可用的答复时 (拒答或内容审核拦截、超时、过载、服务端错误、接口返回错误、型号不可用、CLI 出错、答复不是约定的 JSON、少答题或空答), 同样的问题改问它一次; 额度到顶、限流、连不上、登录或密钥被拒、请求过大、本机无法运行 claude 时不换; 留空不用备用. 「大模型任务」表里给打码还原单独设了备用型号时以表里的为准",
     )
+    """(fork) 用户 12-31「Opus 拒答换 Sonnet」."""
 
-    @field_validator("minor_words", mode="before")
+    @field_validator("fallback_model")
     @classmethod
-    def _minor_words_always_on(cls, _value: object) -> bool:
-        return True
+    def _strip_fallback_model(cls, value: str) -> str:
+        return _normalize_fallback(value)
 
     tag_exclude_sources: list[SiteName] = Field(
         default_factory=list,
-        description="补回被删的类别时不采信这些来源: 只有它们给了的类别不再补 (按来源撤回, 比如发现某个收录站的类别不可靠); 已刮的影片重刮后生效",
+        description="补回被删的类别时不采信这些来源 (比如发现某个收录站的类别不可靠); 已刮的影片重刮后生效",
         json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
     )
 
@@ -3328,6 +3658,15 @@ class VideoInfoConfig(SettingsModel):
     )
     duration_tolerance_minutes: float = Field(
         default=5.0, ge=0, le=600, description="片长核对容差的绝对分钟数; 与比例算出的值取较大者"
+    )
+    edition_tolerance_percent: float = Field(
+        default=5.0,
+        ge=0,
+        le=100,
+        description="(fork) 判版次时文件实测片长与来源片长的容差比例 (占来源片长的百分比); 与分钟数取较大者. 超出且判不出版次的记版次待审",
+    )
+    edition_tolerance_minutes: float = Field(
+        default=3.0, ge=0, le=600, description="(fork) 判版次容差的绝对分钟数; 与比例算出的值取较大者"
     )
 
 
@@ -3662,6 +4001,10 @@ _WARNED_TIER_SITES: set[str] = set()
 
 class ActorScrapingConfig(SettingsModel):
     """资料来源顺序填空, 头像来源优先."""
+
+    xslist_concurrent_actors: int = Field(
+        default=2, ge=1, le=16, description="同时用 xslist 查询的演员刮削任务数"
+    )  # (fork, Q576)
 
     profile_sites: list[SiteName] = Field(
         default_factory=lambda: default_profile_sites(ACTOR_PROFILE_SITES),  # (fork) 顺序见 profile_order.py
@@ -4181,6 +4524,23 @@ class AccessConfig(SettingsModel):
         json_schema_extra={"x-long": True},
         description="访问地址里允许出现的主机名 (防别的网页借域名指到本机). localhost、IP 地址和本机电脑名不用写; 用域名或别的名字打开本服务 (如反向代理) 时加在这里. 改完立即生效",
     )
+    ui_session_days: int = Field(default=30, ge=1, le=365, description="浏览器配对后多少天不用就失效 (用着会自动续期)")
+    ui_session_max: int = Field(
+        default=20, ge=1, le=200, description="最多同时保留几个已配对的浏览器; 超出时撤掉最久没用的"
+    )
+    ui_launch_nonce_seconds: int = Field(
+        default=120, ge=30, le=900, description="本机拉起配对页的一次性链接多少秒内有效"
+    )
+    ui_launch_interval_seconds: int = Field(default=10, ge=1, le=600, description="本机拉起配对页至少间隔多少秒")
+    ui_pair_request_minutes: int = Field(
+        default=10, ge=1, le=60, description="另一台设备申请配对的 6 位码多少分钟内有效"
+    )
+    ui_pending_limit: int = Field(default=3, ge=1, le=20, description="同时最多几个没完成的配对链接或配对申请")
+    ui_approve_max_failures: int = Field(default=10, ge=3, le=50, description="输错配对码几次后锁定批准")
+    ui_approve_lock_minutes: int = Field(
+        default=10, ge=1, le=240, description="输错配对码锁定多少分钟 (也是累计错误次数的时间窗)"
+    )
+    unattended_default_hours: int = Field(default=12, ge=1, le=168, description="打开无人模式时默认选中的时长 (小时)")
 
     @field_validator("allowed_hosts", mode="before")
     @classmethod
@@ -4198,7 +4558,9 @@ class AccessConfig(SettingsModel):
 
 
 class SeriesShelfConfig(SettingsModel):
-    """(fork) 系列的显示: 片库「系列」页签海报模式 (每个系列一行, 放不下时左右翻) 与系列封面. 只由前端读取."""
+    """(fork) 系列的显示: 片库「系列」页签海报模式 (每个系列一行, 放不下时左右翻) 与系列封面, 由前端读取; ``min_films`` 由后端读取."""
+
+    min_films: int = Field(default=2, ge=1, le=5, description="系列至少有几部影片才算启用")  # (fork, Q576)
 
     mosaic_cover: bool = Field(
         default=True,
@@ -4235,6 +4597,15 @@ class PerformerFlagConfig(SettingsModel):
     )
     av_somurie: bool = Field(default=True, description="使用 av-somurie 的演员名单与出演作品 (WordPress 公开接口)")
     nhpedia: bool = Field(default=True, description="使用 NHpedia 的演员名单、别名与作品 (逐个演员页, 分批取)")
+    av_somurie_min_kept_ratio: float = Field(
+        default=0.5,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "av-somurie 这次拿到的演员分类数、全量对账重新见到的已登记出处数, 低于库里现有的这个比例时当作接口异常, "
+            "不据此标移除; 0 = 只挡一个都没拿到"
+        ),
+    )
     auto_sync: bool = Field(
         default=True, description="按「同步间隔」自动同步名单来源; 关闭后只在手动点「立即同步」时同步"
     )
@@ -4251,6 +4622,12 @@ class PerformerFlagConfig(SettingsModel):
         ge=1,
         le=1440,
         description="刮削 / 改别名之后重算标记的最短间隔 (分钟): 期间的变动只记「待重算」, 到点合成一次全量重算",
+    )
+    recompute_max_wait_hours: int = Field(
+        default=72,
+        ge=1,
+        le=720,
+        description="有刮削在排队或运行时重算先等着; 等超过这么多小时就照样重算",
     )
     min_common_works: int = Field(
         default=2,
@@ -4443,6 +4820,10 @@ class JavlibrarySyncConfig(SettingsModel):
 class ForumConfig(SettingsModel):
     """(fork) 论坛下载 (x1080x / x999x): 按番号搜帖、下载附件、抽出链接清单. 登录态在专属的浏览器配置目录里, 不进设置."""
 
+    window_check_seconds: float = Field(
+        default=0.25, ge=0.08, le=10, description="论坛浏览器窗口移到屏幕外之后, 每隔多少秒检查一次"
+    )  # (fork, Q576)
+
     enabled: bool = Field(
         default=False,
         description="总开关. 关闭时不读也不请求论坛 (含每天北京时间 0:10 的定时任务); 登录窗口不受它限制",
@@ -4470,7 +4851,11 @@ class ForumConfig(SettingsModel):
     )
     cron: str = Field(
         default="10 16 * * *",
-        description="定时搜索的 cron (UTC, 5 段); 默认 UTC 16:10 = 北京时间每天 0:10 (站方每日次数 0 点重置, 晚 10 分钟). 总开关关闭时不触发",
+        description="定时搜索的 cron (5 段); 按本机时间还是 UTC 看 cron_local. 总开关关闭时不触发",
+    )
+    cron_local: bool = Field(
+        default=False,
+        description="定时搜索的 cron 按本机时间写 (跟随夏令时); 关 = 按 UTC. 新装默认开, 每天 04:00",
     )
     request_gap_min_s: int = Field(default=15, ge=5, le=3600, description="两次页面请求之间间隔的下限 (秒, 随机取值)")
     request_gap_max_s: int = Field(default=30, ge=5, le=3600, description="两次页面请求之间间隔的上限 (秒, 随机取值)")
@@ -4507,7 +4892,7 @@ class ForumConfig(SettingsModel):
     )
     post_order: ForumPostOrder = Field(
         default=ForumPostOrder.QUALITY_FIRST,
-        description="下载页里同一番号的几个帖子怎么排: quality_first = 清晰度高的在前 (按下面的清晰度优先级), 同清晰度有字幕的在前 (默认); subtitle_first = 有外挂字幕的帖子在前. 外挂字幕文件两种顺序下都保留",
+        description="下载页里同一番号的几个帖子怎么排, 论坛自动下载也按这个次序花次数: quality_first = 清晰度高的在前 (按下面的清晰度优先级), 同清晰度有字幕的在前 (默认); subtitle_first = 有外挂字幕的帖子在前. 外挂字幕文件两种顺序下都保留",
     )
     quality_priority: list[ForumQuality] = Field(
         default_factory=lambda: [
@@ -4539,10 +4924,25 @@ class ForumConfig(SettingsModel):
         description="后台任务的浏览器窗口: offscreen = 有窗口但放在屏幕外 (站点的人机验证在无头模式下过不去); visible = 显示在屏幕上; headless = 无头",
     )
     idle_minutes: int = Field(
-        default=10,
+        default=0,  # (fork, Q588) 搜索由点击 / 定时触发, 不按「离开电脑」
         ge=0,
         le=240,
-        description="Windows 上「屏外」模式的后台任务只在你离开电脑这么多分钟之后才启动浏览器 (启动与过人机验证的十几秒里窗口会出现在屏幕右下角并抢走前台); 没到就推迟, 15 分钟后自动再试 (手动「立即搜索」也一样). 0 = 不要求离开多久 (锁屏或全屏时仍然推迟)",
+        description="Windows 上「屏外」模式的后台任务只在你离开电脑这么多分钟之后才启动浏览器 (启动与过人机验证的十几秒里窗口会出现在屏幕右下角并抢走前台); 默认 0 = 搜索由点击或定时触发, 不要求离开电脑 (锁屏或全屏时仍然推迟). 大于 0 时没到就推迟, 15 分钟后自动再试 (手动「立即搜索」也一样)",
+    )
+    keepalive_hours: int = Field(
+        default=24,
+        ge=0,
+        le=720,
+        description="保持登录: 登录着、超过这么多小时没用过论坛时, 开一次会员页续期 (不搜不下). 0 = 不续期",
+    )
+    keepalive_idle_minutes: int = Field(
+        default=10,
+        ge=1,
+        le=240,
+        description="保持登录续期只在你离开电脑这么多分钟之后才做 (续期会开浏览器窗口); 与上面「离开电脑多久后才跑」取较长者, 锁屏或全屏时照常推迟; 屏幕上可见的窗口模式下续期也改用屏外窗口",
+    )
+    keepalive_retry_minutes: int = Field(
+        default=60, ge=5, le=1440, description="保持登录续期没做成时, 隔这么多分钟再试"
     )
     proxy: str | None = Field(
         default=None,
@@ -4806,6 +5206,17 @@ class Cloud115Config(SettingsModel):
     """(fork) 115 网盘整理: 登录、盘点、清理垃圾与完全相同的副本、按番号归档. 登录得到的 cookie 存在数据目录的会话文件里, 不进设置.
     说明见 ``docs/dev/cloud115.md``."""
 
+    read_retry_waits: str = Field(
+        default="5,15,45,90,180,300",
+        pattern=r"^\s*\d+(\s*,\s*\d+)*\s*$",
+        max_length=100,
+        description="后台任务读 115 连不上时, 每次重发前等待的秒数, 逗号分隔",
+    )  # (fork, Q576)
+
+    repack_parallel: int = Field(
+        default=1, ge=1, le=8, description="解压、校验与打包同时做几份 (同一块硬盘上并着做更慢)"
+    )  # (fork, Q576)
+
     login_username: str | None = Field(
         default=None,
         description="115 账号或手机号. 和密码都填了就能用账号密码登录, 登录过期时自动重新登录一次",
@@ -5018,6 +5429,13 @@ class Cloud115Config(SettingsModel):
         default="/云下载/Amane",
         description=(
             "论坛的链接交给 115 云下载时存到网盘的哪个文件夹 (从根目录写起), 每部片一个番号文件夹. 不盘点也不整理里面的文件"
+        ),
+    )
+    replace_blocking_tasks: bool = Field(
+        default=False,
+        description=(
+            "重下时自动撤掉挡路的旧离线任务. 115 说下载列表里已有同样的任务、而那条任务的结果不能用时, 打开后直接撤掉它并重新新建 "
+            "(只撤下载列表里的记录, 不删已下载的文件; 原来就有的任务也会撤); 关着时停下等你确认"
         ),
     )
     upload_discards: bool = Field(
@@ -5459,6 +5877,7 @@ def _merge_javten_like_javlibrary(data: dict[str, Any]) -> None:
     - ``browser_backend`` 与旧默认完全一样 (只有 solver) 的去掉, 回到默认后端链; 别的取值是用户改的, 不动.
       之后用户自己再选「只用 solver」时, 保存会记下 ``scraping.javten_solver_only_kept``, 不再去掉.
     - 角落小窗名单里有 javlibrary、而用户没见过 javten 这个默认项时并入 javten.
+    - 名单与旧默认 ``[javlibrary, javten]`` 一字不差、而用户没见过 xslist 时并入 xslist; 改过的名单不动 (设置页提示可自己加).
     """
     scraping = data.get("scraping")
     if isinstance(scraping, dict) and not scraping.get("javten_solver_only_kept"):
@@ -5476,6 +5895,9 @@ def _merge_javten_like_javlibrary(data: dict[str, Any]) -> None:
     javten = str(SiteName.JAVTEN)
     if javten not in seen and "javlibrary" in corner["sites"] and javten not in corner["sites"]:
         corner["sites"] = [*corner["sites"], javten]
+    xslist = str(SiteName.XSLIST)
+    if xslist not in seen and corner["sites"] == list(_OLD_CORNER_SITES):
+        corner["sites"] = [*corner["sites"], xslist]
     corner["sites_seen"] = list(dict.fromkeys([*seen, *_DEFAULT_CORNER_SITES]))
 
 
@@ -5681,6 +6103,13 @@ class ConfigSnapshot:
     file_bytes: bytes | None
 
 
+_NEW_INSTALL_SETTINGS: dict[str, Any] = {
+    "worker": {"held_types": [TaskType.ORGANIZE.value]},  # 整理只由用户本人在软件里发起 (放行)
+    "forum": {"cron": "0 4 * * *", "cron_local": True},  # 论坛每天当地 04:00 搜
+}
+"""(fork) 只在新装 (还没有配置文件) 时明写进去的设置. 不改字段默认值: 已有的配置文件里与默认相同的项是省略的, 改默认值会改变它们的含义."""
+
+
 class ConfigManager:
     """热重载配置. 加载优先级: TOML 文件值 > 代码默认值."""
 
@@ -5694,6 +6123,8 @@ class ConfigManager:
         """换入当前配置, 并把其中的密钥值登记给日志兜底脱敏 (只读收集, 见 ``secret_scrub``)."""
         self._hot = hot
         register_secrets(hot.model_dump(mode="json"))
+        register_lan_hosts(hot.model_dump(mode="json"))  # (fork) 助理遮蔽局域网主机名
+        set_english_max_chars(hot.llm.refusal_english_max_chars)  # (fork) 译文拒答判定
         register_version_folders((rule.path, rule.version) for rule in hot.nfo.version_folders)  # (fork) 查重与整理用
 
     @property
@@ -5725,7 +6156,9 @@ class ConfigManager:
             toml_data = {}
             config_path.parent.mkdir(parents=True, exist_ok=True)
             default_content = HotSettings().model_dump(mode="json", exclude_none=True, exclude_defaults=True)
+            default_content |= _NEW_INSTALL_SETTINGS
             cls._write_toml(config_path, default_content)
+            toml_data = default_content
 
         hot = HotSettings.load_lenient(toml_data)
 

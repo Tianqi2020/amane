@@ -2009,11 +2009,11 @@
  },
  {
   "alias": "感谢祭",
-  "action": "attr",
-  "code": null,
+  "action": "map",
+  "code": "aa4a",
   "keep_name": null,
-  "confidence": 0.9,
-  "reason": "促销"
+  "confidence": 0.95,
+  "reason": "javdb 繁中类型名「感謝祭」即 DMM「ファン感謝・訪問」(MDCx 对照表同), 不是促销"
  },
  {
   "alias": "私处近拍",

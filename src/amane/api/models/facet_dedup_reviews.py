@@ -57,7 +57,7 @@ class FacetDedupReviewItem(BaseModel):
     """待审项里每个写法的概要; 只有列表接口 (``with_sources`` 开着) 会带."""
     unverified_site: str | None = None
     """待审项的建议只靠这一个站的别名 / 另一艺名得出、没有别的佐证 (身份没核实) 时, 这个站的名字; 界面要醒目提示."""
-    batch_hold: Literal["pruned", "variant", "studio", "id", "declined"] | None = None
+    batch_hold: Literal["pruned", "variant", "studio", "id", "declined", "readings"] | None = None  # (fork)
     """大模型成组的待审项命中了原自动合并的护栏 (剔过成员 / 写法变体 / 片商冲突 / 系列编号冲突 / 与判过不同的组重叠): 不进「建议批量确认」, 逐条看."""
 
 
@@ -123,14 +123,35 @@ class FacetDedupBatchSuggestions(BaseModel):
     threshold: float
     total: int
     items: list[FacetDedupReviewItem]
-    """前 200 组 (全部 ``total`` 组都会被一键确认处理)."""
+    """前 200 组; 一键确认只处理请求里点名的组, 界面点名的就是这里列出的."""
+
+
+class FacetDedupBatchPick(BaseModel):
+    """(fork) 用户在清单上看到的一组. 审核行 id 重新查重后会复用, 内容对得上才算同一组."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: int
+    names: list[str]
+    suggested_canonical: str
+
+
+class FacetDedupRejectRequest(BaseModel):
+    """(fork) 驳回时带上看到的这组写法."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    names: list[str] = Field(min_length=1)
 
 
 class FacetDedupBatchConfirmRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")  # (fork) 写错键名回 422, 不按「没给」执行
 
     kind: FacetKind | None = Field(default=None, description="只处理这一类; 空表示全部分类")
-    ids: list[int] | None = Field(default=None, description="只确认这几组 (须是当前的建议批量确认项); 空表示全部")
+    items: list[FacetDedupBatchPick] = Field(
+        min_length=1,
+        description="只确认这几组 (用户看到的建议批量确认项, 带写法与建议名); 仍一致且仍是建议批量确认项的才合并",
+    )
     reorganize: bool = Field(default=False, description="同 merge: 同步 NFO 后按模板整理 (会挪动文件夹)")
 
 
@@ -139,4 +160,6 @@ class FacetDedupBatchConfirmResponse(BaseModel):
     """已按建议名合并的审核行 id (每一行都可用 undo 单独撤销)."""
     failed: dict[int, str]
     """没有合并的审核行 id -> 原因 (名字已变、VR 固定写法冲突等), 留在待审里."""
+    skipped: list[int] = Field(default_factory=list)
+    """(fork) 请求里点名但没处理的审核行 id: 已处理过或不再是建议批量确认项."""
     sync_task_ids: list[int]

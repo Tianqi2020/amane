@@ -1,6 +1,6 @@
 """(fork) 系列取值的闸 (纯函数, 无 I/O).
 
-系列名只认官方来源 (``actor_merge.OFFICIAL_ACTOR_SITES``: DMM 及其镜像、片商官网) 给的; 官方没给系列的, 别的来源给的可以补 (前提是它不是明显不是系列名的值; 这些来源各执一词时照旧按字段链顺序取第一个). 明显不是系列名的值一律不取, 按规则判, 不写死番号:
+系列名只认官方来源 (``actor_merge.OFFICIAL_ACTOR_SITES``: DMM 及其镜像、片商官网) 给的; 官方没给系列的, 别的来源给的可以补 (前提是它不是明显不是系列名的值; 这些来源各执一词时按独立站点组多数取, 见文末). 明显不是系列名的值一律不取, 按规则判, 不写死番号:
 
 - 单个字符 (「B」): 站点把页面上的别的角标当成了系列 (官方来源也检查);
 - 省略号截断的残片 (「in…」): 站点只登记了系列名的一小截, 不是完整的系列名 (官方来源也检查); 更长的截断写法在别的来源给了以它开头的完整写法时也不取;
@@ -165,6 +165,10 @@ class SeriesCensus:
     """(12-21 补认第一部) (厂牌比对键, 番号前缀) -> 这个厂牌下这个前缀的发行范围: 判断满 999 后换的新前缀."""
     listed: Mapping[ProductKey, frozenset[str]] = field(default_factory=dict)
     """DMM 商品编号 -> 列有它的官方系列清单的系列比对键."""
+    unavailable: bool = False
+    """(fork) 库内统计这次读取失败 (其余都是空的): 第三方系列核对不了, 不取; 已有条目的系列保持库里现值 (不当成闸门拒绝)."""
+    keeps_stored: bool = False
+    """(fork) ``unavailable`` 且库里本片已有系列 (会保持现值): 第三段不把系列当成缺字段."""
 
     def with_works(self, works: Sequence[tuple[str, Sequence[Sequence[str]]]]) -> SeriesCensus:
         """加上本片这次抓到的系列页作品 (``(系列名, [[番号, 片名]])``; 库内统计里还没有). 没有就返回自身."""
@@ -488,7 +492,7 @@ def build_series_gate(
     untrusted: Collection[str] = (),
     facts: FilmFacts | None = None,
 ) -> SeriesGate:
-    """``candidates``: 链上各来源 (来源键, 系列名), 按链顺序. 官方来源给的 (过形状关) 一律可取; 官方都没给时, 别的来源给的都可取 (各执一词时由字段链顺序定).
+    """``candidates``: 链上各来源 (来源键, 系列名), 按链顺序. 官方来源给的 (过形状关) 一律可取; 官方都没给时, 别的来源给的过 ``census`` 的补认关后按独立站点组多数取 (打平不取); 同一写法由几个来源给时按链顺序取.
 
     ``facts``: 本片的片商 / 厂牌 / 导演 / 发行日 (补认第一部比相似点用; 缺省只知道番号).
     ``untrusted``: 身份还没定下的来源键 (存疑的站, 或第一段没能定下主群): 即使是官方站也不享受「只认官方」的优先, 与别的来源一样按链顺序 / 多数取."""
@@ -538,7 +542,9 @@ def build_series_gate(
                 kept.append((key, value))
                 continue
             likeness = census.likeness(value, mine)
-            if likeness is None:
+            if census.unavailable:
+                gate.rejected[key] = "库里系列统计读取失败, 官方没给的系列这次核对不了, 不取"
+            elif likeness is None:
                 gate.rejected[key] = "官方没给系列, 库里别的片上与官方系列清单里都没有官方给过的同名系列, 不取"
             elif len(likeness.points) >= _ADOPT_POINTS:
                 kept.append((key, value))
@@ -581,10 +587,6 @@ def build_series_gate(
         }
     )
     return gate
-
-
-def _is_official(source_key: str) -> bool:
-    return source_key.split(":", 1)[0] in OFFICIAL_ACTOR_SITES
 
 
 def series_candidates(chain_keys: Sequence[str], values: Mapping[str, str | None]) -> list[tuple[str, str]]:

@@ -4,13 +4,15 @@ import asyncio
 import time
 from contextlib import suppress
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from sqlalchemy.exc import OperationalError
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from amane.config import HotSettings
 from amane.db.models import RESULT_ERROR_KIND_KEY, Task, TaskErrorKind, TaskStatus, TaskType
+from amane.handlers import ScrapePayload
 from amane.handlers.protocol import FollowupTask, TaskHandler, TaskResult
 from amane.scheduler import worker as worker_module
 from amane.scheduler.worker import CANCEL_ERROR, SHUTDOWN_ERROR, AsyncWorker
@@ -82,6 +84,48 @@ async def stop_worker(worker: AsyncWorker) -> None:
     worker.retire()
     await worker.wait_stopped()
     await worker.shutdown_active()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("stop", ["held", "paused"])
+async def test_worker_does_not_claim_a_type_held_while_the_claim_was_waiting(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch, stop: str
+) -> None:
+    """(fork) 认领用的排除清单是等写锁之前算的: 其间扣住类型 / 按下暂停后建出的任务, 不能被这一次认领领走."""
+    hot = HotSettings()
+    hot.worker.fair_share = False  # 一轮只认领一次: 开着时第一次是只取高优先级的那次, 本来就领不到
+    tracker = Tracker()
+    real_claim = repo.claim_next_task
+    created: list[int] = []
+    claimed_after = asyncio.Event()
+
+    async def claim(*args: Any, **kwargs: Any) -> Task | None:
+        first = not created
+        if first:  # worker 这一轮的排除清单已经算好, 这时才扣住并建任务
+            if stop == "held":
+                hot.worker.held_types = [TaskType.SCRAPE]
+            else:  # 暂停后放行: 放行不能让卡着的这次认领在暂停状态下开跑
+                worker.set_paused(True)
+                hot.worker.held_types = []
+            task = await repo.create_task(task_type=TaskType.SCRAPE, payload=ScrapePayload(number="HELD-1"))
+            assert task.id is not None
+            created.append(task.id)
+        result = await real_claim(*args, **kwargs)
+        if first:
+            claimed_after.set()
+        return result
+
+    monkeypatch.setattr(repo, "claim_next_task", claim)
+    worker = AsyncWorker(
+        repo=repo, handlers={TaskType.SCRAPE: SuccessHandler(tracker)}, poll_interval=0.05, get_hot=lambda: hot
+    )
+    worker.start()
+    try:
+        await asyncio.wait_for(claimed_after.wait(), timeout=LOAD_TOLERANT_TIMEOUT)
+        task = await repo.get_task(created[0])
+        assert task is not None and task.status is TaskStatus.QUEUED
+    finally:
+        await stop_worker(worker)
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -448,6 +492,56 @@ async def test_worker_pause_skips_claim(repo: Repository) -> None:
     await recv(worker, 1)
     await stop_worker(worker)
     assert tracker.calls == [{"number": "PAUSE-1"}]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_claim_gate_waits_for_inflight_claim_then_blocks_new_ones(repo: Repository) -> None:
+    handler = BlockingHandler()
+    worker = AsyncWorker(repo=repo, handlers={TaskType.SCRAPE: handler}, poll_interval=0.05)
+    claiming = asyncio.Event()
+    release_claim = asyncio.Event()
+    orig_claim = repo.claim_next_task
+
+    async def slow_claim() -> Task | None:
+        claiming.set()
+        await release_claim.wait()
+        return await orig_claim()
+
+    repo.claim_next_task = slow_claim  # type: ignore[method-assign]
+    first = await repo.create_task(TaskType.SCRAPE, payload={"number": "GATE-1"})
+    assert first.id is not None
+    worker.start()
+    await asyncio.wait_for(claiming.wait(), timeout=LOAD_TOLERANT_TIMEOUT)
+
+    entered = asyncio.Event()
+    leave = asyncio.Event()
+    active_on_entry: list[int] = []
+
+    async def holder() -> None:
+        async with worker.claim_gate.hold():
+            active_on_entry.append(worker.active_count)
+            entered.set()
+            await leave.wait()
+
+    holding = asyncio.create_task(holder())
+    await asyncio.sleep(0.05)
+    assert not entered.is_set(), "在途的认领还没结束, 不能算挡住了"
+    release_claim.set()
+    await asyncio.wait_for(entered.wait(), timeout=LOAD_TOLERANT_TIMEOUT)
+    assert active_on_entry == [1]
+
+    repo.claim_next_task = orig_claim  # type: ignore[method-assign]
+    second = await repo.create_task(TaskType.SCRAPE, payload={"number": "GATE-2"})
+    assert second.id is not None
+    await asyncio.sleep(0.2)
+    queued = await repo.get_task(second.id)
+    assert queued is not None and queued.status == TaskStatus.QUEUED
+
+    handler.release.set()
+    leave.set()
+    await holding
+    await recv(worker, 2)
+    await stop_worker(worker)
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -849,8 +943,8 @@ async def test_worker_records_error_kind_on_failure(repo: Repository) -> None:  
     assert fetched.result == {RESULT_ERROR_KIND_KEY: "target_missing"}
 
 
-def test_requeue_whitelist_has_a_reason_per_type_and_excludes_file_mutating_types() -> None:
-    """重启后放回队列的白名单: 每个类型写明理由; 会动文件又没有逐步记账、重跑会重复写的类型一律不在内."""
+def test_requeue_whitelist_has_a_reason_per_type_and_excludes_delete_types() -> None:
+    """重启后放回队列的白名单: 每个类型写明理由; 删文件、弃置和抓论坛这类重跑补不回的一律不在内."""
     reasons = worker_module.REQUEUE_REASONS
     assert tuple(reasons) == worker_module.REQUEUE_ON_SHUTDOWN
     assert all(reason.strip() for reason in reasons.values())
@@ -862,27 +956,18 @@ def test_requeue_whitelist_has_a_reason_per_type_and_excludes_file_mutating_type
     } <= set(reasons)
     # 逐片刮削不计被中断次数 (重启脚本本身就是强杀), 其余白名单类型计
     assert set(worker_module.RESTART_COUNTED) == set(reasons) - {TaskType.SCRAPE, TaskType.ACTOR_SCRAPE}
-    for mutating in (
-        TaskType.POSTER_UPSCALE,
-        TaskType.UPSCALE,
-        TaskType.DELETE,
-        TaskType.DISCARD,
-        TaskType.JAVLIBRARY_SYNC,
-        TaskType.FORUM_SEARCH,
-        TaskType.ACTOR_PUSH,
-        TaskType.FILE_MARKS,
-    ):
+    for mutating in (TaskType.DELETE, TaskType.DISCARD, TaskType.FORUM_SEARCH):
         assert mutating not in reasons
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_restart_requeues_series_refresh_but_fails_poster_upscale(repo: Repository) -> None:
+async def test_restart_requeues_series_refresh_but_fails_delete(repo: Repository) -> None:
     refresh = await repo.create_task(TaskType.SERIES_REFRESH, payload={})
-    upscale = await repo.create_task(TaskType.POSTER_UPSCALE, payload={})
-    for task in (refresh, upscale):
+    delete = await repo.create_task(TaskType.DELETE, payload={})
+    for task in (refresh, delete):
         assert task.id is not None
     async with repo._write_session() as session:  # 模拟被强杀时留下的 RUNNING
-        for task in (refresh, upscale):
+        for task in (refresh, delete):
             row = await session.get(type(task), task.id)
             assert row is not None
             row.status = TaskStatus.RUNNING
@@ -890,10 +975,10 @@ async def test_restart_requeues_series_refresh_but_fails_poster_upscale(repo: Re
         await session.commit()
 
     assert await repo.recover_interrupted_tasks(worker_module.REQUEUE_ON_SHUTDOWN) == (1, 1)
-    assert refresh.id is not None and upscale.id is not None
-    after_refresh, after_upscale = await repo.get_task(refresh.id), await repo.get_task(upscale.id)
+    assert refresh.id is not None and delete.id is not None
+    after_refresh, after_delete = await repo.get_task(refresh.id), await repo.get_task(delete.id)
     assert after_refresh is not None and after_refresh.status == TaskStatus.QUEUED
-    assert after_upscale is not None and after_upscale.status == TaskStatus.FAILED
+    assert after_delete is not None and after_delete.status == TaskStatus.FAILED
 
 
 class ProgressThenBlockHandler(BlockingHandler):
@@ -931,6 +1016,38 @@ async def test_interrupt_count_resets_once_task_survives_grace(
     async with asyncio.timeout(LOAD_TOLERANT_TIMEOUT):
         while (await repo.get_task(t.id)).retries != 0:  # type: ignore[union-attr]
             await asyncio.sleep(0.05)
+    handler.release.set()
+    await recv(worker, 1)
+    await stop_worker(worker)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_interrupt_count_clear_is_retried_after_failure(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """清次数那一下库忙: 下一个宽限期再试, 不是这次运行就此放弃."""
+    monkeypatch.setattr(worker_module, "INTERRUPT_GRACE_SECONDS", 0.05)
+    real_clear = repo.clear_interrupt_count
+    calls: list[int] = []
+
+    async def flaky(task_id: int) -> bool:
+        calls.append(task_id)
+        if len(calls) == 1:
+            raise OSError("database is locked")
+        return await real_clear(task_id)
+
+    monkeypatch.setattr(repo, "clear_interrupt_count", flaky)
+    handler = BlockingHandler()
+    worker = AsyncWorker(repo=repo, handlers={TaskType.REFRESH: handler}, poll_interval=0.02, shutdown_timeout=0)
+    t = await repo.create_task(TaskType.REFRESH, payload={})
+    assert t.id is not None
+    await _set_retries(repo, t.id, 2)
+    worker.start()
+    await asyncio.wait_for(handler.started.wait(), timeout=5)
+    async with asyncio.timeout(LOAD_TOLERANT_TIMEOUT):
+        while (await repo.get_task(t.id)).retries != 0:  # type: ignore[union-attr]
+            await asyncio.sleep(0.05)
+    assert len(calls) == 2
     handler.release.set()
     await recv(worker, 1)
     await stop_worker(worker)

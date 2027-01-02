@@ -10,10 +10,10 @@ from typing import TYPE_CHECKING
 from .. import failures
 from ..db.models import TaskStatus, TaskType
 from ..db.repos.task_transient import announce_organize_dropped
+from ..handlers.cloud115_stale import STALE_APPLY_MESSAGE, is_unreviewed_apply
 from ..media.stale_tmp import STALE_AFTER_S, remove_stale_nfo_tmps
 
 if TYPE_CHECKING:
-    from ..db.models import Task
     from ..db.repository import Repository
 
 ALERT_GROUP = "interrupted_tasks"
@@ -31,6 +31,7 @@ TASK_NAMES: dict[TaskType, str] = {
     TaskType.CLEANUP: "清理",
     TaskType.UPSCALE: "超分",
     TaskType.R18_IMPORT: "R18 导入",
+    TaskType.R18_ROLLBACK: "R18 退回上一版",  # (fork)
     TaskType.ACTOR_SCRAPE: "演员刮削",
     TaskType.RESCRAPE: "重新刮削",
     TaskType.SCAN_INVALID: "扫描无效文件",
@@ -84,15 +85,9 @@ _NFO_WRITERS = (TaskType.NFO_FIELD_SYNC, TaskType.FILE_MARKS, TaskType.ORGANIZE)
 async def alert_interrupted(repo: Repository) -> int:
     """最近几天被打断、还没重试过、之后也没有同样的任务做完过的合成一条告警; 返回条数."""
     since = datetime.now(UTC) - RECENT
-    cut: list[Task] = []
-    for task in await repo.list_tasks(statuses=[TaskStatus.FAILED], task_types=list(TaskType), limit=1000):
-        finished = task.finished_at
-        if finished is not None and finished.tzinfo is None:
-            finished = finished.replace(tzinfo=UTC)
-        if not (task.error or "").startswith(INTERRUPTED_MARKERS) or (finished is not None and finished < since):
-            continue
-        if (task.result or {}).get("_retried_by") is None:
-            cut.append(task)
+    # (fork) 库里筛, 不限条数
+    interrupted = await repo.list_interrupted_tasks(INTERRUPTED_MARKERS, since)
+    cut = [task for task in interrupted if (task.result or {}).get("_retried_by") is None]
     settled = await repo.done_again_later(cut)
     found = 0
     for task in cut:
@@ -102,6 +97,15 @@ async def alert_interrupted(repo: Repository) -> int:
         error = task.error or ""
         name = TASK_NAMES[task.type]
         note = " (落盘只由你本人发起; 已挪过去的文件由整理记录对账接上)" if task.type is TaskType.ORGANIZE else ""
+        if is_unreviewed_apply(task.type, task.payload):  # (fork, R-94) 点「重试」会回 409
+            failures.item(
+                f"{ALERT_GROUP}_unreviewed",
+                task.id,
+                "有 {n} 个升级前的 115 整理任务被中断, 不能重试",
+                f"{name}任务 #{task.id}: {error}",
+                hint=STALE_APPLY_MESSAGE,
+            )
+            continue
         failures.item(
             ALERT_GROUP,
             task.id,

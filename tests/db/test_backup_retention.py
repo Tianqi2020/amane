@@ -12,7 +12,7 @@ import threading
 from collections.abc import Sequence
 from contextlib import closing
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta, tzinfo
+from datetime import UTC, datetime, timedelta, timezone, tzinfo
 from functools import partial
 from pathlib import Path
 from typing import IO
@@ -51,10 +51,10 @@ NO_CAP = RetentionPolicy(max_total_gb=0, min_good=0)
 
 
 class _SummerTime(tzinfo):
-    """3 月 8 日到 11 月 1 日 UTC-3, 其余 UTC-4: 只为覆盖夏令时切换, 不依赖系统时区库."""
+    """3 月 8 日到 11 月 1 日 UTC-4, 其余 UTC-5: 只为覆盖夏令时切换, 不依赖系统时区库."""
 
     def utcoffset(self, dt: datetime | None) -> timedelta:
-        return timedelta(hours=-4) + self.dst(dt)
+        return timedelta(hours=-5) + self.dst(dt)
 
     def dst(self, dt: datetime | None) -> timedelta:
         if dt is not None and dt.year == 2026 and (3, 8) <= (dt.month, dt.day) < (11, 1):
@@ -65,7 +65,7 @@ class _SummerTime(tzinfo):
         return "test"
 
     def fromutc(self, dt: datetime) -> datetime:
-        standard = dt + timedelta(hours=-4)
+        standard = dt + timedelta(hours=-5)
         return standard + self.dst(standard)
 
 
@@ -141,13 +141,13 @@ def test_reasons_overlap_and_dbs_are_independent() -> None:
 
 
 def test_days_follow_local_time_across_dst() -> None:
-    # 夏令时开始前 UTC-4, 之后 UTC-3: 03:30Z 在前一段还是前一天, 在后一段已是当天
+    # 夏令时开始前 UTC-5, 之后 UTC-4: 04:30Z 在前一段还是前一天, 在后一段已是当天
     tz = _SummerTime()
     policy = RetentionPolicy(keep_last=1, keep_days=10, keep_weeks=0, max_total_gb=0, min_good=0)
-    before = _items("2026-03-05T12:00", "2026-03-06T03:30")
-    after = _items("2026-03-09T12:00", "2026-03-10T03:30")
+    before = _items("2026-03-05T12:00", "2026-03-06T04:30")
+    after = _items("2026-03-09T12:00", "2026-03-10T04:30")
     selection = select_keep(before + after, policy, tz)
-    # 03-06T03:30Z = 本地 03-05 23:30 (与 03-05 中午同一天); 03-10T03:30Z = 本地 03-10 00:30 (另一天)
+    # 03-06T04:30Z = 本地 03-05 23:30 (与 03-05 中午同一天); 03-10T04:30Z = 本地 03-10 00:30 (另一天)
     assert Path("amane.db.2026-03-05T12:00.bak") in selection.drop
     assert Path("amane.db.2026-03-09T12:00.bak") in selection.keep
 
@@ -436,6 +436,8 @@ def test_new_backup_failing_check_is_removed(data: Path, monkeypatch: pytest.Mon
         pytest.param("keep_days", 0, 3, (1, 3), id="keep_days"),
         pytest.param("keep_weeks", 0, 3, (1, 3), id="keep_weeks"),
         pytest.param("max_total_gb", 1e-9, 0, (1, 3), id="max_total_gb"),
+        pytest.param("over_keep_days", 2, 4, (2, 4), id="over_keep_days"),
+        pytest.param("over_keep_weeks", 1, 3, (1, 3), id="over_keep_weeks"),
     ],
 )
 def test_settings_change_what_is_deleted(
@@ -448,7 +450,10 @@ def test_settings_change_what_is_deleted(
             _bak(root, day)
         backup: dict[str, object] = {"keep_last": 1, "keep_days": 0, "keep_weeks": 0, "max_total_gb": 0}
         if field == "max_total_gb":
-            backup["keep_days"] = 3
+            backup.update(keep_days=3, over_keep_days=0, over_keep_weeks=0)
+        if field.startswith("over_keep"):
+            backup.update(max_total_gb=1e-9, over_keep_days=0, over_keep_weeks=0)
+            backup["keep_days" if field == "over_keep_days" else "keep_weeks"] = 5
         backup[field] = value
         backup["auto_cleanup"] = True
         hot = HotSettings.model_validate({"backup": backup, "test_mode": {"enabled": False}})
@@ -774,7 +779,7 @@ def test_manual_request_runs_in_background_even_when_disabled(data: Path) -> Non
 
 
 def test_sixty_days_of_backups(data: Path) -> None:
-    """跨 60 天、每天一份、两个库: 剩下的正好是规则该留的; 总量上限再紧, 每个库最近 3 份也在."""
+    """跨 60 天、每天一份、两个库: 剩下的正好是规则该留的; 总量上限再紧, 每个库最近 3 份也在, 主库多留一份每周."""
     _db(data / "sources.db")
     folder = data / BACKUP_DIRNAME
     made: dict[str, dict[int, Path]] = {}
@@ -794,7 +799,9 @@ def test_sixty_days_of_backups(data: Path) -> None:
 
     _already_warned(data)
     apply_retention(data, RetentionPolicy(max_total_gb=1e-9), now=NOW, tz=UTC)
-    assert left("amane.db") == left("sources.db") == {1, 2, 3}
+    # (Q618) 主库另留 2 份每日 (1、2) 和这之外最近 1 份每周 (9); 其它库只留最近 3 份
+    assert left("amane.db") == {1, 2, 3, 9}
+    assert left("sources.db") == {1, 2, 3}
 
 
 def test_backup_dirname_matches_migration_module() -> None:
@@ -1830,3 +1837,53 @@ def test_wrong_types_in_the_pin_file_keep_the_pin(data: Path, body: str) -> None
     _daily(data, [{**FULL, "reviews": 0}] * 3, start=5)
 
     assert made[3].is_file()
+
+
+def test_over_the_cap_the_main_database_keeps_two_daily_and_one_weekly_copy() -> None:
+    """(Q618) 其它库各留 3 份就已经超上限: 主库留最近 2 份每日和这之外最近 1 份每周, 提醒写明至少要多少."""
+    # FIRST_DAY 是周一: 0/1/2/3 天在本周, -1/-2 天在上周
+    main = [BackupItem("amane.db", Path(f"main{d}"), FIRST_DAY + timedelta(days=d), 10) for d in (-2, -1, 0, 1, 2, 3)]
+    other = [BackupItem("sources.db", Path(f"src{d}"), FIRST_DAY + timedelta(days=d), 40) for d in range(5)]
+    policy = RetentionPolicy(keep_last=1, keep_days=10, keep_weeks=3, min_good=1, max_total_gb=50 / 1024**3)
+
+    waiting = br.select_keep([*main, *other], policy, UTC, trim_main=False)
+    assert waiting.main_over
+    assert sum(p.name.startswith("main") for p in waiting.keep) == 6
+
+    done = br.select_keep([*main, *other], policy, UTC)
+    assert sorted(p.name for p in done.keep if p.name.startswith("main")) == ["main-1", "main2", "main3"]
+    assert [p.name for p in done.keep if p.name.startswith("src")] == ["src4"]
+    assert done.over_limit
+    assert done.floor_bytes == 30 + 40
+
+    again = br.select_keep([i for i in [*main, *other] if i.path in done.keep], policy, UTC, trim_main=False)
+    assert again.over_limit and not again.main_over and not again.drop
+
+
+def test_need_counts_the_copies_that_are_not_tiered() -> None:
+    """(Q618) 只因坏备份等 (``other_bytes``) 超上限时, 「至少需要」是停下时占着的全部, 不低于上限."""
+    items = [BackupItem("amane.db", Path(f"main{d}"), FIRST_DAY + timedelta(days=d), 10) for d in range(4)]
+    policy = RetentionPolicy(keep_last=1, keep_days=10, keep_weeks=1, min_good=1, max_total_gb=100 / 1024**3)
+
+    selection = br.select_keep(items, policy, UTC, other_bytes=95)
+
+    assert selection.over_limit
+    assert selection.floor_bytes == sum(i.size for i in items if i.path in selection.keep) + 95
+    assert selection.floor_bytes > 100
+
+
+def test_over_the_cap_daily_copies_are_counted_in_local_time_and_capped_by_keep_days() -> None:
+    """(Q618) 每日按本地日期分; 超上限时留的每日份数不超过按天保留的份数."""
+    tz = timezone(timedelta(hours=-4))
+    # UTC 周一 02:00 是本地周日 22:00: 与周日白天那份算同一天
+    times = ["2026-01-03T15:00", "2026-01-04T15:00", "2026-01-05T02:00", "2026-01-05T15:00"]
+    items = [BackupItem("amane.db", Path(f"m{i}"), _at(text), 10) for i, text in enumerate(times)]
+    policy = RetentionPolicy(
+        keep_last=1, keep_days=1, keep_weeks=0, min_good=1, max_total_gb=1 / 1024**3, over_keep_days=2
+    )
+
+    kept = br.select_keep(items, policy, tz).keep
+
+    assert sorted(p.name for p in kept) == ["m3"]
+    wider = replace(policy, keep_days=3)
+    assert sorted(p.name for p in br.select_keep(items, wider, tz).keep) == ["m2", "m3"]

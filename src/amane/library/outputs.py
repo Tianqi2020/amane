@@ -44,9 +44,10 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
-from .. import failures  # (fork)
+from .. import failures, task_issues  # (fork)
 from ..build_info import code_version
-from ..sources.safeopen import DatabaseUnavailable, OpenBackoff, precheck, sqlite_uri
+from ..sources.safeopen import DatabaseTooNew, DatabaseUnavailable, OpenBackoff, precheck, sqlite_uri, too_new
+from ..store_backup import backup_if_outdated
 from ..utils.path import link_target, path_key, strip_extended_prefix
 from .journal import HASH_LIMIT_BYTES, MTIME_TOLERANCE_NS, get_journal
 from .rules import RESERVED_DIRNAMES
@@ -618,17 +619,38 @@ class OutputsStore:
         """没记进清单的写盘动作累计次数 (含以前运行留下的备忘行)."""
         return self._base_failures + self._new_failures
 
-    def note_failure(self, path: Path | str, action: str, exc: BaseException) -> None:
+    def noted_content(self, path: Path | str, sha256: str) -> bool:
+        """(fork, Q554) 备忘行里有没有「这个路径写过这份内容, 但没记进清单」."""
+        memo = self.unrecorded_path
+        if memo is None:
+            return False
+        key = output_key(path)
+        try:
+            with memo.open(encoding="utf-8", errors="replace") as handle:
+                lines = [line for line in handle if sha256 in line]
+        except OSError:
+            return False
+        for line in lines:
+            with contextlib.suppress(ValueError, TypeError, KeyError):
+                row = json.loads(line)
+                if row["sha256"] == sha256 and output_key(row["path"]) == key:
+                    return True
+        return False
+
+    def note_failure(self, path: Path | str, action: str, exc: BaseException, *, sha256: str | None = None) -> None:
         """记一次「没记进清单」: ERROR 日志 (前 10 次逐条, 之后每 100 次一条, 免得一批写盘刷屏)、计数加一、追加备忘行."""
+        if isinstance(exc, DatabaseTooNew):
+            task_issues.fail(f"成果清单没记下: {exc}")  # (fork)
         with self._lock:
             self._new_failures += 1
             n = self._new_failures
             unrecorded = self._base_failures + n
             memo = self.unrecorded_path
             if memo is not None:
-                line = json.dumps(
-                    {"at": _now(), "path": str(path), "action": action, "error": str(exc)}, ensure_ascii=False
-                )
+                row = {"at": _now(), "path": str(path), "action": action, "error": str(exc)}
+                if sha256 is not None:  # (fork, Q554) 重启后还认得出是自己写的
+                    row["sha256"] = sha256
+                line = json.dumps(row, ensure_ascii=False)
                 # 备忘行在锁内追加: 多线程同时失败时行不交错, 行数与计数一致.
                 with contextlib.suppress(OSError), memo.open("a", encoding="utf-8") as handle:
                     handle.write(line + "\n")
@@ -687,7 +709,9 @@ class OutputsStore:
                         f"{OUTPUTS_DB_NAME} 的表结构版本是 0 却有不认识的表 {sorted(unknown)}: 不是本程序建的库, 拒绝打开"
                     )
             if version > SCHEMA_VERSION:
-                raise RuntimeError(f"{OUTPUTS_DB_NAME} 的表结构版本 {version} 比本程序认识的新")
+                raise too_new(OUTPUTS_DB_NAME, version, SCHEMA_VERSION)
+            if exists:
+                backup_if_outdated(self._path, SCHEMA_VERSION)  # (fork) 做不成就不升级
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA synchronous=NORMAL")
             conn.execute(f"PRAGMA busy_timeout={int(self._busy_timeout_s * 1000)}")
@@ -709,6 +733,23 @@ class OutputsStore:
                 self._conn = None
 
     # --- 写 ---
+
+    def writable(self) -> bool:
+        """(fork) 现在记得进清单吗: 启用着、打得开、开得了写事务."""
+        if not self.enabled:
+            return False
+        try:
+            with self._lock:
+                if self._clock() < self._write_blocked_until:
+                    return False
+                conn = self._connect(create=True)
+                assert conn is not None
+                self._begin_write(conn)
+                conn.execute("ROLLBACK")
+        except Exception as exc:
+            logger.warning("outputs manifest not writable", error=str(exc))
+            return False
+        return True
 
     def append(self, rows: Sequence[Mapping[str, Any]]) -> list[int]:
         """一批行在一个事务里追加; 每行取代同路径的旧当前行. 写不进去抛异常 (调用方 ``record_*`` 负责吞掉并计数)."""
@@ -1192,6 +1233,11 @@ def _written_by_amane(row: Mapping[str, Any], sha256: str) -> bool:
     return False
 
 
+def writable() -> bool:
+    """(fork) 见 ``OutputsStore.writable``."""
+    return _current.writable()
+
+
 def tracking() -> bool:
     """清单是否启用 (调用点据此省掉不必要的磁盘查询)."""
     return _current.enabled
@@ -1313,14 +1359,25 @@ def _basis_columns(
     }
 
 
-def _guard(path: Path | str, action: str, work: Callable[[OutputsStore], None]) -> None:
+def _guard(path: Path | str, action: str, work: Callable[[OutputsStore], None], *, sha256: str | None = None) -> None:
     store = _current
     if not store.enabled:
         return
     try:
         work(store)
     except Exception as exc:
-        store.note_failure(path, action, exc)
+        store.note_failure(path, action, exc, sha256=sha256)
+
+
+def noted_unrecorded(path: Path | str, sha256: str) -> bool:
+    """(fork, Q554) 写过 ``sha256`` 这份内容到 ``path`` 但清单没记下 (查备忘行, 重启后仍在)."""
+    return _current.noted_content(path, sha256)
+
+
+def is_own_file(path: Path | str, sha256: str) -> bool:
+    """(fork, Q554) 磁盘上这份是不是本程序写的: 清单里认得, 或写过但清单没记下 (备忘行). 清单打不开且备忘行里也没有时
+    抛 ``DatabaseUnavailable``."""
+    return noted_unrecorded(path, sha256) or is_recorded_file(path, sha256)
 
 
 def record_write(
@@ -1331,6 +1388,7 @@ def record_write(
     existed: bool = False,
     journal_seq: int | None = None,
     note: str | None = None,
+    content_sha256: str | None = None,
 ) -> None:
     """amane 往 ``path`` 写了文件 / 链接 (磁盘动作已成功): 记指纹, 路径上原来有东西记 ``replace``, 否则 ``create``."""
 
@@ -1357,7 +1415,7 @@ def record_write(
             ]
         )
 
-    _guard(path, "write", work)
+    _guard(path, "write", work, sha256=content_sha256)  # (fork, Q554) 记不进时备忘行带上内容哈希
 
 
 def record_move(

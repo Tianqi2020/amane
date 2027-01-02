@@ -22,7 +22,7 @@ from amane.handlers import ScrapeHandler, ScrapePayload
 from amane.handlers.models import CacheKind, ScrapePart
 from amane.handlers.scrape_parts import PartsScope, covers_missing, sites_without_snapshot, stills_round_sites
 from amane.lineage import runtime as lineage_runtime
-from amane.lineage.image_drift import covers_digest, image_drift, last_materialized
+from amane.lineage.image_drift import covers_digest, duga_was_compared, image_drift, last_materialized
 from amane.lineage.store import LineageStore
 from amane.media.duga_cover import COMPARE_VERSION, CoverComparison
 from amane.media.pipeline import MaterializedImages, materialize_images
@@ -139,7 +139,9 @@ def _env(repo: Repository, store: ResourceStore, monkeypatch: pytest.MonkeyPatch
             repo=repo,
             factory=factory,
             resource_store=store,
-            pipeline_config=HotSettings(),
+            pipeline_config=HotSettings.model_validate(
+                {"llm": {"translate_fields": ["title", "plot"]}}
+            ),  # 用例要翻标题
             web_client=object(),  # type: ignore[arg-type]
             translator=translator,  # type: ignore[arg-type]
         ),
@@ -528,6 +530,10 @@ async def test_images_part_puts_the_original_cover_back_when_the_new_rules_rejec
     await env.run(parts={P.images}, use_cache=FULL)
     assert (await _meta(repo)).thumb_urls[0] == _DUGA
     assert await _poster_size(repo, resource_store) == (470, 672)
+    # (Q550) 之后的重刮不再比对, 「比对过、换上来的」仍认得出
+    await env.run(parts={P.images}, use_cache=FULL)
+    meta = await _meta(repo)
+    assert meta.thumb_urls[0] == _DUGA and await duga_was_compared(lineage, meta.id, _DUGA)
 
     # 现行规则: 不是同一张
     monkeypatch.setattr("amane.lineage.image_drift.COMPARE_VERSION", COMPARE_VERSION)
@@ -551,6 +557,7 @@ async def test_a_first_choice_duga_cover_is_recorded_as_compared(
 
     assert (await _meta(repo)).thumb_urls[0] == _DUGA
     await _assert_compared(repo, lineage, _DUGA)
+    assert not await duga_was_compared(lineage, (await _meta(repo)).id, _DUGA)  # (Q550) 排第一不等于比对过
 
 
 @pytest.mark.asyncio(loop_scope="function")

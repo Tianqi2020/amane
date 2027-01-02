@@ -49,6 +49,7 @@ from ..net.errors import (
 )
 from ..net.exit_errors import ExitsUnavailable  # (fork)
 from ..net.host_exclusive import HostExclusive
+from ..net.http import render_exit  # (fork)
 from ..net.proxy_pool import ExitRouter  # (fork)
 from ..net.recording import bind_page_sink, exit_for, get_page_sink, reset_page_sink
 from ..net.site_accounts import NO_BROWSER_DETAIL, AccountPicker  # (fork) 多账号
@@ -64,7 +65,7 @@ from .login_probe import LoginProbe, LoginState, detect_login_state, detect_susp
 from .queue_clock import queue_wait  # (fork) 任务层让位: 等名额也是排队
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Callable, Generator, Iterable, Mapping, Sequence
+    from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Iterable, Mapping, Sequence
     from pathlib import Path
 
     from curl_cffi.requests import Response
@@ -989,30 +990,34 @@ class HttpClient:
         data: Mapping[str, str],
         cookies: Mapping[str, str] | None = None,
         timeout: float | None = None,
+        confirm: Callable[[], Awaitable[bool]] | None = None,  # (fork)
     ) -> FormPostResult:
         """表单 POST 经 solver 发出 (站点前有 Cloudflare, 直连 POST 会 403; ``post_html`` 只管直连).
 
         与渲染同一套名额与限速: 占本站并发名额、取限速许可 (同时计入请求预算, 预算用完或站点被停用时抛 ``SourceError``
         ``RATE_LIMITED`` / ``ACCOUNT_SUSPENDED``, 不发请求). 没配浏览器通道 / solver 抛 ``SourceError(CRAWLER_UNAVAILABLE)``.
         返回的是站点自己的状态与正文, 业务判定 (4xx / 登录页) 由调用方做.
+        ``confirm``: 名额、限速、过盾都等完、真正发出前调用; 返回假就不发, 抛 ``SendWithdrawn``.
         """
         if self._browser is None:
             raise SourceError(
                 FailureReason.CRAWLER_UNAVAILABLE, url=url, detail="browser backend disabled: form POST needs a solver"
             )
         async with self._render_slot(url):
-            await self._web.acquire(url)
-            with self._paid():
-                result = await self._browser.post_form(
-                    url,
-                    data=data,
-                    cookies=self._merge_cookies(url, cookies),
-                    timeout=timeout,
-                    proxy=self._render_proxy(url),
-                    scope=self._scope(
-                        url
-                    ),  # (fork) JavLibrary 状态同步: 带 cookie 的直连 POST 按站点范围复用 clearance
-                )
+            with self._render_exit(url):  # (fork, Q485)
+                await self._web.acquire(url)
+                with self._paid():
+                    result = await self._browser.post_form(
+                        url,
+                        data=data,
+                        cookies=self._merge_cookies(url, cookies),
+                        timeout=timeout,
+                        proxy=self._render_proxy(url),
+                        scope=self._scope(
+                            url
+                        ),  # (fork) JavLibrary 状态同步: 带 cookie 的直连 POST 按站点范围复用 clearance
+                        confirm=confirm,  # (fork)
+                    )
         # 空正文不判 (写接口成功时可能就是空应答); 有正文先过一遍拦截页判定 (挑战页 / 封禁 / 登录页等).
         reason = classify_block(result.body) if result.body else None
         if reason is not None:
@@ -1107,21 +1112,24 @@ class HttpClient:
         options: dict[str, Any] = {"solver_only": True} if self._solver_only else self._skipped_backends(url)
         # 并发名额先于限速许可 (同直连请求); 渲染也受站点 max_concurrency 约束.
         async with self._render_slot(url):
-            await self._web.acquire(url)
-            with self._paid():
-                html, failure = await self._browser.get_page(
-                    url,
-                    scope=self._scope(url),
-                    backend=self._browser_backend,
-                    cookies=self._merge_cookies(url, cookies),
-                    headers=headers,
-                    wait_for=wait_for,
-                    timeout=timeout if timeout is not None else self._browser_timeout,
-                    # 有选择器时它就是就绪信号; 没有才退回到有上限的网络静默. 探测不必等静默.
-                    network_idle_timeout=None if wait_for is not None or not network_idle else _NETWORK_IDLE_TIMEOUT_MS,
-                    proxy=self._render_proxy(url),
-                    **options,
-                )
+            with self._render_exit(url):  # (fork, Q485)
+                await self._web.acquire(url)
+                with self._paid():
+                    html, failure = await self._browser.get_page(
+                        url,
+                        scope=self._scope(url),
+                        backend=self._browser_backend,
+                        cookies=self._merge_cookies(url, cookies),
+                        headers=headers,
+                        wait_for=wait_for,
+                        timeout=timeout if timeout is not None else self._browser_timeout,
+                        # 有选择器时它就是就绪信号; 没有才退回到有上限的网络静默. 探测不必等静默.
+                        network_idle_timeout=None
+                        if wait_for is not None or not network_idle
+                        else _NETWORK_IDLE_TIMEOUT_MS,
+                        proxy=self._render_proxy(url),
+                        **options,
+                    )
         if html is None:
             raise RequestError(
                 url, failure or RequestFailure(kind=FailureKind.UNEXPECTED, message="browser fetch failed")
@@ -1177,21 +1185,33 @@ class HttpClient:
             pause_bypass.reset(token)
         return ConnectivityOutcome.ok(url, None)
 
+    def _render_exit(self, url: str) -> AbstractContextManager[None]:
+        """(fork, Q485) 限速许可按这一页实际走的出口归桶."""
+        default = "solver_exit" if self._solver_only else "default_proxy"  # 只走过盾服务的来源按它的出口
+        return render_exit(self._render_proxy(url) or getattr(self._browser, default, None))
+
     def render_proxy(self, url: str) -> str | None:
         """(fork) 本视图取这个网址的页面走哪个代理 (带过盾记录的直连要和它一致, 见 ``crawlers/solver_gate.py``)."""
         return self._render_proxy(url)
 
     def _render_proxy(self, url: str) -> str | None:
-        """浏览器取这一页走的代理: 站点代理 (``None`` = 全局代理). (fork) 多账号站走主账号现在的出口: 站点代理可能正是别的账号的出口."""
+        """浏览器取这一页走的代理: 站点代理 (``None`` = 不逐请求指定: 本机浏览器直连 (Q588 ①), 过盾服务走过盾复用代理, 没设也直连).
+        (fork) 多账号站走主账号现在的出口: 站点代理可能正是别的账号的出口."""
         router = getattr(self._web, "exit_router", None)
         spec = router.bound_exit(urlparse(url).hostname) if isinstance(router, ExitRouter) else None
         if spec is None:
             return self._browser_proxy
-        if spec.proxy is None and getattr(
-            self._browser, "has_default_proxy", False
-        ):  # 浏览器不给代理就走默认代理, 不能直连
+        if spec.proxy is None and self._solver_uses_reuse_proxy():  # 主账号直连: 过盾服务不给代理就走复用代理, 不能直连
             raise SourceError(FailureReason.CRAWLER_UNAVAILABLE, url=url, detail=NO_BROWSER_DETAIL)
         return spec.proxy
+
+    def _solver_uses_reuse_proxy(self) -> bool:
+        """(fork) 这一视图的渲染可能交给过盾服务, 而过盾服务没有逐请求代理时经过盾复用代理发出.
+        只用本机浏览器 (没给代理就直连) 时不算."""
+        browser = self._browser
+        if browser is None or not getattr(browser, "has_default_proxy", False):
+            return False
+        return self._solver_only or BrowserBackendName.SOLVER in browser.resolve(self._browser_backend)
 
     def _skipped_backends(self, url: str) -> dict[str, Any]:
         """(fork) 多账号站不用 bsk: 它是用户自己的浏览器, 不听代理设置, 主账号的 cookie 会从别的线路发出. 返回给 ``get_page`` 的附加参数."""

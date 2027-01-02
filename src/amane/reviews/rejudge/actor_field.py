@@ -15,9 +15,10 @@
 
 from __future__ import annotations
 
-import contextlib
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
+
+import structlog
 
 from ...aggregate.actor_conflict_settle import MEASUREMENTS, SETTLED_FIELDS, Settled, settle_conflict, user_decided
 from ...aggregate.actor_identity import (
@@ -48,9 +49,9 @@ from ...aggregate.actor_unverified import (
     evidence_digest,
     rules_out,
 )
-from ...aggregate.actor_vote import STORED_SITE
-from ...aggregate.birthday_precision import PlaceholderTable, lone_new_year, new_year_reduced
-from ...aggregate.birthday_slip import slipped_placeholders
+from ...aggregate.actor_vote import STORED_SITE, heights_apart
+from ...aggregate.birthday_precision import PlaceholderTable, lone_new_year, new_year_reduced, shift_survivors
+from ...aggregate.birthday_slip import slipped_placeholders, unshifted_birthday
 from ...crawlers.actor import ActorMetadata
 from ...db.actor_person import locked_fields_of
 from ...db.alias_films import ALIAS_REVIEW_PREFIX
@@ -67,6 +68,7 @@ from ...db.repos.actor_field_reviews import (
     draft_fingerprint,
 )
 from ...handlers.birthday_placeholders import load_placeholder_table
+from ...utils.dates import date_precision
 from .base import RowRejudger
 from .protocol import ApplyResult, RejudgeContext, RejudgeKind, RejudgeOutcome, RejudgeVerdict
 
@@ -75,6 +77,17 @@ if TYPE_CHECKING:
 
 ACTOR_FIELD_WITHDRAWN = "rejudge_withdrawn"
 _NUMERIC_FIELDS = frozenset({"height", "bust", "waist", "hip"})
+
+logger = structlog.get_logger()
+
+
+def _parse_snapshot(site: str, snapshot: Mapping[str, Any]) -> ActorMetadata | None:
+    """(fork) 一个站的演员快照; 读不出来记 warning 后返回 ``None`` (这个站不参与本次判定)."""
+    try:
+        return ActorMetadata.model_validate(snapshot)
+    except ValueError as exc:  # 只记类型: 校验错误的文字带快照内容
+        logger.warning("actor field rejudge: snapshot unreadable", site=site, error=type(exc).__name__)
+        return None
 
 
 def vote_for_candidates(
@@ -95,18 +108,24 @@ def vote_for_candidates(
     ``library`` 是当前库内值与来源 (``library_values`` 判过算一票的); 候选里记着的 ``LIBRARY_SITE`` 一项是当时的库内值, 不用,
     以现在库里的值为准.
     ``placeholders`` 是各站的生日占位写法: 候选里命中占位的生日按站降精度 (只有年份 / 年月), 与刮削时同一规则. 候选里代表库内现值的旧假站点 (``STORED_SITE``) 同样不计票.
-    ``stored`` 是库里的现值 (不论核对过没有), 新值只有一个来源又与它差一年以上时仍按冲突转人工审 (Q207), 不被自动改判盖掉."""
+    ``stored`` 是库里的现值 (不论核对过没有), 新值只有一个来源又与它差一年以上时仍按冲突转人工审 (Q207), 不被自动改判盖掉.
+    (fork, Q538 第四轮) 候选里 xslist (``birthday_slip.SHIFTED_SITES``) 的完整生日是挪后一天的值: 与刮削一样先换回页面原值判占位,
+    没降精度的再照挪后的值计票 (``birthday_precision.shift_survivors``)."""
     if field not in VOTE_FIELDS:
         return None
     results: dict[str, ActorMetadata] = {}
     demoted: dict[str, str] = {}
     lowered: dict[str, tuple[str, str]] = {}
     lone: Mapping[str, str] = {}
-    if field == "birthday":  # (fork) 单一来源的 1 月 1 日只算到年份
-        lone = lone_new_year(
-            {s: value for value, sites in candidates.items() for s in sites if s not in (LIBRARY_SITE, STORED_SITE)},
-            source_group,
-        )
+    pages: dict[str, str] = {}  # (fork, Q538 第四轮) 生日: 站点 -> 页面原值 (候选里 xslist 是挪后一天的值)
+    if field == "birthday":
+        pages = {
+            s: unshifted_birthday(s, value) or value
+            for value, sites in candidates.items()
+            for s in sites
+            if s not in (LIBRARY_SITE, STORED_SITE)
+        }
+        lone = lone_new_year(dict(pages), source_group)  # (fork) 单一来源的 1 月 1 日只算到年份
     for value, sites in candidates.items():
         try:
             parsed: str | int = int(value) if field in _NUMERIC_FIELDS else value
@@ -115,24 +134,35 @@ def vote_for_candidates(
         for site in sites:
             if site in (LIBRARY_SITE, STORED_SITE):
                 continue
-            site_value = parsed
-            if site in lone and isinstance(parsed, str) and lone[site] == parsed:
-                site_value = new_year_reduced(parsed)
-                demoted[parsed] = site_value
-                lowered[site] = (parsed, site_value)
-            elif field == "birthday" and placeholders and isinstance(parsed, str):
-                site_value = placeholders.demote(site, parsed) or parsed
-                if site_value != parsed:
-                    demoted[parsed] = site_value
-                    lowered[site] = (parsed, site_value)
+            page = pages.get(site, parsed)
+            site_value = page
+            if site in lone and isinstance(page, str) and lone[site] == page:
+                site_value = new_year_reduced(page)
+                lowered[site] = (page, site_value)
+            elif field == "birthday" and placeholders and isinstance(page, str):
+                site_value = placeholders.demote(site, page) or page
+                if site_value != page:
+                    lowered[site] = (page, site_value)
+            if site in lowered:  # 库内值与页面原值或候选里的值 (xslist 挪后的) 相同的一起降
+                demoted[str(page)] = demoted[str(parsed)] = str(site_value)
             results[site] = ActorMetadata.model_validate({"name": "", field: site_value})
     if not results:
         return None
-    given = {site: str(value) for value, sites in candidates.items() for site in sites if site in results}
+    given = {
+        site: pages.get(site, str(value)) for value, sites in candidates.items() for site in sites if site in results
+    }
     slipped = slipped_placeholders(given, lowered, source_group, confirmed_sites) if lowered else {}
+    shown = {site: str(value) for value, sites in candidates.items() for site in sites if site in results}
     for site, (raw, reduced) in slipped.items():
         results[site] = ActorMetadata(name="", birthday=reduced)
         demoted.setdefault(raw, reduced)
+        demoted.setdefault(shown[site], reduced)
+    if field == "birthday":  # (fork, Q538) 占位按页面原值判过之后, 没降精度的照挪后的值计票
+        for site, day in shift_survivors(given, {*lowered, *slipped}, source_group).items():
+            results[site] = ActorMetadata(name="", birthday=day)
+            if date_precision(day) != "day":
+                demoted.setdefault(given[site], day)
+                demoted.setdefault(shown[site], day)
     full_order = [*order, *(site for site in results if site not in order)]
     evidence = {site: (Evidence.CONFIRMED if site in confirmed_sites else Evidence.NONE) for site in results}
     if library is not None and str(library.value) in demoted:
@@ -224,6 +254,8 @@ class ActorFieldRejudger(RowRejudger):
             return RejudgeOutcome.WITHDRAW, "给出候选取值的站点快照都已不在演员资料里", {}
         if row.field in locked_fields_of(actor):
             return RejudgeOutcome.WITHDRAW, "这个字段已被人工锁定, 以锁定值为准", {}
+        if row.field == "height" and heights_apart(row.candidates, self._hot.actor_scraping.height_review_gap_cm):
+            return RejudgeOutcome.KEEP, "各来源给出的身高差到了进审核的门槛, 只能人工定", {}  # (fork, Q587)
         contradiction = (  # (fork) 胜出值出自维基这组时留给人工, 下面两处自动结案前各看一次
             self._group_contradiction(raw, records, placeholders) if row.field == "birthday" else None
         )
@@ -333,10 +365,9 @@ class ActorFieldRejudger(RowRejudger):
         for site, snapshot in raw.items():
             if site in unused or not isinstance(snapshot, dict):
                 continue
-            with contextlib.suppress(ValueError):
-                meta = ActorMetadata.model_validate(snapshot)
-                if not (placeholders and meta.birthday and placeholders.demote(site, meta.birthday)):
-                    metas[site] = meta
+            meta = _parse_snapshot(site, snapshot)
+            if meta is not None and not (placeholders and placeholders.demote(site, meta.birthday) != meta.birthday):
+                metas[site] = meta
         found = group_birthday_conflict(metas)
         return found[0] if found else None
 
@@ -351,22 +382,39 @@ class ActorFieldRejudger(RowRejudger):
         placeholders: PlaceholderTable | None,
         decided: bool = False,
     ) -> Settled | None:
-        """(fork) 用本人各站快照 (身份核对没通过的不算) 定生日 / 三围的冲突."""
+        """(fork) 用本人各站快照 (身份核对没通过的不算) 定生日 / 三围的冲突.
+
+        (fork, Q538 第四轮) 快照是页面原值: 占位按原值判完之后, 和刮削一样把 xslist 没降精度的生日挪一天再定."""
         unused = {  # 只填空的页 (``FILL_ONLY``) 不参与定值
             r.site for r in records if (r.status and r.status != "accepted") or (r.detail or {}).get(FILL_ONLY)
         }
         metas: dict[str, ActorMetadata] = {}
+        written: dict[str, str | None] = {}  # (fork) 站点 -> 页面原值生日
+        demoted: dict[str, tuple[str, str]] = {}  # (fork) 降过精度的站 -> (原值, 降后的值)
         for site, snapshot in (actor.raw or {}).items():
             if site in unused or not isinstance(snapshot, dict):
                 continue
-            with contextlib.suppress(ValueError):
-                meta = ActorMetadata.model_validate(snapshot)
-                if placeholders and meta.birthday and (lowered := placeholders.demote(site, meta.birthday)):
-                    meta = meta.model_copy(update={"birthday": lowered})
-                metas[site] = meta
+            meta = _parse_snapshot(site, snapshot)
+            if meta is None:
+                continue
+            written[site] = meta.birthday
+            if placeholders and meta.birthday and (lowered := placeholders.demote(site, meta.birthday)):
+                if lowered != meta.birthday:
+                    demoted[site] = (meta.birthday, lowered)
+                meta = meta.model_copy(update={"birthday": lowered})
+            metas[site] = meta
         for site, value in lone_new_year({s: m.birthday for s, m in metas.items()}, source_group).items():  # (fork)
-            metas[site] = metas[site].model_copy(update={"birthday": new_year_reduced(value)})
+            reduced = new_year_reduced(value)
+            demoted[site] = (value, reduced)
+            metas[site] = metas[site].model_copy(update={"birthday": reduced})
         evidence = {r.site: Evidence(r.evidence) for r in records if r.evidence}
+        # (fork, Q538) 写着别站占位日期前一天的 (哪个站都算): 与刮削一样降精度; xslist 的也不能再挪成那个占位日期
+        confirmed = {site for site, found in evidence.items() if found is Evidence.CONFIRMED}
+        for site, (value, reduced) in slipped_placeholders(written, demoted, source_group, confirmed).items():
+            demoted[site] = (value, reduced)
+            metas[site] = metas[site].model_copy(update={"birthday": reduced})
+        for site, day in shift_survivors(written, demoted, source_group).items():  # (fork, Q538)
+            metas[site] = metas[site].model_copy(update={"birthday": day})
         return settle_conflict(
             row.field,
             metas,
@@ -393,23 +441,30 @@ class ActorFieldRejudger(RowRejudger):
         if record is not None and record.status in ("accepted", "foreign"):
             done = "核对通过" if record.status == "accepted" else "判定不是她"
             return RejudgeOutcome.WITHDRAW, f"{site} 页面现在已{done}: {record.reason}", {}
-        try:
-            meta = ActorMetadata.model_validate(snapshot)
-        except ValueError:
+        meta = _parse_snapshot(site, snapshot)
+        if meta is None:
             return RejudgeOutcome.KEEP, "站点快照读不出来, 离线无法重判", {}
         verified: dict[str, ActorMetadata] = {}
         for other in records:
             page = (actor.raw or {}).get(other.site)
-            if other.status == "accepted" and other.evidence == Evidence.CONFIRMED.value and isinstance(page, dict):
-                with contextlib.suppress(ValueError):
-                    verified[other.site] = ActorMetadata.model_validate(page)
+            if (
+                other.status == "accepted"
+                and other.evidence == Evidence.CONFIRMED.value
+                and isinstance(page, dict)
+                and (parsed := _parse_snapshot(other.site, page))
+            ):
+                verified[other.site] = parsed
         refs = await self._repo.get_actor_film_refs(actor.id)
         adopted: dict[str, ActorMetadata] = {}
         for other in records:
             page = (actor.raw or {}).get(other.site)
-            if other.status == "accepted" and not (other.detail or {}).get(FILL_ONLY) and isinstance(page, dict):
-                with contextlib.suppress(ValueError):
-                    adopted[other.site] = ActorMetadata.model_validate(page)
+            if (
+                other.status == "accepted"
+                and not (other.detail or {}).get(FILL_ONLY)
+                and isinstance(page, dict)
+                and (parsed := _parse_snapshot(other.site, page))
+            ):
+                adopted[other.site] = parsed
         shared = await self._repo.films_listed_by_many(
             {fold_number(n) for n in meta.film_numbers if n}, actors=COMPILATION_ACTORS
         )

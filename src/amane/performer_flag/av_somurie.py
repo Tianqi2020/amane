@@ -157,17 +157,32 @@ class SomSyncResult:
     complete: bool = True
 
 
+class CategoriesUnavailable(Exception):
+    """分类表没拿全: 不能据此解析文章, 也不能把没解析出来的演员 / 作品当成来源删了."""
+
+    def __init__(self, url: str, reason: str) -> None:
+        super().__init__(reason)
+        self.url = url
+
+
+def categories_url(page: int) -> str:
+    return f"{BASE}/wp-json/wp/v2/categories?per_page={PER_PAGE}&page={page}&_fields={_CATEGORY_FIELDS}"
+
+
 async def fetch_all_categories(fetcher: Fetcher) -> list[dict[str, Any]]:
+    """取全部分类. 第 1 页回 400 / 404、任一页回的不是列表时抛 ``CategoriesUnavailable`` (后面的页回 400 是页码越界, 当作结束)."""
     rows: list[dict[str, Any]] = []
     page = 1
     while True:
-        url = f"{BASE}/wp-json/wp/v2/categories?per_page={PER_PAGE}&page={page}&_fields={_CATEGORY_FIELDS}"
+        url = categories_url(page)
         try:
             batch = await fetcher.json(url)
-        except PageMissing:
+        except PageMissing as exc:
+            if page == 1:
+                raise CategoriesUnavailable(url, "分类接口回 400 / 404") from exc
             break
         if not isinstance(batch, list):
-            break
+            raise CategoriesUnavailable(url, "分类接口回的不是列表")
         rows.extend(dict(item) for item in batch)
         if len(batch) < PER_PAGE:
             break

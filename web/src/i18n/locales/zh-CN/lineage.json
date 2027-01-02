@@ -51,7 +51,8 @@
     "released": "已放行",
     "stale": "旧数据",
     "failed": "抓取失败",
-    "skipped": "熔断跳过"
+    "skipped": "熔断跳过",
+    "missing": "没有快照"
   },
   "origin": {
     "site": "站点",
@@ -65,7 +66,8 @@
   "rescrape": {
     "button": "重刮选中的 {{n}} 部 (可疑站不用缓存)",
     "done": "已提交 {{n}} 个刮削任务",
-    "note": "一键重刮只重新刮削: 命中条件的站强制重新请求, 其余站照常用缓存; 不落盘、不整理."
+    "note": "一键重刮只重新刮削: 命中条件的站强制重新请求, 其余站照常用缓存; 不落盘、不整理.",
+    "confirm": "对 {{n}} 部片重新联网请求可疑站, 并按结果改这些片的资料 (不整理)"
   },
   "panel": {
     "title": "字段来源",
@@ -199,5 +201,132 @@
       "facet_dedup": "分类查重",
       "cli": "本机模型"
     }
+  },
+  "cast": {
+    "movieTitle": "演员表改动记录 ({{n}})",
+    "actorTitle": "作品表改动 ({{n}})",
+    "supporters": "{{n}} 个来源",
+    "col": {
+      "time": "时间",
+      "film": "影片",
+      "change": "变动",
+      "person": "演员",
+      "reason": "原因",
+      "evidence": "依据",
+      "trigger": "触发",
+      "certainty": "可信度"
+    },
+    "change": {
+      "added": "+ 加入",
+      "removed": "− 删出",
+      "renamed": "改名",
+      "relinked": "改连接",
+      "costar_status": "共演状态"
+    },
+    "certainty": {
+      "recorded": "记录",
+      "reconstructed": "补记推断",
+      "unknown": "依据未留存"
+    },
+    "trigger": {
+      "scrape": "刮削",
+      "adopt": "采用重算结果",
+      "rule_rerun": "规则重跑",
+      "costar_decision": "共演待审",
+      "rejudge": "共演重审",
+      "manual": "手改",
+      "actor_rename": "演员改名",
+      "actor_split": "演员拆分",
+      "alias_reassign": "别名改挂",
+      "relink": "改连接",
+      "other": "其它"
+    },
+    "reason": {
+      "multi_source": "多个独立来源",
+      "single_source": "单一来源采用",
+      "official_cast": "官方名单",
+      "profile_backed": "本人资料页列了本片",
+      "agreed_cast": "两组完整名单一致",
+      "costar_adopted": "共演待审里采纳",
+      "alias_mapped": "按别名对上",
+      "manual": "手改或接口写入",
+      "no_source_lists": "来源都不再列",
+      "male_removed": "判为男优",
+      "page_counter": "有反证",
+      "single_source_screened": "单一来源筛查未通过",
+      "short_name_held": "短名未取用",
+      "official_count_held": "官方人数已满未列",
+      "identity_excluded_source": "来源被判成另一部片",
+      "merged_duplicate": "同一人合并",
+      "costar_withdrawn": "共演记录撤回",
+      "costar_revoked": "共演待审里撤回",
+      "facet_delete": "演员分类被删",
+      "actor_rename": "演员改名",
+      "actor_split": "演员拆分",
+      "alias_reassign": "别名改挂",
+      "relink": "改连到另一位演员",
+      "costar_decided": "共演状态由人定",
+      "costar_recomputed": "共演状态重算",
+      "choose_source": "换了来源站",
+      "nfo_review": "旧 NFO 审核",
+      "merge_entries": "条目合并",
+      "unexplained": "对不上任何信号",
+      "evidence_lost": "依据未留存"
+    },
+    "verdict": {
+      "change_ok": "改得对",
+      "change_wrong": "不该改",
+      "unsure": "拿不准"
+    },
+    "review": "审核 ({{reviewer}}): {{verdict}} · {{reason}}",
+    "costarStatus": {
+      "none": "—",
+      "pending": "待审",
+      "adopted": "已补入",
+      "source_gone": "采纳后来源已无",
+      "revoked": "已驳回",
+      "withdrawn": "已撤回"
+    },
+    "costar": {
+      "evidence": "依据",
+      "history": "历史 ({{n}})"
+    },
+    "evidence": {
+      "listings": "来源 {{n}}",
+      "pages": "资料页 {{n}}",
+      "counter": "反证 {{n}}",
+      "searched": "查过 {{n}}",
+      "coverage": "作品表覆盖 {{low}} ~ {{high}}, 共 {{listed}} 部, 没有本片",
+      "neighbors": "相邻番号: {{list}}"
+    },
+    "task": "任务 #{{id}}",
+    "rules": "规则: {{list}}",
+    "approval": "批准原话: {{text}}",
+    "close": "关闭",
+    "superseded": "已被后续取代",
+    "total": "共 {{total}} 条",
+    "allReasons": "全部原因",
+    "allCertainties": "全部可信度",
+    "unexplainedOnly": "只看对不上信号的",
+    "empty": "还没有演员表改动记录"
+  },
+  "durationRelation": {
+    "match": "一致",
+    "near": "略有出入",
+    "far": "相差大",
+    "none": "无法比较"
+  },
+  "issueKind": {
+    "barred_source": "值来自被判掉的来源",
+    "cast_bulk_unrecorded": "批量改演员表没有记录",
+    "cast_change_missing": "演员表与改动记录对不上",
+    "missing_snapshot": "来源库缺快照",
+    "no_judgment": "没有身份判定记录",
+    "no_source_record": "没有来源记录",
+    "recorded_but_empty": "有记录但库里为空",
+    "stale_pointer": "判定指针过时",
+    "unexplained": "改动找不到原因",
+    "unsourced": "找不到来源",
+    "value_mismatch": "值与来源记录对不上"
   }
 }

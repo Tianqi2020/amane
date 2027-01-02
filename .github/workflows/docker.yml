@@ -10,6 +10,8 @@ env:
 
 jobs:
   publish:
+    # (fork) 本 fork 没跑过; 多架构构建要模拟 arm64, 比单架构的 5 分钟慢得多.
+    timeout-minutes: 60
     name: build and push
     runs-on: ubuntu-latest
     permissions:
@@ -34,16 +36,27 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # 只有纯 vX.Y.Z 是正式版; 带任何后缀的 tag (如 v1.0.0-rc1) 按预发布处理: 只打完整版本号, 不动 latest.
+      - name: Release kind
+        id: kind
+        run: |
+          if [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then prerelease=false; else prerelease=true; fi
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+
       - name: Extract metadata
         id: meta
         uses: docker/metadata-action@v6
         with:
           images: ${{ env.IMAGE }}
+          flavor: |
+            latest=false
+          # type=match 兜住不带 `-` 的预发布写法 (v1.0.0rc1), semver 解析不了它.
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=semver,pattern={{major}}
-            type=raw,value=latest
+            type=match,pattern=v(.*),group=1,enable=${{ steps.kind.outputs.prerelease == 'true' }}
+            type=raw,value=latest,enable=${{ steps.kind.outputs.prerelease == 'false' }}
 
       - name: Build and push
         uses: docker/build-push-action@v7

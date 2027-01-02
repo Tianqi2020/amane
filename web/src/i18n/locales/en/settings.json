@@ -129,7 +129,8 @@
       "transcodeQuality": "Quality and size",
       "transcodeQueue": "What and when",
       "transcodeLoad": "Resources",
-      "compilationSound": "Audio fingerprints (for compilations)"
+      "compilationSound": "Audio fingerprints (for compilations)",
+      "taskModels": "Model per LLM task"
     },
     "blockNotes": {
       "sourceOrder": "Which sites each content type queries, and which site's value each field uses first.",
@@ -157,7 +158,8 @@
       "r18Account": "How to connect to the local r18.dev database.",
       "discardPasswords": "Passwords used to pack discarded films. One default is enough; the three archive types can each have their own. After a change, the key records below still show which key an existing archive uses.",
       "actorIdentity": "How to tell apart people with the same name, who is not a real performer, and what height gap needs a check.",
-      "transcodeQuality": "A few clips of each movie are tried first, and the smallest bitrate that reaches the target quality score (VMAF, out of 100) is used. The same bitrate looks very different from movie to movie, so the target is how far a movie may fall below its own best score, not a fixed bitrate. The requirements are kept as profiles; pick the one to use."
+      "transcodeQuality": "A few clips of each movie are tried first, and the smallest bitrate that reaches the target quality score (VMAF, out of 100) is used. The same bitrate looks very different from movie to movie, so the target is how far a movie may fall below its own best score, not a fixed bitrate. The requirements are kept as profiles; pick the one to use.",
+      "taskModels": "\"Shared\" uses the settings under Accounts & keys › LLM API for rulings; the API endpoint and key exist only there"
     },
     "advanced": "Advanced",
     "otherNote": "These settings are not assigned to a page yet (usually new in this version). They work and save as usual.",
@@ -200,7 +202,7 @@
     "feature_tags": "Some features (such as favoriting movies and actors) are built on user tags; pick the tag they use here. Renaming only affects future marks — the existing tag and already marked entries stay unchanged",
     "completeness": "The library \"missing required\" and \"not in source\" filters and the marks on cards use the items selected here. Entries missing any of them while some source has not answered are checked online automatically (not when \"Retry fallback sites after recovery\" is off)",
     "sources": "Retention cleanup for the first-layer source store (site snapshot observations and detail-page originals). By default cleanup only runs by hand under Logs & data › Usage & cleanup (at most once a day automatically when auto cleanup is on); removed content is first packed into a recovery package that can be restored in one click for the number of days set under Trash. With the default scope (superseded old versions only) current snapshots are not removed; snapshots the second layer (field provenance) still references are kept; nothing is removed while test mode is on",
-    "backup": "Database backups: the main database is backed up daily, and before upgrades and bulk changes. Backups are only added for now; move old ones away yourself (backups subfolder of the data folder)",
+    "backup": "Database backups: the main database is backed up daily, and before upgrades and bulk changes; daily backups of other databases are off by default. Backups are only added for now; move old ones away yourself (backups subfolder of the data folder)",
     "facet_names": "One brand (by r18dev maker_id / label_id, regardless of spelling) gets exactly one name in the library. Policy: studios use the r18dev English name, labels (publishers) use the Japanese name (names DMM already writes in English stay as they are), and a Chinese name added manually wins. Series, directors and actors always stay Japanese and are not handled here. Names that cannot be matched, or match more than one brand, keep their original spelling and are listed under Unmapped in the Studio / Publisher pages. Requires the local r18dev database; does nothing without it. Database only: no NFO writes and no organizing",
     "performer_flag": "Flags films and actors that may involve newhalf / otokonoko / crossdresser performers, shows the evidence in the library and lets you filter by it. Flags only: nothing is deleted or discarded. Evidence comes from the av-somurie and NHpedia actor lists and DMM's original categories; requests are paced at 10 s or more per host and stop at once on 403 / 429 / a challenge page. A single-name actor (kana of 3 characters or fewer, or romaji only) who only shares a name is not shown",
     "compilation": "Finds clip collections, best-of compilations and re-edits in the library, and lists which films each one contains. Lists come from avbase and product descriptions; when neither says, sources are inferred from series, cast and release dates and marked as inferred. Films whose sources are stated or confirmed get a tag for their kind",
@@ -1845,6 +1847,14 @@
       "placeholder_auto": {
         "label": "Automatic placeholder rules",
         "description": "Calibrate image-host sizes from data, compare small images with other sites' covers, and treat a URL shared by several numbers as a placeholder; verdicts are recorded and can be undone per rule. Off leaves everything in the review list"
+      },
+      "rescue_timeout_seconds": {
+        "label": "Gap-filling fetch time limit (seconds)",
+        "description": "Longest fetch phase for sources only asked when fields are missing, queueing excluded. 10-3600 s, default 180"
+      },
+      "rescue_queue_max_seconds": {
+        "label": "Gap-filling queue extension limit (seconds)",
+        "description": "Queueing extends the limit by at most this much; beyond it the source times out. 0-86400 s, default 1200"
       }
     },
     "media_server": {
@@ -1915,7 +1925,7 @@
       },
       "series_folder_check": {
         "label": "Check series folder",
-        "description": "Before organizing, check the \"series folder\\number folder\" path: if the folder name matches none of the series, studio or publisher, hold the file and send it to the To review page. Folders starting with \"(自定义)\" are skipped"
+        "description": "Before organizing, check the \"series folder\\number folder\" layout: hold the file for review when the folder name does not match the series"
       },
       "duplicate_check": {
         "label": "Check duplicates",
@@ -2010,6 +2020,33 @@
       "model": {
         "label": "Model",
         "description": "Model used for adjudication by both request methods, and for facet deduplication. Pick \"Latest Opus\" etc. so new models need no change here"
+      },
+      "fallback_model": {
+        "label": "Backup model",
+        "description": "When the main model refuses or fails, the same prompt is sent to this one once. Not used when the subscription quota runs out; work waits for the reset"
+      },
+      "fallback_skip_minutes": {
+        "label": "Skip unavailable main model (minutes)",
+        "description": "After the main model is reported missing or retired, go straight to the backup for this long; 0 = always try the main model first"
+      },
+      "task_models": {
+        "label": "Tasks",
+        "description": "Change only what should differ; leave the rest following the shared settings",
+        "$": {
+          "provider": {
+            "label": "Method",
+            "options": {
+              "api": "HTTP API",
+              "claude_cli": "Local Claude Code"
+            }
+          },
+          "model": {
+            "label": "Model"
+          },
+          "fallback_model": {
+            "label": "Backup model"
+          }
+        }
       },
       "rate_limit": {
         "label": "Requests per second",
@@ -2120,14 +2157,14 @@
         },
         "corner_window": {
           "label": "Corner Window Clearance",
-          "description": "When a site's Cloudflare check cannot be passed in the background (headless browsers and the solver are detected), open a small browser window in a screen corner (no focus steal, not activated) so the check passes by itself, then close it and fetch with the obtained credentials. When a solver is configured it is tried first and the window opens only if the solver fails (when the solver cannot pass, it is not tried first again for 30 minutes; by default a banner at the top of the page asks before the window opens). Windows only; uses the same browser profile as the site's login window and is postponed while the login window is open",
+          "description": "When a site's Cloudflare check cannot be passed in the background (headless browsers and the solver are detected), open a small browser window in a screen corner (no focus steal, not activated) so the check passes by itself, then close it and fetch with the obtained credentials. When a solver is configured it is tried first and the window opens only if the solver cannot be reached (connection failure or timeout). If the solver is reachable but does not pass, no window opens and the request stays queued (by default a banner at the top of the page asks before the window opens). Windows only; uses the same browser profile as the site's login window and is postponed while the login window is open",
           "enabled": {
             "label": "Enable Corner Window",
             "description": "When off, the listed sites use the solver / local browser engines as before"
           },
           "sites": {
             "label": "Sites",
-            "description": "Sites that use the corner window (site ids such as javlibrary); JavLibrary and JAVten by default. Sources that only use the solver (such as xslist) never use it, even when listed"
+            "description": "Sites that use the corner window (site ids such as javlibrary); JavLibrary, JAVten and xslist by default"
           },
           "sites_seen": {
             "label": "Seen default sites (internal)",
@@ -2204,7 +2241,7 @@
           },
           "egress_group": {
             "label": "Exit group",
-            "description": "Exits with the same public IP share a group name; their rate limits and cooldowns are counted together. Empty = independent"
+            "description": "Exits with the same public IP share a group name; their rate limits and cooldowns are counted together. Empty = grouped by proxy address (scheme, host, port)"
           }
         }
       },
@@ -2282,6 +2319,62 @@
       "challenge_rotations": {
         "label": "Fingerprint rotations on challenge",
         "description": "On a Cloudflare challenge (403 + cf-mitigated), retry with this many untried TLS fingerprints before handing over to the browser / solver; 0 = none. If only the fingerprint was rejected this succeeds without pausing the proxy exit"
+      },
+      "minnano_interval_seconds": {
+        "label": "minnano-av interval per IP (seconds)",
+        "description": "Minimum time between two requests from the same IP. 1-600 s, default 6. The default is a rate measured not to get blocked; going faster is unverified and may get the IP blocked"
+      },
+      "minnano_total_multiple": {
+        "label": "minnano-av site-wide multiple",
+        "description": "With nodes, the total rate is at most this many times the single-IP rate. 1-64, default 4 (chosen by this project, unverified)"
+      },
+      "seesaawiki_interval_seconds": {
+        "label": "seesaawiki.jp interval per IP (seconds)",
+        "description": "Three wiki sources combined: minimum time between two requests from the same IP. 1-600 s, default 5. The default is a rate measured not to get blocked; going faster is unverified and may get the IP blocked"
+      },
+      "archive_min_interval_seconds": {
+        "label": "Web archive request interval (seconds)",
+        "description": "Minimum time between two requests per exit. 0.5-600 s, default 4"
+      },
+      "archive_429_wait_seconds": {
+        "label": "Web archive default 429 wait (seconds)",
+        "description": "Wait before one retry when a 429 names no delay. 1-600 s, default 30"
+      },
+      "archive_429_wait_max_seconds": {
+        "label": "Web archive longest 429 wait (seconds)",
+        "description": "Longest wait for one 429. 1-600 s, default 60"
+      },
+      "archive_queue_limit_seconds": {
+        "label": "Web archive single queue limit (seconds)",
+        "description": "Longest a request queues once. 10-86400 s, default 600"
+      },
+      "archive_queue_total_seconds": {
+        "label": "Web archive total queue limit (seconds)",
+        "description": "Longest total queueing for one fallback site and one title. 10-86400 s, default 900"
+      },
+      "archive_cooldown_seconds": {
+        "label": "Web archive default pause (seconds)",
+        "description": "Pause after two 429s without a delay. 1-3600 s, default 60"
+      },
+      "archive_cooldown_max_seconds": {
+        "label": "Web archive longest pause (seconds)",
+        "description": "Cap on a pause requested by the server. 1-86400 s, default 3600"
+      },
+      "archive_all_cooling_wait_seconds": {
+        "label": "Web archive wait when all exits rest (seconds)",
+        "description": "Wait if an exit recovers within this time, otherwise give up. 0-3600 s, default 60"
+      },
+      "archive_exit_cooldown_seconds": {
+        "label": "Web archive first exit rest (seconds)",
+        "description": "First rest of a rate-limited exit, then 2x and 4x. 1-600 s, default 30"
+      },
+      "archive_exit_cooldown_max_seconds": {
+        "label": "Web archive longest exit rest (seconds)",
+        "description": "Longest rest of a single exit. 1-86400 s, default 600"
+      },
+      "archive_max_exit_tries": {
+        "label": "Web archive exits tried per request",
+        "description": "Most exits tried for one request. 1-20, default 3"
       }
     },
     "worker": {
@@ -2299,7 +2392,7 @@
       },
       "resume_on_start": {
         "label": "Unfinished tasks on start",
-        "description": "What to do when the queue still holds scrape / organize tasks left from last run",
+        "description": "What to do when the queue still holds tasks left from last run",
         "options": {
           "ask": "Ask me (worker paused, decide on the Tasks page)",
           "continue": "Continue directly",
@@ -2308,7 +2401,7 @@
       },
       "start_interval": {
         "label": "Start interval",
-        "description": "Seconds to wait after starting one task before claiming the next; 0 means no wait; offline scrapes are exempt"
+        "description": "Seconds to wait after starting one task before claiming the next; 2 by default, 0 means no wait; offline scrapes are exempt"
       },
       "held_types": {
         "label": "Held task types",
@@ -2320,6 +2413,7 @@
           "cleanup": "Cleanup",
           "upscale": "Upscale",
           "r18_import": "R18 import",
+          "r18_rollback": "R18 roll back",
           "actor_scrape": "Actor profile",
           "rescrape": "Rescrape",
           "scan_invalid": "Scan invalid",
@@ -2373,6 +2467,7 @@
             "cleanup": "Cleanup",
             "upscale": "Upscale",
             "r18_import": "R18 import",
+            "r18_rollback": "R18 roll back",
             "actor_scrape": "Actor profile",
             "rescrape": "Rescrape",
             "scan_invalid": "Scan invalid",
@@ -2420,13 +2515,17 @@
           }
         }
       },
+      "library_io_timeout_seconds": {
+        "label": "Library I/O timeout (seconds)",
+        "description": "Library reads or writes with no progress for this long count as a stuck network share. Read-only lookups are abandoned and the task reports the drive as not responding; writes keep waiting, a banner is shown, and no new write task starts for that library meanwhile. Applies immediately"
+      },
       "offline_scrape_concurrency": {
         "label": "Offline scrape concurrency",
         "description": "How many offline scrapes (e.g. writing back a library-wide recompute, no network) run at once, never above Concurrency or the Scrape per-type cap. They skip the start interval and do not delay online tasks. Applies immediately"
       },
       "type_concurrency": {
         "label": "Per-type concurrency",
-        "description": "Extra cap on how many tasks of a given type run at once (never above Concurrency); unlisted types are limited only by Concurrency. Empty by default. Example: after exempting Organize from the start interval, set Organize to 4 so dozens of films are not written to the NAS at once. Applies immediately Built-in default also limits actor-overview translation to 1 (a local model translates one text at a time); listing the same type here overrides it.",
+        "description": "Extra cap on how many tasks of a given type run at once (never above Concurrency); unlisted types are limited only by Concurrency. Empty by default. Example: after exempting Organize from the start interval, set Organize to 4 so dozens of films are not written to the NAS at once. Applies immediately. Built-in defaults also limit these types to 1: Translate actor bios, Sync studio / label names, Merge duplicate actors by site ids, Canonicalize tags, Sync performer flag lists, Recompute performer flags, Sync JavLibrary account, Detect compilations, Write download-list adds and removals to JavLibrary Wanted, Forum search and download, Inventory 115 drive, Organize 115 drive, Put transcodes in library, Re-judge pending reviews, Backfill lineage layer, Take stock of items not found, Verify page originals, Check NFO staleness, Offline recompute, Generate Chinese names, Update file marks, R18 import, R18 roll back; Actor profile is limited to 4. Listing a type here overrides its built-in limit.",
         "options": {
           "scrape": "Scrape",
           "organize": "Organize",
@@ -2434,6 +2533,7 @@
           "cleanup": "Cleanup",
           "upscale": "Upscale",
           "r18_import": "R18 import",
+          "r18_rollback": "R18 roll back",
           "actor_scrape": "Actor profile",
           "rescrape": "Rescrape",
           "scan_invalid": "Scan invalid",
@@ -2490,6 +2590,7 @@
           "cleanup": "Cleanup",
           "upscale": "Upscale",
           "r18_import": "R18 import",
+          "r18_rollback": "R18 roll back",
           "actor_scrape": "Actor profile",
           "rescrape": "Rescrape",
           "scan_invalid": "Scan invalid",
@@ -2543,6 +2644,7 @@
             "cleanup": "Cleanup",
             "upscale": "Upscale",
             "r18_import": "R18 import",
+            "r18_rollback": "R18 roll back",
             "actor_scrape": "Actor profile",
             "rescrape": "Rescrape",
             "scan_invalid": "Scan invalid",
@@ -2717,9 +2819,17 @@
         "label": "Also Save Videos",
         "description": "When on, debug and failure captures also store video / segment bodies; by default only type and size are logged"
       },
+      "capture_body_max_mb": {
+        "label": "Kept response bodies per task (MB)",
+        "description": "Response bodies stay in memory until a task ends; beyond this size the oldest bodies are dropped and the capture record says so. The limit is per task, so concurrent tasks add up"
+      },
       "retention_days": {
         "label": "Log retention (days)",
         "description": "When logs exceed the keep-all size, task logs and old logs older than this are deleted"
+      },
+      "app_log_keep_days": {
+        "label": "Keep app.log / request.log for at least (days)",
+        "description": "Rotated log files written within this many days are kept even beyond the file count and are not expired by the retention days (the total size cap still applies). 0 = keep by file count only"
       },
       "keep_below_value": {
         "label": "Keep everything below",
@@ -2778,6 +2888,10 @@
         "label": "Model for English source",
         "description": "Model used when the source text is romanized (English etc., no kana or kanji), on the same server; leave empty to use the model above. Japanese-only models often echo English text back"
       },
+      "fallback_model": {
+        "label": "Backup model",
+        "description": "Used when the model above refuses or fails, on the same server with the same key; also covers the model for English source. If the main model is not a Claude model, \"automatic\" means no backup"
+      },
       "rate_limit": {
         "label": "Max requests per second",
         "description": "Maximum translation requests per second"
@@ -2789,6 +2903,22 @@
       "timeout": {
         "label": "Request timeout (seconds)",
         "description": "Per request, a generous multiple of normal time; queueing for a concurrency slot is not counted; a timed-out request is retried once"
+      },
+      "refusal_english_max_chars": {
+        "label": "Longest English refusal (characters)",
+        "description": "An English reply that opens like a refusal counts as one only when it is at most this long and at most 4 sentences; a real refusal longer than this is saved as if it were a translation; raising it also treats longer normal English as a refusal. A change immediately affects how already saved translations are judged"
+      },
+      "check_min_lost_number": {
+        "label": "Lost number floor",
+        "description": "A number at or above this value in the source (years aside) that is missing from the translation queues a retranslation; the translation is still shown"
+      },
+      "check_min_invented_number": {
+        "label": "Invented number floor",
+        "description": "A translation with digits at or above this value that the source does not support is rejected"
+      },
+      "check_min_hiragana_alias": {
+        "label": "Hiragana alias length",
+        "description": "A performer alias written only in hiragana must be kept as is when it is at least this long; shorter ones usually match ordinary words. Performer credits from the source use this value minus 1 (at least 2)"
       },
       "translate_fields": {
         "label": "Fields to Translate",
@@ -2859,6 +2989,18 @@
           "label": "Start timeout (s)",
           "description": "How long to wait for /api/version after starting; on timeout the process is not killed"
         }
+      },
+      "retry_hold_streak": {
+        "label": "Retry back-off: failures in a row",
+        "description": "After this many rejected plot translations in a row, queued retranslation tasks wait. 1-100, default 2"
+      },
+      "retry_hold_base_seconds": {
+        "label": "Retry back-off: first wait (seconds)",
+        "description": "First wait; doubles with each further rejection. 0-3600 s, default 30"
+      },
+      "retry_hold_max_seconds": {
+        "label": "Retry back-off: longest wait (seconds)",
+        "description": "Upper bound of the doubled wait. 0-86400 s, default 300"
       }
     },
     "agent": {
@@ -2939,23 +3081,95 @@
       },
       "read_user": {
         "label": "Read-only Role",
-        "description": "Read-only account for queries, created and granted by the importer. Written to the database only during an import; re-import after renaming"
+        "description": "Read-only account used for queries; the importer creates it and grants access. Written to the database at the next check that reaches the remote, or the next import"
       },
       "read_password": {
         "label": "Read-only Password",
-        "description": "Password of the read-only account. An import does not change the password of an existing account: changing only this breaks the query connection until the account in the database is updated"
+        "description": "Password of the read-only account. Written to it at the next check that reaches the remote, or the next import (accounts with superuser, create-role or create-database rights, and the login used in the connection string, are left alone); until then query connections fail"
       },
       "read_timeout": {
         "label": "Query Timeout (s)",
-        "description": "Timeout in seconds for a single query by the read-only account. Written to the database account only at the next import"
+        "description": "Per-query timeout (seconds) of the read-only account. Written to the database account at the next check that reaches the remote, or the next import; changes do not apply immediately"
       },
       "download_url": {
         "label": "Data package URL",
-        "description": "r18.dev data package download URL. Empty means no automatic import: the import task succeeds and skips"
+        "description": "r18.dev dump download URL. When empty nothing is downloaded: if another program imports the database, the import task only checks library films against it; otherwise it is marked as skipped"
+      },
+      "external_check_hours": {
+        "label": "External import check interval (hours)",
+        "description": "When the dump URL is empty (another program imports the database), read the import record in the database this often and check library films when there is a new import; 0 = never"
       },
       "psql_path": {
         "label": "psql Path",
         "description": "psql program used for imports; a bare name is looked up on PATH"
+      },
+      "auto_import": {
+        "label": "Import new dumps automatically",
+        "description": "Import when a scheduled check finds a new dump. When off, only check: the connections page shows it and you tick \"Import now\" when submitting the task"
+      },
+      "bucket_list_url": {
+        "label": "Fallback bucket listing",
+        "description": "Used when the dump URL cannot be read (challenged or unreachable): the newest dump in this bucket listing is taken. Empty = no fallback"
+      },
+      "keep_previous": {
+        "label": "Keep the previous version",
+        "description": "Keep the old database when swapping so \"R18 roll back\" can bring it back; uses disk for one extra copy"
+      },
+      "max_row_drop_pct": {
+        "label": "Max row drop (%)",
+        "description": "Refuse the swap when a main table has fewer rows than the current one by more than this percentage"
+      },
+      "max_lost_hits": {
+        "label": "Max films lost",
+        "description": "Refuse the swap when more library films than this are found now but not in the new dump (listed in the task result)"
+      },
+      "connect_timeout": {
+        "label": "Connection timeout (s)",
+        "description": "A timeout counts as \"not fetched\", not \"does not exist\""
+      },
+      "swap_retries": {
+        "label": "Retries when disconnected",
+        "description": "Retries when a query connection is cut (while the database is being swapped)"
+      },
+      "breaker_failures": {
+        "label": "Failures before pausing",
+        "description": "Pause reading the database after this many consecutive connection failures"
+      },
+      "breaker_pause_minutes": {
+        "label": "Pause (minutes)",
+        "description": "How long reads stay paused; queries count as \"not fetched\" meanwhile"
+      },
+      "late_retry_hours": {
+        "label": "Hours before rechecking a late dump",
+        "description": "When the weekly dump is overdue, check again after this many hours (done by the next scheduled check)"
+      },
+      "late_retry_max": {
+        "label": "Max rechecks",
+        "description": "How many times to check again while the weekly dump is overdue"
+      },
+      "stale_days": {
+        "label": "Stale after (days)",
+        "description": "Show the connections page row in red when the imported dump is older than this"
+      },
+      "late_after_hours": {
+        "label": "Late dump threshold (hours)",
+        "description": "If the newest remote dump is older than this many hours, the remote has not been updated yet (default 174, i.e. 7 days 6 hours)"
+      },
+      "compare_concurrency": {
+        "label": "Comparison concurrency",
+        "description": "How many films are looked up at once when comparing the library before swapping databases. The old and new databases each open this many connections, so mind the PostgreSQL connection limit (100 by default) when raising it"
+      },
+      "other_instance_days": {
+        "label": "Other instance warning (days)",
+        "description": "Warn on the Connections page if another instance imported this database within this many days while this one also has a scheduled import"
+      },
+      "stale_temp_hours": {
+        "label": "Leftover temp directory age (hours)",
+        "description": "Each import first removes leftover temp directories untouched for longer than this (left behind when the process was killed)"
+      },
+      "affected_keep": {
+        "label": "Film lists to keep",
+        "description": "How many of the most recent library film lists to keep under r18_affected in the data directory"
       }
     },
     "watermark": {
@@ -3330,6 +3544,10 @@
       "height_review_gap_cm": {
         "label": "Height review gap (cm)",
         "description": "Heights from different sites that differ by less than this are not sent to review (heights are often revised and people grow): decided by source tier (official > high > low), then majority within the tier, then source order. A gap this large or larger still goes to review"
+      },
+      "xslist_concurrent_actors": {
+        "label": "Actors queried on xslist at once",
+        "description": "Actor scrape tasks using xslist at the same time. 1-16, default 2"
       }
     },
     "plugins": {
@@ -3457,6 +3675,14 @@
       "max_gb": {
         "label": "Capacity limit (GB)",
         "description": "Per-library cap on deleted items in the trash; above it the oldest batches are purged for good. 0 disables capacity-based purging"
+      },
+      "clear_list_timeout_seconds": {
+        "label": "Empty: listing timeout (s)",
+        "description": "When emptying a library trash from the data page, how long to wait for the first directory listing; past that the share is treated as unresponsive and nothing is cleared"
+      },
+      "clear_entry_timeout_seconds": {
+        "label": "Empty: no-progress timeout (s)",
+        "description": "When emptying a library trash from the data page, stop after this many seconds without any progress (not a single file counted or deleted), treating the share as unresponsive"
       }
     },
     "legacy_cleanup": {
@@ -3528,7 +3754,7 @@
     "file_marks": {
       "auto_update": {
         "label": "Update file marks automatically",
-        "description": "On a scan, queue an update-file-marks task when an organized film's Chinese-subtitle state changed. It edits the NFO subtitle tag and poster / thumb badges in your library; replaced images go to the trash and can be restored. When off, scans behave exactly as before"
+        "description": "On a scan, queue an update-file-marks task when an organized film's Chinese-subtitle state changed. It edits the NFO subtitle tag and poster / thumb badges in your library; replaced images go to the trash and can be restored. When off, scans behave exactly as before. An update that failed or that you cancelled is queued again on the next scan; turn this off if you do not want it."
       },
       "settle_seconds": {
         "label": "Subtitle settle time (seconds)",
@@ -3547,6 +3773,14 @@
       "duration_tolerance_minutes": {
         "label": "Duration tolerance: minutes",
         "description": "A file matches when its duration is within this many minutes of the listed runtime; the larger of this and the percentage above applies. Helps short films"
+      },
+      "edition_tolerance_percent": {
+        "label": "Edition tolerance: percent (%)",
+        "description": "When telling editions apart, a file matches a source runtime within this percentage; the larger of this and the minutes below applies. Outside it, with no edition decided, the film goes to review"
+      },
+      "edition_tolerance_minutes": {
+        "label": "Edition tolerance: minutes",
+        "description": "When telling editions apart, a file matches within this many minutes; the larger of this and the percentage above applies"
       }
     },
     "facet_dedup": {
@@ -3646,6 +3880,10 @@
         "label": "Use NHpedia",
         "description": "Fetch actor list, aliases and works from NHpedia (one page per actor, in batches)"
       },
+      "av_somurie_min_kept_ratio": {
+        "label": "av-somurie shrink threshold",
+        "description": "If a sync gets fewer actor categories, or a full pass sees fewer known work sources, than this share of what is stored, it is treated as a site fault and nothing is marked removed; 0 = only block empty results. Lower it if the site really removed a lot"
+      },
       "auto_sync": {
         "label": "Scheduled sync",
         "description": "Sync the list sources every sync interval; when off, only the manual Sync now button syncs"
@@ -3665,6 +3903,10 @@
       "recompute_min_interval_minutes": {
         "label": "Minimum recompute interval (minutes)",
         "description": "Shortest gap between flag recomputes after scrapes or alias edits: changes in between are only marked pending and merged into one full recompute (raise it for very large libraries)"
+      },
+      "recompute_max_wait_hours": {
+        "label": "Longest wait for scrapes (hours)",
+        "description": "Recompute waits while scrapes are queued or running; after this many hours it runs anyway"
       },
       "min_common_works": {
         "label": "Minimum shared works to confirm",
@@ -3796,9 +4038,13 @@
         "label": "Restore masked words",
         "description": "Restore words that source sites masked (e.g. 痴● → 痴漢) while scraping. Uses the plain text other sources of the same film give at the same position first (maker site, javbus, ...), then the word list (only mask patterns actually seen in r18dev's full title list); unclear cases go to review. The evidence for each restored word is kept on the film"
       },
+      "fallback_model": {
+        "label": "Backup model for unmasking",
+        "description": "Asked the same questions once when the adjudication model gives no usable answer (refusal or content filter, timeout, overload, server or API error, model unavailable, CLI error, a reply that is not the expected JSON, missed questions or nothing at all); not used when the quota is exhausted, on rate limits, when the service is unreachable, the login or key is rejected, the request is too large or the local claude cannot be run; leave empty for no backup. A backup set for unmasking in the model task table takes precedence"
+      },
       "lexicon_auto": {
-        "label": "Fill from the word list when no source has it",
-        "description": "When no other source has the plain text, fill it if only one word from the list fits (or a context rule decides); when off these go to review too"
+        "label": "Ask the model with the word-list pick when no source has it",
+        "description": "When no other source has the plain text, a pick by the word list (one word fits), context or a rule is passed to the model as a reference instead of being filled directly; when off, a single word-list pick is not sent to the model and goes straight to manual review; context and rule cases with several candidates are still sent to the model (without a recommendation), and so are picks from same-film evidence"
       },
       "maker_masks": {
         "label": "Also restore makers' own masks",
@@ -3806,19 +4052,19 @@
       },
       "min_confidence": {
         "label": "Confidence threshold for model answers",
-        "description": "The model scores every candidate: exactly one at or above this value is filled, two or more go to review, and if none reaches it the highest is filled (a tie for highest goes to review)"
+        "description": "The model scores every candidate: exactly one at or above this value is filled, two or more go to review; if none reaches it, the highest is filled only when it is at least the minimum fill confidence (a tie for highest goes to review)"
+      },
+      "min_fill_confidence": {
+        "label": "Minimum confidence to fill",
+        "description": "When no candidate reaches the direct-fill confidence, the highest score must still be at least this value to be filled; below it the spot goes to review (the model thinks none is right). Spots that already have an old character keep it while in review"
       },
       "tags": {
         "label": "Restore deleted sensitive genres",
-        "description": "DMM's Japanese genres no longer list rape, gangbang, molester, training, hypnosis and drunk (r18dev keeps only English names). Add them back when the maker site, DMM's own genres or archive sites give them; the evidence (which sources, how strong) is kept in the restore record, so ones given by a single archive site can be withdrawn by source later"
-      },
-      "minor_words": {
-        "label": "Also restore words about minors",
-        "description": "Words about minors (中学生, JK, ロリ, ...) are restored like any other word by default; only ones with several possible readings (J● can be JK/JC/JS) go to review (these words end up in organized folder names and Emby). When off they always go to review and stay masked in the title"
+        "description": "DMM's Japanese genres no longer list rape, gangbang, molester, training, hypnosis and drunk (r18dev keeps only English names). Added back when the maker site or DMM's own genres (DMM, r18dev, MGS) give them, or at least two archive sites do; a genre given by only one archive site is not added and goes to review (it can be added per item on the review page). The evidence (which sources, how strong) is kept in the restore record"
       },
       "tag_exclude_sources": {
         "label": "Sources not trusted for restored genres",
-        "description": "When adding back deleted genres, do not use these sources as evidence: genres only they give are no longer added (withdraw by source, e.g. when an archive site's genres prove unreliable). Already scraped titles need a rescrape; the Unmask tab on the review page shows how many titles each source added alone",
+        "description": "When adding back deleted genres, do not use these sources as evidence (e.g. when an archive site's genres prove unreliable). Already scraped titles need a rescrape; the Unmask tab on the review page shows how many titles each source gave a genre alone, which was therefore not added",
         "options": {
           "airav": "airav",
           "aurora": "aurora",
@@ -3986,6 +4232,14 @@
         "label": "Daily automatic backup",
         "description": "Back up the main database once a day. Backups are only added for now; move old ones away yourself (backups subfolder of the data folder)"
       },
+      "daily_other_max_gb": {
+        "label": "Size limit for daily backups of other databases (GB)",
+        "description": "0 (default) = off. Above 0, databases other than the main one (scrape records etc.) up to this size are also backed up daily; each day adds roughly their combined size (about 1-4 GB at a limit of 2). Backups before a schema upgrade are made regardless"
+      },
+      "daily_other_keep": {
+        "label": "Daily backups kept per other database",
+        "description": "0 (default) = never delete; daily backups of other databases only accumulate. N keeps the latest N per database and deletes older ones; only the daily copies made by this option are deleted, never main database or pre-upgrade backups"
+      },
       "keep_last": {
         "label": "Latest backups to keep",
         "description": "This many latest backups of each database are always kept, even over the size cap"
@@ -3997,6 +4251,14 @@
       "keep_weeks": {
         "label": "Weekly backups",
         "description": "Keep the last backup of each of this many recent weeks that have one (weeks start on Monday)"
+      },
+      "over_keep_days": {
+        "label": "Daily copies kept when over cap",
+        "description": "When the size cap forces trimming the main database, keep this many recent daily copies"
+      },
+      "over_keep_weeks": {
+        "label": "Weekly copies kept when over cap",
+        "description": "When the size cap forces trimming the main database, keep this many recent weekly copies besides the daily ones"
       },
       "max_total_gb": {
         "label": "Size cap (GB)",
@@ -4090,7 +4352,7 @@
         }
       },
       "post_order": {
-        "label": "Post order of links on the Downloads page",
+        "label": "Post order (Downloads page links and auto-download order)",
         "description": "quality_first: higher quality first (per the quality priority below), subtitles first among equal quality (default); subtitle_first: posts with subtitle files first. \"Show only the first source with results\" always keeps the subtitle files",
         "options": {
           "subtitle_first": "Subtitles first",
@@ -4125,17 +4387,33 @@
           "headless": "Headless"
         }
       },
+      "keepalive_hours": {
+        "label": "Keep-alive interval (hours)",
+        "description": "While logged in, if the forum has not been used for this many hours, open a member page once to renew the session (no search, no download). 0 = off"
+      },
+      "keepalive_idle_minutes": {
+        "label": "Minutes away before keep-alive",
+        "description": "A keep-alive run (it opens a browser window) only happens after you have been away from the computer this many minutes; the longer of this and \"Minutes away before running\" applies, and a locked or full-screen desktop still postpones. With the visible window mode, keep-alive uses an off-screen window"
+      },
+      "keepalive_retry_minutes": {
+        "label": "Keep-alive retry (minutes)",
+        "description": "If a keep-alive run does not succeed, try again after this many minutes"
+      },
       "idle_minutes": {
         "label": "Minutes away before running",
-        "description": "On Windows, Off-screen background tasks only start the browser after you have been away from the computer this many minutes: while it starts and passes the human check (about ten seconds) its window shows at the bottom-right of the screen and takes the foreground. If you are not away yet the run is postponed and retried every 15 minutes (until the next scheduled run; a manual search waits too). 0 = no minimum away time (a locked or full-screen desktop still postpones)"
+        "description": "On Windows, Off-screen background tasks only start the browser after you have been away from the computer this many minutes: while it starts and passes the human check (about ten seconds) its window shows at the bottom-right of the screen and takes the foreground. The default 0 = searches run when clicked or scheduled, without waiting for you to leave (a locked or full-screen desktop still postpones). Above 0, if you are not away yet the run is postponed and retried every 15 minutes (until the next scheduled run; a manual search waits too)"
       },
       "proxy": {
         "label": "Forum-only proxy",
         "description": "Empty = direct connection (this site is normally browsed directly)"
       },
       "cron": {
-        "label": "Scheduled search time (cron, UTC)",
-        "description": "5-field cron in UTC; the default 10 16 * * * is 00:10 Beijing time every day (the site's quota resets at 00:00 Beijing time). Not triggered while the master switch is off; changes apply immediately"
+        "label": "Scheduled search time (cron)",
+        "description": "5-field cron; whether it is local time or UTC is set by the switch below. Not triggered while the master switch is off; changes apply immediately"
+      },
+      "cron_local": {
+        "label": "Schedule in local time",
+        "description": "On: the cron is in this computer's time (follows daylight saving). Off: UTC. New installs have it on, daily at 04:00"
       },
       "stop_min_quality": {
         "label": "Minimum quality to stop tracking",
@@ -4157,6 +4435,10 @@
       "stop_require_subtitle": {
         "label": "Also require Chinese subtitles to stop",
         "description": "On = quality must be met and Chinese subtitles must be present (a subtitle file on the forum, a title that says so, or a library video with them) before tracking stops; off = quality only"
+      },
+      "window_check_seconds": {
+        "label": "Off-screen window check interval (seconds)",
+        "description": "How often the forum browser window is checked once it stays off screen. 0.08-10 s, default 0.25"
       }
     },
     "cloud115": {
@@ -4419,9 +4701,21 @@
         "label": "Folder for fetched movies",
         "description": "Movies fetched from 115 go into this local folder, one folder per number. Inside a watched library they are imported automatically; nothing can be fetched while it is empty"
       },
+      "replace_blocking_tasks": {
+        "label": "Remove old offline tasks that block a re-download",
+        "description": "When 115 says the same task is already in its download list and that task's result cannot be used: on, the old task is removed and created again (only the list record is removed, downloaded files are kept; tasks you added yourself are included); off, the transfer waits for you to confirm"
+      },
       "upload_discards": {
         "label": "Upload packs after discarding",
         "description": "Queue the packs of a discarded movie for upload to 115; when off, upload from the movie page or 115 › Transfers"
+      },
+      "read_retry_waits": {
+        "label": "Read retry waits (seconds)",
+        "description": "Waits before each resend when background tasks cannot reach 115, comma separated; the count is the number of retries. Default 5,15,45,90,180,300"
+      },
+      "repack_parallel": {
+        "label": "Parallel unpack/pack jobs",
+        "description": "How many unpack, checksum and pack jobs run at once; slower in parallel on one disk. 1-8, default 1"
       }
     },
     "access": {
@@ -4432,6 +4726,42 @@
       "allowed_hosts": {
         "label": "Allowed host names",
         "description": "Host names that may appear in the address, one per line (stops other web pages from pointing their domain at this computer). localhost, IP addresses and this computer's name need no entry; add the domain or other name you use to open Amane (e.g. behind a reverse proxy). Takes effect immediately"
+      },
+      "ui_session_days": {
+        "label": "Pairing lifetime (days)",
+        "description": "A paired browser expires after this many days without use (using it renews it)"
+      },
+      "ui_session_max": {
+        "label": "Maximum paired browsers",
+        "description": "The least recently used one is revoked beyond this number"
+      },
+      "ui_launch_nonce_seconds": {
+        "label": "Local pairing link lifetime (s)",
+        "description": "How long the pairing link opened on this computer stays valid; single use"
+      },
+      "ui_launch_interval_seconds": {
+        "label": "Minimum interval between local pairings (s)",
+        "description": "Shortest time between two launches of the pairing page"
+      },
+      "ui_pair_request_minutes": {
+        "label": "Pairing code lifetime (min)",
+        "description": "How long the 6-digit code shown on another device stays valid"
+      },
+      "ui_pending_limit": {
+        "label": "Pending pairings limit",
+        "description": "How many unused pairing links or unapproved requests may exist at once"
+      },
+      "ui_approve_max_failures": {
+        "label": "Wrong code limit",
+        "description": "Approval is locked after this many wrong codes"
+      },
+      "ui_approve_lock_minutes": {
+        "label": "Wrong code lock (min)",
+        "description": "How long approval stays locked after too many wrong codes"
+      },
+      "unattended_default_hours": {
+        "label": "Default unattended duration (hours)",
+        "description": "Preselected duration when turning on unattended mode"
       }
     },
     "ui": {
@@ -4809,6 +5139,10 @@
       "edge_hover_seconds": {
         "label": "Hover delay (seconds)",
         "description": "How long to hover before it starts flipping"
+      },
+      "min_films": {
+        "label": "Minimum titles per series",
+        "description": "A series is active once the library has this many titles; raising it does not deactivate active ones; lowering it takes effect at the next start, and activation is never reverted. 1-5, default 2"
       }
     },
     "dependencies": {
@@ -4948,6 +5282,7 @@
     "stateOn": "On",
     "stateOff": "Off",
     "undoRunning": "Undo running",
+    "undoHeld": "Undo is queued and held back",
     "disabledWithEntries": "Test mode is off, but unresolved records remain. You can still restore or clear them.",
     "summary": "{{value}} changes recorded, .amane_undo uses {{size}}",
     "libraryRow": "{{name}}: {{value}}",
@@ -4979,9 +5314,10 @@
     "residuesConfirmTitle": "Clear leftovers?",
     "residuesConfirmBody": "This permanently deletes {{value}} leftover store folders ({{size}}). It cannot be undone."
   },
+  "cornerXslistHint": "xslist can now use the corner window too; add it here if you want that",
   "apply": {
     "restart": "Takes effect after restarting Amane",
-    "next_import": "Takes effect at the next import",
+    "next_import": "Takes effect at the next check that reaches the remote, or the next import",
     "new_items": "Only affects items processed afterwards; items already processed are not redone"
   },
   "saveNote": "After saving, tasks that start later use the new settings; the remaining steps of running tasks also use them, while steps already finished keep the old settings.",
@@ -4998,6 +5334,7 @@
     "cancel": "Cancel"
   },
   "secretField": {
+    "dsnMasked": "*** in the connection string stands for the saved password: it is kept if you only change the database name. If you change the scheme, host, port, user name or parameters, replace *** with the real password.",
     "set": "Set (leave empty to keep)",
     "unset": "Not set",
     "rebind": "Address changed: enter the key again, otherwise saving is rejected",
@@ -5067,7 +5404,8 @@
     "prompt": "These settings take effect after a restart: {{names}}.",
     "later": "These settings take effect after a restart: {{names}}. Please restart Amane manually.",
     "banner_one": "{{count}} setting takes effect after a restart: {{names}}",
-    "banner_other": "{{count}} settings take effect after a restart: {{names}}"
+    "banner_other": "{{count}} settings take effect after a restart: {{names}}",
+    "unknown": "Saved, but could not tell which settings need a restart. Check the restart notice at the top of the page."
   },
   "savedHint": {
     "tasks_one": "{{count}} task is running or queued. Its next steps use the new settings; steps already finished keep the old ones.",
@@ -5075,7 +5413,8 @@
     "affected_one": "{{count}} film affected; you can redo only: {{stages}}.",
     "affected_other": "{{count}} films affected; you can redo only: {{stages}}.",
     "separator": ", ",
-    "open": "View affected films"
+    "open": "View affected films",
+    "failed": "Saved, but could not read which films and tasks are affected."
   },
   "provenance": {
     "title": "Affected films",
@@ -5192,6 +5531,7 @@
     "failed": "Task failed"
   },
   "javlibrarySync": {
+    "held": "Queued, held",
     "enabled": {
       "label": "Enable JavLibrary sync",
       "description": "When off, JavLibrary is neither read nor written, and the scheduled sync does not run"
@@ -5258,6 +5598,7 @@
         "discarded": "Discarded",
         "pack_uploaded": "Discard pack on 115",
         "deleted_marked": "Deleted film",
+        "watched_from_emby": "Watched comes from Emby and follows Emby; cannot be cleared here",
         "ledger_written": "Marked by this app"
       },
       "selectPage": "Select this page",
@@ -5297,10 +5638,14 @@
         "toLocalTitle": "Sync the account to this library?",
         "cancelRequests": "Download requests to cancel: {{total}}",
         "addRequests": "Download requests to add and pre-scrape: {{total}}",
+        "unmarkWatched": "Clear the local Watched mark on {{total}} (only marks synced from the account; Emby ones are kept)",
         "markWatched": "Titles to mark as watched here: {{total}}",
         "unmarkOwned": "Owned marks to remove from the account: {{total}}",
         "wantOwned": "Download requests to add and pre-scrape (the account's owned mark is kept): {{total}}",
-        "skip": "Differences to skip and not ask about again: {{total}}"
+        "skip": "Differences to skip and not ask about again: {{total}}",
+        "toCloudScopeTitle": "Sync this selection to the account?",
+        "toCloudScope": "{{total}} entries will be written to the JavLibrary account from the local state",
+        "toLocalScope": "Sync {{total}} entries to local"
       },
       "skippedHint": "Listed again after clearing it in the history"
     },
@@ -5330,6 +5675,7 @@
       "groupCount_other": "{{count}} records",
       "error": {
         "already": "The account already matches; nothing to write",
+        "cancel_too_late": "Already sent when you cleared it; written to the account",
         "local_changed": "The library changed after approval; not written",
         "no_request": "The download request is gone or being written; nothing done",
         "not_found": "Not found on the site",
@@ -5446,6 +5792,11 @@
     "running": "Submitted; the task is on hold until you release it on the tasks page"
   },
   "discardKeys": {
+    "saved": {
+      "title": "Did you save the exported file?",
+      "body": "Once confirmed, these keys count as exported and the old files on 115 that were waiting for them get deleted. If the file was not saved (you cancelled the save dialog), choose Cancel.",
+      "confirm": "Saved"
+    },
     "title": "Keys",
     "note": "Every password used has an id; only ids are shown. Keys in use or still used by a pack cannot be deleted.",
     "kind": {
@@ -5477,13 +5828,36 @@
       "label": "Master key",
       "file": "Choose file",
       "note": "Generate and keep the master key in Vaultwarden; the app does not store it."
-    }
+    },
+    "readFailed": "Could not read the file: {{reason}}",
+    "readFailedUnknown": "the file is unreadable"
   },
   "modelField": {
     "latest": "Latest {{line}}",
     "byClaudeCode": "Always uses the newest {{line}}, chosen by the local Claude Code; update Claude Code when a new model comes out",
     "byApi": "Always uses the newest {{line}}; the Anthropic API is asked every 6 hours which model that is",
-    "unsupported": "The current API type does not understand this name: switch to the Anthropic API or enter an exact model name"
+    "unsupported": "The current API type does not understand this name: switch to the Anthropic API or enter an exact model name",
+    "previous": "Previous {{line}}",
+    "fallbackAuto": "Previous version of the same line (automatic)",
+    "fallbackNone": "No backup",
+    "noteAuto": "On refusal or error, the previous version of the same line is used (for example Opus 5.5 when the latest is Opus 5.6)",
+    "noteAutoOther": "The main model is not a Claude model, so automatic means no backup",
+    "notePrevious": "On refusal or error, the version before the latest {{line}} is used",
+    "noteNone": "The model is not switched; refusals and errors are handled as before",
+    "sameAsPrimary": "Same as the main model, so no switch will happen"
+  },
+  "taskModels": {
+    "customFallback": "Specific backup model",
+    "custom": "Specific model",
+    "followValue": "Shared: {{value}}",
+    "tasks": {
+      "fields": "Legacy NFO field rulings",
+      "unmask": "Unmasking censored words",
+      "review_suggest": "Co-star and actor source suggestions",
+      "facet_dedup": "Duplicate catalog names",
+      "genre": "Tag category rulings",
+      "series_kind": "Series kind rulings"
+    }
   },
   "accounts": {
     "others": "Other accounts & passwords",

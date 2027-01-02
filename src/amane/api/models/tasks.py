@@ -64,6 +64,8 @@ from ...handlers import (
     PosterUpscaleResult,
     R18ImportPayload,
     R18ImportResult,
+    R18RollbackPayload,  # (fork)
+    R18RollbackResult,  # (fork)
     RecomputeResult,
     RefreshPayload,
     RefreshResult,
@@ -136,6 +138,7 @@ TaskResultPayload = Annotated[
     | CleanupResult
     | UpscaleResult
     | R18ImportResult
+    | R18RollbackResult  # (fork)
     | ActorScrapeResult
     | ActorPushResult
     | ActorOverviewTranslateResult
@@ -264,6 +267,8 @@ class TaskResponse(TaskListItem):
     """报错的程序原文 (``error`` 是给人看的一句话时才有)."""
     warnings: list[TaskWarning] = Field(default_factory=list)  # (fork)
     """任务做完了但有问题的步骤 (只在详情里给)."""
+    llm_fallbacks: str = ""  # (fork)
+    """途中换过备用型号时的一句说明 (只在详情里给)."""
 
     @field_validator("result", mode="before")
     @classmethod
@@ -312,6 +317,8 @@ class TaskCancelBy(StrEnum):  # (fork)
 
 
 class TaskBatchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # (fork) 写错键名回 422: 漏掉 task_ids 不能变成「全部任务」
+
     action: TaskBatchAction
     task_ids: list[int] | None = Field(default=None, min_length=1, max_length=1000)
     """按 ID 操作; 与 status/type 互斥."""
@@ -319,30 +326,42 @@ class TaskBatchRequest(BaseModel):
     """与列表查询同形; 未传则不限. 与 task_ids 互斥."""
     type: list[TaskType] | None = Field(default=None, min_length=1)
     """与列表查询同形; 未传则不限. 与 task_ids 互斥."""
-    by: TaskCancelBy = TaskCancelBy.USER  # (fork)
-    """仅 cancel: 谁取消的. ``user`` (默认) 记「已由用户取消」; ``system`` 记「已由系统取消（reason）」. Claude 线程 / 脚本取消必须传 ``system``."""
+    by: TaskCancelBy | None = None  # (fork)
+    """仅 cancel: 谁取消的. ``user`` 记「已由用户取消」; ``system`` 记「已由系统取消（reason）」. 不传时按请求头判: 界面请求算 ``user``, 其余算 ``system``."""
     reason: str | None = Field(default=None, max_length=100)  # (fork)
     """仅 cancel 且 ``by=system``: 取消原因 (短文本), 写进错误文案."""
     group_id: int | None = None  # (fork)
     """与 status/type 同为筛选条件, 只动这个请求分组里的任务 (任务页按请求取消); 与 task_ids 互斥."""
+    seen_ids: list[int] | None = None  # (fork)
+    """按 status/type 筛选时必填 (``GET /tasks/batch/scope`` 当时给的): 只动这些里仍符合条件的, 之后新进的不动."""
     include_descendants: bool = False  # (fork)
     """仅 cancel 且按 task_ids: 连同这些任务排队 / 运行中的后续任务 (整理、演员资料等) 一起取消 (任务页按影片勾选取消)."""
 
     @model_validator(mode="after")
     def _exclusive_scope(self) -> Self:
+        if self.task_ids is None and self.status is None and self.type is None and self.group_id is None:  # (fork)
+            raise ValueError("要指定范围: task_ids, 或 status / type / group_id; 什么都不给不按「全部任务」执行")
         if self.task_ids is not None and (self.status is not None or self.type is not None):
             raise ValueError("指定了任务就不能再按状态或类型筛选")
         if self.task_ids is not None and self.group_id is not None:  # (fork)
             raise ValueError("指定了任务就不能再指定任务组")
+        if self.task_ids is not None and self.seen_ids is not None:  # (fork)
+            raise ValueError("指定了任务就不用再给 seen_ids")
         if self.include_descendants and (self.action != TaskBatchAction.CANCEL or self.task_ids is None):  # (fork)
             raise ValueError("连子任务一起取消, 只能用于逐个指定任务时")
         return self
 
 
+class TaskBatchScope(BaseModel):
+    """(fork) 按筛选批量操作现在会涉及的任务."""
+
+    ids: list[int]
+
+
 class TaskBatchResponse(BaseModel):
     affected: int = 0
     skipped: int = 0
-    """未处理的总数 = skipped_status + 三类「后续任务」跳过 + skipped_retained (delete 时)."""
+    """未处理的总数 = skipped_status + 三类「后续任务」跳过 + skipped_retained (delete 时); retry 时另含 skipped_permanent 与 skipped_unreviewed."""
     skipped_status: int = 0
     """状态不适用该操作 (如删除排队中的任务)."""
     skipped_pending_descendants: int = 0
@@ -359,6 +378,8 @@ class TaskBatchResponse(BaseModel):
     """有刮削类任务被保留, 或 (fork) 记录还有没做完的跟进任务时的说明."""
     skipped_permanent: int = 0  # (fork)
     """仅 retry: 对象已不存在 (``error_kind=target_missing``) 的失败任务, 重试必然再失败, 已跳过; 已含在 skipped 里."""
+    skipped_unreviewed: int = 0  # (fork, R-94)
+    """仅 retry: 没记提交时看到的清单的 115 整理任务, 不许重试, 已跳过; 已含在 skipped 里. 全是这种时回 409."""
     missing: int = 0
     submitted: int = 0
     task_ids: list[int] = Field(default_factory=list)
@@ -384,6 +405,7 @@ class TaskResumeStatus(BaseModel):
     organize: int = 0
     actor_scrape: int = 0
     refresh: int = 0
+    others: dict[TaskType, int] = Field(default_factory=dict, description="一起停着的其它类型各几个")
     root_task_ids: list[int] = Field(default_factory=list, description="涉及的根任务 id (升序)")
 
 
@@ -486,10 +508,14 @@ class ScrapeRequest(BaseModel):
                     refetch_images=ScrapePart.images in self.parts,  # (fork)
                 )
             parsed = parse_file_info(media.path)
-            assert parsed.number is not None
+            # (fork) 库里这个文件的番号优先 (用户可经 PATCH /media 改过), 没有才用文件名解析出的.
+            number = (media.number or "").strip() or (parsed.number or "").strip()
+            if not number:
+                raise HTTPException(status_code=422, detail=f"媒体文件 {self.media_id} 认不出番号, 请填番号后再刮削")
+            renumbered = number.casefold() != (parsed.number or "").casefold()
             return ScrapePayload(
-                number=parsed.number,
-                content_type=self.content_type or parsed.content_type,
+                number=number,
+                content_type=self.content_type or (infer_content_type(number) if renumbered else parsed.content_type),
                 media_file_id=self.media_id,
                 use_cache=self.use_cache,
                 legacy_nfo=self.legacy_nfo,
@@ -581,6 +607,17 @@ class R18ImportSubmission(StrictSubmission, R18ImportPayload):
     type: Literal["r18_import"]
 
 
+class R18ImportRoutineSubmission(StrictSubmission):  # (fork)
+    """定时任务里的 r18 导入: 只有 ``force``. 「现在导入」与「查不到也换库」是人看过之后的决定, 只能手动提交."""
+
+    type: Literal["r18_import"]
+    force: bool = False
+
+
+class R18RollbackSubmission(StrictSubmission, R18RollbackPayload):  # (fork)
+    type: Literal["r18_rollback"]
+
+
 class RescrapeSubmission(StrictSubmission, RescrapePayload):
     type: Literal["rescrape"]
 
@@ -632,6 +669,7 @@ class NfoTagRepairSubmission(ConfirmAllSubmission, NfoTagRepairPayload):
 
 class GenreCanonicalizeSubmission(ConfirmAllSubmission, GenreCanonicalizePayload):
     type: Literal["genre_canonicalize"]
+    sync_nfo: bool = Field(default=True, description=_SYNC_NFO_FIELD)  # (fork) 用户发起的默认照旧同步
 
     def _whole_library(self) -> bool:
         return self.tags is None
@@ -690,6 +728,7 @@ TaskSubmission = Annotated[
     | CleanupSubmission
     | UpscaleSubmission
     | R18ImportSubmission
+    | R18RollbackSubmission  # (fork)
     | ActorScrapeSubmission
     | ActorPushSubmission
     | ActorOverviewTranslateSubmission
@@ -713,7 +752,7 @@ TaskSubmission = Annotated[
 RoutineSubmission = Annotated[
     CleanupSubmission
     | UpscaleSubmission
-    | R18ImportSubmission
+    | R18ImportRoutineSubmission  # (fork)
     | RescrapeSubmission
     | SemanticIndexSubmission
     | SeriesRefreshSubmission

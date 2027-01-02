@@ -15,9 +15,14 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from .. import failures
 from ..media.nfo_marks import FileMarksNfoOutcome
-from ._common import LibraryTaskLocks, judge_external_subtitle
-from .file_marks import FileMarksItem, auto_marks_ineligible_reason, update_file_marks
+from ._common import (
+    LibraryTaskLocks,
+    judge_external_subtitle,
+    stalled_postpone,  # (fork, Q425)
+)
+from .file_marks import ALERT_GROUP, FileMarksItem, auto_marks_ineligible_reason, update_file_marks
 from .hot_source import HotSource
 from .models import FileMarksImageOutcome, FileMarksPayload, FileMarksTaskResult
 from .protocol import TaskHandler, TaskResult
@@ -87,6 +92,8 @@ class FileMarksHandler(TaskHandler[FileMarksPayload, FileMarksTaskResult]):
         if library is None:
             return self._skipped(payload, "所属媒体库不存在", path=media.path)
 
+        if waiting := await stalled_postpone(self._repo, [media.library_id]):  # (fork, Q425)
+            return waiting
         async with AsyncExitStack() as stack:
             # 与整理 / 删除 / 手动更新文件标记同一把库锁; 任务里等锁, 不像手动接口那样直接 409.
             assert library.id is not None
@@ -160,7 +167,15 @@ class FileMarksHandler(TaskHandler[FileMarksPayload, FileMarksTaskResult]):
         )
         if failed:
             # 失败的任务可在任务页重试 (按同样的载荷重新排, 重新检测字幕).
-            return TaskResult(success=False, result=result, error="；".join(item.notes) or "更新文件标记失败")
+            error = "；".join(item.notes) or "更新文件标记失败"
+            failures.item(  # (fork, Q556)
+                ALERT_GROUP,
+                item.id,
+                "{n} 个视频的文件标记没更新成",
+                f"{item.path}: {error}",
+                hint="下次扫描媒体库时自动补做; 也可在片库里选中后点「更新文件标记」",
+            )
+            return TaskResult(success=False, result=result, error=error)
         return TaskResult(success=True, result=result)
 
     @staticmethod

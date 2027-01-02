@@ -24,8 +24,14 @@ from ..library.subtitle_judgement import SubtitleOutcome, is_read_error
 from ..media.video_probe import probe_video_size
 from ..parsing import effective_definition, parse_file_info
 from ..utils.path import nfc_path, path_is_under, path_key
-from ..utils.threads import in_thread, path_is_dir
-from ._common import ExternalSubtitleState, judge_external_subtitle, path_number, register_media_file
+from ..utils.threads import path_is_dir, read_in_thread
+from ._common import (
+    ExternalSubtitleState,
+    find_moved_row,
+    judge_external_subtitle,
+    path_number,
+    register_media_file,
+)
 from .duration_review import check_durations
 from .file_marks import auto_marks_ineligible_reason
 from .missing_files import RemovalBasis, judge_missing
@@ -121,7 +127,7 @@ def subtitle_rules_changed(previous: Mapping[str, Any] | None, current: Mapping[
     return "extensions" in previous and previous["extensions"] != current.get("extensions")
 
 
-@in_thread
+@read_in_thread
 def _is_ruled_out(path: Path, scope: Path, scan: LibraryScan) -> bool:
     """文件还在、扫描 ``scope`` 却没命中: 是不是被库规则, 或遍历不进入的目录排除的."""
     if scan.classify(path) is not LibraryFileKind.MEDIA:
@@ -258,6 +264,20 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
                         write = await self._repo.update_media_file_path(old.id, str(file_path))
                         if write.updated is not None:
                             existing_by_path[file_key] = write.updated
+                    if file_key not in existing_by_path:
+                        # (fork, Q506) 换了目录的同一个文件: 改原来那一行的路径, 不删一行建一行.
+                        old = await find_moved_row(self._repo, library, file_path, hit.size)
+                        if old is not None:
+                            assert old.id is not None
+                            write = await self._repo.update_media_file_path(old.id, str(file_path))
+                            if write.updated is not None:
+                                existing_by_path[file_key] = write.updated
+                                existing = [f for f in existing if f.id != old.id]  # 已不在原路径, 不参与下面的移除
+                                if old.metadata_id is not None:
+                                    duration_changed.add(old.metadata_id)  # 副本分组看目录: 换目录后重判片长
+                                logger.info(
+                                    "moved file followed", src=old.path, dest=str(file_path), media_file_id=old.id
+                                )
                     if file_key not in existing_by_path:
                         media = await register_media_file(
                             self._repo, payload.library_id, file_path, library=library, scan_hit=hit
@@ -481,6 +501,30 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
             False,
         )
 
+    async def _pending_file_marks(
+        self, media: MediaFile, state: ExternalSubtitleState, library: Library
+    ) -> FileMarksPayload | None:
+        """(fork, Q556) 上次该改的文件标记没改成 (任务失败、取消、扫描或任务被强杀): 按库里现在的值补排."""
+        config = self._file_marks
+        if config is None or not config.auto_update or media.id is None:
+            return None
+        if subtitle_detection_disabled(state.judgement):
+            return None
+        if await auto_marks_ineligible_reason(self._repo, media, library) is not None:
+            return None
+        if await self._repo.active_exclusive_ids((TaskType.FILE_MARKS,), "media_file_id", [media.id]):
+            return None
+        current = media.has_subtitle
+        files = chinese_subtitle_files(media.subtitle_judgement)
+        logger.info("auto file marks queued again", media_file_id=media.id, path=media.path, current=current)
+        return FileMarksPayload(
+            media_file_id=media.id,
+            previous=not current,
+            current=current,
+            subtitle_files=files,
+            reason="上次的文件标记没更新成, 补做",
+        )
+
     async def _sync_media_file(
         self,
         media: MediaFile,
@@ -506,6 +550,11 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
                 marks.deferred += 1
             else:
                 updates.update(changes)
+                if mark is not None:  # (fork, Q556) 和新值一起落库: 任务没做成时下次扫描看得出要补
+                    updates["file_marks_pending"] = True
+                elif media.file_marks_pending and (mark := await self._pending_file_marks(media, state, library)):
+                    marks.payloads.append(mark)
+                    mark = None
         if media.size != hit.size and (hit.size is not None or hit.path.suffix.lower() in POINTER_EXTENSIONS):
             updates["size"] = hit.size
         if media.video_height is None or "size" in updates:

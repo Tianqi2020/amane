@@ -11,6 +11,7 @@ import structlog
 from fastapi import APIRouter, HTTPException, Query, Response
 
 from ...crawlers.registry import registry
+from ...crawlers.sites.javlibrary import JavLibraryCrawler
 from ...db import TaskStatus
 from ...db.models import TaskType
 from ...db.repos import DecisionRow
@@ -19,10 +20,19 @@ from ...downloads.service import DownloadService
 from ...handlers import JavlibrarySyncPayload, JavlibrarySyncResult
 from ...javlibrary_sync import gateway as sync_gateway
 from ...javlibrary_sync.codes import fold_key
-from ...javlibrary_sync.diffs import ALLOWED, CLOUD_WRITES, DiffAction, DiffCategory, Marks
-from ...javlibrary_sync.review import DiffRow, decide, review, sync_all_writes, with_details
+from ...javlibrary_sync.diffs import CLOUD_WRITES, DiffAction, DiffCategory, Marks
+from ...javlibrary_sync.review import (
+    DiffRow,
+    StaleDiffs,
+    actions_for,
+    decide,
+    review,
+    snapshot,
+    sync_all_writes,
+    with_details,
+)
 from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
-from ..deps import ConfigDep, RepoDep
+from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models.javlibrary_sync import (
     AccountWriteCounts,
     DecisionGroup,
@@ -42,6 +52,7 @@ from ..models.javlibrary_sync import (
     WantedItem,
     WantedListResponse,
 )
+from ..support.queued_held import queued_held
 
 logger = structlog.get_logger()
 
@@ -65,6 +76,7 @@ _NOTE_LABELS = {
     "pack_uploaded": "弃置包已传 115",
     "deleted_marked": "删过的片 (有删除归档)",
     "ledger_written": "以前由本软件标过",
+    "watched_from_emby": "看过来自 Emby, 随 Emby 变",
 }
 
 
@@ -73,7 +85,7 @@ def _base_url(config: ConfigDep) -> str:
     if site is not None and site.base_url:
         return site.base_url.rstrip("/")
     cls = registry.get(SITE)
-    return cls.profile().base_url.rstrip("/") if cls is not None else "https://www.javlibrary.com"
+    return (cls or JavLibraryCrawler).profile().base_url.rstrip("/")  # (fork) 地址只写在站点类里
 
 
 async def _last_runs(repo: RepoDep) -> tuple[JavlibrarySyncLastRun | None, JavlibrarySyncLastRun | None]:
@@ -98,7 +110,7 @@ async def _last_runs(repo: RepoDep) -> tuple[JavlibrarySyncLastRun | None, Javli
 
 
 @router.get("/status")
-async def javlibrary_sync_status(repo: RepoDep, config: ConfigDep) -> JavlibrarySyncStatus:
+async def javlibrary_sync_status(repo: RepoDep, config: ConfigDep, runtime: RuntimeDep) -> JavlibrarySyncStatus:
     cfg = config.hot.javlibrary_sync
     active = await repo.find_tasks(statuses=_ACTIVE, task_types=[TaskType.JAVLIBRARY_SYNC])
     # 运行时界面每几秒拉一次: 不做差异比对, 账号清单时间直接读快照
@@ -108,14 +120,15 @@ async def javlibrary_sync_status(repo: RepoDep, config: ConfigDep) -> Javlibrary
         enabled=cfg.enabled,
         cron=cfg.cron,
         running=bool(active),
+        held=queued_held(active, runtime, config),
         write_locked=not sync_gateway.FAVORITE_TYPE_VERIFIED,
         test_mode=config.hot.test_mode.enabled,
-        ledger_total=len(await repo.javlibrary_ledger()),
+        ledger_total=await repo.javlibrary_ledger_count(),
         wanted_count=await repo.javlibrary_wanted_count(),
         cloud_read_at=await repo.javlibrary_remote_read_at() if found is None else found.read_at,
         emby_configured=config.hot.media_server.enabled,
         diff_total=None if found is None else len(found.rows),
-        pending_total=len(await repo.javlibrary_decisions([DECISION_PENDING])),
+        pending_total=await repo.javlibrary_decision_count(DECISION_PENDING),
         last_run=last_run,
         last_emby=last_emby,
     )
@@ -164,13 +177,14 @@ def _diff_item(row: DiffRow, base: str) -> DiffItem:
         url=f"{base}/cn/?v={row.video_code}" if row.video_code else None,
         notes=list(row.notes),
         skipped=row.skipped,
-        actions=sorted(ALLOWED[row.category], key=list(DiffAction).index),
+        actions=sorted(actions_for(row), key=list(DiffAction).index),
     )
 
 
 @router.get("/diffs")
 async def javlibrary_diffs(
     repo: RepoDep,
+    runtime: RuntimeDep,
     config: ConfigDep,
     category: DiffCategory | None = None,
     include_skipped: bool = False,
@@ -187,7 +201,11 @@ async def javlibrary_diffs(
             actionable[row.category] += 1
     rows = [r for r in found.rows if category is None or r.category is category]
     # 只给当前页取片名与辅助信息
-    page = await with_details(repo, found.local, rows[offset : offset + limit]) if found.local else []
+    page = (
+        await with_details(repo, found.local, rows[offset : offset + limit], archive=runtime.deleted_archive)
+        if found.local
+        else []
+    )
     base = _base_url(config)
     pending = await repo.javlibrary_decisions([DECISION_PENDING])
     return DiffListResponse(
@@ -196,6 +214,11 @@ async def javlibrary_diffs(
         total=len(rows),
         counts=counts,
         actionable=actionable,
+        clearable_watched=sum(
+            1
+            for r in found.rows
+            if r.category is DiffCategory.WATCHED_LOCAL_ONLY and not r.skipped and DiffAction.TO_LOCAL in actions_for(r)
+        ),
         pending_total=len(pending),
         pending_writes=len(
             {
@@ -204,6 +227,10 @@ async def javlibrary_diffs(
             }
         ),
         sync_all=AccountWriteCounts(**asdict(sync_all_writes(found.rows))),
+        snapshots={  # (fork)
+            "all": snapshot(found.rows),
+            **{c.value: snapshot(found.rows, c) for c in DiffCategory},
+        },
     )
 
 
@@ -219,10 +246,10 @@ def _csv_cell(text: str) -> str:
 
 @router.get("/diffs.csv", response_class=Response, responses={200: {"content": {"text/csv": {}}}})
 async def javlibrary_diffs_csv(
-    repo: RepoDep, category: DiffCategory | None = None, include_skipped: bool = False
+    repo: RepoDep, runtime: RuntimeDep, category: DiffCategory | None = None, include_skipped: bool = False
 ) -> Response:
     """差异列表导出 (UTF-8 带 BOM, 表格软件直接打开不乱码)."""
-    found = await review(repo, include_skipped=include_skipped)
+    found = await review(repo, include_skipped=include_skipped, archive=runtime.deleted_archive)
     out = io.StringIO()
     writer = csv.writer(out)
     writer.writerow(["番号", "类别", "本地状态", "账号状态", "片名", "站内编号", "辅助信息", "决定"])
@@ -256,13 +283,19 @@ async def decide_diffs(req: DecisionRequest, repo: RepoDep, config: ConfigDep) -
     """记下用户的决定并做本地动作; 要写账号的排进待办, 由下一次同步任务执行."""
     if sum((req.items is not None, req.category is not None, req.all)) != 1:
         raise HTTPException(status_code=422, detail="items / category / all 三选一")
-    result = await decide(
-        repo,
-        DownloadService(repo, lambda: config.hot.forum),
-        req.action,
-        items=[(ref.number, ref.category) for ref in req.items] if req.items is not None else None,
-        category=req.category,
-    )
+    if req.items is None and req.seen is None:  # (fork)
+        raise HTTPException(status_code=422, detail="整类 / 全部决定要带上看到的清单版本 (seen)")
+    try:
+        result = await decide(
+            repo,
+            DownloadService(repo, lambda: config.hot.forum),
+            req.action,
+            items=[(ref.number, ref.category) for ref in req.items] if req.items is not None else None,
+            category=req.category,
+            seen=req.seen,
+        )
+    except StaleDiffs as exc:  # (fork)
+        raise HTTPException(status_code=409, detail="差异清单在你看过之后变了, 请看过新清单再决定") from exc
     return DecisionResponse(
         batch_id=result.batch_id,
         recorded=result.recorded,
@@ -326,7 +359,7 @@ async def decision_history(
             for key, items in page
         ],
         total=len(groups),
-        pending_total=len(await repo.javlibrary_decisions([DECISION_PENDING])),
+        pending_total=await repo.javlibrary_decision_count(DECISION_PENDING),
     )
 
 

@@ -41,8 +41,8 @@ def _hot() -> HotSettings:
     return hot
 
 
-def _meta(plot: str = PLOT) -> AggregatedMetadata:
-    return AggregatedMetadata(number="TST-001", plot=plot, actors=[FilmActor(name="香坂紗梨")])
+def _meta(plot: str = PLOT, actor: str = "香坂紗梨") -> AggregatedMetadata:
+    return AggregatedMetadata(number="TST-001", plot=plot, actors=[FilmActor(name=actor)])
 
 
 class _Actor:
@@ -87,6 +87,7 @@ async def _run(
     translator: LLMTranslator,
     *,
     plot: str = PLOT,
+    actor: str = "香坂紗梨",
     prior_plots: tuple[str, ...] = (PLOT,),
     source_plot: str | None = PLOT,
     plot_records: dict[str, PriorTranslation] | None = None,
@@ -96,7 +97,7 @@ async def _run(
     retried: int = 0,
 ) -> tuple[AggregatedMetadata, list[str]]:
     hot = _hot()
-    meta = _meta(plot)
+    meta = _meta(plot, actor)
     failed = await _handler(repo, resource_store)._translate_metadata(
         meta,
         hot.scraping.field_language,
@@ -595,3 +596,141 @@ async def test_offline_without_a_new_translation_reports_needs_model(
     # 不沿用作废的旧译: 这一步留原文、记「需要模型」, 库里的中文由 ``handle`` 保住 (见 test_offline_adopt_fixes)
     assert meta.plot == PLOT and failed == [str(MetadataField.PLOT)]
     assert f"translate:{MetadataField.PLOT}" in gate.needs_model
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("existing", "recorded", "kept"),
+    [
+        (STORED, PLOT, True),
+        ("与她『さり』一起出门。在车站前碰头, 一直待到 25 点。", PLOT, False),  # 译后检查不过: 照旧重译
+        (STORED, "別の原文。", False),  # 记录是另一份原文的 (原文变了): 照旧重译
+    ],
+)
+async def test_term_table_growth_does_not_retranslate(
+    repo: Repository,
+    resource_store: ResourceStore,
+    cache: TranslationCache,
+    existing: str,
+    recorded: str,
+    kept: bool,
+) -> None:
+    """(fork, A-04) 术语表多了名字, 送翻译的写法变了、缓存查不到: 原文没变、旧译文过得了检查就保留."""
+    model = CountingModel("与她『⟦T1⟧』一起出门, 在车站前碰头, 一直待到傍晚。")
+    translator = LLMTranslator(model.model(), cache, rate_limit=1000)
+    key = hashlib.sha256(recorded.encode("utf-8")).hexdigest()  # 旧术语表没换占位符时的写法
+    record = PriorTranslation(output=CACHED_RESTORED, model="m", basis=BASIS_OBSERVED, translated_at=None)
+
+    meta, _ = await _run(repo, resource_store, translator, existing_plot=existing, plot_records={key: record})
+
+    assert (model.calls == 0 and meta.plot == existing) is kept
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("actor", "plot", "sent_before", "existing", "kept"),
+    [
+        # 两处名字译文都保住: 按以前的写法认出记录, 保留
+        (
+            "りん",
+            "町田がりんを襲い、りんは泣いた。",
+            "町田がりんを襲い、⟦T1⟧は泣いた。",
+            "町田袭击了りん, りん哭了。",
+            True,
+        ),
+        ("ゆり", "名前はゆり。", "名前はゆり。", "她名叫百合。", False),  # 现在查得出名丢了: 重译
+    ],
+)
+async def test_name_after_kanji_and_particle_keeps_only_translations_that_kept_it(
+    repo: Repository,
+    resource_store: ResourceStore,
+    cache: TranslationCache,
+    actor: str,
+    plot: str,
+    sent_before: str,
+    existing: str,
+    kept: bool,
+) -> None:
+    """(fork, A-04) 汉字加助词后的名现在换占位符, 按以前的写法记的记录走整条保留路径."""
+    model = CountingModel("她名叫⟦T1⟧。")
+    translator = LLMTranslator(model.model(), cache, rate_limit=1000)
+    key = hashlib.sha256(sent_before.encode("utf-8")).hexdigest()
+    record = PriorTranslation(output=existing, model="m", basis=BASIS_OBSERVED, translated_at=None)
+
+    meta, _ = await _run(
+        repo,
+        resource_store,
+        translator,
+        plot=plot,
+        actor=actor,
+        prior_plots=(plot,),
+        source_plot=plot,
+        existing_plot=existing,
+        plot_records={key: record},
+    )
+
+    assert (model.calls == 0 and meta.plot == existing) is kept
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("existing", "source_plot", "kept"),
+    [
+        (CACHED_RESTORED, PLOT, True),
+        (STORED, PLOT, False),  # (fork, Q570) 缓存按原文命中, 用缓存那份 (与术语表没变时一样); 存量由一次性迁移钉住
+        ("与她『さり』一起出门。在车站前碰头, 一直待到 25 点。", PLOT, False),  # 译后检查不过
+        (STORED, None, False),  # 说不清原文变没变: 缓存行不分片, 不认
+    ],
+)
+async def test_term_table_growth_with_only_a_cache_row(
+    repo: Repository,
+    resource_store: ResourceStore,
+    cache: TranslationCache,
+    existing: str,
+    source_plot: str | None,
+    kept: bool,
+) -> None:
+    """(fork, A-04) 第二层没有记录、缓存里只有旧写法那一行: 同样保留."""
+    model = CountingModel("与她『⟦T1⟧』一起出门, 在车站前碰头, 一直待到傍晚。")
+    translator = LLMTranslator(model.model(), cache, rate_limit=1000)
+    await _seed(cache, PLOT, CACHED_RESTORED, BASIS_OBSERVED)
+
+    meta, _ = await _run(repo, resource_store, translator, existing_plot=existing, source_plot=source_plot)
+
+    assert (model.calls == 0 and meta.plot == existing) is kept
+    assert model.calls == 0  # 缓存按原文认得到, 哪种情况都不重新问模型
+
+
+@pytest.mark.asyncio
+async def test_translation_missing_an_angle_word_is_not_kept(
+    repo: Repository, resource_store: ResourceStore, cache: TranslationCache
+) -> None:
+    """(fork, Q528) 记录里有 <Das>、库里那份缺了: 按缓存重新取."""
+    model = CountingModel("不应调用")
+    translator = LLMTranslator(model.model(), cache, rate_limit=1000)
+    output = CACHED + "<Das>"
+    await _seed(cache, _sent(), output, BASIS_OBSERVED)
+    key = hashlib.sha256(_sent().strip().encode("utf-8")).hexdigest()
+    record = PriorTranslation(output=output, model="m", basis=BASIS_OBSERVED, translated_at=None)
+
+    meta, _ = await _run(repo, resource_store, translator, existing_plot=CACHED_RESTORED, plot_records={key: record})
+
+    assert meta.plot == CACHED_RESTORED + "<Das>" and model.calls == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("existing", [STORED, CACHED_RESTORED])
+async def test_old_form_record_counts_when_source_snapshot_is_unknown(
+    repo: Repository, resource_store: ResourceStore, cache: TranslationCache, existing: str
+) -> None:
+    """(fork, A-04) 来源快照对不上原文 (带宣传套话、打码还原): 旧写法的记录照样证明这份原文译过."""
+    model = CountingModel("与她『⟦T1⟧』一起出门, 在车站前碰头, 一直待到傍晚。")
+    translator = LLMTranslator(model.model(), cache, rate_limit=1000)
+    key = hashlib.sha256(PLOT.encode("utf-8")).hexdigest()
+    record = PriorTranslation(output=CACHED_RESTORED, model="m", basis=BASIS_OBSERVED, translated_at=None)
+
+    meta, _ = await _run(
+        repo, resource_store, translator, existing_plot=existing, source_plot=None, plot_records={key: record}
+    )
+
+    assert model.calls == 0 and meta.plot == existing

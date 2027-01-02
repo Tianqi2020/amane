@@ -32,6 +32,24 @@ const list = {
   cleanup_enabled: true,
 };
 
+async function showList(warnings: object[]) {
+  apiClient.setConfig({
+    baseUrl: "http://localhost",
+    fetch: (async () =>
+      new Response(JSON.stringify({ ...list, warnings }), {
+        headers: { "content-type": "application/json" },
+      })) as typeof fetch,
+  });
+  await renderAt(
+    "/page",
+    <QueryClientProvider client={new QueryClient()}>
+      <MantineProvider>
+        <BackupDetails />
+      </MantineProvider>
+    </QueryClientProvider>,
+  );
+}
+
 async function refusedWith(code: string) {
   apiClient.setConfig({
     baseUrl: "http://localhost",
@@ -69,6 +87,18 @@ describe("备份页: 被拒的原因", () => {
       await refusedWith(code);
       expect(await screen.findByText(new RegExp(words))).toBeTruthy();
       expect(screen.queryByText(code)).toBeNull();
+    });
+  }
+});
+
+describe("备份页: 超上限的提醒写出至少需要多少", () => {
+  const warning = { target: "20 GB", table: "", before: 0, at: null, recorded: 0 };
+
+  for (const code of ["over_limit", "main_over"]) {
+    it(`${code} 向上取到 0.1 GB`, async () => {
+      await i18n.changeLanguage("zh-CN");
+      await showList([{ ...warning, code, after: 20 * 1024 ** 3 + 1 }]);
+      expect(await screen.findByText(/至少需要 20\.1 GB/)).toBeTruthy();
     });
   }
 });

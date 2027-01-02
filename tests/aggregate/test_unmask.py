@@ -24,18 +24,16 @@ from amane.aggregate.unmask import (
     mask_runs,
     original_sha256,
     swap_masked_sources,
-    unmask_metadata,
-    unmask_text,
     unresolved_masks,
     wildcard_either,
     wildcard_equal,
 )
 from amane.enums import MetadataField
+from tests.aggregate.unmask_picks import unmask_metadata, unmask_text
 
 S = UnmaskStatus
 M = UnmaskMethod
 DEFAULT = UnmaskOptions()
-MINOR_OFF = UnmaskOptions(minor_words=False)
 
 
 @pytest.mark.parametrize(
@@ -374,54 +372,6 @@ def test_legacy_nfo_guess_uses_plain_source() -> None:
     assert (span.method, span.sources, span.reason) == (M.SOURCE, {"official": "姦"}, "旧 NFO 补的是「制」")
 
 
-@pytest.mark.parametrize(
-    ("options", "value", "others", "restored", "status", "suggestion"),
-    [
-        # 涉及未成年的词: 默认照常还原; 关闭 minor_words 时词表与来源明文都不自动填, 留给人定.
-        (MINOR_OFF, "中●生の娘", {}, "中●生の娘", S.REVIEW, "学"),
-        (MINOR_OFF, "J●制服", {"javbus": "JK制服"}, "J●制服", S.REVIEW, "K"),
-        (DEFAULT, "中●生の娘", {}, "中学生の娘", S.APPLIED, None),
-        (DEFAULT, "J●制服", {"javbus": "JK制服"}, "JK制服", S.APPLIED, None),
-        # 首字母打码的 JC / JS (r18dev 里「●C」「●S」) 与男子中生 / 男子高生: 关闭时同样留给人定.
-        (MINOR_OFF, "元●Cの娘", {}, "元●Cの娘", S.REVIEW, "J"),
-        (MINOR_OFF, "現役●Sの娘", {}, "現役●Sの娘", S.REVIEW, "J"),
-        (MINOR_OFF, "男子中●と", {}, "男子中●と", S.REVIEW, "生"),
-        (DEFAULT, "元●Cの娘", {}, "元JCの娘", S.APPLIED, None),
-        # 不涉及的词照常; 「●S」前是汉字时是别的词 (陵辱SEX), 不当 JS.
-        (MINOR_OFF, "痴●電車", {}, "痴漢電車", S.APPLIED, None),
-        (MINOR_OFF, "恫喝陵●SEX", {}, "恫喝陵辱SEX", S.APPLIED, None),
-    ],
-)
-def test_minor_words(
-    options: UnmaskOptions,
-    value: str,
-    others: dict[str, str],
-    restored: str,
-    status: UnmaskStatus,
-    suggestion: str | None,
-) -> None:
-    got, [span] = unmask_text(value, others, options)
-    assert (got, span.status, span.suggestion) == (restored, status, suggestion)
-    if status is S.REVIEW:
-        assert "未成年" in span.reason
-
-
-@pytest.mark.parametrize(
-    ("value", "others", "method", "word"),
-    [
-        ("中●生の娘", {}, M.LEXICON, "中学生"),
-        ("小●生の娘", {}, M.CONTEXT, "小学生"),
-        ("中●生の娘", {"javbus": "中学生の娘"}, M.SOURCE, "中学生"),
-    ],
-)
-def test_minor_words_every_path(value: str, others: dict[str, str], method: UnmaskMethod, word: str) -> None:
-    """关闭 minor_words 时, 词表唯一、上下文、来源明文三条路径定下的未成年词都进审核, 不改原值."""
-    got, [span] = unmask_text(value, others, MINOR_OFF)
-    assert (got, span.status, span.method, span.fill) == (value, S.REVIEW, method, None)
-    assert span.suggestion == "学"
-    assert f"「{word}」" in span.reason
-
-
 def test_unattested_pattern_goes_to_review() -> None:
     """词表补字只认 r18dev 全库标题里出现够 ``MIN_ATTESTED`` 部的打码样式: 「●馴染」只出现过一部, 留给人定."""
     got, [span] = unmask_text("近所に住む○馴染みのお兄ちゃん", {}, DEFAULT)
@@ -458,7 +408,7 @@ def test_kyou_left_context_blocks_punctuation_rule() -> None:
 
 
 # --- 还原不了时换来源 ---
-# 用例借「女子●生とJ●」造出还原不了的打码: 关掉 minor_words, 来源明文也不自动填.
+# 用例借「女子●生とJ●」造出还原不了的打码: 两处都有几个词能填, 原位还原这一步不给别的来源.
 
 _TITLE = MetadataField.TITLE
 _PLOT = MetadataField.PLOT
@@ -471,7 +421,7 @@ def _swap(
     accept: object = lambda field, text: True,
     **kwargs: object,
 ):
-    unmasked = unmask_metadata(meta, raw, MINOR_OFF)
+    unmasked = unmask_metadata(meta, {}, DEFAULT)
     return unmasked, *swap_masked_sources(meta, raw, unmasked, candidates, accept, **kwargs)  # type: ignore[arg-type]
 
 
@@ -527,7 +477,7 @@ def test_swap_never_uses_local_nfo_as_a_chain_candidate() -> None:
     assert swaps == [] and meta.title == "女子●生とJ●" and remaining
 
     meta = _masked_meta()
-    unmasked = unmask_metadata(meta, raw, MINOR_OFF)
+    unmasked = unmask_metadata(meta, {}, DEFAULT)
     _, swaps = swap_masked_sources(meta, raw, unmasked, {_TITLE: ["official"]}, lambda f, t: True)
     assert swaps == [] and meta.title == "女子●生とJ●"
 
@@ -535,7 +485,7 @@ def test_swap_never_uses_local_nfo_as_a_chain_candidate() -> None:
 def test_swap_limits_fields() -> None:
     raw = {"official": {"title": "女子●生とJ●"}, "javbus": {"title": "女子高生とJK"}}
     meta = _masked_meta()
-    unmasked = unmask_metadata(meta, raw, MINOR_OFF)
+    unmasked = unmask_metadata(meta, {}, DEFAULT)
     # fields 不含标题: 不换.
     _, swaps = swap_masked_sources(meta, raw, unmasked, {_TITLE: ["javbus"]}, lambda f, t: True, fields=[_PLOT])
     assert swaps == [] and meta.title == "女子●生とJ●"
@@ -632,14 +582,15 @@ def test_unresolved_masks_counts_review_spans_only() -> None:
 @pytest.mark.parametrize(
     ("value", "others", "restored", "status"),
     [
-        # 默认: 只有一种结果的未成年词照常还原 (用户 12-10: 只有多种意思才审).
+        # 只有一种结果的照常还原 (用户 12-10: 只有多种意思才审).
         ("中●生の娘", {}, "中学生の娘", S.APPLIED),
+        ("元●Cの娘", {}, "元JCの娘", S.APPLIED),
         ("J●制服", {"javbus": "JK制服"}, "JK制服", S.APPLIED),
         # 几个词都能填 (JK / JC / JS) 仍进审核.
         ("J●のお姉さん", {}, "J●のお姉さん", S.REVIEW),
     ],
 )
-def test_minor_words_default_restores_unique(
+def test_school_age_words_restore_like_others(
     value: str, others: dict[str, str], restored: str, status: UnmaskStatus
 ) -> None:
     got, [span] = unmask_text(value, others, DEFAULT)
@@ -762,7 +713,7 @@ def test_swap_alignment_applies_to_plot_too() -> None:
         "official": {"plot": "痴漢電車に乗った。"},  # 后半句被删
         "javdb": {"plot": "痴漢電車に乗った。女子高生とJK"},
     }
-    unmasked = unmask_metadata(meta, raw, MINOR_OFF)
+    unmasked = unmask_metadata(meta, {}, DEFAULT)
     _, swaps = swap_masked_sources(meta, raw, unmasked, {_PLOT: ["dmm", "official", "javdb"]}, lambda f, t: True)
     assert [s.replacement for s in swaps] == ["javdb"]
 
@@ -854,17 +805,10 @@ def test_evidence_must_be_unique_and_in_candidates(pool: dict[str, str]) -> None
     assert out == "●さの残る笑顔" and span.status is S.REVIEW and span.method is None
 
 
-def test_evidence_skips_separator_masks_and_respects_minor_setting() -> None:
+def test_evidence_skips_separator_masks() -> None:
     # × 多半是分隔符: 不用证据去填.
     out, _ = unmask_text("人妻×ギャル", {}, DEFAULT, pool={"dmm.plot": "人妻xギャル"})
     assert out == "人妻×ギャル"
-    # 关了「涉及未成年的词也还原」: 证据拼出这类词 (女子校生 不在 minor 里时才照填) 时按设置留给人定.
-    lex = load_lexicon()
-    minor = next(iter(lex.minor), None)
-    if minor is not None and len(minor) >= 3:
-        masked = minor[0] + "●" + minor[2:]
-        out, [span] = unmask_text(masked, {}, MINOR_OFF, pool={"a.b": "前" + minor + "後"})
-        assert span.status is not S.APPLIED or span.method is not M.EVIDENCE
 
 
 def test_evidence_pool_excludes_nfo_rescue_and_own_value() -> None:

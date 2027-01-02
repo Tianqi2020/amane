@@ -8,10 +8,11 @@ import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 import pytest_asyncio
+from structlog.testing import capture_logs
 
 from amane.app.alerts import AlertBoard
 from amane.concurrency import detached
@@ -46,7 +47,7 @@ from .conftest import Unkillable, stuck_stat
 
 if TYPE_CHECKING:
     import threading
-    from collections.abc import Callable
+    from collections.abc import Callable, MutableMapping
 
     from amane.db.repository import Repository
 
@@ -431,9 +432,11 @@ async def test_a_finished_one_starts_over(bench: Bench, tmp_path: Path, case: st
     )
     await bench.service.pause()
     [job] = await bench.repo.add_transcode_jobs([row])
-    assert await bench.service.retry(job.id or 0, restart=case != "no_restart") is (case == "fine")
+    with capture_logs() as logs:
+        assert await bench.service.retry(job.id or 0, restart=case != "no_restart") is (case == "fine")
     job = await bench.status(job)
     assert output.exists() is (case != "fine")
+    assert _removed_copies(logs) == ([(job.id, str(output), 5, "retry_from_scratch")] if case == "fine" else [])
     if case == "fine":
         assert (job.status, job.step, job.output, job.verdict) == ("pending", "new", None, None)
         assert plan_of(job).score is None
@@ -532,14 +535,16 @@ async def test_the_copy_goes_after_upload_when_the_library_has_it(
 ) -> None:
     """片库里的不在或大小不同时, 输出文件夹里的留着."""
     row, output = await _replaced(bench, tmp_path, kept)
-    if changes:
-        await bench.repo.change_transcode_job(row.id or 0, uploaded_at=changes["uploaded_at"])
+    with capture_logs() as logs:
+        if changes:
+            await bench.repo.change_transcode_job(row.id or 0, uploaded_at=changes["uploaded_at"])
 
-    if dropped:
-        await bench.until(lambda: not output.parent.exists(), "删掉输出文件夹里的那一份")
-    await bench.looked()
+        if dropped:
+            await bench.until(lambda: not output.parent.exists(), "删掉输出文件夹里的那一份")
+        await bench.looked()
 
     assert output.exists() is not dropped
+    assert _removed_copies(logs) == ([(row.id, str(output), 3, "uploaded_to_115")] if dropped else [])
     assert ((await bench.status(row)).output is None) is dropped
 
 
@@ -548,10 +553,17 @@ async def test_the_copy_can_be_dropped_without_uploading(
     bench: Bench, tmp_path: Path, replaced: bool, dropped: bool
 ) -> None:
     row, output = await _replaced(bench, tmp_path, b"new", replaced=replaced)
-    assert await bench.service.drop_output(row.id or 0) is dropped
+    with capture_logs() as logs:
+        assert await bench.service.drop_output(row.id or 0) is dropped
+    assert _removed_copies(logs) == ([(row.id, str(output), 3, "user_drop_output")] if dropped else [])
     assert output.exists() is not dropped
     assert await bench.service.drop_output(row.id or 0) is False
     assert await bench.service.drop_output(999) is False
+
+
+def _removed_copies(logs: list[MutableMapping[str, Any]]) -> list[tuple[int, str, int, str]]:
+    """删掉转好的一份时记的行 (Q488): 任务、文件、大小、原因."""
+    return [(r["job"], r["path"], r["bytes"], r["reason"]) for r in logs if r["event"] == "transcoded copy removed"]
 
 
 async def _replaced(
@@ -940,3 +952,91 @@ async def test_a_converted_one_that_only_lacks_the_comparison_keeps_the_original
     )
     await bench.service.intake.release(job)
     assert source.exists() is kept
+
+
+# --- 取消与状态写入交错 ---
+
+
+async def test_a_cancel_just_before_it_starts_stays_canceled(bench: Bench, monkeypatch: pytest.MonkeyPatch) -> None:
+    """服务读完这一件、还没开始转时点了取消: 不开始转, 状态保持已取消."""
+    real = bench.repo.transcode_job
+    canceled = asyncio.Event()
+
+    async def read_then_cancel(job_id: int) -> TranscodeJob | None:
+        monkeypatch.setattr(bench.repo, "transcode_job", real)
+        row = await real(job_id)
+        assert await bench.service.cancel(job_id)
+        canceled.set()
+        return row  # 取消之前读到的
+
+    monkeypatch.setattr(bench.repo, "transcode_job", read_then_cancel)
+    [job] = await bench.add("AAA-001")
+    await canceled.wait()
+    bench.work.release.set()
+    await bench.looked()
+    assert (await bench.status(job)).status == TranscodeStatus.CANCELED
+    assert not bench.work.started.is_set() and bench.work.done == []
+    assert not local_model_turn().taken
+
+
+async def test_a_cancel_is_not_overwritten_by_the_result(bench: Bench, monkeypatch: pytest.MonkeyPatch) -> None:
+    """取消已经记下、还没停住时刚好转完: 状态保持已取消."""
+    [job] = await bench.add("AAA-001")
+    await bench.work.started.wait()
+    real = bench.service._halt
+
+    async def finishes_first() -> None:
+        monkeypatch.setattr(bench.service, "_halt", real)
+        task = bench.service._task
+        assert task is not None
+        bench.work.release.set()
+        await asyncio.wait({task})
+
+    monkeypatch.setattr(bench.service, "_halt", finishes_first)
+    assert await bench.service.cancel(job.id or 0)
+    await bench.looked()
+    assert (await bench.status(job)).status == TranscodeStatus.CANCELED
+
+
+async def test_a_finished_one_is_not_canceled_by_a_stale_read(bench: Bench, monkeypatch: pytest.MonkeyPatch) -> None:
+    """取消读到「转码中」以后这一件转完了: 取消不成, 状态保持完成."""
+    [job] = await bench.add("AAA-001")
+    await bench.work.started.wait()
+    real = bench.repo.transcode_job
+
+    async def read_then_finish(job_id: int) -> TranscodeJob | None:
+        monkeypatch.setattr(bench.repo, "transcode_job", real)
+        row = await real(job_id)
+        bench.work.release.set()
+        await bench.settled(job, TranscodeStatus.DONE)
+        return row
+
+    monkeypatch.setattr(bench.repo, "transcode_job", read_then_finish)
+    assert not await bench.service.cancel(job.id or 0)
+    assert (await bench.status(job)).status == TranscodeStatus.DONE
+
+
+@pytest.mark.asyncio
+async def test_recompare_logs_the_previous_verdict(bench: Bench, tmp_path: Path) -> None:
+    """(fork, Q491) 重比清掉结论前, 改前的结论记进日志."""
+    source = tmp_path / "AAA-001.mp4"
+    source.write_bytes(b"original")
+    values = {
+        "origin": TranscodeOrigin.PICKED,
+        "number": "AAA-001",
+        "status": TranscodeStatus.DONE,
+        "source": str(source),
+        "source_size": 8,
+        "source_mtime_ns": source.stat().st_mtime_ns,
+        "output": str(tmp_path / "AAA-001.mkv"),
+        "output_size": 5,
+        "verdict": TranscodeVerdict.WORSE,
+        "plan": TranscodePlan(cq=27, scores=[93.0], trials=[]).model_dump(mode="json"),
+    }
+    [job] = await bench.repo.add_transcode_jobs([TranscodeJob.model_validate(values)])
+
+    with capture_logs() as logs:
+        assert await bench.service.recompare(job.id or 0)
+
+    [asked] = [log for log in logs if log["event"] == "transcode recompare requested"]
+    assert (asked["job"], asked["previous_verdict"]) == (job.id, TranscodeVerdict.WORSE)

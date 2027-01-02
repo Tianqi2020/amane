@@ -13,12 +13,20 @@ import pytest
 
 from amane.aggregate.birthday_precision import PlaceholderEntry
 from amane.aggregate.unmask import (
+    ORPHAN_REASON,
+    UNRECOGNIZED_GENERIC,
+    UNRECOGNIZED_PENDING,
     UNRECOGNIZED_UNKNOWN,
     UNSEEN_REASON,
     FieldUnmask,
+    UnmaskMethod,
+    UnmaskOptions,
     UnmaskSpan,
     UnmaskStatus,
+    unmask_text,
 )
+from amane.aggregate.unmask_llm import UNMASK_REASK_REASON
+from amane.config import HotSettings
 from amane.db.models import (
     Actor,
     ActorIdentityRecord,
@@ -32,6 +40,7 @@ from amane.db.models import (
 from amane.db.repo_types import WriteMode
 from amane.db.repos import ActorIdentityDraft
 from amane.enums import MetadataField
+from amane.handlers import rule_targets
 from amane.handlers.facet_rule_rerun import ACTOR_RERUN_SOURCE, REFETCH_SOURCE, FacetRuleRerun, _ActorStep
 from amane.handlers.rule_rerun import queue_rule_rerun
 from amane.handlers.rule_targets import ACTOR_TARGETS, MOVIE_TARGETS, OLD_FILM_LIST_CAP, actor_targets, movie_targets
@@ -39,6 +48,7 @@ from amane.lineage import append_only as ao
 from amane.lineage import recompute as store_api
 from amane.lineage.rows import value_row
 from amane.lineage.rule_changes import RULE_CHANGES, RuleChange, processed_before_latest_rule, rule_change_statuses
+from amane.lineage.rule_changes_movie import MOVIE_RULES_AFFECTED_ONLY
 from amane.lineage.rule_reruns import mark_rerun, rerun_rule_ids
 from amane.lineage.store import TRANSLATIONS, VALUES
 from amane.media.duga_cover import DIFFERENT_PICTURE_NOTE, USED_NOTE
@@ -760,6 +770,106 @@ async def test_films_whose_masks_the_new_unmask_rules_judge_differently(
     assert await movie_targets(["unmask-option-scores"], repo, lineage, sources) == {ids[9]}
 
 
+@pytest.mark.asyncio
+async def test_films_with_masks_that_have_no_usable_candidate(
+    repo: Repository, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """(Q568) 没有任何候选、词表只给出盖不住紧挨汉字的一个候选、模型已把候选都否掉的待审处: 现在问模型是不是审查打码; 别的不挑."""
+    lineage, sources = layers
+    review = UnmaskStatus.REVIEW
+
+    def span(status: UnmaskStatus, reason: str, options: Sequence[str] = (), **extra: Any) -> UnmaskSpan:
+        return UnmaskSpan(
+            start=1, end=2, masked="●", context="", status=status, reason=reason, options=list(options), **extra
+        )
+
+    cases = [
+        ("菅●穂", span(review, UNRECOGNIZED_PENDING)),
+        ("業●ス", span(review, ORPHAN_REASON, ["犯"])),
+        ("石●さ", span(review, "词表里不止一个词能填", ["幼", "犯"], scores={"幼": 0.02, "犯": 0.0})),
+        ("女●生", span(review, "词表里不止一个词能填", ["中", "校"])),
+        ("女●生", span(review, "词表里不止一个词能填", ["中", "校"], scores={"中": 0.3, "校": 0.1})),
+        ("取●い", span(UnmaskStatus.KEPT, UNRECOGNIZED_GENERIC)),
+        ("菅●穂", span(review, UNRECOGNIZED_PENDING, sources={"dmm": "美"})),
+    ]
+    ids: list[int] = []
+    for i, (original, item) in enumerate(cases):
+        meta = await repo.upsert_metadata(number=f"ZZK-56{i}")
+        assert meta.id is not None
+        record = FieldUnmask(field=MetadataField.PLOT, original=original, restored=original, spans=[item])
+        await repo.record_unmask(meta.id, [record])
+        ids.append(meta.id)
+
+    assert await movie_targets(["unmask-keep-exit"], repo, lineage, sources) == set(ids[:3])
+
+
+@pytest.mark.asyncio
+async def test_films_whose_masked_series_has_unequal_plain_text(
+    repo: Repository, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """(Q524) 当泛指占位保留的 ●●, 同片别的来源在这处写了字数不同的明文: 非官方站给的进审核, 官方站 (prestige、mgstage) 给的直接
+    取用, 各归一条登记; 没有别的来源、来源写法对不上的都不挑."""
+    lineage, sources = layers
+    masked = "●●は、僕達の性処理ペット。"
+    plain = "女子マネージャーは、僕達の性処理ペット。"
+    raws: list[dict[str, dict[str, object]]] = [
+        {"dmm": {"series": masked}, "javbus": {"series": plain}},
+        {"dmm": {"series": masked}},
+        {"dmm": {"series": masked}, "prestige": {"series": "別のシリーズ"}},
+        {"dmm": {"series": masked}, "mgstage": {"series": plain}},
+        {"dmm": {"series": masked, "series_id": "212426"}},
+    ]
+    ids: list[int] = []
+    for i, raw in enumerate(raws):
+        meta = await repo.upsert_metadata(number=f"ZZK-52{i}", series=masked, raw=raw, field_sources={"series": "dmm"})
+        assert meta.id is not None
+        restored, spans = unmask_text(masked, {}, UnmaskOptions())
+        assert spans[0].reason == UNRECOGNIZED_GENERIC
+        record = FieldUnmask(field=MetadataField.SERIES, original=masked, restored=restored, spans=spans)
+        await repo.record_unmask(meta.id, [record])
+        ids.append(meta.id)
+
+    assert await movie_targets(["unmask-unequal-source"], repo, lineage, sources) == {ids[0]}
+    assert await movie_targets(["unmask-official-series"], repo, lineage, sources) == {ids[3]}
+
+    # 同一 DMM 系列号的系列目录记了 mgstage 系列名: 同片没有明文的也挑 (A-32, 用户 12-31)
+    series = (await repo.list_series_without_catalog())[0]
+    catalog = await repo.link_series_catalog(series.id, "212426", masked)
+    assert catalog.id is not None
+    await repo.set_series_catalog_mgstage(catalog.id, f"{plain}_0")
+    assert await repo.series_catalog_mgstage_name("212426") == plain
+    assert await movie_targets(["unmask-official-series"], repo, lineage, sources) == {ids[3], ids[4]}
+
+
+@pytest.mark.asyncio
+async def test_films_with_never_asked_pending_masks(
+    repo: Repository, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """(Q406 追加) 待审、没有候选、没有来源写法、模型没打过分的「判不出」处: 挑; 模型打过分或有候选的不挑."""
+    lineage, sources = layers
+
+    def span(status: UnmaskStatus, reason: str, options: Sequence[str] = (), **extra: Any) -> UnmaskSpan:
+        return UnmaskSpan(
+            start=1, end=2, masked="●", context="", status=status, reason=reason, options=list(options), **extra
+        )
+
+    spans = [
+        span(UnmaskStatus.REVIEW, UNRECOGNIZED_PENDING),
+        span(UnmaskStatus.REVIEW, UNRECOGNIZED_PENDING, scores={"保留原样": 0.1}),
+        span(UnmaskStatus.REVIEW, UNRECOGNIZED_PENDING, ["子"]),
+        span(UnmaskStatus.KEPT, UNRECOGNIZED_GENERIC),
+    ]
+    ids: list[int] = []
+    for i, item in enumerate(spans):
+        meta = await repo.upsert_metadata(number=f"ZZK-40{i}", title="女●生")
+        assert meta.id is not None
+        record = FieldUnmask(field=MetadataField.TITLE, original="女●生", restored="女●生", spans=[item])
+        await repo.record_unmask(meta.id, [record])
+        ids.append(meta.id)
+
+    assert await movie_targets(["unmask-pending-reask"], repo, lineage, sources) == {ids[0]}
+
+
 async def _discard(repo: Repository, metadata_id: int) -> None:
     async with repo._write_session() as session:
         film = await session.get(Metadata, metadata_id)
@@ -1012,3 +1122,114 @@ async def test_pending_rows_with_group_notes_are_recomputed(
     await repo.replace_costar_records(noted.id, [{**entry, "name": "ほか計2組8名"}])
     await repo.replace_costar_records(clean.id, [{**entry, "name": "名取美和子"}])
     assert await movie_targets(["costar-group-notes"], repo, lineage, sources) == {noted.id}
+
+
+@pytest.mark.asyncio
+async def test_catalog_cover_rule_waits_for_an_unreadable_source_store(
+    repo: Repository, layers: tuple[LineageStore, SourcesStore], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """原文库打不开时不挑片、不记完成 (和同类的 DVD 编号规则一样)."""
+    lineage, sources = layers
+
+    async def broken(_: SourcesStore) -> str:
+        return "raw-pages.db 打不开"
+
+    monkeypatch.setattr("amane.handlers.actor_work_index.store_problem", broken)
+    with pytest.raises(RuntimeError, match="来源库未就绪"):
+        await movie_targets(["dmm-catalog-cover-cid"], repo, lineage, sources)
+
+
+@pytest.mark.asyncio
+async def test_echoed_translations_are_the_ones_redone(
+    repo: Repository, layers: tuple[LineageStore, SourcesStore], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Q480: 简介是原样吐回的原文、或有原样译文记录的片才重做; 不译标题的库里与原文相同的标题不算."""
+    lineage, sources = layers
+    hot = HotSettings()
+    hot.llm.enabled = True
+    monkeypatch.setattr(rule_targets, "llm_settings", lambda: hot.llm)
+    text = "隣に住む人妻。"
+    raw: dict[str, Any] = {"dmm": {"number": "ZZT-901", "title": text, "plot": text}}
+    echoed = await repo.upsert_metadata(number="ZZT-901", title=text, plot="隣に住む人妻", raw=raw)
+    await repo.upsert_metadata(number="ZZT-902", title=text, plot="住在隔壁的人妻。", raw=raw)
+    recorded = await repo.upsert_metadata(number="ZZT-903", title=text)
+    digest = hashlib.sha256(text.encode()).hexdigest()
+    row = {"metadata_id": recorded.id, "input_sha256": digest, "output": text, "output_sha256": digest}
+    await lineage.record_translations("ZZT-903", "", "title", [row], source="test")
+
+    assert await movie_targets(["translate-echo"], repo, lineage, sources) == {echoed.id, recorded.id}
+    # (fork) 简介不翻译 (翻译关着或不在翻译字段里) 时不按简介挑; 有原样标题记录的照挑
+    hot.llm.enabled = False
+    assert await movie_targets(["translate-echo"], repo, lineage, sources) == {recorded.id}
+
+
+@pytest.mark.asyncio
+async def test_films_to_rerun_after_the_held_words_rule_was_dropped(
+    repo: Repository, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """留给人定的做法撤掉后要重算的片: 没拿到分数的待审处、清掉没作答记录后等重问的处, 以及规则填着字、现行规则在那处
+    已经不给字的处 (改走「只露出一个假名」); 现行规则仍给字的不挑."""
+    lineage, sources = layers
+    weak, named = "お●な", "盗●映像"
+    [now_weak] = unmask_text(weak, {}, UnmaskOptions())[1]
+    [still] = unmask_text(named, {}, UnmaskOptions())[1]
+    [many] = unmask_text("女子●生", {}, UnmaskOptions())[1]
+    assert now_weak.method is None and still.method is not None and many.method is None
+    scored = {"status": UnmaskStatus.REVIEW, "reason": ""}
+    filled = {"status": UnmaskStatus.APPLIED, "method": UnmaskMethod.LEXICON, "fill": "x", "reason": ""}
+    model_filled = {"status": UnmaskStatus.APPLIED, "method": UnmaskMethod.LLM, "fill": "撮"}
+    cases = [
+        (named, still, {"status": UnmaskStatus.REVIEW}),
+        (named, still, {"status": UnmaskStatus.APPLIED, "method": UnmaskMethod.LLM, "reason": UNMASK_REASK_REASON}),
+        (weak, now_weak, filled),
+        (named, still, filled),
+        (named, still, {"status": UnmaskStatus.REVIEW, "reason": "", "scores": {"中": 0.5}}),
+        (named, still, {"status": UnmaskStatus.APPLIED, "method": UnmaskMethod.LLM, "reason": "大模型裁决: x"}),
+        (named, still, {"status": UnmaskStatus.KEPT, "reason": ""}),
+        # 从不问模型的待审处 (来源写法不一): 不挑
+        (named, still, {"status": UnmaskStatus.REVIEW, "reason": "来源之间写法不一", "sources": {"dmm": "撮"}}),
+        # 词表后来加了词、现在是多个候选: 不是这次撤掉的做法改的, 不挑
+        ("女子●生", many, filled),
+        # 旧记录里记下了分数、现行规则算作答的 (有唯一赢家): 挑
+        (named, still, scored | {"model_reason": "我不能协助", "scores": {"撮": 0.9}}),
+        # 只在门槛下才算没作答的 (分数低): 迁移不清、运行时不沿用, 要重问, 挑
+        (named, still, scored | {"model_reason": "我不能协助", "scores": {"撮": 0.1}}),
+        # 模型填着字、记下的答复按现行门槛算没作答的: 旧格式 (只有 reason / confidence) 与新格式都挑
+        (named, still, model_filled | {"reason": "大模型裁决: 我不能协助", "confidence": 0.5}),
+        (named, still, model_filled | {"reason": "大模型裁决: 按内容政策的考虑", "confidence": 0.1}),
+        (named, still, model_filled | {"model_reason": "我不能协助", "scores": {"撮": 0.5}, "confidence": 0.5}),
+        # 模型填着字、有把握的答复 (达到门槛): 不挑
+        (named, still, model_filled | {"reason": "大模型裁决: 我不能协助", "confidence": 0.9}),
+        (named, still, model_filled | {"reason": "大模型裁决: 按内容政策的考虑", "confidence": 0.3}),
+    ]
+    ids: list[int] = []
+    for i, (value, span, update) in enumerate(cases):
+        meta = await repo.upsert_metadata(number=f"ZZK-50{i}", title=value)
+        assert meta.id is not None
+        stored = span.model_copy(update={"scores": {}, **update})
+        record = FieldUnmask(field=MetadataField.TITLE, original=value, restored=value, spans=[stored])
+        await repo.record_unmask(meta.id, [record])
+        ids.append(meta.id)
+
+    assert "unmask-same-rules" in MOVIE_RULES_AFFECTED_ONLY
+    assert await movie_targets(["unmask-same-rules"], repo, lineage, sources) == {*ids[:3], *ids[9:14]}
+
+
+def test_a_filled_spot_the_weak_kana_exception_now_sends_through_same_film_evidence_is_picked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """旧「只露一个假名」的例外处以前直接给字, 现在改走同片证据 (EVIDENCE): 依据变了, 挑; 本来就走证据的不挑."""
+    [base] = unmask_text("盗●映像", {}, UnmaskOptions())[1]
+    lexicon_filled = base.model_copy(
+        update={"method": UnmaskMethod.LEXICON, "status": UnmaskStatus.APPLIED, "fill": "撮"}
+    )
+    evidence_filled = lexicon_filled.model_copy(update={"method": UnmaskMethod.EVIDENCE})
+    now = base.model_copy(update={"method": UnmaskMethod.EVIDENCE, "status": UnmaskStatus.REVIEW})
+    monkeypatch.setattr(rule_targets, "unmask_value", lambda *_a, **_k: ("盗●映像", [now]))
+
+    def film(span: Any) -> tuple[int, dict[str, Any], str | None, FieldUnmask]:
+        record = FieldUnmask(field=MetadataField.TITLE, original="盗●映像", restored="盗●映像", spans=[span])
+        return 1 if span is lexicon_filled else 2, {}, None, record
+
+    found = rule_targets._no_longer_filled([film(lexicon_filled), film(evidence_filled)], UnmaskOptions())
+    assert found == {1}

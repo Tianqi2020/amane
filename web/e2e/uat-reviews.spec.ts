@@ -7,6 +7,8 @@ import { settle } from "./support/page";
 test.use({ dataGroup: "uat-reviews" });
 
 interface ReviewCase {
+  /** 点了按钮还要在确认框里确认. */
+  asks?: boolean;
   tab: string;
   /** 处理它要点的按钮. */
   action: string;
@@ -15,7 +17,7 @@ interface ReviewCase {
 }
 
 const CASES: ReviewCase[] = [
-  { tab: "nfo", action: "用网上", doneView: "已处理" },
+  { tab: "nfo", action: "用网上", doneView: "已处理", asks: true },
   { tab: "series", action: "以文件夹为准", doneView: "已处理" },
   { tab: "duplicates", action: "两个都留", doneView: "已处理" },
   { tab: "identity", action: "是同一部片", doneView: "已处理" },
@@ -25,7 +27,7 @@ const CASES: ReviewCase[] = [
 
 const panel = (page: Page) => page.locator("main").getByRole("tabpanel");
 
-for (const { tab, action, doneView } of CASES) {
+for (const { tab, action, doneView, asks } of CASES) {
   test(`待审 ${tab}: ${action}, 刷新后不再出现`, async ({ page, manifest }) => {
     const number = manifest.reviews[tab];
     if (number === undefined) throw new Error(`合成数据里 ${tab} 分页没有待审`);
@@ -33,6 +35,8 @@ for (const { tab, action, doneView } of CASES) {
     await page.goto(`/nfo-reviews?tab=${tab}`);
     await expect(item.first()).toBeVisible();
     await panel(page).getByRole("button", { name: action, exact: true }).click();
+    // (fork) 会锁定字段、可能排整理的处理先问
+    if (asks) await page.getByRole("dialog").getByRole("button", { name: "确认" }).click();
     await expect(item).toHaveCount(0);
     await page.reload();
     await settle(page);

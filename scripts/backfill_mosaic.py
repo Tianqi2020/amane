@@ -8,20 +8,23 @@
 (用户 12-19), 查重也只认 Amane 自己写的 NFO.
 
 不碰文件系统, 默认 dry-run 只打印将改的行; 加 ``--apply`` 才写库,
-写库只改 mosaic 仍为空的行, 可重复执行. 请先停掉 amane (SQLite 单写者) 并备份数据库.
+写库只改 mosaic 仍为空的行, 可重复执行. 写库走 ``amane.db.script_writes``: amane 要先停掉 (脚本持有独占锁), 要带 ``--operator`` 与
+``--approval`` (用户原话), 写前自动备份到库旁的 ``backups/``, 开写前与写完后记进修改记录.
 
 用法::
 
     uv run python scripts/backfill_mosaic.py --data-dir amane/data            # 只看
-    uv run python scripts/backfill_mosaic.py --data-dir amane/data --apply    # 真写
+    uv run python scripts/backfill_mosaic.py --data-dir amane/data --apply --operator <名字> --approval "<用户原话>"    # 真写
 """
 
 import argparse
 import sqlite3
 import sys
+from contextlib import closing, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
+from amane.db.script_writes import add_gate_arguments, gated_write, open_gate
 from amane.library.journal import ChangeJournal, JournalOp, journal_path_for
 from amane.parsing import Mosaic, file_phase_from_path
 
@@ -44,13 +47,13 @@ def first_old_paths(journal_path: Path) -> dict[int, str]:
     return result
 
 
-def plan(db_path: Path, journal_path: Path) -> list[Change]:
+def plan(db_path: Path, journal_path: Path, con: sqlite3.Connection | None = None) -> list[Change]:
     old_paths = first_old_paths(journal_path)
     if not old_paths:
         return []
     changes: list[Change] = []
-    with sqlite3.connect(f"file:{db_path}?mode=ro", uri=True) as con:
-        rows = con.execute("SELECT id, path FROM media_files WHERE mosaic IS NULL").fetchall()
+    with closing(con if con is not None else sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)) as source:
+        rows = source.execute("SELECT id, path FROM media_files WHERE mosaic IS NULL").fetchall()
     for media_id, path in rows:
         old = old_paths.get(media_id)
         if old is None:
@@ -62,12 +65,12 @@ def plan(db_path: Path, journal_path: Path) -> list[Change]:
     return changes
 
 
-def apply(db_path: Path, changes: list[Change]) -> int:
+def apply(db_path: Path, changes: list[Change], con: sqlite3.Connection | None = None) -> int:
     """只改 mosaic 仍为空的行 (重复执行不会覆盖已有值); 返回实际更新的行数."""
     updated = 0
-    with sqlite3.connect(db_path) as con:
+    with closing(con if con is not None else sqlite3.connect(db_path)) as target, target:
         for change in changes:
-            cursor = con.execute(
+            cursor = target.execute(
                 "UPDATE media_files SET mosaic = ? WHERE id = ? AND mosaic IS NULL",
                 (change.mosaic.name, change.media_id),
             )
@@ -81,15 +84,31 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--db", type=Path, help="数据库文件, 默认 <data-dir>/amane.db")
     parser.add_argument("--journal", type=Path, help="测试模式账本, 默认按 data-dir 推出")
     parser.add_argument("--apply", action="store_true", help="真的写库 (默认只打印)")
+    add_gate_arguments(parser)  # (fork, Q468)
     args = parser.parse_args(argv)
     db = args.db or (args.data_dir / "amane.db" if args.data_dir else None)
     journal = args.journal or (journal_path_for(args.data_dir) if args.data_dir else None)
     if db is None or journal is None:
         parser.error("需要 --data-dir, 或同时给 --db 与 --journal")
-    changes = plan(db, journal)
-    for change in changes:
-        print(f"id={change.media_id} {change.mosaic.value} ({change.source}) <- {change.old_path} | now {change.path}")  # noqa: T201
-    print(f"将改 {len(changes)} 行" if not args.apply else f"已改 {apply(db, changes)} 行 (共 {len(changes)} 行待改)")  # noqa: T201
+    with (  # (fork, Q468) 出 with 前一直持锁
+        open_gate(db, script="backfill_mosaic", params="--apply", operator=args.operator, approval=args.approval)
+        if args.apply
+        else nullcontext()
+    ) as gate:
+        con = gate.connection if gate is not None else None
+        changes = plan(db, journal, con)
+        for change in changes:
+            source = f"{change.mosaic.value} ({change.source})"
+            print(f"id={change.media_id} {source} <- {change.old_path} | now {change.path}")  # noqa: T201
+        if gate is None:
+            print(f"将改 {len(changes)} 行")  # noqa: T201
+        elif not changes:
+            print("没有要改的行, 没有写库")  # noqa: T201
+        else:
+            with gated_write(gate) as log:
+                updated = apply(db, changes, gate.connection)
+                log.notes.append(f"改 {updated} 行")
+            print(f"已改 {updated} 行 (共 {len(changes)} 行待改)")  # noqa: T201
     return 0
 
 

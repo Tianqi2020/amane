@@ -191,7 +191,8 @@ async def schedule_recovered_retries(
     if hot.scraping.rescue_retry_max <= 0:
         return 0
     rows = await repo.unresolved_rescue_failures(site, reason=reason)
-    # (fork) 已经排着只补这个站的同号任务 (多半是退避重试刚排的) 就不再排. 只看排队中的: 本函数在一个正在跑的刮削里调用.
+    # (fork) 已经排着会问到这个站的同号任务 (退避重试刚排的补抓, 或整片刮削) 就不再排.
+    # 只看排队中的: 本函数在一个正在跑的刮削里调用.
     queued = await scrape_numbers_in_queue(repo, statuses=(TaskStatus.QUEUED,)) if rows else {}
     payloads: list[ScrapePayload] = []
     picked: list[int] = []
@@ -205,7 +206,7 @@ async def schedule_recovered_retries(
         meta = await repo.get_metadata(row.metadata_id)
         if meta is None or meta.discarded_at is not None or not empty_wanted_fields(meta, row.wanted):
             continue
-        if frozenset({site}) in queued.get(fold_number(meta.number), ()):  # (fork)
+        if site_queued(queued, meta.number, site):  # (fork)
             continue
         payloads.append(
             ScrapePayload(
@@ -337,8 +338,9 @@ async def resolve_filled_elsewhere(
                 if row.wanted and row.id is not None:
                     by_meta.setdefault(row.metadata_id, []).append(row.id)
             wanted_of = {row.id: row.wanted for row in rows}
+            metas = {m.id: m for m in await repo.get_metadata_by_ids(list(by_meta))}
             for metadata_id, ids in by_meta.items():
-                meta = await repo.get_metadata(metadata_id)
+                meta = metas.get(metadata_id)
                 if meta is None:
                     continue
                 done.extend(i for i in ids if not empty_wanted_fields(meta, list(wanted_of[i])))
@@ -348,6 +350,6 @@ async def resolve_filled_elsewhere(
         return 0
 
 
-async def revert_filled_elsewhere(repo: Repository) -> int:
+async def revert_filled_elsewhere(repo: Repository, ids: Collection[int] | None = None) -> int:
     """撤销: ``resolved_by='filled_elsewhere'`` 的行恢复成未解决."""
-    return await repo.reopen_rescue_failures(FILLED_ELSEWHERE)
+    return await repo.reopen_rescue_failures(FILLED_ELSEWHERE, ids)

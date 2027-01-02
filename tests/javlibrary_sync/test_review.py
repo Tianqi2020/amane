@@ -24,21 +24,25 @@ from amane.db.repos.downloads import (
 )
 from amane.downloads.service import DownloadService
 from amane.javlibrary_sync.diffs import DiffAction, DiffCategory
-from amane.javlibrary_sync.evidence import deleted_numbers
+from amane.javlibrary_sync.evidence import DeletedArchive
 from amane.javlibrary_sync.review import (
     NO_REQUEST,
     AccountWrites,
-    decide,
+    actions_for,
     local_state,
     review,
+    snapshot,
     sync_all_writes,
     with_details,
 )
+from amane.javlibrary_sync.review import decide as _decide
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from pathlib import Path
 
     from amane.db.repository import Repository
+    from amane.javlibrary_sync.review import DecisionResult
 
 pytestmark = pytest.mark.asyncio(loop_scope="function")
 
@@ -47,6 +51,19 @@ C = DiffCategory
 
 def _service(repo: Repository) -> DownloadService:
     return DownloadService(repo, ForumConfig)
+
+
+async def decide(
+    repo: Repository,
+    downloads: DownloadService,
+    action: DiffAction,
+    *,
+    items: Sequence[tuple[str, DiffCategory]] | None = None,
+    category: DiffCategory | None = None,
+) -> DecisionResult:
+    """(fork) 整类 / 全部决定时带上当时看到的清单."""
+    seen = None if items is not None else snapshot((await review(repo, details=False)).rows, category)
+    return await _decide(repo, downloads, action, items=items, category=category, seen=seen)
 
 
 async def _video(repo: Repository, number: str) -> int:
@@ -73,8 +90,8 @@ async def _cloud_file(repo: Repository, number: str) -> None:
         await session.commit()
 
 
-async def _categories(repo: Repository, **kw: bool) -> set[tuple[str, DiffCategory]]:
-    return {(row.number, row.category) for row in (await review(repo, **kw)).rows}
+async def _categories(repo: Repository, *, include_skipped: bool = False) -> set[tuple[str, DiffCategory]]:
+    return {(row.number, row.category) for row in (await review(repo, include_skipped=include_skipped)).rows}
 
 
 async def test_metadata_alone_is_not_owned(repo: Repository) -> None:
@@ -280,6 +297,7 @@ async def test_deleted_archive_is_reread_only_when_it_changes(tmp_path: Path, mo
         return json.dumps({"reason": REASON_FILM_DELETED, "subject": number}) + "\n"
 
     path.write_text(line("AAA-001"), encoding="utf-8")
+    deleted_numbers = DeletedArchive().numbers
     assert deleted_numbers(tmp_path) == {"AAA-001"}
     with monkeypatch.context() as patch:
         patch.setattr(type(path), "open", lambda *_a, **_k: pytest.fail("没变的归档不该重读"))
@@ -287,3 +305,32 @@ async def test_deleted_archive_is_reread_only_when_it_changes(tmp_path: Path, mo
     with path.open("a", encoding="utf-8") as handle:
         handle.write(line("BBB-002"))
     assert deleted_numbers(tmp_path) == {"AAA-001", "BBB-002"}
+
+
+async def test_a_watched_mark_from_the_account_can_be_cleared(repo: Repository) -> None:
+    """(Q542) 本地的看过只来自账号时可以「云端→本地」清掉; 来自 Emby 的没有这一项."""
+    await repo.javlibrary_remote_replace([])
+    await repo.watch_marks_set_javlibrary(["SEEN-001"])
+    await repo.watch_marks_set_emby({"EMBY-002": None}, {"EMBY-002"})
+    assert await _categories(repo) == {("SEEN-001", C.WATCHED_LOCAL_ONLY), ("EMBY-002", C.WATCHED_LOCAL_ONLY)}
+
+    rows = {r.number: actions_for(r) for r in (await review(repo, details=False)).rows}
+    assert DiffAction.TO_LOCAL in rows["SEEN-001"]
+    assert DiffAction.TO_LOCAL not in rows["EMBY-002"]
+
+    result = await decide(repo, _service(repo), DiffAction.TO_LOCAL)
+
+    assert (result.recorded, result.not_applicable) == (1, 1)
+    assert [m.number for m in await repo.watch_marks()] == ["EMBY-002"]
+
+
+async def test_a_change_of_watch_source_makes_the_seen_list_stale(repo: Repository) -> None:
+    """(Q542) 看过清单之后 Emby 那边没了播放记录: 清得掉的条数变了, 整类决定要重看."""
+    await repo.javlibrary_remote_replace([])
+    await repo.watch_marks_set_javlibrary(["EMBY-002"])
+    await repo.watch_marks_set_emby({"EMBY-002": None}, {"EMBY-002"})
+    before = snapshot((await review(repo, details=False)).rows)
+    await repo.watch_marks_set_emby({}, {"EMBY-002"})
+    after = (await review(repo, details=False)).rows
+    assert [r.number for r in after] == ["EMBY-002"]
+    assert snapshot(after) != before

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """(fork) CI 检查: 会改动库里已有内容的 PR, 正文要写明条数和改动清单的哈希.
 
-会改动已有内容指: 规则登记表新增或修改了登记 (影片 / 分类 / 演员, 含补取与重新解析), 或新增的数据库迁移在 ``upgrade`` 里改已有数据、删表删列.
+会改动已有内容指: 规则登记表新增或修改了登记 (影片 / 分类 / 演员, 含补取与重新解析), 或新增、改过代码的数据库迁移在 ``upgrade`` 里改已有数据、删表删列.
 这样的 PR 在正文写一行 ``data-change: <条数> <清单文件的 SHA-256>``. 改了规则文件但没有登记的 (``rule-change: none``)
 另写一行 ``data-change: none <理由>``. 清单含片名与番号, 不进仓库也不进正文, 正文只写条数和哈希.
 
@@ -121,6 +121,9 @@ def new_registrations(
         if key in was_actor and was_actor[key] != value
     ]
     return why
+
+
+_CHAIN_NAMES = frozenset({"revision", "down_revision", "branch_labels", "depends_on"})
 
 
 def _upgrade_body(tree: ast.Module) -> ast.Module:
@@ -301,6 +304,43 @@ def changes_data(source: str) -> bool:
     return False
 
 
+def _chain_only(node: ast.stmt) -> bool:
+    if isinstance(node, ast.Assign):
+        targets = node.targets
+    elif isinstance(node, ast.AnnAssign):
+        targets = [node.target]
+    else:
+        return False
+    return all(isinstance(t, ast.Name) and t.id in _CHAIN_NAMES for t in targets)
+
+
+def upgrade_code(source: str) -> str:
+    """迁移里跟 ``upgrade`` 有关的代码, 不含排版、注释、文档字符串与迁移链编号; 用来认「改过代码」."""
+    tree = _upgrade_body(ast.parse(source))
+    tree.body = [node for node in tree.body if not _chain_only(node)]  # (fork) 合并时改接迁移链不算改代码
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Module | ast.FunctionDef | ast.ClassDef) and node.body:
+            first = node.body[0]
+            if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant):
+                node.body = node.body[1:]
+    return ast.dump(tree)
+
+
+def migration_changes(root: Path, merge_base: str, head: str, changes: Sequence[Sequence[str]]) -> list[str]:
+    """``changes``: (状态, 路径). 新增的迁移看有没有改数据; 改过的另要求代码确实变了."""
+    why: list[str] = []
+    for state, path in changes:
+        if state not in ("A", "M") or not (path.startswith(MIGRATIONS) and path.endswith(".py")):
+            continue
+        source = git(root, "show", f"{head}:{path}")
+        if state == "M" and upgrade_code(source) == upgrade_code(git(root, "show", f"{merge_base}:{path}")):
+            continue
+        if changes_data(source):
+            kind = "" if state == "A" else " (改了已有的迁移)"
+            why.append(f"迁移 {path.removeprefix(MIGRATIONS)} 有改数据的语句{kind}")
+    return why
+
+
 def judge(why: Sequence[str], unregistered: Sequence[str], body: str) -> Result:
     """``why``: 会改动已有内容的依据; ``unregistered``: 改了规则文件的类别 (没有新增登记时要写明理由)."""
     lines = list(LINE.finditer(body))
@@ -348,14 +388,7 @@ def inspect(root: Path, base: str, head: str, body: str) -> Result:
         git(root, "show", f"{head}:{registration.ACTOR_REGISTRY}", check=False),
     )
     why = new_registrations(registration, old, new, actor_diff, actor)
-    why += [
-        f"迁移 {path.removeprefix(MIGRATIONS)} 有改数据的语句"
-        for state, path in changes
-        if state == "A"
-        and path.startswith(MIGRATIONS)
-        and path.endswith(".py")
-        and changes_data(git(root, "show", f"{head}:{path}"))
-    ]
+    why += migration_changes(root, merge_base, head, changes)
     unregistered = [
         label
         for label, (prefixes, excludes) in (

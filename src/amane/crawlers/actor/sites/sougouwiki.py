@@ -20,7 +20,7 @@ from datetime import UTC, datetime
 from parsel import Selector
 
 from amane.enums import ActorGender, SiteName
-from amane.net.errors import FailureReason, RequestError
+from amane.net.errors import FailureReason, RequestError, SourceError
 from amane.plugins.models import SourceCapability
 
 from ....parsing.actor_name import split_outside_brackets  # (fork)
@@ -31,7 +31,7 @@ from ...cast_names import HEADCOUNT_NOTE, clean_cast_names, split_role_labels  #
 from ...host_gate import SEESAAWIKI_HOST, SEESAAWIKI_INTERVAL, paced
 from ...http import capture_detail  # (fork)
 from ...parsing import fc2_number, is_same_name
-from ...seesaawiki import ENCODING, encode_page_name  # (fork) 与 avwiki_perfect 共用页名编码
+from ...seesaawiki import ENCODING, encode_page_name, is_wiki_page  # (fork) 与 avwiki_perfect 共用页名编码
 from ..base import ActorCrawler
 from ..models import ActorMetadata
 from ..sougouwiki_items import linked_items  # (fork)
@@ -157,8 +157,13 @@ def _body_lines(html: Selector) -> list[list[str]]:
     for body in html.xpath('//div[contains(@class,"wiki-section-body")]'):
         lines: list[str] = []
         buffer: list[str] = []
-        for node in body.xpath("./text() | ./br | ./a | ./ul | ./ol"):
-            if node.xpath("self::ul | self::ol"):
+        # (fork, Q522) 还没有页面的人写成 ``<span>名字</span><small><a …/e/add?…>?</a></small>``: 名字取 span 里的字, 不能丢
+        for node in body.xpath(
+            "./text() | ./br | ./a | ./ul | ./ol | ./span[following-sibling::*[1][self::small]/a[contains(@href,'/e/add?')]]"
+        ):
+            if node.xpath("self::span"):
+                buffer.append(node.xpath("string(.)").get(""))
+            elif node.xpath("self::ul | self::ol"):
                 lines.append("".join(buffer).strip())
                 buffer = []
                 lines.extend(item.xpath("normalize-space(.)").get("") for item in node.xpath("./li"))
@@ -342,4 +347,8 @@ class SougouWikiActorCrawler(ActorCrawler):
             if exc.reason is FailureReason.NOT_FOUND:
                 return None
             raise
-        return name.strip(), url, parse_page(text)
+        page = parse_page(text)
+        if page.redirect is None and not page.names and not is_wiki_page(text):
+            # (fork) 认不出的 200 页 (维护页 / 改版页) 不当「站内没有」: 按暂时失败, 会再试.
+            raise SourceError(FailureReason.EMPTY_RESPONSE, url=url, detail="unrecognized_page")
+        return name.strip(), url, page

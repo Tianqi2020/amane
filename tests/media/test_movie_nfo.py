@@ -2,15 +2,21 @@
 
 from __future__ import annotations
 
+import os
+import sqlite3
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from amane.config import NfoConfig
+from amane.library import outputs
 from amane.library.journal import ChangeJournal
+from amane.library.outputs import OutputsStore, set_outputs
 from amane.library.rules import DEFAULT_TRAILER_PATTERN
 from amane.library.trash import TrashBatch
 from amane.library.undo import plan_undo, undo_fs_entry
+from amane.media import movie_nfo
 from amane.media.movie_nfo import (
     MOVIE_NFO_NAME,
     MirrorOutcome,
@@ -22,7 +28,20 @@ from amane.media.movie_nfo import (
 )
 from amane.media.nfo_marks import patch_nfo_discard_mark, patch_nfo_rating
 
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
 NFO = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<movie>\n  <title>T</title>\n  <rating>7.00</rating>\n</movie>\n'
+
+
+@pytest.fixture(autouse=True)
+def outputs_store(tmp_path: Path) -> Iterator[None]:
+    """(fork) movie.nfo 副本改写前要认得出是不是自己写的, 得有成果清单."""
+    created = OutputsStore(tmp_path / "_data" / "outputs.db")
+    previous = set_outputs(created)
+    yield
+    set_outputs(previous)
+    created.close()
 
 
 async def _remove(folder: Path, library_root: Path | None = None):
@@ -367,3 +386,53 @@ def test_sync_after_write_returns_without_movie_nfo(tmp_path: Path) -> None:
     assert sync_after_write(folder / "ABC-123.nfo") is None  # 没有 movie.nfo: 不读内容直接返回
     (folder / "MOVIE.NFO").write_text(NFO, encoding="utf-8")
     assert sync_after_write(folder / "ABC-123.nfo") is None  # 有但不是副本
+
+
+@pytest.mark.asyncio
+async def test_folder_is_read_once_so_traces_are_never_lost(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """(fork) 查别的片的痕迹不另读一次目录: 第二次读失败时不会当成「只有这一部」."""
+    folder, video = _folder(tmp_path)
+    (folder / "XYZ-999.nfo").write_text(NFO, encoding="utf-8")
+    real, reads = os.scandir, []
+
+    def flaky(path: Any = ".") -> Any:
+        if Path(path) == folder:
+            reads.append(path)
+            if len(reads) > 1:
+                raise PermissionError("offline")
+        return real(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "scandir", flaky)
+        result = await ensure_movie_nfo(video, trailer_pattern=DEFAULT_TRAILER_PATTERN)
+    assert result.outcome is MirrorOutcome.SKIPPED_MULTI
+    assert not (folder / "movie.nfo").exists()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_copy_written_while_manifest_failed_is_still_ours_after_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Q554: 清单插入失败时写下的副本, 重启 (内存备忘清空) 后仍认得是自己写的, 不再留一份."""
+    folder, video = _folder(tmp_path)
+    (folder / "movie.nfo").unlink(missing_ok=True)
+
+    def broken(self: OutputsStore, rows: object) -> None:
+        raise sqlite3.OperationalError("disk I/O error")
+
+    memo = outputs._current.unrecorded_path
+    assert memo is not None
+    memo.parent.mkdir(parents=True, exist_ok=True)  # 正常运行时数据目录早就在
+    with monkeypatch.context() as patched:
+        patched.setattr(OutputsStore, "append", broken)
+        await ensure_movie_nfo(video, trailer_pattern=DEFAULT_TRAILER_PATTERN, library_root=folder.parent)
+    first = (folder / "movie.nfo").read_bytes()
+    movie_nfo._unrecorded.clear()  # 重启
+
+    source = folder / "ABC-123.nfo"
+    source.write_text(NFO.replace("7.00", "8.00"), encoding="utf-8")
+    result = sync_after_write(source, library_root=folder.parent)
+
+    assert result is not None and result.outcome is MirrorOutcome.WRITTEN
+    assert (folder / "movie.nfo").read_bytes() != first
+    assert not [p for p in folder.parent.rglob("*") if p.is_file() and p.read_bytes() == first]

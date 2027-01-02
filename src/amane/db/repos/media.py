@@ -1,9 +1,11 @@
+import json
 import os
 from collections.abc import Iterable, Sequence
 from pathlib import Path, PurePath
-from typing import NamedTuple, Unpack
+from typing import Any, NamedTuple, Unpack
 
-from sqlalchemy import and_, func, or_
+from sqlalchemy import and_, func, or_, text
+from sqlalchemy import column as sql_column
 from sqlalchemy import delete as sqla_delete
 from sqlalchemy.sql.functions import count
 from sqlmodel import col, select
@@ -15,6 +17,7 @@ from ...parsing import (
     FilePhase,
     FilePhaseSummary,
     Mosaic,
+    StereoFormat,
     VideoSize,
     effective_definition,
     file_phase_from_path,
@@ -24,10 +27,21 @@ from ...parsing.file_info import SUBTITLE_MATCH_VERSION
 from ...undo import BATCH_SIZE, new_batch, staged  # (fork)
 from ...utils.collections import unique_ids
 from ...utils.path import nfc_path, path_is_under, path_key
-from ..models import Library, MediaFile, MediaFileStatus, MediaSortField, Metadata, OrganizeIntent, SortOrder
+from ..models import (
+    DuplicateReview,
+    DuplicateReviewStatus,
+    Library,
+    MediaFile,
+    MediaFileStatus,
+    MediaSortField,
+    Metadata,
+    OrganizeIntent,
+    SortOrder,
+)
 from ..removal_log import record_media
 from ..repo_types import (
     _MEDIA_SORT_COLUMNS,
+    DuplicateOutcome,
     MediaFileUpdates,
     RemovedMediaFiles,
     _apply_media_phase_filters,
@@ -35,7 +49,16 @@ from ..repo_types import (
     _utcnow,
 )
 from ..search_pattern import LIKE_ESCAPE, contains_pattern  # (fork)
-from .base import RepositoryMixinBase, acquire_write_lock, chunks
+from .base import SQL_IN_CHUNK_SIZE, RepositoryMixinBase, acquire_write_lock, chunks
+
+
+def _in_ids(column: Any, ids: Sequence[int]) -> Any:
+    """(fork) 分页 / 排序的查询没法分批: id 太多时整批作一个 JSON 参数绑进去."""
+    if len(ids) <= SQL_IN_CHUNK_SIZE:
+        return column.in_(ids)
+    name = f"ids_{column.key}"
+    values = text(f"SELECT value FROM json_each(:{name})").bindparams(**{name: json.dumps(list(ids))})
+    return column.in_(values.columns(sql_column("value")))
 
 
 def _apply_path_phase(media: MediaFile, *, keep_file_marks: bool = False) -> None:
@@ -243,9 +266,9 @@ class MediaRepoMixin(RepositoryMixinBase):
                 if library_id is not None:
                     stmt = stmt.where(col(MediaFile.library_id) == library_id)
                 if chunk is not None:
-                    stmt = stmt.where(col(MediaFile.id).in_(chunk))
+                    stmt = stmt.where(_in_ids(col(MediaFile.id), chunk))
                 if metadata_ids is not None:
-                    stmt = stmt.where(col(MediaFile.metadata_id).in_(metadata_ids))
+                    stmt = stmt.where(_in_ids(col(MediaFile.metadata_id), metadata_ids))
                 if search:
                     pattern = contains_pattern(search)
                     stmt = stmt.where(
@@ -279,6 +302,12 @@ class MediaRepoMixin(RepositoryMixinBase):
             )
             result = await session.exec(stmt)
             return list(result.all())
+
+    async def list_media_files_by_size(self, library_id: int, size: int) -> list[MediaFile]:
+        """(fork) 这个库里大小正好是 ``size`` 字节的行 (认移动用)."""
+        async with self._session() as session:
+            stmt = select(MediaFile).where(col(MediaFile.library_id) == library_id, col(MediaFile.size) == size)
+            return list((await session.exec(stmt)).all())
 
     async def list_media_files_under(self, library_id: int, root: str) -> list[MediaFile]:
         """返回 path 为 root 自身或其后代的该库媒体行; root 须为绝对路径, 不必仍在磁盘上.
@@ -375,11 +404,29 @@ class MediaRepoMixin(RepositoryMixinBase):
                 media.subtitle_judgement = updates["subtitle_judgement"]
             if "mosaic" in updates:
                 media.mosaic = updates["mosaic"]
+            if "file_marks_pending" in updates:  # (fork)
+                media.file_marks_pending = updates["file_marks_pending"]
             media.updated_at = _utcnow()
             session.add(media)
             await session.commit()
             await session.refresh(media)
             return media
+
+    async def set_media_stereo_format(self, ids: Sequence[int], stereo_format: StereoFormat | None) -> set[int]:
+        """(fork) 批量写手动立体排布并重算有效分辨率, 同一个写事务; 返回写到的 id."""
+        found: set[int] = set()
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            for chunk in chunks(list(unique_ids(ids))):
+                for media in (await session.exec(select(MediaFile).where(col(MediaFile.id).in_(chunk)))).all():
+                    assert media.id is not None
+                    media.stereo_format = stereo_format
+                    await sync_definition(session, media)
+                    media.updated_at = _utcnow()
+                    session.add(media)
+                    found.add(media.id)
+            await session.commit()
+        return found
 
     async def update_media_file_path(
         self, media_id: int, path: str, library_id: int | None = None
@@ -413,22 +460,29 @@ class MediaRepoMixin(RepositoryMixinBase):
             return MediaFilePathWrite(updated=media, occupant=None)
 
     async def delete_media_file(
-        self, media_id: int, *, record: bool = True, moved: Sequence[tuple[Path, Path]] = ()
+        self,
+        media_id: int,
+        *,
+        record: bool = True,
+        moved: Sequence[tuple[Path, Path]] = (),
+        duplicate: DuplicateOutcome | None = None,
     ) -> RemovedMediaFiles:
         """删一行; 不存在时返回空结果 (假值). 删后须交给 ``recheck_after_removal`` (见 ``RemovedMediaFiles``).
 
         这一行的整理意图记录同事务删掉: 意图表没有外键, 留着的记录在 id 复用后会被对账套到别的片上.
         ``record=False``: 整理 / 对账时程序自己换行或清失效行, 不记进修改记录.
-        ``moved`` (fork): 删行之前挪进回收目录的 ``(原路径, 现路径)``, 恢复这条记录时先搬回来."""
+        ``moved`` (fork): 删行之前挪进回收目录的 ``(原路径, 现路径)``, 恢复这条记录时先搬回来.
+        ``duplicate`` (fork): 这次删除是一条重复审核的处理: 审核项同事务记为已处理, 进同一条修改记录, 恢复时一起退回待处理."""
         async with self._write_session() as session, staged(session) as records:
             media = await session.get(MediaFile, media_id)
             if media is None:
                 return RemovedMediaFiles()
             metadata_id = media.metadata_id
             if record:  # (fork)
+                name = PurePath(media.path).name
                 entry = records.new(
                     kind="media_delete",
-                    title=f"删除文件记录: {PurePath(media.path).name}",
+                    title=f"重复审核 ({duplicate.label}): {name}" if duplicate else f"删除文件记录: {name}",
                     action="delete",
                     entity="media_files",
                     entity_id=media_id,
@@ -439,6 +493,16 @@ class MediaRepoMixin(RepositoryMixinBase):
             record_media(media.id, media.created_at)  # (fork)
             await session.delete(media)
             await session.exec(sqla_delete(OrganizeIntent).where(col(OrganizeIntent.media_file_id) == media_id))
+            if duplicate is not None:  # (fork) 删行时外键置空已进了前像, 状态和路径跟着记
+                await session.flush()
+                if review := await session.get(DuplicateReview, duplicate.review_id, populate_existing=True):
+                    review.status = DuplicateReviewStatus.RESOLVED
+                    review.resolution = duplicate.resolution
+                    review.approved_other_ids = None
+                    review.path = duplicate.path or review.path
+                    review.other_path = duplicate.other_path or review.other_path
+                    review.updated_at = _utcnow()
+                    session.add(review)
             if record:
                 await entry.stage()
             await records.commit()
@@ -491,14 +555,16 @@ class MediaRepoMixin(RepositoryMixinBase):
         ids = [i for i in metadata_ids if i]
         if not ids:
             return {}
+        counts: dict[int, int] = {}
         async with self._session() as session:
-            stmt = (
-                select(col(MediaFile.metadata_id), func.count())
-                .where(col(MediaFile.metadata_id).in_(ids))
-                .group_by(col(MediaFile.metadata_id))
-            )
-            result = await session.exec(stmt)
-            return {mid: n for mid, n in result.all() if mid is not None}
+            for part in chunks(list(dict.fromkeys(ids))):
+                stmt = (
+                    select(col(MediaFile.metadata_id), func.count())
+                    .where(col(MediaFile.metadata_id).in_(part))
+                    .group_by(col(MediaFile.metadata_id))
+                )
+                counts.update((mid, n) for mid, n in (await session.exec(stmt)).all() if mid is not None)
+        return counts
 
     async def summarize_media_by_metadata(self, metadata: Sequence[Metadata]) -> dict[int, MetadataFilesSummary]:
         """每个入参条目都有结果: 相位由条目类型与挂载文件合成, 没有文件的条目 file_count 为 0."""

@@ -27,6 +27,7 @@ from ..secret_scrub import scrub_text
 from ..task_warnings import TaskWarning  # (fork)
 from ..transient import NETWORK_RETRY_TYPES, RETRY_DELAYS_S, network_reason, transient_reason  # (fork)
 from ..transient import RESULT_KEY as TRANSIENT_KEY
+from .claim_gate import ClaimGate  # (fork)
 from .offline_lane import OfflineLane, is_offline_scrape  # (fork)
 from .post_batch_dedup import chain_after  # (fork)
 from .site_hold import BROWSER_PAUSED_HOLD_S, SiteHolds, holds_from_result, merge_blocked
@@ -63,6 +64,8 @@ DEFAULT_TYPE_CONCURRENCY: dict[TaskType, int] = {
     TaskType.OUTPUTS_STALE_CHECK: 1,  # (fork) NFO 过期检查一次一个 (只读, 不与整理互斥)
     TaskType.RECOMPUTE: 1,  # (fork) 离线重算一次一个 (只读主库与来源库, 全库跑时占一个位很久)
     TaskType.NAME_LOCALIZE: 1,  # (fork) 名称中文版生成一次一个 (机翻占本机模型)
+    TaskType.R18_IMPORT: 1,  # (fork) 换库一次一个
+    TaskType.R18_ROLLBACK: 1,  # (fork)
     TaskType.FILE_MARKS: 1,  # (fork) 一次一个: 写 NFO 与图片, 大批量字幕变化时不并发压 NAS
     # (fork) 演员刮削的总速度由 javdb 的账号限速决定 (每位约 2 次请求, 每小时不过 240 次): 同时跑再多也不会更快 (Q199).
     # 在限速门前排队满 3 秒的会让出工作位 (``concurrency/net_activity.py``), 让位中的不计入这个上限; 它只限同时真正在干活的个数.
@@ -82,6 +85,9 @@ MUTUALLY_EXCLUSIVE_TYPES: tuple[frozenset[TaskType], ...] = (
             TaskType.REVIEW_REJUDGE,
             # (fork) 离线重算读的是「当前」分类与演员实体: 与会改名 / 并入它们的任务互斥, 免得一次运行里前后用了两套名字 (与刮削不互斥)
             TaskType.RECOMPUTE,
+            # (fork) r18 换库 / 退回: 重算与片商名同步读这份库, 换库那一刻不能跨两个版本
+            TaskType.R18_IMPORT,
+            TaskType.R18_ROLLBACK,
         }
     ),  # (fork) 重审也会合并分类 / 演员
     # 成果清单核对要读媒体库里的文件 (NAS 上 Windows / SMB 的共享冲突会让同一时刻的改名 / 挪动失败), 与会改名、挪动库内文件的任务两两互斥.
@@ -132,7 +138,7 @@ SHUTDOWN_ERROR = "应用关闭, 任务被中断"
 REQUEUE_REASONS: dict[TaskType, str] = {
     TaskType.SCRAPE: "只读网络, 结果写库幂等",
     TaskType.ACTOR_SCRAPE: "只读网络, 结果写库幂等",
-    TaskType.REFRESH: "只扫描并登记库内记录 (不整理、不改文件), 按磁盘现状重算增删; 后继 SCRAPE 与 FILE_MARKS 在完成事务里一次性创建且对已有排队 / 运行中的去重 (已知缺口: 中途被打断时, 已写库的中字变化不再派生 FILE_MARKS, 见 docs/dev/task-system.md)",
+    TaskType.REFRESH: "只扫描并登记库内记录 (不整理、不改文件), 按磁盘现状重算增删; 后继 SCRAPE 与 FILE_MARKS 在完成事务里一次性创建且对已有排队 / 运行中的去重",
     TaskType.SERIES_REFRESH: "只写系列清单表与数据目录里的图片缓存, 不动媒体库文件, 清单按系列 ID 合并, 重跑结果相同",
     TaskType.PERFORMER_FLAG_SYNC: "把名单来源整份同步进 performer-lists.db 再排重算, 不动文件, 重跑覆盖同一份",
     TaskType.PERFORMER_FLAG_RECOMPUTE: "只用已存名单全量重算标记表, 全进程内有锁, 重跑结果相同",
@@ -146,7 +152,7 @@ REQUEUE_REASONS: dict[TaskType, str] = {
     TaskType.SEMANTIC_BENCHMARK: "本机抽样测速, 不写向量库, 重跑只是再测一次",
     TaskType.TRANSCODE_REPLACE: "(fork) 每个文件动手前先把几个位置写库, 重跑按磁盘上还有哪些文件接着做 (transcode/replace.py)",
     TaskType.CLOUD115_SCAN: "(fork) 只读 115, 每列完一个目录写一次索引, 重跑接着列没列完的目录",
-    TaskType.CLOUD115_APPLY: "(fork) 每一步先记账再改 115, 重跑先核实停在半路的那一步, 再按现在的清单接着做, 做完的不重做 (cloud115/settle.py); 中途改过归档方式就不执行",
+    TaskType.CLOUD115_APPLY: "(fork) 每一步先记账再改 115, 重跑先核实停在半路的那一步, 再接着做提交时看过、还没做完的项 (cloud115/settle.py); 中途改过归档方式就不执行",
     TaskType.RESCRAPE: "(fork) 只挑条目排后继, 后继与完成同一事务, 被打断时一个后继也没建",
     TaskType.RECOMPUTE: "(fork) 按当前规则和已存快照重算, 不动媒体库文件, 重跑结果相同",
     TaskType.LINEAGE_BACKFILL: "(fork) 只补第二层记录, 已记过的跳过",
@@ -167,24 +173,26 @@ REQUEUE_REASONS: dict[TaskType, str] = {
     TaskType.TAG_TRANSLATION_REPAIR: "(fork) 不调模型; 改名与译名表跟随一个事务, 已改好的不再改, 要删的译名行最后才删",
     TaskType.TAG_TRANSLATE_LEFTOVER: "(fork) 改库与写译名表一个事务, 已译的不再是候选, 译过的走翻译缓存",
     TaskType.REVIEW_REJUDGE: "(fork) 按冻结的预估逐行做, 本任务写过的行照已做计; 设置关掉冻结范围时重跑只报预估过期, 不写任何东西",
+    # (fork, Q556) 用户 12-24: 重启之后应当能接着做
+    TaskType.UPSCALE: "(fork) 成品另存、原图不动, 已有成品的跳过, 重跑只补没做完的",
+    TaskType.POSTER_UPSCALE: "(fork) 按数据重新判定哪些还没做, 换下的库内海报进回收批次; 过了时间窗的开跑即停",
+    TaskType.FILE_MARKS: "(fork) 一律用无水印原图按现状重做, 不叠加",
+    TaskType.JAVLIBRARY_WANT: "(fork) 启动时先把写到一半的按意图退回待办, 写前读页面, 已是目标状态不写",
+    TaskType.JAVLIBRARY_SYNC: "(fork) 只做用户批准过的决定, 写前记账, 结果不明的下次按账号现状核实",
+    TaskType.ACTOR_PUSH: "(fork) 按现有人物资料覆盖写同一批条目, 重跑结果相同",
 }
 NO_REQUEUE_REASONS: dict[
     TaskType, str
 ] = {  # (fork) 被中断后记失败并进告警栏 (``scheduler/interrupted.py``), 由用户决定重试
     TaskType.ORGANIZE: "落盘只由用户本人发起, 绝不自动重排",
+    TaskType.R18_ROLLBACK: "(fork) 两版库对调, 重跑会又换回去",
     TaskType.DELETE: "删除类",
     TaskType.DISCARD: "删除类: 挪走视频并清文件",
     TaskType.DISCARD_RESTORE: "动库里的视频文件, 中途状态要人看",
     TaskType.LEGACY_CLEANUP: "删除类: 把旧文件挪进回收站",
     TaskType.CLEANUP: "删除类: 删记录与资源文件",
     TaskType.TEST_MODE_UNDO: "按账本挪回文件, 半途状态要人看",
-    TaskType.JAVLIBRARY_SYNC: "写用户的站点账号",
-    TaskType.JAVLIBRARY_WANT: "写用户的站点账号",
     TaskType.FORUM_SEARCH: "用用户的论坛账号下载附件, 可能扣额度",
-    TaskType.ACTOR_PUSH: "写媒体服务器上的人物条目和图片",
-    TaskType.UPSCALE: "就地覆盖原图",
-    TaskType.POSTER_UPSCALE: "就地覆盖原图",
-    TaskType.FILE_MARKS: "就地覆盖片库里的 poster / thumb",
 }
 REQUEUE_ON_SHUTDOWN: tuple[TaskType, ...] = tuple(REQUEUE_REASONS)
 # (fork, Q229 复审) 启动清扫放回时计「被中断次数」(``retries``)、满 ``MAX_INTERRUPTS`` 次改标失败的类型 = 白名单里除逐片刮削外的类型.
@@ -207,6 +215,9 @@ SETTLE_RETRY_DELAYS_S: tuple[float, ...] = (1.0, 5.0, 15.0, 30.0)
 # 主循环崩溃后的退避重启: 首次等待与单次上限, 每次崩溃翻倍直到上限.
 LOOP_RESTART_DELAY = 1.0
 LOOP_RESTART_MAX_DELAY = 60.0
+
+
+_RETRY_PROMISE = "稍后自动只重做这几项"  # (fork) 排不上时按这句改写结果
 
 
 class AsyncWorker:
@@ -294,6 +305,7 @@ class AsyncWorker:
         self._active_recorders: dict[int, Recorder] = {}  # 未 finalize 的 Recorder, shutdown 时关闭
         self._cleanup_tasks: set[asyncio.Task[bool]] = set()  # 取消兜底写入, 保持引用
         self._paused = False
+        self.claim_gate = ClaimGate()  # (fork)
         # shutdown_active 开始后为真: 此后的取消是关停所致; REQUEUE_ON_SHUTDOWN 类型不写终态, 留给关停清扫放回队列.
         self._shutting_down = False
 
@@ -506,7 +518,18 @@ class AsyncWorker:
             extra["skip_translation_retries"] = True
         if translation_gate().reason is not None:  # (fork) 后端在等条件: 手动重译也留队, 与横幅一致
             extra["skip_translation_only"] = True
+        if self._get_hot is not None or self._extra_held_types is not None:  # (fork) 认领时再问一次扣住的类型
+            extra["held_now"] = self._held_now
         return await self._claim_filtered(exclude, fair_slots=fair_slots, extra=extra)
+
+    def _held_now(self) -> set[TaskType]:
+        """(fork) 现在扣住不认领的类型: 设置里的 ``worker.held_types`` 加运行中条件扣住的; 已暂停时是全部类型."""
+        if self._paused:  # 认领排队等写锁期间按下的暂停
+            return set(TaskType)
+        held = set(self._get_hot().worker.held_types) if self._get_hot is not None else set()
+        if self._extra_held_types is not None:
+            held.update(self._extra_held_types())
+        return held
 
     async def _claim_filtered(
         self, exclude: Collection[TaskType], *, fair_slots: int, extra: Mapping[str, Any]
@@ -594,20 +617,26 @@ class AsyncWorker:
 
             # 未暂停且有空闲容量时认领; (fork) 类型全被排除时认领不到任何东西, 不查库, 照旧往下等
             if not self._paused and self._has_capacity() and not exclude.issuperset(TaskType):
-                task = await self._claim(exclude, fair_slots=fair_slots, payload_filters=payload_filters)
-                failures.ok("worker_loop")  # (fork) 认领恢复了
+                async with self.claim_gate.claiming:  # (fork) 认领到登记为执行中是一段, 挡认领的一方能等它做完
+                    task = (
+                        None
+                        if self.claim_gate.held
+                        else await self._claim(exclude, fair_slots=fair_slots, payload_filters=payload_filters)
+                    )
+                    failures.ok("worker_loop")  # (fork) 认领恢复了
+                    if task is not None:
+                        offline = is_offline_scrape(task.type, task.payload)  # (fork)
+                        if self._start_interval > 0 and task.type not in exempt and not offline:
+                            self._next_claim_at = time.monotonic() + self._start_interval
+                        task_id = task.id
+                        assert task_id is not None
+                        if offline:  # (fork)
+                            self._offline.started(task_id)
+                        claimed = asyncio.create_task(self._execute(task))
+                        self._active_tasks[task_id] = claimed
+                        self._active_types[task_id] = task.type
+                        claimed.add_done_callback(lambda done, tid=task_id: self._on_task_done(tid, done))
                 if task is not None:
-                    offline = is_offline_scrape(task.type, task.payload)  # (fork)
-                    if self._start_interval > 0 and task.type not in exempt and not offline:
-                        self._next_claim_at = time.monotonic() + self._start_interval
-                    task_id = task.id
-                    assert task_id is not None
-                    if offline:  # (fork)
-                        self._offline.started(task_id)
-                    claimed = asyncio.create_task(self._execute(task))
-                    self._active_tasks[task_id] = claimed
-                    self._active_types[task_id] = task.type
-                    claimed.add_done_callback(lambda done, tid=task_id: self._on_task_done(tid, done))
                     continue  # 立即检查更多任务, 不等待 poll_interval
 
             # 可被 retire() 或任务结束立刻唤醒, 不必等满 poll_interval; 间隔期间没领到时, 间隔一满就回来认领受限任务.
@@ -750,6 +779,24 @@ class AsyncWorker:
             await self._settle(lambda: self._repo.fail_task(task_id, error=error, result=result))
         return error
 
+    async def _retry_not_queued(self, task: Task, plan: RetryPlan, error: Exception) -> None:
+        """(fork) 自动重试没排上: 告警, 并把结果里「稍后自动只重做」那句改掉."""
+        assert task.id is not None
+        task_id = task.id
+        failures.item(
+            "partial_retry_lost",
+            task_id,
+            "有 {n} 个任务的自动重试没排上",
+            f"任务 #{task_id} ({plan.reason}): {failures.reason_of(error)}",
+            hint="到任务页打开这个任务, 点「重做失败项」",
+        )
+        try:
+            await self._settle(
+                lambda: self._repo.reword_task_warnings(task_id, _RETRY_PROMISE, "自动重试没排上, 请手动重做失败项")
+            )
+        except Exception:
+            logger.warning("rewording retry warning failed", task_id=task_id, exc_info=True)
+
     async def _queue_partial_retry(self, task: Task, plan: RetryPlan, done: int) -> None:
         """(fork) 任务做完了但有一部分没做成: 排一个只重做那部分的后继."""
         assert task.id is not None and plan.payload is not None
@@ -759,10 +806,16 @@ class AsyncWorker:
         note = (
             f"{plan.reason}, 约 {(not_before - now) / 60:.0f} 分钟后自动再试 (第 {done + 1}/{len(RETRY_DELAYS_S)} 次)"
         )
+        parent_id, payload = task.id, plan.payload
         try:
-            await self._repo.create_retry_task(task.id, plan.payload, count=done + 1, not_before=not_before, note=note)
-        except Exception:
+            await self._settle(
+                lambda: self._repo.create_retry_task(
+                    parent_id, payload, count=done + 1, not_before=not_before, note=note
+                )
+            )
+        except Exception as e:
             logger.warning("queueing partial retry failed", task_id=task.id, exc_info=True)
+            await self._retry_not_queued(task, plan, e)
 
     def _partial_retry(self, task: Task, result: TaskResult[Any]) -> tuple[RetryPlan | None, int]:
         """(fork) 成功结果里要重做的部分: ``(要排的办法, 已试次数)``; 同时在结果里记「完成但有问题」."""
@@ -780,7 +833,7 @@ class AsyncWorker:
         too_far = plan.not_before is not None and plan.not_before - time.time() > RETRY_MAX_WAIT_S
         exhausted = done >= len(RETRY_DELAYS_S) or too_far  # 要等太久的也到此为止, 不长期占着排队
         if not exhausted:
-            then = "稍后自动只重做这几项"
+            then = _RETRY_PROMISE
         elif too_far:
             then = "一直连不上, 暂不自动再试, 可以手动重做"
         else:
@@ -832,15 +885,19 @@ class AsyncWorker:
                 nonlocal alive_marked
                 if alive_marked or task.type not in RESTART_COUNTED:
                     return
-                alive_marked = True
+                alive_marked = True  # 先占住: 进度与宽限期可能同时进来
                 try:
                     await self._repo.clear_interrupt_count(task_id)
                 except Exception:
+                    alive_marked = False  # (fork) 没清成: 下次有进展或再过一个宽限期再试
                     logger.warning("clear interrupt count failed", task_id=task_id, exc_info=True)
 
             async def _alive_after_grace() -> None:
-                await asyncio.sleep(INTERRUPT_GRACE_SECONDS)
-                await _mark_alive()
+                while True:
+                    await asyncio.sleep(INTERRUPT_GRACE_SECONDS)
+                    await _mark_alive()
+                    if alive_marked or task.type not in RESTART_COUNTED:
+                        return
 
             progress_seen = 0  # 认领时没有进度; 只有真正前进 (current > 0 且超过已报告的) 才算有进展, 开头报 0 不算
 
@@ -930,7 +987,7 @@ class AsyncWorker:
             try:
                 try:
                     result = await task_issues.run_collecting(handler, typed_payload)  # (fork)
-                    result = task_outcome.apply(  # (fork) 全部没做成记失败, 部分没做成记「完成但有问题」
+                    result = task_outcome.judge(  # (fork) 全部没做成记失败, 部分没做成记「完成但有问题」
                         task.type,
                         task.payload or {},
                         result,

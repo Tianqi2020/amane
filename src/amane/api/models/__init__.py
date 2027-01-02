@@ -180,6 +180,7 @@ from .system import DesktopResponse, ReleaseResponse, SystemAlertResponse, Syste
 from .task_groups import (
     TaskGroupClearRequest,
     TaskGroupClearResponse,
+    TaskGroupClearScope,
     TaskGroupCounts,
     TaskGroupItem,
     TaskGroupListResponse,
@@ -202,7 +203,9 @@ from .tasks import (
     NfoTagRepairSubmission,
     OrganizeSubmission,
     PosterUpscaleSubmission,
+    R18ImportRoutineSubmission,  # (fork)
     R18ImportSubmission,
+    R18RollbackSubmission,  # (fork)
     RefreshSubmission,
     RescrapeSubmission,
     RetranslateRequest,
@@ -219,6 +222,7 @@ from .tasks import (
     TaskBatchAction,
     TaskBatchRequest,
     TaskBatchResponse,
+    TaskBatchScope,
     TaskBatchSubmitRequest,
     TaskBatchSubmitResponse,
     TaskChildItem,
@@ -234,10 +238,12 @@ from .tasks import (
     VideoInfoBackfillSubmission,
 )
 from .test_mode import (
+    TestModeClearResiduesRequest,
     TestModeClearResiduesResponse,
     TestModeCommitResponse,
     TestModeLibraryCount,
     TestModeResidue,
+    TestModeSeenRequest,
     TestModeStatusResponse,
     TestModeUndoResponse,
 )
@@ -404,7 +410,9 @@ __all__ = [
     "PluginListResponse",
     "PluginResponse",
     "PosterUpscaleSubmission",
+    "R18ImportRoutineSubmission",  # (fork)
     "R18ImportSubmission",
+    "R18RollbackSubmission",  # (fork)
     "RefreshSubmission",
     "ReleaseResponse",
     "RescrapeSubmission",
@@ -433,6 +441,7 @@ __all__ = [
     "TaskBatchAction",
     "TaskBatchRequest",
     "TaskBatchResponse",
+    "TaskBatchScope",
     "TaskBatchSubmitRequest",
     "TaskBatchSubmitResponse",
     "TaskChildItem",
@@ -440,6 +449,7 @@ __all__ = [
     "TaskChildStatusCounts",
     "TaskGroupClearRequest",
     "TaskGroupClearResponse",
+    "TaskGroupClearScope",
     "TaskGroupCounts",
     "TaskGroupItem",
     "TaskGroupListResponse",
@@ -452,10 +462,12 @@ __all__ = [
     "TaskSubmission",
     "TaskWorkerHoldRequest",
     "TaskWorkerResponse",
+    "TestModeClearResiduesRequest",
     "TestModeClearResiduesResponse",
     "TestModeCommitResponse",
     "TestModeLibraryCount",
     "TestModeResidue",
+    "TestModeSeenRequest",
     "TestModeStatusResponse",
     "TestModeUndoResponse",
     "UnmappedByFilm",

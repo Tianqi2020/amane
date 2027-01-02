@@ -29,8 +29,10 @@
   "status": {
     "ok": "可访问",
     "failed": "不可访问",
-    "skipped": "无法探测"
+    "skipped": "无法探测",
+    "not_found": "页面不存在"
   },
+  "notFoundHint": "连得上, 但探测地址没有这页",
   "skip": {
     "unknown_source": "来源不存在或未启用",
     "no_http_upstream": "该来源不经网络取数据, 读取离线镜像",

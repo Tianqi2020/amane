@@ -11,7 +11,7 @@ from ..base import Crawler, CrawlerProfile
 from ..models import FetchOptions, MediaMetadata, SearchQuery, film_actors
 from ..number_prefix_data import GIGA_PREFIXES
 from ..number_routing import number_prefixes
-from ..parsing import extract_all_texts, extract_text, is_same_number, prefix_digits
+from ..parsing import extract_all_texts, extract_text, matching_number_indexes
 
 if TYPE_CHECKING:
     from typing import Protocol
@@ -92,21 +92,13 @@ class GigaCrawler(Crawler):
             blob = " ".join([*card.xpath(".//text()").getall(), *card.xpath(".//@src | .//@alt | .//@title").getall()])
             numbers = [f"{m.group(1)}-{m.group(2)}" for m in _CARD_NUMBER.finditer(blob) if m.group(1).upper() in known]
             candidates.append((urljoin(self.base_url, hrefs[0]), numbers))
-        wanted = prefix_digits(query.number)
-        for url, numbers in candidates:
-            if any(
-                is_same_number(n, query.number) or (wanted is not None and prefix_digits(n) == wanted) for n in numbers
-            ):
-                return url
-        # (fork) 「没有」和「取首条」只在认得出是检索结果页时下结论: 首页也有作品卡片, 别的页面按暂时失败, 会再试.
+        listed = [(url, n) for url, numbers in candidates for n in numbers]
+        if matched := matching_number_indexes([n for _, n in listed], query.number):
+            return listed[matched[0]][0]
+        # (fork) 「没有」只在认得出是检索结果页时下结论: 首页也有作品卡片, 别的页面按暂时失败, 会再试.
         if not _is_search_page(html):
             raise SourceError(FailureReason.PARSE_ERROR, detail="不是检索结果页")
-        if not candidates:
-            return None
-        # 关键字检索会带回相近品番的别的作品: 卡片上读得出品番时必须与查询同一部才取, 不无条件取首条.
-        # 卡片上完全读不出品番 (页面改版) 时才退回首条, 由调用方 (兜底放行) 再按页面作品番号核对.
-        if not any(numbers for _, numbers in candidates):
-            return candidates[0][0]
+        # 关键字检索会带回相近品番的别的作品: 品番对不上 (含卡片上读不出品番) 一律当没找到, 不退回首条.
         return None
 
     async def _scrape(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:

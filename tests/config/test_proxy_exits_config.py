@@ -46,7 +46,7 @@ class TestDefaults:
 
     def test_other_sites_have_no_pool_by_default(self) -> None:
         cfg = HotSettings().scraping.site_config["dmm"]
-        assert (cfg.proxy_exits, cfg.rate_limit_scope, cfg.sticky_exit, cfg.exit_region) == ([], "site", True, "any")
+        assert (cfg.proxy_exits, cfg.rate_limit_scope, cfg.sticky_exit, cfg.exit_region) == ([], "exit", True, "any")
 
     @pytest.mark.parametrize("site", WAYBACK)
     def test_existing_entry_missing_the_new_keys_is_filled_but_use_proxy_is_not_flipped(self, site: str) -> None:
@@ -141,7 +141,7 @@ class TestSecrets:
         moved["network"]["proxy_exits"]["jp1"]["url"] = "http://evil.pool.test:3128"
         with pytest.raises(SecretConfigError) as err:
             check_cross_bindings(HotSettings, moved, current, frozenset())
-        assert "network.proxy_exits.jp1.url" in str(err.value)
+        assert err.value.path == ["network", "proxy_exits", "jp1", "url"]
         assert "FAKE-COOKIE-VALUE-7" not in str(err.value) and "FAKE-POOL-PW-1" not in str(err.value)
         check_cross_bindings(HotSettings, moved, current, frozenset({"/network.proxy_exits.jp1.url"}))
 
@@ -172,6 +172,9 @@ class TestSecrets:
 def test_visibility_of_exit_only_fields_is_tied_to_proxy_exits() -> None:
     """站点页的 rate_limit_scope / sticky_exit / exit_region 只在该站配了出口时显示 (前端读 ``non_empty``)."""
     props = SiteConfig.model_json_schema()["properties"]
-    for name in ("rate_limit_scope", "sticky_exit", "exit_region"):
-        assert props[name]["x-visible-when"] == {"field": "proxy_exits", "in": [], "non_empty": True}
+    shown = {"field": "proxy_exits", "in": [], "non_empty": True}
+    for name in ("sticky_exit", "exit_region"):
+        assert props[name]["x-visible-when"] == shown
+    # (fork) 配了 cookie 或 API 密钥的站固定整站一份, 这项也不显示
+    assert props["rate_limit_scope"]["x-visible-when"] == {**shown, "unset": ["cookie", "api_token", "api_user"]}
     assert "x-visible-when" not in props["proxy_exits"]

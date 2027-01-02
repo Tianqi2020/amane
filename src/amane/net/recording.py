@@ -8,6 +8,8 @@ import re
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
+
+# (fork)
 from typing import TYPE_CHECKING, Protocol
 
 if TYPE_CHECKING:
@@ -25,6 +27,7 @@ class HttpExchangeRecorder(Protocol):
         content_type: str | None,
         body: bytes | None,
         elapsed_ms: int | None,
+        # (fork)
         queue_ms: int | None = None,
         attempts: int | None = None,
         capture_body: bool = True,

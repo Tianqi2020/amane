@@ -23,7 +23,15 @@ from .plot_notices import strip_plot_notices
 _LINE_BREAK = re.compile(r"(?i)<br\s*/?>")
 _BLOCK_END = re.compile(r"(?i)</(?:p|div|li|h[1-6]|tr|td|section|article)\s*>")
 # 标签名以字母开头, 避免把 ``5 < 6 > 4`` 这类数学文本当标签忽略.
-_TAG = re.compile(r"</?[a-zA-Z][a-zA-Z0-9-]*(?:\s[^<>]*?)?/?>")
+# (fork) 只认 HTML 的标签名: 片商名写成尖括号的 (「<Das>」) 是正文.
+_HTML_TAGS = (
+    "a|abbr|acronym|address|area|article|aside|audio|b|base|bdi|bdo|big|blockquote|body|br|button|canvas|caption|center|cite|code|col|"
+    "colgroup|data|datalist|dd|del|details|dfn|dialog|div|dl|dt|em|embed|fieldset|figcaption|figure|font|footer|form|h[1-6]|head|header|"
+    "hr|html|i|iframe|img|input|ins|kbd|label|legend|li|link|main|map|mark|menu|meta|meter|nav|nobr|noscript|object|ol|optgroup|option|"
+    "output|p|param|picture|pre|progress|q|rb|ref|rp|rt|rtc|ruby|s|samp|script|section|select|small|source|span|strike|strong|style|sub|"
+    "summary|sup|svg|table|tbody|td|template|textarea|tfoot|th|thead|think|time|title|tr|track|tt|u|ul|var|video|wbr"
+)
+_TAG = re.compile(rf"</?(?i:{_HTML_TAGS})(?![a-zA-Z0-9-])(?:[\s/][^<>]*?)?/?>")
 _UNICODE_SPACES = re.compile("[\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]")
 _BLANK_RUN = re.compile(r"\n{3,}")
 # XML 1.0 非法字符 (C0 除 \t\n\r, C1, 孤立代理, BOM 与非字符).

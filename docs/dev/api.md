@@ -23,7 +23,7 @@ HTTP 宿主与 DI 在 `app.py` / `deps.py` / `middleware.py` / `spa.py`; `routes
 | `series-folder-reviews` | `/series-folder-reviews` | 整理时因系列文件夹与系列不一致被拦下的文件; resolve 三种决定 (`keep_folder` / `accept_new` / `recheck`), 放行即入队 ORGANIZE, 处理前核对现状, 不符或仍不一致返回 409 |
 | `duplicate-reviews` | `/duplicate-reviews` | 整理时因库里已有同番号同版本 (或内容明显不同) 文件被拦下的文件, 带 Amane 写的 NFO 摘要 (旧 NFO 不读) 与按实测时长的内容比对结果; resolve 四种决定 (`replace` / `keep_old` / `keep_both` / `different_films`), 前两者移入回收目录, 放行即入队 ORGANIZE, `different_films` 把被拦下的文件重新绑定同号的另一个条目并为两个文件入队 SCRAPE (`scrape_task_ids`); 与涉及库的整理 / 删除任务互斥, 处理前核对现状, 不符返回 409 |
 | `identity-reviews` | `/identity-reviews` | 没能确认视频是不是刮到的这部片 (站与站认成不同片、片长不符) 而被整理处理器搁置的文件; resolve 的 `same` (确认同一部: 清待审, 库开自动整理时入队 ORGANIZE) 已处理返回 409; `rejudge` 把 `kind=nfo` 且 `resolution=confirmed` 的项转回待确认并排一次缓存重刮 (`rescrape_task_ids`, 不整理; 其余状态 409); 第二层 `decided_by` 由服务端按请求头判定 (请求体里的 `decided_by` 不采用), 因为 `same` 的人工确认会盖住差别在快照内的新判定; 「不是」无操作, 保持搁置, 手动改番号重刮; `differences` 里带 `context` 标记的项只供重试重建身份问题, 列表不返回; 带 `site` 的项来自站级身份核对 (`nfo` 为主群取值, `online` 为存疑站取值), 重试 = 提交一次只用缓存的重刮; `kind` 区分来源: `nfo` 是身份核对 (名字沿用旧值), `duration` 是一份副本的「片长不符」(`verdict = duration`, `reason` 为中文文案, `differences` 恰有一项 `runtime`: `nfo` 为标称分钟、`online` 为实际分钟, `file_duration` 为该副本总秒数), 同一个文件可以同时有两条, 片长不符不进重试; 确认片长不符时为整份副本里还没整理的文件补排自动整理 (`skip_organized`, 已整理过的执行时跳过; 已排队的不重复排; 回到拦下它的任务分组; 排出的整理任务仍过整理处理器里的门卡). 确认只管本条: 影片换了、或标称 / 实际与确认时不同, 片长不符重新转回待审 |
-| `maintenance` | `/maintenance` | `POST /orphans {dry_run=true, kinds?}`: 找出没有影片引用、且用户没动过的标签 / 演员 / 导演 / 制作商 / 发行商 / 系列 (判定见 data-model); dry_run 返回每类总数、前 200 条清单与因用户动过而保留的原因计数. `dry_run=false` 才删除, **不可撤回**: 删除前先用 SQLite 在线备份写到数据目录 `backups/amane.db.pre-migrate-orphans-<时间戳>.bak` (保留规则见 database.md, 备份失败不删 (残缺的备份文件一并删掉), 500; 数据用量页把该目录算作数据库备份), 队列里有任何排队 / 运行中的任务时 409; 响应带备份路径 |
+| `maintenance` | `/maintenance` | `POST /orphans {dry_run=true, kinds?}`: 找出没有影片引用、且用户没动过的标签 / 演员 / 导演 / 制作商 / 发行商 / 系列 (判定见 data-model); dry_run 返回每类总数、前 200 条清单与因用户动过而保留的原因计数. `dry_run=false` 才删除, (fork) 删掉的条目可在修改记录里放回; 删除前还先用 SQLite 在线备份写到数据目录 `backups/amane.db.pre-migrate-orphans-<时间戳>.bak` (保留规则见 database.md, 备份失败不删 (残缺的备份文件一并删掉), 500; 数据用量页把该目录算作数据库备份), 队列里有任何排队 / 运行中的任务时 409; 响应带备份路径 |
 | `facet-dedup-reviews` | `/facet-dedup-reviews` | 分类重名审核: 列表 (`status` 可重复、`kind`、分页)、`POST /{id}/merge` (`canonical` 为组内写法或自填新名, `names` 可选子集至少两个, `reorganize`)、`POST /{id}/reject`、`POST /{id}/undo`、(fork) `POST /manual-merge` (没有待审项时人工确认的合并, `reason` 必填, 留 `source=manual` 的已合并记录, 可撤销); 返回 `sync_task_ids` (提交的 NFO 同步任务). 缺失 404, 已处理 / 组内实体已变 / 非已合并不可撤销 / 合并后规则又被改过无法自动撤销 409 (带原因), 参数不合法 422 (含标签组里有 VR 固定写法而标准名不是它); 查重经 `POST /tasks` 的 `facet_dedup` |
 | `provenance` | `/provenance` | 刮削来历 (口径见 [data-model.md](data-model.md) 刮削来历): `GET /summary` 返回当前代码版本、各步骤当前指纹, 以及每个步骤记录的指纹与当前不同、代码版本与当前不同、没有记录的影片数; `GET /stale?stage=&limit=&offset=` 列出该步骤指纹与当前不同的影片及改动的设置路径; `POST /redo` (body `stage` 与 `metadata_ids` / `all_stale` 二选一, 202) 只重做一个步骤, 返回派发数、已有任务数、没有可用文件数、影片缺失数与任务 id |
 | `series-catalogs` | `/series-catalogs` | 系列补全: 按 DMM 系列的作品清单对照本地片库 (总览按缺片降序并列出未找到系列 ID 的系列、按本地系列取清单、标为已看; `/images/{番号}/{文件名}` 直出刷新时缓存到本地的封面与剧照, 作品条目带 `image_status` (`cached` / `not_found` / `failed` / `pending`) / `cover_local` / `still_urls`; 片库已有的作品另带 `metadata_id` / `library_cover_url`, 不给缓存图); 作品条目带种类字段 (`kind` / `kind_source` / `kind_of` / `kind_reason`), `by-series` 的 `include_hidden=false` 只返回正片 (计数不变), `GET /by-catalog/{id}` 按清单取详情 (无本地系列关联的清单也能进), `PUT /works/{id}/kind` 人工改种类 (记 `manual`, 空值撤销), `PUT /{id}/formats` / `PUT /{id}/sources` 记显示哪些画面形态 / 来源网站 (空值撤销, 计数按显示的); 刷新经 `POST /tasks` 的 `series_refresh`, 缺片刮削经 `POST /tasks/batch/submit` 的 `scrape` (只给 number) |
@@ -38,7 +38,7 @@ HTTP 宿主与 DI 在 `app.py` / `deps.py` / `middleware.py` / `spa.py`; `routes
 | `test-mode` | `/test-mode` | 测试模式状态 / 撤回 (202, 提交 `TEST_MODE_UNDO`, 只经此端点入队) / 确认 (清空记录与存放处, 持全部库锁) |
 | `sources` | `/sources` | 第一层来源库: `POST /sources/purge {dry_run}` 保留期清理 (默认 `dry_run=true` 只预览, 不改数据不写包, 库文件不存在时给 0 且不建文件; 真清必须带预览的 `cutoff` / `scope` / `snapshots` / `retention_days` 等, 范围与天数取自 `sources` 设置 (fork: 「搜不到」的旧搜索页按 `miss_page_retention_days` 算), 后端按同一分界时刻重算, 对不上 409; 先打回收包校验无误才删; 测试模式 409, 第二层读不到 503 整次中止), `GET /sources/purges` 列回收包与状态 (available / restored / expired / missing) 与清理记录没登记的残留包 (只列不删), `POST /sources/duplicate-pages/preview` / `POST /sources/duplicate-pages/remove` 清重复页面记录 (见 [data-model.md](data-model.md) 第一层来源库的重复页面记录), `POST /sources/purges/{id}/restore` 一键还原 (行按原 id 插回, 冲突跳过并报告; 404 无记录 / 410 包不在 / 400 路径不合法 / 409 包校验失败或已还原 / 503), `POST /sources/backfill` (202, 请求体可选, 范围见 task-system.md; 必须带 `site_keys` 或 `all_sites=true`, 否则 422) 提交 `SOURCES_BACKFILL` (把 `metadata.raw` 与第 0 期归档补进来源库; 可取消、可重跑、幂等; 已有同类任务在排队或运行时 409), `POST /sources/pages-check` (202) 提交 `SOURCES_PAGES_CHECK`, `GET /sources/pages-check/{task_id}/items` 明细分页 (`category` / `site` / `page` / `page_size`, 翻页用任务结果的缓存, 不重跑核对), `POST /sources/pages-check/rescrape` (202, 返回 `task_id`) 按站补抓 (提交页面核对任务, 核对完排刮削; 类别须是可补抓的类, 否则 422; `limit` 默认 50、上限 500, 跳过已有排队 / 运行中刮削的番号, 站点账号停用或登录熔断 409); `POST /lineage/backfill` (202) 提交 `LINEAGE_BACKFILL`. 规则见 `sources/purge.py` 与 `sources/backfill.py` |
 | `outputs` | `/outputs` | 第三层成果清单: `GET /outputs` 列清单行 (`metadata_id` / `media_file_id` / `library_id` / `kind` / `check_status` 过滤, `include_history` 含被取代的历史行, `present_only` 只列应有东西的当前行, 分页; 不含原文, `has_content` 标明有没有存), `GET /outputs/summary` (总条数、按动作 / 种类 / 库分布、`unrecorded` 没记进清单的累计次数与 `unrecorded_since_check` 上次核对以来的次数、核对状态计数、最近一次核对结果; 库文件不存在或清单未启用时给空 / 0, 不建文件), `POST /outputs/check` (202) 提交 `OUTPUTS_CHECK` (只读核对, 限速; 已有同类任务时 409; 清单未启用 503). 规则见 [outputs.md](outputs.md) |
-| `data-usage` | `/data-usage` | 数据目录 / 日志目录 / 库内回收目录的占用与分级 (`app/data_usage/`); (fork) `GET /data-usage?part=` 只算一块 (`small` / `series_catalog` / `resources` / `task_logs`; 和 `include_libraries` 同传 422), 不传时各块同时算; (fork) `part=resources&previous=true` 有上一次的结果就直接给 (带 `measured_at`, 条目一律不可清; 只在内存里, 重启和清除后没有), 没有才统计, 页面用它在重新统计时先显示; 结束超过 10 分钟的任务日志目录大小记在内存里; 清除按条目 key, 含受保护项整批 422, 有任务执行时含资源类 / 工具 / 模型整批 409; 资源经 `ResourceStore`, 库内回收目录经 `library/delete.py`, 译文与向量经各自 `clear()`, 其余只删 `data_dir` / `log_dir` 内的条目; 数据库备份的清除是「备份清理在后台执行」: 按保留规则把过期的移进回收文件夹 (`GET /data-usage/backups` 的 `trash` 列出放在哪、什么时候真删), 立即返回 `started`, 结果经 `/data-usage/backups/status` 查; (fork) `POST /data-usage/backups/confirm-preview` 与 `/confirm` 确认某次内容变少 (409: `changed` / `busy`) |
+| `data-usage` | `/data-usage` | 数据目录 / 日志目录 / 库内回收目录的占用与分级 (`app/data_usage/`); (fork) `GET /data-usage?part=` 只算一块 (`small` / `series_catalog` / `resources` / `task_logs`; 和 `include_libraries` 同传 422), 不传时各块同时算; (fork) `part=resources&previous=true` 有上一次的结果就直接给 (带 `measured_at`, 条目一律不可清; 只在内存里, 重启和清除后没有), 没有才统计, 页面用它在重新统计时先显示; 结束超过 10 分钟的任务日志目录大小记在内存里; 清除按条目 key, 含受保护项整批 422, 有任务执行时含资源类 / 工具 / 模型整批 409; (fork) 库回收目录与撤销记录的清除另带统计结果里那一条的 `snapshot` (`snapshots`: key -> 快照, 缺了整批 422), 只清快照里有且没变过的; 含资源类 / 工具 / 模型的清除期间 worker 不认领新任务 (`scheduler/claim_gate.py`, 不改用户的暂停), 资源删前重新核引用; 读网络盘用单独的线程, 超时放下 (清库回收目录超时放掉库锁); 资源经 `ResourceStore`, 库内回收目录经 `library/delete.py`, 译文与向量经各自 `clear()`, 其余只删 `data_dir` / `log_dir` 内的条目; 数据库备份的清除是「备份清理在后台执行」: 按保留规则把过期的移进回收文件夹 (`GET /data-usage/backups` 的 `trash` 列出放在哪、什么时候真删), 立即返回 `started`, 结果经 `/data-usage/backups/status` 查 ((fork) 这条只在 `backup.auto_cleanup` 打开时成立: 它默认关且不在界面上, 关着时备份只增不删, 清除直接回 `failed`); (fork) `POST /data-usage/backups/confirm-preview` 与 `/confirm` 确认某次内容变少 (409: `changed` / `busy`) |
 | `config` | `/config` | HotSettings + schema |
 | `dependencies` (fork) | `/dependencies` | 外部程序的状态、检查新版、更新与启停 (202, 进度见列表的 `operation`; 正在使用时 409)、日志; 见 [dependencies.md](dependencies.md) |
 | `plugins` | `/plugins` | 插件目录、安装 / 卸载 / 热扫描、配置 schema 与启用状态 |
@@ -52,6 +52,35 @@ HTTP 宿主与 DI 在 `app.py` / `deps.py` / `middleware.py` / `spa.py`; `routes
 | `tools` | `/tools` | 外部智能体的工具索引、单工具入参与派发; 见 [agent.md](agent.md)「外部接入」 |
 | `bootstrap` | `/agent-guide` | 免鉴权的接入引导, 固定文本; 豁免见 `middleware.py::_TOKEN_EXEMPT` |
 | `ws` | `/ws` | EventBus 广播 |
+| `forum` (fork) | `/forum` | 论坛下载: 登录窗口、状态、手动触发、追踪、链接清单与二维码图片 |
+| `genres` (fork) | `/genres` | JavLibrary 类别表: 显示名、待审映射、修改记录与撤回; 改名只改库 |
+| `javlibrary_sync` (fork) | `/javlibrary-sync` | JavLibrary 状态同步: 差异与决定、决定历史、读 Emby 播放记录、想要清单 |
+| `legacy_cleanup` (fork) | `/libraries` | 清除旧文件的预览; 执行经任务 |
+| `lineage` (fork) | `/lineage` | 来源追溯 (第二层): 查库值来自哪个站、重刮可疑站、规则变更与缺数据清单 |
+| `llm_service` (fork) | `/llm/service` | 本机翻译服务的状态、启停与日志 |
+| `localized_names` (fork) | `/localized-names` | 名称中文版: 查看、手动改、排生成任务、覆盖率 |
+| `online_backfill` (fork) | `/online-backfill` | 缺项补问的进度与手动重试 |
+| `operation_log` (fork) | `/operation-log` | 写请求总记录 (只读) |
+| `performer_flag` (fork) | `/performer-flag` | 演员标记名单的手动同步与状态 |
+| `pinned_urls` (fork) | `/metadata` | 按指定网址刮削: 查看、指定、取消某站的详情页网址 |
+| `placeholders` (fork) | `/placeholders` | 占位图待审清单、用户裁决、已存资源扫描 |
+| `poster_audit` (fork) | `/images` | 海报体检清单 |
+| `proxy_exits` (fork) | `/network/exits` | 代理池出口与限速桶的实时状态 |
+| `recompute` (fork) | `/recompute` | 离线重算: 发起、运行列表、逐片结果与采用 |
+| `release_versions` (fork) | `/release-versions` | 影片版本: 自动识别结果与手动选择 |
+| `review_rejudge` (fork) | `/reviews` | 冲突审核重审: 预估、执行、日志与撤销 |
+| `review_suggestions` (fork) | `/review-suggestions` | 演员待审的大模型建议与批量确认 |
+| `series_shelf` (fork) | `/series-shelf` | 片库「系列」页签 |
+| `site_cookies` (fork) | `/config/sites` | 站点 Cookie: 导入、列出、测试登录 |
+| `site_pauses` (fork) | `/sites/pauses` | 站点暂停状态 (只读) |
+| `source_gaps` (fork) | `/metadata`, `/online-backfill` | 「暂时找不到」的逐站记录与再试 |
+| `sr` (fork) | `/sr` | 待超分海报的计数 |
+| `startup` (fork) | `/system/startup-steps` | 告警栏的「再试一次」 |
+| `surfshark` (fork) | `/network/surfshark` | Surfshark 节点列表 |
+| `transcode` (fork) | `/transcode` | 视频转码: 排队、挑原档、替换与换回、上传; 见 [transcode.md](transcode.md) |
+| `undo` (fork) | `/undo` | 修改记录: 查、看内容、放回 |
+| `unmask_records` (fork) | `/unmask-records` | 打码还原的记录与人工审定 |
+| `unresolved_reviews` (fork) | `/reviews` | 落盘前确认的汇总与封面 / 演员字段待审的处理 |
 
 (fork) 写接口要么界面上有入口, 要么在接口说明里写「只给程序 / 脚本用」(`tests/api/test_write_api_has_entry.py` 检查).
 
@@ -64,7 +93,7 @@ OpenAPI 列出参数, 不表达组合语义:
 - `GET /unmask-records` 列出打码还原的当前记录与依据 (`pending_only`、`field`、`metadata_id`、`offset`、`limit`; 每条带打码处 `spans` 或补回的类别 `tag_items`, 以及这条记录对应的当前人工判定 `decisions`); `POST /unmask-records/{id}/resolve` (`{decisions: [{start, masked, action, fill?, note?}], rescrape?}`, `action` 为 `fill` / `keep_masked` / `skip_category` / `null` 撤销) 写第二层人工判定, 有改动且 `rescrape` (默认真) 时排一次缓存重刮 (带 `no_organize`, 不带出整理), 返回 `written`、`rescrape_task_id` 与更新后的记录; 对不上记录里的打码处或类别、填的字不等长或含打码字、文本字段用「这类不补」、标签用填字或保留打码 422, 记录已被取代 409, 记录或影片不存在 404; `GET /unmask-records/tag-sources` 按来源统计只有一个收录站给的补回类别 (部数、类别数、是否已在 `unmask.tag_exclude_sources` 里). 见 [task-system.md](task-system.md) 打码还原的人工判定.
 - `GET /metadata/{id}/costars` 列出名单不空时漏掉的共演的处置记录 (第二层 `costar_records`: 已补入 / 待审 / 已撤回, 带来源与站点组), `POST /metadata/{id}/costars/revoke` (`{name}`) 撤回一条 (之后重刮不再补; 已写进名单的人重刮一次才去掉); 影片不存在 / 没有这条记录 404.
 - `GET /costars?status=pending|adopted|source_gone|revoked&offset&limit` 跨片共演处置记录 (带番号与标题; 待审用), `POST /costars/{id}/adopt` 采纳 (记 `adopted` + `reason=approved`, 下次重刮补进名单; 重刮找不到来源时记 `source_gone`), `POST /costars/{id}/revoke` 驳回 / 撤回, `POST /costars/{id}/unrevoke` 撤销撤回 (记录转 `withdrawn` + `reason=unrevoked`, 不删; 不是撤回状态 409); 记录不存在 404.
-- `POST /metadata/{id}/discard` (202) 提交 `DISCARD`, `GET /metadata/{id}/discard/archives` 查压缩包是否仍在原位置, `POST /metadata/{id}/discard/restore` (202) 提交 `DISCARD_RESTORE`; 设置不全 (没设等待上传文件夹、找不到 rar)、已弃置 / 未弃置、同条目有在途任务、压缩包缺失而没带 `clear_only` 都是 409. 请求里不在预设里的原因由接口并入 `discard.preset_reasons`. `GET /metadata` 的 `discarded` 筛选弃置状态. `GET /config` 与其它密钥字段一样明文返回 `discard.password`, 只在任务记录导出里脱敏. `POST /metadata/discard/movie-nfo/backfill` (202) 提交 `DISCARD_MOVIE_NFO`, 给已弃置的影片一次性补写 `movie.nfo` (弃置片在 Emby 里保留完整元数据的副本, 见 task-system.md 弃置); 只能由用户触发, 不进 `POST /tasks` 通用入口, 已有同类任务在排队或运行时 409; 有进度、可取消, 结果 (补写 / 已最新 / 跳过 / 库忙跳过 / 失败的数量, 逐个文件夹的原因与 Emby 自建 NFO 提示) 留在任务记录里.
+- `POST /metadata/{id}/discard` (202) 提交 `DISCARD`, `GET /metadata/{id}/discard/archives` 查压缩包是否仍在原位置, `POST /metadata/{id}/discard/restore` (202) 提交 `DISCARD_RESTORE`; 设置不全 (没设等待上传文件夹、找不到 rar)、已弃置 / 未弃置、同条目有在途任务、压缩包缺失而没带 `clear_only` 都是 409. 请求里不在预设里的原因由接口并入 `discard.preset_reasons`. `GET /metadata` 的 `discarded` 筛选弃置状态. `GET /config` 与其它密钥字段一样遮蔽 `discard.password` (`x-secret`), 任务记录导出里也脱敏. `POST /metadata/discard/movie-nfo/backfill` (202) 提交 `DISCARD_MOVIE_NFO`, 给已弃置的影片一次性补写 `movie.nfo` (弃置片在 Emby 里保留完整元数据的副本, 见 task-system.md 弃置); 只能由用户触发, 不进 `POST /tasks` 通用入口, 已有同类任务在排队或运行时 409; 有进度、可取消, 结果 (补写 / 已最新 / 跳过 / 库忙跳过 / 失败的数量, 逐个文件夹的原因与 Emby 自建 NFO 提示) 留在任务记录里.
 - `POST /metadata/batch` 与 `POST /actors/batch` 是只带 `ids` 的动作信封: 请求体为 `{ids, action}`, 响应 `{changed, unchanged, deleted|cleared, missing, skipped}`, 字段按 `action` 解释, 未定义的结果恒为空. 影片的动作是 `favorite` / `unfavorite` / `delete`, 演员是 `favorite` / `unfavorite` / `clear_person`. 收藏由服务端按 `feature_tags.favorite` 现解析标签名并挂载 / 卸载同名用户标签, 调用方不读配置; 配置语义见 [config.md](config.md). 需要额外参数的动作不进这个信封, 仍是独立端点: `/metadata/batch/scrape` (缓存开关与内容类型; 另有 `no_organize` 要求这批重刮不排自动整理)、`/metadata/batch/user-tags` 与 `/actors/batch/user-tags` (标签 id)、`/actors/batch/gender` (目标取值).
 - `PUT /metadata/{id}/locks` 与 `PUT /actors/{id}/locks` 整体替换锁定字段集合; 锁语义见 [data-model.md](data-model.md)「字段锁定」.
 - 信息完整度 (`db/completeness.py`): `GET /metadata` 的 `missing` (可多值, 缺任一项即命中)、`missing_required` (缺任一必需项, 不含「来源没有」的; 必需项取自设置 `completeness.required`)、`required_source_none` (任一必需项「来源没有」)、`missing_unscraped` (`missing` 排除「来源没有」的缺项) 与其它筛选、`search`、分页同一条 SQL. 「缺」只看条目自身取值 (空串 / NULL / 空列表; 评分看个人评分、综合评分与 `scores`; 剧照看任一站点有图; 封面 / 海报 / 剧照 / 预告片属于 `scraping.download_resources` 的种类时, 还要至少一个地址在资源表有非占位行, 内部地址直接算, 剧照另认存档键, 地址列表在但都没下到算「缺」); 「来源没有」要求条目至少有一份网上站点的 `raw` 快照 (旧 NFO 快照不算) 且这些快照里该项都没有取值 (演员只算非男演员的真名), 没有网上快照的条目无从判断, 还有站没答复过这部片的 (`online_checks`, 见 [lineage.md](lineage.md)) 尚未查完, 都只算「缺」. (fork) 图片项另有一种「来源没有」: `source_gaps` 记着给出的地址都不能用 (`dead_urls`; 见 [lineage.md](lineage.md)「暂时找不到」), 界面上 `source_none` 显示为「暂时找不到」(接口值不变). 列表项与详情带 `missing` (缺的必需项) 与 `missing_source_none` (其中来源没有的子集), 单条写接口留空; 详情另有 `completeness` 逐项状态. **演员不详**: 网上一个站都没给演员名单时名单留空 (旧 NFO 不作依据), 去掉男演员后名单为空同样留空; 两种都落在「演员」检查项的「缺」里, 用 `missing=actors` 筛出; 列表项 / 详情的 `actors_unknown` 与详情 `completeness[演员].reason` 给原因 (`no_site_list` 网上没有名单 / `only_male` 只有男演员, 据 `raw` 快照判, 旧 NFO 快照不算来源), 有名单时为空. `GET /metadata/completeness` 给每项缺多少部, 口径是全库不含已弃置、不随筛选变化. SQL 与 Python 两份判定由 `tests/db/test_completeness.py` 对拍.
@@ -101,19 +130,37 @@ OpenAPI 列出参数, 不表达组合语义:
 
 ## 标记与人工判定类写接口 (fork)
 
-`api/human_only.py` 是 app 级依赖, 按匹配到的路由模板查表. `HUMAN_ONLY` 列出的接口 (各类待审决定及撤销、分类与演员与影片资料的手工修改和删除、设置、任务类型的挡住与放行、新建与删除媒体库、删除媒体文件、测试模式提交、换片与换回、115 整理执行与撤销) 只接受两种请求: 界面请求; 同时带 `X-Amane-Operator` (名字) 与 `X-Amane-Approval` (URL 编码的 UTF-8 用户同意原话, 去掉控制字符后 4～500 字) 的脚本请求. 其余返回 403. 放行脚本时原话写入 `operation_log.approval`. CLI 的 `--operator` 与 `--approval` 发出这两个请求头.
+`api/human_only.py` 是 app 级依赖, 按匹配到的路由模板查表. `HUMAN_ONLY` 列出的接口 (各类待审决定及撤销、分类与演员与影片资料的手工修改和删除、设置、任务类型的挡住与放行、新建与删除媒体库、删除媒体文件、测试模式提交、换片与换回、115 整理执行与撤销、撤销换包、确认删除钥匙没导出的旧文件、清理数据占用、从 115 撤销弃置、弃置钥匙的退役与删除、备份的确认与移除封存、批量改写 NFO 与海报、补写弃置片 movie.nfo 与数据包、测试模式撤回与清残留、加入 / 取消 / 重新搜索下载 (写 JavLibrary「我想要」)、115 打包开始与转码上传、装插件与装卸依赖、重启程序、导出钥匙与确认已存好) 只接受两种请求: 界面请求; 同时带 `X-Amane-Operator` (名字) 与 `X-Amane-Approval` (URL 编码的 UTF-8 用户同意原话, 去掉控制字符后 4～500 字) 的脚本请求. 其余返回 403. 放行脚本时原话写入 `operation_log.approval`. CLI 的 `--operator` 与 `--approval` 发出这两个请求头.
 
 - 取决于请求内容的接口由路由调用 `require_approval`:
-  - 整理、删除、清理旧版产物任务 (`GUARDED_TASK_TYPES`): `POST /tasks` 与 `/tasks/batch/submit` 提交; `/tasks/batch` 重试; `/tasks/{id}/redo-failed` 重做.
+  - 会改写片库或 115 文件的任务类型 (`GUARDED_TASK_TYPES`: 整理、删除、清理旧版产物、弃置与撤销弃置、弃置片 movie.nfo 与数据包、测试撤回、NFO 同步、文件标记、换片、115 整理、题材归一、分类改名同步、分类查重、演员合并、海报与图片超分、演员推送 Emby、缓存清理): `POST /tasks` 与 `/tasks/batch/submit` 提交; `/tasks/batch` 重试; `/tasks/{id}/redo-failed` 重做; 这几类的定时任务新建、修改、立即触发 (`/schedules`) 同样要求.
+  - 内置助理对同一份类型名单: 提交与重试整理一律拒绝, 其余重试逐次要用户批准; 新建媒体库、改媒体库的路径与整理设置同样逐次批准. 外部通道的 `confirm` 名单也取自 `GUARDED_TASK_TYPES`.
   - `/tasks/resume` 在有未完成整理任务时选择重新提交; `/provenance/redo` 的 `nfo_write` 步骤; `/reviews/unresolved/requeue-organize` 的真排 (预演不限).
   - `PATCH /libraries/{id}` 改扫描路径、自动整理、整理与纠错去向、移动方式或任一命名模板 (`touches_library_guard`).
   - `POST /tools/{name}` 的 `submit_task`、`retry_task`、`update_library` 按工具 schema 校验后的入参, 口径同上.
 - 库开启自动整理后由刮削、片长放行自动引出的整理不在此列.
+- 设置 `facet_dedup.sync_nfo` 开着时, 会同步 NFO 的发起另按内容判定 (`syncs_nfo`): 提交 / 重试 / 重做带 `sync_nfo` 的演员刮削、演员合并、分类查重与重审, NFO 标签清理与标签译名修复, 残留标签翻译 (非预演); 刷新维基名字标签、演员重算、单个演员重刮. 任务内部排出的同步任务沿用发起时的审批. `/cloud115/jobs/retry` 所选作业里有撤销弃置的同样要求.
 - 工具派发的其他调用按 `HUMAN_ONLY_TOOLS` 判定.
 - 应用内智能体的工具调用不经 HTTP, 不受限制.
 - `AMANE_E2E=1` 时自动化浏览器按界面放行, 只供 `web/e2e` 启动后端时设置; 缺省关闭.
 - 新增写接口必须归入 `HUMAN_ONLY` 或 `SCRIPT_ALLOWED`, 新增工具归入 `HUMAN_ONLY_TOOLS` 或 `SCRIPT_TOOLS`; `tests/api/test_human_only.py` 检查.
-- 界面与脚本的区分依据请求头, 用于防止脚本和智能体未经用户同意作出判定, 不是访问控制: 鉴权仍由 token 与网段限制负责.
+- 「界面」指带有效界面专属凭据的请求 (见下节), 请求头 `Origin` / `Sec-Fetch-Site` 不说明是谁. 它用于防止脚本和智能体未经用户同意作出判定, 不是访问控制: 鉴权仍由 token 与网段限制负责.
+- `UI_ONLY` 只认界面, 原话与无人模式都不行: 批准与撤销浏览器配对、打开无人模式、应用内智能体的对话回合; 放行整理类任务类型同样如此 (按请求内容在路由里调 `require_ui`).
+
+## 界面专属凭据
+
+- 配对过的浏览器持有会话 cookie (HttpOnly) 与请求头令牌 `X-Amane-UI-Token` (由会话密钥算出, 只在页面内存), 两样都对且同源才算界面 (`api/ui_session.py`). 库里只存密钥哈希; 撤销即时生效; 会话有效期与个数上限见设置 `access.*`.
+- 签发两条路: `POST /ui-session/launch` 让后端打开本机默认浏览器, 一次性码只在网址 `#` 之后, 响应不含 (限回环来源、`X-Amane-Launch: 1`; `AMANE_UI_LAUNCH=off` 关闭); 或新设备申请 6 位码, 由已配对的界面输入批准 (有个数、次数与时限限制).
+- 写请求 403 且带 `X-Amane-UI-Session` 头时, 页面续取令牌重试一次, 仍不行则提示配对.
+- token 关闭 (`AMANE_TOKEN=off`) 时浏览器来源检查照常.
+- 配对链接被第二次使用: 作废那个会话和它 (递归) 批准出来的会话与申请, 关掉它们开的无人模式, 它们放行的整理重新挡上 (在跑的整理不停). 改过的设置、人工判定、删除不自动收回, 它们排进队列还没开跑的整理任务 (整理本来就放行着时) 照常会跑, 它们恢复过的暂停 (worker resume) 也不退回, 按 `operation_log.ui_session_id` 查. 一次性码过期或程序重启后的第二次使用认不出.
+- 换回旧库 (`api/access_generation.py`): 撤销会话、开关无人模式时换代次, 库与数据目录的 `access-state.json` 各记一份; 启动时对不上就关掉无人模式、作废全部会话并进告警栏. 整个数据目录一起退回查不出.
+
+## 无人模式
+
+- 只能在界面打开, 打开时选时长 (默认见设置 `access.unattended_default_hours`, 可选一直开), 到点自动关; 脚本能查 (`GET /unattended`) 能关, 不能开. 状态在表 `unattended_grant`.
+- 开着时, 回环来源、报了 `X-Amane-Operator` 的脚本调审批名单里的接口不用带 `X-Amane-Approval`. 不放行: 整理类任务 (入队处另有兜底 `UnattendedRefused`)、`ATTENDED_ONLY` 的永久删除、`UI_ONLY`.
+- 放行的每个请求在修改记录写「无人模式放行」与授权编号, `operation_log.consent` 记放行方式.
 
 ## 约定
 
@@ -131,10 +178,10 @@ OpenAPI 列出参数, 不表达组合语义:
 
 - **批量提交任务的请求体拒绝未知字段 (Q190, 同 Q170)**: `/metadata/batch/scrape`、`/metadata/discard/batch`、`/metadata/discard/restore/batch` 带不认识的参数 (例如 `dry_run`) 返回 422, 不提交任务.
 - **批量**: 命名分两层 — `batch` 后接**主体** (不接即资源本身), 动作进 body 的 `action` 当且仅当同一主体下的动作共享同一份参数 (`/metadata/batch` 的 favorite / unfavorite / delete, `/actors/batch` 的 favorite / unfavorite / clear_person, `/tasks/batch` 的 cancel / delete / retry, `/facets/{kind}/batch` 的收藏与删除, `/feeds/{id}/items/batch`, 两条 `batch/user-tags` 的 attach / detach); 参数形状不同或只有单动作时动作进路径 (`/metadata/batch/scrape`, `/media/batch/delete`, `/actors/batch/gender`, `/facets/{kind}/rules/batch/delete`, `/tasks/batch/submit`). 判据是参数形状而非动作用途: 只共享 `ids` 就足以合并, 需要各自独立参数 (scrape 的 use_cache、gender 的取值) 才拆到路径. 不存在的 id 一律计入 `missing` 而不报 404, 参数级错误 (403 路径越界 / 422 参数互斥) 仍是整请求错误, 其余条目照常处理 (不是 all-or-nothing 事务). `skipped` 的语义与是否存在都按端点自定, 不要跨端点套用, 各以响应模型与对应模块文档为准: 有的数请求内重复条目 (`/metadata/batch`、`/actors/batch`), 有的数无番号条目 (`/feeds/{id}/items/batch`, 见 [feeds.md](feeds.md)), 有的数不可执行的任务 (`/tasks/batch`), 有的根本不回该字段 (`/actors/batch/gender`、`/facets/{kind}/batch`). 只有 `missing` 是可通用的: 不存在的 id 计入它而不报 404. 单条写入复用所属批量端点 (单元素列表).
-- **批量落库**: 一个批量请求不在服务端逐条提交 — 实体批量写各自一次事务与一次 `IN` 查询 (演员删除的别名判定逐实体进行); 任务批量入队 (`/tasks/batch/submit`) 逐项与 `POST /tasks` 同形且不设类型白名单, 按 `task_type` 合并为每类一次入队事务, 其 `missing` 只覆盖目标实体不存在的 404, 同番号不同文件各建一条 (逐文件结算不合并). 同一文件已有排队中 (QUEUED) 的刮削任务时不新建: 新载荷覆盖旧任务, 批量端点把它的 id 放进 `task_ids` 并计入 `overwritten`, 单条端点返回该任务. 逐条循环提交不允许, 前端多选一律走批量端点 (见 [frontend.md](frontend.md)). `/tasks/batch` 的选择集是 `task_ids` **或**与列表同形的 `status` / `type` (两者互斥, 未传则不限; (fork) 后者可加 `group_id` 限定到一个请求, cancel 按 `task_ids` 时可加 `include_descendants`, 见 [task-system.md](task-system.md)「取消」): `cancel` 把排队 / 运行中标 `failed` 而不删行 ((fork) 可选 `by` = `user` (默认) / `system` 与 `reason` (短文本, 仅 `by=system` 用): `user` 记错误文案「已由用户取消」, `system` 记「已由系统取消（reason）」, 没给 reason 就是「已由系统取消」; 两种都算已取消、不算失败 (统一用 `is_cancel_error`, SQL 用前缀匹配); **Claude 线程或脚本取消任务必须传 `by=system` 和 `reason`**, 否则界面上会显示成用户自己取消的; 程序内部取消 (如恢复时重新提交) 也记系统取消), `delete` 只动终态并清除磁盘产物, `retry` 只对 `failed` 按原 type / payload / priority 再入队并返回新 `task_ids`, 求交后为空则 `affected=0`. `delete` 的 `skipped` 拆成两个原因计数: `skipped_status` (状态不适用, 如排队中) 与 `skipped_pending_descendants` (任务还有排队 / 运行中的后续任务, 为保住链根而跳过) 与 `skipped_failed_descendants` (后续没有排队但有失败、本次没一起清除; 排队优先归前者), 其余 action 只有 `skipped_status`; 任务列表项的 `pending_descendants` 与 `failed_descendants` 让界面预先标出这类任务. FeedItem 的历史操作是单端点 + 单一 action, 语义见 [feeds.md](feeds.md). 用户标签挂载 (影片 / 演员各一端点) 与标签新建 (`POST /facets/user_tag`: 按名称取回或新建, 响应与入参同序) 都只有批量入口: 未知标签 id 是请求级 404, 不存在的实体计入 `missing`, 已处于目标态计入 `unchanged`.
+- **批量落库**: 一个批量请求不在服务端逐条提交 — 实体批量写各自一次事务与一次 `IN` 查询 (演员删除的别名判定逐实体进行); 任务批量入队 (`/tasks/batch/submit`) 逐项与 `POST /tasks` 同形且不设类型白名单, 按 `task_type` 合并为每类一次入队事务, 其 `missing` 只覆盖目标实体不存在的 404, 同番号不同文件各建一条 (逐文件结算不合并). 同一文件已有排队中 (QUEUED) 的刮削任务时不新建: 新载荷覆盖旧任务, 批量端点把它的 id 放进 `task_ids` 并计入 `overwritten`, 单条端点返回该任务. 逐条循环提交不允许, 前端多选一律走批量端点 (见 [frontend.md](frontend.md)). `/tasks/batch` 的选择集是 `task_ids` **或**与列表同形的 `status` / `type` (两者互斥; (fork) `task_ids` / `status` / `type` / `group_id` 至少给一个, 什么都不给或键名拼错回 422, 不当「全部任务」; 后者可加 `group_id` 限定到一个请求, cancel 按 `task_ids` 时可加 `include_descendants`, 见 [task-system.md](task-system.md)「取消」): `cancel` 把排队 / 运行中标 `failed` 而不删行 ((fork) 可选 `by` = `user` / `system` (不传时界面请求算 `user`, 其余算 `system`) 与 `reason` (短文本, 仅 `by=system` 用): `user` 记错误文案「已由用户取消」, `system` 记「已由系统取消（reason）」, 没给 reason 就是「已由系统取消」; 两种都算已取消、不算失败 (统一用 `is_cancel_error`, SQL 用前缀匹配); **Claude 线程或脚本取消任务必须传 `by=system` 和 `reason`**, 否则界面上会显示成用户自己取消的; 程序内部取消 (如恢复时重新提交) 也记系统取消), `delete` 只动终态并清除磁盘产物, `retry` 只对 `failed` 按原 type / payload / priority 再入队并返回新 `task_ids`, 求交后为空则 `affected=0`. `delete` 的 `skipped` 拆成两个原因计数: `skipped_status` (状态不适用, 如排队中) 与 `skipped_pending_descendants` (任务还有排队 / 运行中的后续任务, 为保住链根而跳过) 与 `skipped_failed_descendants` (后续没有排队但有失败、本次没一起清除; 排队优先归前者), 其余 action 只有 `skipped_status`; 任务列表项的 `pending_descendants` 与 `failed_descendants` 让界面预先标出这类任务. FeedItem 的历史操作是单端点 + 单一 action, 语义见 [feeds.md](feeds.md). 用户标签挂载 (影片 / 演员各一端点) 与标签新建 (`POST /facets/user_tag`: 按名称取回或新建, 响应与入参同序) 都只有批量入口: 未知标签 id 是请求级 404, 不存在的实体计入 `missing`, 已处于目标态计入 `unchanged`.
 
 ## WebSocket
 
-`/ws` 只接收不发送, 协议层 PING/PONG. 事件含逐任务的 `task.*` 与合并节流后的 `task_group.updated` (每约 1.5 秒一条, 带变化的 `group_ids`). 前端入站处理集中在 `web/src/lib/connection.ts`, 各 store 的消费见 `web/src/stores/`; EventBus 须最先初始化见 [architecture.md](architecture.md).
+`/ws` 只接收不发送, 协议层 PING/PONG. 事件含逐任务的 `task.*` 与合并节流后的 `task_group.updated` (每约 1.5 秒一条, 带变化的 `group_ids`, (fork) 另带 `pending_task_types`). 前端入站处理集中在 `web/src/lib/connection.ts`, 各 store 的消费见 `web/src/stores/`; EventBus 须最先初始化见 [architecture.md](architecture.md).
 
 (fork) 批量收藏、批量用户标签、批量改性别: 有改动时应答头 `X-Undo-Batch` 给修改记录批次号, `POST /undo/batch/{batch}/restore` 只撤这一步改过的 (`db/repos/undoable.py`).

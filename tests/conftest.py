@@ -18,11 +18,13 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from amane.aggregate import tunables
 from amane.db.embeddings import EmbeddingStore
 from amane.db.models import Resource
 from amane.db.repository import Repository
 from amane.library.journal import ChangeJournal, set_journal
 from amane.library.watch_suspension import get_watch_suspension
+from amane.llm.retry_backoff import actor_overview_backoff
 from amane.media import ResourceStore
 from amane.secret_scrub import register_secrets
 from tests.schema_template import copy_schema
@@ -34,9 +36,37 @@ if TYPE_CHECKING:
 
 
 @pytest.fixture(autouse=True)
+def _startup_in_foreground(monkeypatch: pytest.MonkeyPatch) -> None:  # (fork, Q605)
+    """进入 lifespan 即已启动完毕 (生产上启动补做在后台跑, 见 ``test_startup_gate.py``)."""
+    monkeypatch.setattr("amane.api.app.BACKGROUND_STARTUP", False)
+
+
+@pytest.fixture(autouse=True)
 def _allow_test_host_names(monkeypatch: pytest.MonkeyPatch) -> None:  # (fork, Q501)
     """httpx / TestClient 用的主机名 (``test`` / ``testserver``) 不在应用的主机名白名单里."""
     monkeypatch.setenv("AMANE_ALLOWED_HOSTS", "test,testserver")
+
+
+@pytest.fixture(autouse=True)
+def _unbound_settings() -> Iterator[None]:  # (fork, Q576)
+    """建过应用的用例会把热配置挂给纯函数模块 (``aggregate/tunables``) 且不摘; 摘掉, 后面的用例改模块常数才生效."""
+    yield
+    tunables.bind(None)
+
+
+@pytest.fixture(autouse=True)
+def _reset_actor_retry_backoff() -> Iterator[None]:  # (fork, Q599)
+    """演员简介连续不合格的计数是进程级状态: 每个测试后清零."""
+    yield
+    actor_overview_backoff.reset()
+
+
+@pytest.fixture(autouse=True)
+def _reset_left_to_user() -> Iterator[None]:  # (fork, Q625)
+    """``duration_review`` 记「留给用户的文件号」是进程级的, 每例新库的号从 1 起: 清掉, 免得前面用例的号冒进后面的告警."""
+    yield
+    if (module := sys.modules.get("amane.handlers.duration_review")) is not None:
+        module._left_to_user.clear()
 
 
 @pytest.fixture(autouse=True)

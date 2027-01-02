@@ -17,6 +17,8 @@ export interface AmaneVisibleWhen {
   in: string[];
   /** (fork) 代理池: 为 true 时改为「兄弟字段是非空数组才显示」, 忽略 `in`. */
   non_empty?: boolean;
+  /** (fork) 另外要求这些兄弟字段都没填 (空串、空对象、没有值), 否则不显示. */
+  unset?: string[];
 }
 
 export interface AmaneBaseExtensions {
@@ -52,6 +54,8 @@ export interface AmaneBaseExtensions {
 export interface AmaneTextExtensions extends AmaneBaseExtensions {
   /** 多行文本框 (rows=8); 顶层字段与 dict 值共用同一控制符. */
   "x-long"?: boolean;
+  /** (fork) 备用型号 (x-widget: "ModelPicker"): 同一段设置里主用型号的字段名. */
+  "x-fallback-of"?: string;
 }
 
 /** 仅用于 x-widget: "PathPicker" 的 string 字段 */

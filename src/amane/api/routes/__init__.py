@@ -76,6 +76,8 @@ from .tasks import router as tasks_router
 from .test_mode import router as test_mode_router
 from .tools import router as tools_router
 from .transcode import router as transcode_router  # (fork) 视频转码
+from .ui_session import router as ui_session_router  # (fork)
+from .unattended import router as unattended_router  # (fork)
 from .undo import router as undo_router  # (fork)
 from .unmask_records import router as unmask_records_router
 from .unresolved_reviews import router as unresolved_reviews_router
@@ -146,6 +148,8 @@ router.include_router(genres_router)
 router.include_router(comments_router)
 router.include_router(undo_router)  # (fork) 撤销记录
 router.include_router(operation_log_router)  # (fork) 写请求总记录
+router.include_router(ui_session_router)  # (fork) 界面配对
+router.include_router(unattended_router)  # (fork) 无人模式
 router.include_router(resources_router)
 router.include_router(schedules_router)
 router.include_router(llm_service_router)

@@ -22,7 +22,7 @@ from pydantic_core import to_jsonable_python
 
 from .capabilities import build_capabilities
 from .signature import signature, summary
-from .tools import AgentDeps, build_explore_toolset
+from .tools import EXTERNAL_CALL_ID, AgentDeps, build_explore_toolset
 
 EXPLORE_GROUP = "explore"
 """不属于任何工具组的只读探查工具 (sql_explore / sql_deliver / inspect_result)."""
@@ -51,7 +51,7 @@ class ToolCallContext:
     """
 
     deps: AgentDeps
-    tool_call_id: str = "external"
+    tool_call_id: str = EXTERNAL_CALL_ID
     tool_call_approved: bool = False
     """默认未批准: 只有派发层显式置真, 避免其它调用点无意绕过闸门."""
 

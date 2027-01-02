@@ -742,6 +742,42 @@ def test_daily_loop_survives_any_error(
     assert bool(alerts.items()) is (error is not None)
 
 
+def test_daily_backup_failure_alert_survives_cleanup_and_clears_on_success(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = ConfigManager(cold=ColdSettings(data_dir=tmp_path), hot=HotSettings())
+    alerts = AlertBoard()
+    outcome: str | Exception = OSError("disk gone")
+
+    def attempt(*_args: object, **_kwargs: object) -> str:
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(backup_janitor, "daily_backup", attempt)
+
+    def run() -> None:
+        asyncio.run(backup_janitor.run_daily_backup(config, _Tasks(), alerts))  # type: ignore[arg-type]
+
+    def daily() -> list[str]:
+        return [a.code for a in alerts.items() if a.key == "daily_backup"]
+
+    run()
+    assert daily() == ["database_backup_daily"]
+
+    backup_janitor.report_cleanup(
+        alerts, br.LastRun(finished_at=FIRST, manual=False, deleted=0, freed_bytes=0, warnings=[])
+    )
+    assert daily() == ["database_backup_daily"]
+    outcome = "busy"  # 顺延不算做成
+    run()
+    assert daily() == ["database_backup_daily"]
+
+    outcome = "made"
+    run()
+    assert daily() == []
+
+
 def test_no_daily_backup_when_automatic_cleanup_is_off(tmp_path: Path) -> None:
     _touch(tmp_path / "amane.db")
     hot = HotSettings.model_validate({"backup": {"enabled": False}})
@@ -768,7 +804,17 @@ def test_main_database_is_trimmed_only_a_day_after_the_notice(tmp_path: Path) ->
     assert notice.deleted == again.deleted == []
     (warning,) = [w for w in again.warnings if w.code is br.WarningCode.MAIN_OVER]
     assert warning.at == FIRST + timedelta(days=9, hours=1)
+    # (Q618) 「至少需要」= 清到底也留着的: 最新一份和另外最近 2 份每日备份
+    kept = sum(made[day].stat().st_size for day in (5, 6, 7))
+    assert warning.after == kept
     assert _clean_on(data, 9, policy).deleted == list(reversed(made[:4]))
+    tight = replace(policy, max_total_gb=1e-9)
+    (over,) = [
+        w
+        for w in apply_retention(data, tight, now=FIRST + timedelta(days=11), tz=UTC).warnings
+        if w.code is br.WarningCode.OVER_LIMIT
+    ]
+    assert over.after == kept
 
 
 # ---- 回收文件夹 ----

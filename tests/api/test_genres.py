@@ -1,4 +1,4 @@
-"""/genres: 类别表、改显示名 (库里的标签跟着改, 不建 NFO 同步任务)、待审与改判."""
+"""/genres: 类别表、改显示名 (库里的标签跟着改, NFO 按设置同步)、待审与改判."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ async def test_catalog_lists_effective_names(client: AsyncClient) -> None:
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_rename_then_reset_follows_library_tags_without_nfo_sync(client: AsyncClient, repo: Repository) -> None:
+async def test_rename_then_reset_follows_library_tags_and_nfo(client: AsyncClient, repo: Repository) -> None:
     await repo.upsert_metadata("GNA-1", tags=["NTR", "剧情"])
     await repo.upsert_metadata("GNA-2", tags=["NTR"])
 
@@ -42,7 +42,9 @@ async def test_rename_then_reset_follows_library_tags_without_nfo_sync(client: A
     for number, expected in [("GNA-1", ["绿帽", "剧情"]), ("GNA-2", ["绿帽"])]:
         meta = await repo.get_metadata_by_number(number)
         assert meta is not None and meta.tags == expected
-    assert not await repo.list_tasks(task_types=[TaskType.NFO_FIELD_SYNC])
+    [task] = await repo.list_tasks(task_types=[TaskType.NFO_FIELD_SYNC])
+    assert [(r["old"], r["new"]) for r in task.payload["renames"]] == [("NTR", "绿帽")]
+    assert len(task.payload["metadata_ids"]) == 2
 
     reset = await client.delete(f"genres/{NTR}/name")
 
@@ -252,3 +254,15 @@ async def test_delete_only_touches_manual_rows(client: AsyncClient, repo: Reposi
     assert (await client.delete("genres/mappings", params={"source_name": ""})).status_code == 422
     row = (await repo.get_genre_mappings([genre_key("羞辱")]))[genre_key("羞辱")]
     assert row.origin is GenreMappingOrigin.LLM
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_rename_leaves_nfo_alone_when_sync_is_off(client: AsyncClient, repo: Repository) -> None:
+    await repo.upsert_metadata("GNF-1", tags=["NTR"])
+    assert (await client.patch("config", json={"facet_dedup": {"sync_nfo": False}})).status_code == 200
+
+    assert (await client.put(f"genres/{NTR}/name", json={"zh_cn": "绿帽"})).status_code == 200
+
+    meta = await repo.get_metadata_by_number("GNF-1")
+    assert meta is not None and meta.tags == ["绿帽"]
+    assert not await repo.list_tasks(task_types=[TaskType.NFO_FIELD_SYNC])

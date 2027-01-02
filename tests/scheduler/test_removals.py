@@ -9,15 +9,20 @@ from pathlib import Path
 import pytest
 import pytest_asyncio
 
+from amane import failures
 from amane.app.alerts import AlertBoard
-from amane.db.models import MediaFileStatus, TaskType
+from amane.db.models import MediaFileStatus, TaskStatus, TaskType
+from amane.db.raw_archive import ArchiveWriteError
 from amane.db.repository import Repository
 from amane.enums import LibraryAutomation, LibraryIngest
 from amane.events import EventBus
 from amane.handlers import scrape
 from amane.handlers.missing_files import judge_missing
+from amane.handlers.models import RefreshPayload, ScanMode
+from amane.handlers.refresh import RefreshHandler
 from amane.library.watch_suspension import get_watch_suspension
 from amane.scheduler import removals
+from amane.scheduler import service as service_module
 from amane.scheduler.clouddrive import CloudDriveChange
 from amane.scheduler.removals import MISSING_FILES_HELD_ALERT, RemovalQueue
 from amane.scheduler.service import WatcherService
@@ -348,6 +353,185 @@ class TestMoves:
         paths[0].parent.rename(root / "new")
         await self._until_ids(repo, {root / "new" / path.name: ids[str(path)] for path in paths})
 
+    @staticmethod
+    async def _scraped(repo: Repository, root: Path) -> tuple[int, Path, int, int]:
+        lib = await repo.create_library(name="lib", path=str(root), automation=LibraryAutomation.SCRAPE)
+        path = root / "ABC-001.mp4"
+        path.write_bytes(b"x" * 16)
+        assert lib.id is not None
+        row = await repo.create_media_file(library_id=lib.id, path=str(path), number="ABC-001", size=16)
+        meta = await repo.upsert_metadata("ABC-001", title="t")
+        assert row.id is not None and meta.id is not None
+        await repo.update_media_file(row.id, metadata_id=meta.id, status=MediaFileStatus.SCRAPED)
+        return lib.id, path, row.id, meta.id
+
+    async def test_rename_to_another_number_is_recognised_again(self, service, repo, root):
+        lib_id, path, row_id, _ = await self._scraped(repo, root)
+        moved = path.with_name("ABC-008.mp4")
+        path.rename(moved)
+
+        await service._on_file_moved(path, moved, lib_id)
+
+        row = await repo.get_media_file(row_id)
+        assert row is not None
+        assert (row.path, row.number, row.metadata_id) == (str(moved), "ABC-008", None)
+        assert row.status == MediaFileStatus.PENDING
+        [task] = await repo.list_tasks()
+        assert (task.payload["media_file_id"], task.payload["number"]) == (row_id, "ABC-008")
+
+    async def test_move_across_directories_reported_as_delete_and_create_agrees(self, service, repo, root):
+        lib_id, path, _, _ = await self._scraped(repo, root)
+        moved = root / "sub" / "ABC-008.mp4"
+        moved.parent.mkdir()
+        path.rename(moved)
+
+        await service._on_file_deleted(path)
+        await service._on_file_found(moved, lib_id)
+
+        [row] = await repo.list_media_files(limit=None)
+        assert (row.path, row.number, row.metadata_id) == (str(moved), "ABC-008", None)
+        [task] = await repo.list_tasks()
+        assert task.payload["number"] == "ABC-008"
+
+    async def test_rename_keeping_the_number_keeps_the_binding(self, service, repo, root):
+        lib_id, path, row_id, meta_id = await self._scraped(repo, root)
+        moved = path.with_name("ABC-001-C.mp4")
+        path.rename(moved)
+
+        await service._on_file_moved(path, moved, lib_id)
+
+        row = await repo.get_media_file(row_id)
+        assert row is not None
+        assert (row.path, row.number, row.metadata_id) == (str(moved), "ABC-001", meta_id)
+        assert await repo.list_tasks() == []
+
+    async def test_rename_back_to_the_films_own_number_keeps_the_binding(self, service, repo, root):
+        """行上没记番号 (扫描建的行), 文件名原来认不出: 改成影片自己的番号不解绑."""
+        lib_id, path, row_id, meta_id = await self._scraped(repo, root)
+        odd = path.with_name("最喜欢的一部.mp4")
+        path.rename(odd)
+        await repo.update_media_file(row_id, path=str(odd))
+        await repo.update_media_file(row_id, number=None)
+        moved = path.with_name("abc-001.mp4")
+        odd.rename(moved)
+
+        await service._on_file_moved(odd, moved, lib_id)
+
+        row = await repo.get_media_file(row_id)
+        assert row is not None
+        assert (row.metadata_id, row.status) == (meta_id, MediaFileStatus.SCRAPED)
+        assert await repo.list_tasks() == []
+
+    async def test_rename_during_organize_only_moves_the_path(self, service, repo, root, alerts):
+        lib_id, path, row_id, meta_id = await self._scraped(repo, root)
+        moved = path.with_name("ABC-008.mp4")
+        await repo.begin_organize_intent(
+            row_id,
+            source_path=str(path),
+            dest_path=str(moved),
+            library_root=str(root),
+            dest_library_id=None,
+            move_mode="move",
+        )
+        path.rename(moved)
+
+        failures.bind(alerts)
+        try:
+            await service._on_file_moved(path, moved, lib_id)
+        finally:
+            failures.bind(None)
+
+        row = await repo.get_media_file(row_id)
+        assert row is not None
+        assert (row.path, row.number, row.metadata_id) == (str(moved), "ABC-001", meta_id)
+        assert await repo.list_tasks() == []
+        [alert] = alerts.items()
+        assert "没按新番号重认" in alert.params["title"]
+
+    async def test_rename_is_not_renumbered_when_the_record_cannot_be_archived(
+        self, service, repo, root, alerts, monkeypatch
+    ):
+        lib_id, path, row_id, meta_id = await self._scraped(repo, root)
+        moved = path.with_name("ABC-008.mp4")
+        path.rename(moved)
+
+        def fail(**_):
+            raise ArchiveWriteError(OSError("disk full"))
+
+        monkeypatch.setattr(service_module, "record_field_change", fail)
+        failures.bind(alerts)
+        try:
+            await service._on_file_moved(path, moved, lib_id)
+        finally:
+            failures.bind(None)
+
+        row = await repo.get_media_file(row_id)
+        assert row is not None
+        assert (row.path, row.number, row.metadata_id) == (str(moved), "ABC-001", meta_id)
+        assert await repo.list_tasks() == []
+        [alert] = alerts.items()
+        assert "没按新番号重认" in alert.params["title"]
+
+    async def test_skipped_file_stays_skipped(self, service, repo, root):
+        lib_id, path, row_id, _ = await self._scraped(repo, root)
+        await repo.update_media_file(row_id, status=MediaFileStatus.SKIP)
+        moved = path.with_name("ABC-008.mp4")
+        path.rename(moved)
+
+        await service._on_file_moved(path, moved, lib_id)
+
+        row = await repo.get_media_file(row_id)
+        assert row is not None
+        assert (row.number, row.metadata_id, row.status) == ("ABC-008", None, MediaFileStatus.SKIP)
+        assert await repo.list_tasks() == []
+
+    async def test_renumbering_again_cancels_the_waiting_scrape_and_old_reviews(self, service, repo, root):
+        lib_id, path, row_id, meta_id = await self._scraped(repo, root)
+        await repo.hold_series_folder(row_id, meta_id, "x", None, None, None)
+        first, second = path.with_name("ABC-008.mp4"), path.with_name("ABC-009.mp4")
+        path.rename(first)
+        await service._on_file_moved(path, first, lib_id)
+        first.rename(second)
+
+        await service._on_file_moved(first, second, lib_id)
+
+        tasks = {task.payload["number"]: task.status for task in await repo.list_tasks()}
+        assert tasks == {"ABC-008": TaskStatus.FAILED, "ABC-009": TaskStatus.QUEUED}
+        assert await repo.get_series_folder_review_by_media(row_id) is None
+
+    async def test_target_registered_under_another_number_does_not_inherit_the_film(self, service, repo, root):
+        lib_id, path, row_id, _ = await self._scraped(repo, root)
+        moved = path.with_name("ABC-008.mp4")
+        path.rename(moved)
+        target = await repo.create_media_file(library_id=lib_id, path=str(moved), size=16)
+
+        await service._on_file_moved(path, moved, lib_id)
+
+        assert target.id is not None
+        kept = await repo.get_media_file(target.id)
+        assert kept is not None and kept.metadata_id is None
+        assert kept.status == MediaFileStatus.PENDING
+        assert await repo.get_media_file(row_id) is None
+
+    async def test_rename_to_a_name_without_a_number_is_left_alone_and_reported(self, service, repo, root, alerts):
+        lib_id, path, row_id, meta_id = await self._scraped(repo, root)
+        moved = path.with_name("最喜欢的一部.mp4")
+        path.rename(moved)
+
+        failures.bind(alerts)
+        try:
+            await service._on_file_moved(path, moved, lib_id)
+        finally:
+            failures.bind(None)
+
+        row = await repo.get_media_file(row_id)
+        assert row is not None
+        assert (row.path, row.number, row.metadata_id) == (str(moved), "ABC-001", meta_id)
+        assert row.status == MediaFileStatus.SCRAPED
+        assert await repo.list_tasks() == []
+        [alert] = alerts.items()
+        assert "认不出番号" in alert.params["title"]
+
     async def test_replaced_in_place_keeps_scraped_row(self, service, repo, root):
         """转封装或换版本: 先写临时文件 (已登记), 再改名盖掉原文件. 留下刮削过的原行, 排一次扫描更新大小."""
         _, paths = await _library(repo, root, 6)
@@ -411,7 +595,7 @@ class TestMoves:
         没有大小可比的行 (``.strm``) 只看目标在、源不在.
         """
         lib_id, paths = await _library(repo, root, 6)
-        meta = await repo.upsert_metadata("ABC-000", title="t")
+        meta = await repo.upsert_metadata("ABC-001", title="t")  # 与目标名同一番号, 关联才跟过去
         source = await repo.get_media_file_by_path(str(paths[0]))
         target = await repo.get_media_file_by_path(str(paths[1]))
         assert source is not None and source.id is not None and target is not None and target.id is not None
@@ -686,3 +870,53 @@ class TestCloudDrive:
 
         await asyncio.gather(service.ingest_clouddrive(renamed(1)), service.ingest_clouddrive(renamed(0)))
         assert {media.path: media.id for media in await repo.list_media_files(limit=None)} == ids
+
+
+class TestMovesReportedAsDeleteAndCreate:
+    """(Q506) 换目录的移动被看成「删一个、多一个」: 认出是同一个文件, 原来那一行改路径."""
+
+    @staticmethod
+    async def _marked(repo: Repository, root: Path) -> tuple[int, Path, Path, int]:
+        lib = await repo.create_library(name="lib", path=str(root), automation=LibraryAutomation.SCRAPE)
+        assert lib.id is not None
+        old, new = root / "a" / "ABC-001.mp4", root / "b" / "ABC-001.mp4"
+        old.parent.mkdir()
+        new.parent.mkdir()
+        old.write_bytes(b"x" * 16)
+        row = await repo.create_media_file(library_id=lib.id, path=str(old), number="MOVIE-A", size=16)
+        meta = await repo.upsert_metadata("MOVIE-A", title="t")
+        assert row.id is not None and meta.id is not None
+        await repo.update_media_file(row.id, metadata_id=meta.id, status=MediaFileStatus.SCRAPED)
+        old.rename(new)
+        return lib.id, old, new, row.id
+
+    async def test_watch_create_follows_the_row(self, service, repo, root):
+        lib_id, _, new, row_id = await self._marked(repo, root)
+
+        await service._on_file_found(new, lib_id)
+
+        [row] = await repo.list_media_files(limit=None)
+        assert (row.id, row.path, row.number, row.status) == (row_id, str(new), "MOVIE-A", MediaFileStatus.SCRAPED)
+        assert row.metadata_id is not None
+        assert await repo.list_tasks() == []
+
+    async def test_scan_follows_the_row(self, repo, root):
+        lib_id, _, new, row_id = await self._marked(repo, root)
+        payload = RefreshPayload(
+            library_id=lib_id, path=str(root), patterns=[], scan={ScanMode.add, ScanMode.remove}, scrape=set()
+        )
+
+        result = await RefreshHandler(repo).handle(payload)
+
+        assert result.result is not None and (result.result.added, result.result.removed) == (0, 0)
+        [row] = await repo.list_media_files(limit=None)
+        assert (row.id, row.path, row.number) == (row_id, str(new), "MOVIE-A")
+
+    async def test_copy_is_a_new_file(self, service, repo, root):
+        lib_id, old, new, row_id = await self._marked(repo, root)
+        old.write_bytes(b"x" * 16)  # 原文件还在: 是复制
+
+        await service._on_file_found(new, lib_id)
+
+        rows = {row.path: row.id for row in await repo.list_media_files(limit=None)}
+        assert rows[str(old)] == row_id and rows[str(new)] != row_id

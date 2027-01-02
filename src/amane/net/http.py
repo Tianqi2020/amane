@@ -14,6 +14,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 from urllib.parse import urljoin
+from urllib.request import getproxies_environment
 from uuid import uuid4
 
 import aiofiles
@@ -30,6 +31,7 @@ from .. import (
 from ..concurrency.net_activity import current_activity, net_waiting  # (fork) 任务层让位
 from ..concurrency.priority import PrioritySemaphore  # (fork) 限速门前按任务优先级排队
 from ..secret_scrub import redact_url
+from ..utils.replace import write_via_unique_tmp  # (fork)
 from .egress import EgressPolicy, ensure_http_scheme
 from .errors import FailureKind, FailureReason, RequestError, RequestFailure, SourceError, classify_block
 from .exit_errors import ExitsUnavailable, curl_failure_message  # (fork) 代理池
@@ -38,6 +40,7 @@ from .proxied_egress import ensure_allowed as ensure_site_egress  # (fork) 经�
 from .proxied_egress import resolves_remotely  # (fork)
 from .rate_headers import RateHeaderTracker, parse_retry_after
 from .recording import emit_response, get_bound_http_recorder, note_exit, skip_body_recording  # (fork) note_exit
+from .remote_json import response_json  # (fork) 远程 JSON 不经 orjson
 from .site_session import ACCOUNT_SUSPENDED_DETAIL, last_send_seq, response_set_cookies
 
 if TYPE_CHECKING:
@@ -69,11 +72,31 @@ _IMPERSONATE_OPTIONS: tuple[BrowserTypeLiteral, ...] = (
 )
 """进程内可用的指纹; 轮换按此顺序取下一个."""
 
+# (fork)
+_SENT_VIA_PROXY: ContextVar[bool] = ContextVar("sent_via_proxy", default=False)  # (fork) 最近一次发出是否经代理
 _PAID_PERMIT: ContextVar[list[bool] | None] = ContextVar("amane_paid_permit", default=None)
+_RENDER_EXIT: ContextVar[tuple[str | None] | None] = ContextVar("amane_render_exit", default=None)  # (fork, Q485)
+
+
+@contextmanager
+def render_exit(proxy: str | None) -> Generator[None]:
+    """(fork, Q485) 块内经 ``WebClient.acquire`` 取许可的请求 (浏览器 / solver / 小窗) 实际经 ``proxy`` 发出 (``None`` = 直连)."""
+    token = _RENDER_EXIT.set((proxy,))
+    try:
+        yield
+    finally:
+        _RENDER_EXIT.reset(token)
+
+
+def current_render_exit() -> tuple[str | None] | None:
+    """(fork, Q485) 当前 ``render_exit`` 块记的出口 (一元组, 内层 ``None`` = 直连); 不在块内为 ``None``."""
+    return _RENDER_EXIT.get()
+
 
 _RETRYABLE_STATUS_CODES = frozenset({408, 429, 503, 504})
 
 
+# (fork)
 _DOWNLOAD_HTTP_VERSION = CurlHttpVersion.V1_1
 """``download`` 在 Firefox 指纹下改走的协议版本 (Chrome 指纹照旧按指纹协商 HTTP/2, 不受影响).
 
@@ -114,8 +137,6 @@ _MAX_RESUMES = 3
 
 _HEAD_OK_STATUSES = frozenset(range(400, 600))
 """HEAD 探测对任何应答码都不当失败: 状态码本身就是要判的信息."""
-
-_DOWNLOAD_NOT_FOUND_STATUSES = frozenset({404, 410})  # (fork) 下载失败日志里按「预期结果」降级的状态码 (Q220)
 
 _HEAD_405_LIMIT = 3
 """(fork) 同一主机连续这么多次 HEAD 都回 405 (期间没有成功) 才记下「不支持 HEAD」(Q221). awsimgsrc 只有约 70% 回 405, 一次不能定论."""
@@ -161,7 +182,7 @@ def remote_info(resp: Response, fallback_url: str, *, head: bool = False) -> Rem
     """
     length: int | None = None
     encoding = (resp.headers.get("Content-Encoding") or "").strip().lower()
-    status = getattr(resp, "status_code", None)
+    status = resp.status_code
     if encoding in ("", "identity") and not (isinstance(status, int) and status >= 400):
         try:
             length = int(resp.headers.get("Content-Length") or "")
@@ -274,6 +295,7 @@ class _FingerprintPicker:
     就要靠运气; 有了记录, 默认指纹也优先用该 host 上次成功的.
     """
 
+    # (fork)
     REJECT_TTL = 7 * 86400.0
 
     def __init__(
@@ -285,6 +307,7 @@ class _FingerprintPicker:
         self._options = options
         self._default: BrowserTypeLiteral = random.choice(options)
         self._chosen: dict[str, BrowserTypeLiteral] = {}
+        # (fork)
         self._rejected: dict[str, dict[BrowserTypeLiteral, float]] = {}
         self._ok: dict[str, BrowserTypeLiteral] = {}
         self._path = state_path
@@ -296,6 +319,7 @@ class _FingerprintPicker:
         return self._default
 
     def select(self, host: str) -> BrowserTypeLiteral:
+        # (fork)
         chosen = self._chosen.get(host)
         if chosen is not None:
             return chosen
@@ -318,6 +342,7 @@ class _FingerprintPicker:
 
     def rotate(self, host: str) -> BrowserTypeLiteral | None:
         """把该 host 当前用的指纹记为拒绝项, 返回下一个未试过的; 全部试过返回 None."""
+        # (fork)
         self._rejected.setdefault(host, {})[self.select(host)] = self._clock()
         if self._ok.get(host) == self.select(host):
             del self._ok[host]
@@ -325,8 +350,10 @@ class _FingerprintPicker:
         for option in self._options:
             if option not in rejected:
                 self._chosen[host] = option
+                # (fork)
                 self._save()
                 return option
+        # (fork)
         self._save()
         return None
 
@@ -357,7 +384,7 @@ class _FingerprintPicker:
                 if fp in valid and isinstance(at, int | float) and now - at < self.REJECT_TTL
             }
             if rejected:
-                self._rejected[host] = rejected  # type: ignore[assignment]
+                self._rejected[host] = rejected  # type: ignore[assignment]  # 键是从 valid 里筛出的指纹名, 类型检查看不出
 
     def _save(self) -> None:
         if self._path is None:
@@ -365,12 +392,9 @@ class _FingerprintPicker:
         hosts = set(self._ok) | set(self._rejected)
         data = {h: {"ok": self._ok.get(h), "rejected": dict(self._rejected.get(h, {}))} for h in sorted(hosts)}
         try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self._path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
-            tmp.replace(self._path)
+            write_via_unique_tmp(self._path, json.dumps(data, ensure_ascii=False, indent=1).encode("utf-8"))  # (fork)
         except OSError:
-            logger.warning("fingerprint state not saved", path=str(self._path))
+            logger.warning("fingerprint state not saved", path=str(self._path), exc_info=True)
 
 
 class SpacedLimiter:
@@ -419,24 +443,43 @@ class SpacedLimiter:
             self._next = now + self.base_interval + self._rng.uniform(0, self.jitter)
 
 
+class HostPace(NamedTuple):
+    """一个主机的限速取值; ``rate`` / ``concurrency`` 为 ``None`` 表示没有站点设过."""
+
+    rate: float | None = None
+    jitter: float = 0.0
+    concurrency: int | None = None
+
+    def merged(self, rate: float | None, jitter: float, concurrency: int | None) -> HostPace:
+        """(fork) 几个站共用一个主机时的唯一取值规则 (整站限速器与出口池都用它), 与站点遍历顺序无关:
+        速率取设过的里最慢的, 抖动跟最慢的那个站 (同速取大), 并发取设过的最小正数 (0 = 不限, 同留空)."""
+        paces = [(r, j) for r, j in ((self.rate, self.jitter), (rate, jitter)) if r is not None]
+        slowest, spread = min(paces, key=lambda p: (p[0], -p[1])) if paces else (None, max(self.jitter, jitter))
+        seats = [c for c in (self.concurrency, concurrency) if c]
+        return HostPace(slowest, spread, min(seats, default=None))
+
+
 class RateLimiters:
     """严格平滑限流, 完全无突发 (``SpacedLimiter``). (fork) ``book``: 会话级的限速桶, 给了就跨设置重建共用 (见 ``limiter_book.py``)."""
 
     _BUILTIN_HOSTS = frozenset({"127.0.0.1", "localhost"})
     _LOCALHOST_RATE = 300.0
 
+    # (fork)
     def __init__(self, default_rate: float = 5, *, rng: random.Random | None = None, book: LimiterBook | None = None):
         self._default_rate = default_rate
         self._rng = rng
         self._book = book
         self._generation = book.next_generation() if book is not None else 0
         self._max_concurrency: dict[str, int] = {}
+        self.network_rates: Mapping[str, float] = {}  # (fork) 设置里按主机指定的限速 (network.rate_limits)
         self._semaphores: dict[str, PrioritySemaphore] = {}  # (fork) 按任务优先级放行
         self._limiters: dict[str, SpacedLimiter] = {
             "127.0.0.1": _make_limiter(self._LOCALHOST_RATE),
             "localhost": _make_limiter(self._LOCALHOST_RATE),
         }
 
+    # (fork)
     def _new(self, host: str, rate: float, jitter: float = 0) -> SpacedLimiter:
         if self._book is not None:
             return self._book.limiter((host, ""), rate, jitter, generation=self._generation, rng=self._rng)
@@ -451,14 +494,18 @@ class RateLimiters:
         *,
         source_rates: Mapping[str, float | None] | None = None,
         default_rate: float = 5,
+        # (fork)
         rng: random.Random | None = None,
         book: LimiterBook | None = None,
     ) -> RateLimiters:
+        # (fork)
         """优先级: 全局 network.rate_limits > site_config.rate_limit > 默认. 站点设置的 ``jitter_seconds`` 给该站的间隔加随机抖动."""
         instance = cls(default_rate=default_rate, rng=rng, book=book)
 
         # site_config.rate_limit (低优先级)
+        paces: dict[str, HostPace] = {}
         for site_name, cfg in site_configs.items():
+            # (fork)
             if cfg.rate_limit is None and cfg.max_concurrency is None:
                 continue
             base_urls = list(site_urls.get(str(site_name), []))
@@ -467,10 +514,14 @@ class RateLimiters:
             for url in base_urls:
                 host = httpx.URL(url).host
                 if host:
-                    if cfg.rate_limit is not None:
-                        instance._limiters[host] = instance._new(host, cfg.rate_limit, cfg.jitter_seconds)
-                    if cfg.max_concurrency:  # 0 = 明确不限, 与留空一样不设上限
-                        instance.set_max_concurrency(host, cfg.max_concurrency)
+                    # (fork)
+                    pace = paces.get(host, HostPace())
+                    paces[host] = pace.merged(cfg.rate_limit, cfg.jitter_seconds, cfg.max_concurrency)
+        for host, pace in paces.items():
+            if pace.rate is not None:
+                instance._limiters[host] = instance._new(host, pace.rate, pace.jitter)
+            if pace.concurrency:
+                instance.set_max_concurrency(host, pace.concurrency)
 
         # Plugin descriptors can provide a source-level default without being
         # forced into the core SiteConfig model.
@@ -480,10 +531,13 @@ class RateLimiters:
             for url in site_urls.get(str(source_name), []):
                 host = httpx.URL(url).host
                 if host and host not in instance._limiters:
+                    # (fork)
                     instance._limiters[host] = instance._new(host, rate)
 
         # network.rate_limits (高优先级, 覆盖上一层)
+        instance.network_rates = dict(network_rate_limits)
         for host, rate in network_rate_limits.items():
+            # (fork)
             instance._limiters[host] = instance._new(host, rate)
 
         configured = len(instance._limiters) - len(cls._BUILTIN_HOSTS)
@@ -492,12 +546,15 @@ class RateLimiters:
 
         return instance
 
+    # (fork)
     def get(self, host: str, *, rate: float | None = None) -> SpacedLimiter:
         if host not in self._limiters:
+            # (fork)
             self._limiters[host] = self._new(host, rate or self._default_rate)
         return self._limiters[host]
 
     def set_rate(self, host: str, rate: float) -> None:
+        # (fork)
         self._limiters[host] = self._new(host, rate)
 
     def set_max_concurrency(self, host: str, limit: int) -> None:
@@ -509,6 +566,7 @@ class RateLimiters:
             else PrioritySemaphore(limit)
         )
 
+    # (fork)
     def slot(self, host: str | None) -> AbstractAsyncContextManager[Any]:
         """占一个并发名额; 该主机没设上限时不占."""
         semaphore = self._semaphores.get(host) if host else None
@@ -523,29 +581,35 @@ def _make_limiter(rate: float, jitter: float = 0, *, rng: random.Random | None =
 def site_proxy_overrides(
     site_configs: Mapping[str, SiteConfig],
     site_urls: Mapping[str, list[str]],
+    # (fork)
     asset_domains: Mapping[str, Iterable[str]] | None = None,
 ) -> dict[str, str | None]:
+    # (fork)
     """按 host 汇总站点级代理: 值 ``None`` 表示该 host 直连 (站点关闭了代理).
 
     host 取自来源 profile 的 URL 与配置的 ``base_url``, 与 ``RateLimiters.from_config`` 是同一份集合;
     未出现在结果里的 host 使用全局 ``network.proxy``. 多个站点共享 host 时按遍历顺序最后一次写入生效.
-    ``asset_domains`` 是各站的图床域 (``CrawlerProfile.asset_domains``), 以 ``.域名`` 为键写入, 匹配该域与全部子域.
+    ``asset_domains`` 是各站的图床域 (``CrawlerProfile.asset_domains``), 以 ``.域名`` 为键写入, 匹配该域与全部子域. (fork)
     """
     overrides: dict[str, str | None] = {}
+    # (fork)
     domains = asset_domains or {}
     for site, cfg in site_configs.items():
         if cfg.use_proxy and cfg.proxy is None:
             continue
+        # (fork)
         value = cfg.proxy if cfg.use_proxy else None
         for url in (*site_urls.get(str(site), []), cfg.base_url):
             host = httpx.URL(url).host if url else None
             if host:
+                # (fork)
                 overrides[host] = value
         for domain in domains.get(str(site), ()):
             overrides[_DOMAIN_KEY_PREFIX + domain.strip(".").lower()] = value
     return overrides
 
 
+# (fork)
 _DOMAIN_KEY_PREFIX = "."
 """``site_proxy_overrides`` 结果里以它开头的键是整域匹配 (含子域), 其余是精确 host."""
 
@@ -588,6 +652,7 @@ def _with_same_origin_referer(
     return {**(headers or {}), "Referer": f"https://{host}/"}
 
 
+# (fork)
 type CookieSource = Mapping[str, str] | Callable[[], Mapping[str, str] | None] | None
 """请求带的 cookie: 现成的映射, 或在占到并发名额、真正发出前才取值的函数 (取当时的会话值, 不用调用时就算好的旧值)."""
 
@@ -609,7 +674,7 @@ _CURLE_PEER_FAILED_VERIFICATION = CurlECode.PEER_FAILED_VERIFICATION
 
 
 def _is_tls_verify_error(error: CurlError) -> bool:
-    return getattr(error, "code", None) == _CURLE_PEER_FAILED_VERIFICATION
+    return error.code == _CURLE_PEER_FAILED_VERIFICATION
 
 
 class WebClient:
@@ -662,11 +727,13 @@ class WebClient:
         self._head_skip_until: dict[str, float] = {}  # (fork) 主机 → 暂不发 HEAD 到何时 (monotonic) (Q221)
         self._session = AsyncSession(
             max_clients=max_clients,
+            # (fork)
             verify=True,
             max_redirects=20,
             timeout=timeout,
             impersonate=self._fingerprints.default,
         )
+        # (fork)
         # Firefox 指纹下的下载 (固定 HTTP/1.1) 用单独的连接池: 共用一个池时, 下载留下的 1.1 空闲连接会被同 host 的
         # 页面请求复用, 页面也变成 1.1, 指纹前后对不上. Cookie 与主会话共用同一个 jar (传 CookieJar 即共享, 不是复制).
         self._h1_session = AsyncSession(
@@ -675,10 +742,15 @@ class WebClient:
             max_redirects=20,
             timeout=timeout,
             impersonate=self._fingerprints.default,
+            # (fork)
             cookies=self._session.cookies.jar,
         )
         # 日志给出进程默认指纹, 便于判断某站点是否按 TLS 指纹放行.
         logger.info("web client created", impersonate=self._fingerprints.default)
+
+    def network_rate(self, host: str) -> float | None:
+        """(fork) 设置里按主机指定的限速 (req/s); 没指定是 ``None``."""
+        return self._limiters.network_rates.get(host) if self._limiters is not None else None
 
     def slot(self, url: str) -> AbstractAsyncContextManager[Any]:
         """该 host 的并发名额 (``SiteConfig.max_concurrency``); 不经 ``request`` 的通道 (浏览器渲染) 用它让并发上限同样生效."""
@@ -703,6 +775,16 @@ class WebClient:
         finally:
             _PAID_PERMIT.reset(token)
 
+    def use_paid_permit(self) -> bool:
+        """(fork) 一个不经 ``acquire`` 的站点请求 (浏览器 / solver) 要算在外层许可上: 有免付位就用掉.
+
+        返回假 = 外层许可已经被别的请求用掉, 调用方要自己取; 不在 ``paid_permit`` 块里时返回真."""
+        cell = _PAID_PERMIT.get()
+        if cell is None:
+            return True
+        unused, cell[0] = cell[0], False
+        return unused
+
     async def acquire(self, url: str) -> None:
         """按 host 取得限速许可. 供不经 ``request`` 的通道 (浏览器渲染 / solver) 复用同一限速."""
         cell = _PAID_PERMIT.get()
@@ -715,7 +797,14 @@ class WebClient:
             clock.begin()  # 等限速许可的时间不计入调用方的总时限 (第三段取回时限)
         try:
             with net_waiting():  # (fork) 任务层让位
-                await self._limiters.get(host).acquire()
+                # (fork, Q485) 站点限速按 IP 算 (用户 12-26: 分清站点 / 账号 / IP, 叠加的照叠加): 主机按出口限速时,
+                # 桶按实际出口定, 与直连是同一个桶; 不按出口限速的主机整站一个桶
+                router = self.exit_router
+                limiter = None
+                if router is not None and host:
+                    via = _RENDER_EXIT.get()
+                    limiter = router.rendered_limiter(host, via[0] if via is not None else self._proxy_for(host))
+                await (limiter or self._limiters.get(host)).acquire()
         finally:
             if clock is not None:
                 clock.end()
@@ -737,6 +826,7 @@ class WebClient:
         """该 host 实际使用的代理: 站点级设定优先, 含显式直连 (值为 ``None``)."""
         if host in self._proxy_overrides:
             return self._proxy_overrides[host]
+        # (fork)
         if host:
             found, proxy = _domain_override(self._proxy_overrides, host)
             if found:
@@ -752,6 +842,19 @@ class WebClient:
             domains=self._site_domains,
             proxied=lambda host: self._resolved_by_proxy(host, use_proxy),
         )
+
+    async def _ensure_connected(self, egress: EgressPolicy, url: str, resp: Response) -> None:
+        """(fork) 没经任何代理发出的应答, 复查 curl 实际连上的地址 (见 ``EgressPolicy.ensure_connected``).
+        看这次实际用的出口 (``_send`` 记下的), 不看整个出口计划; 经代理时应答里记的是代理的地址, 不查."""
+        if not isinstance(resp, Response) or not resp.primary_ip or getproxies_environment():
+            return
+        if _SENT_VIA_PROXY.get():
+            return
+        try:
+            egress.ensure_connected(url, resp.primary_ip)
+        except RequestError:
+            await self._close(resp)
+            raise
 
     def _resolved_by_proxy(self, host: str, use_proxy: bool) -> bool:  # (fork) 见 ``net/proxied_egress.py``
         """这个 host 的请求一定经由代理解析主机名的代理发出: 在代理池里时池中每个出口都是, 否则站点级 / 全局代理是."""
@@ -777,6 +880,7 @@ class WebClient:
         url: str,
         *,
         headers: dict[str, str] | None = None,
+        # (fork)
         cookies: CookieSource = None,
         data: Any | None = None,
         json: Any | None = None,
@@ -793,6 +897,7 @@ class WebClient:
         rotate_on_block: bool = True,  # (fork) False: 403 / 406 不换指纹重发 (限速严格的来源用)
         stop_before_redirect: Callable[[str], bool] | None = None,  # (fork) 仅 egress 给定时生效
     ) -> Response:
+        # (fork)
         """``ok_statuses`` 额外视为成功 (例如 RSS 304), 不重试、不当失败. 重试用尽后抛 ``RequestError``.
 
         ``max_retries`` 是首次请求之外的**重试次数** (``2`` → 最多发 3 次请求); ``max_attempts`` 是
@@ -812,7 +917,7 @@ class WebClient:
         轮换不占重试次数, 单次请求最多换 ``_MAX_IMPERSONATE_ROTATIONS`` 次; 该 host 的指纹全部被拒后
         不再轮换, 按原状态失败.
 
-        ``challenge_fails_fast``: Cloudflare 质询应答 (``cf-mitigated: challenge`` 头, 或质询状态码加质询页正文)
+        ``challenge_fails_fast``: Cloudflare 质询应答 (``cf-mitigated: challenge`` 头, 或质询状态码加质询页正文) (fork)
         换指纹与重试都无用, 只有调用方能把请求转给浏览器 / solver 时才传 True, 此时一次请求即以
         ``cloudflare_challenge`` 失败, 日志只记 info. 不传时质询仍按原逻辑轮换 / 重试 (无处可转), 只把过程日志降为 info,
         最终失败照记 error.
@@ -867,13 +972,16 @@ class WebClient:
                 fail_fast_statuses=fail_fast_statuses,
                 rotate_on_block=rotate_on_block,  # (fork)
             )
+            await self._ensure_connected(egress, current_url, resp)  # (fork)
             location = resp.headers.get("Location") if resp.status_code in _REDIRECT_STATUSES else None
             if not location:
                 return resp
+            # (fork)
             next_url = urljoin(current_url, location)
             if stop_before_redirect is not None and stop_before_redirect(next_url):
                 return resp
             await self._close(resp)
+            # (fork)
             current_url = next_url
             if _rewrites_to_get(resp.status_code, current_method):
                 current_method = "GET"
@@ -916,12 +1024,14 @@ class WebClient:
             return resp
         raise AssertionError  # 不会走到
 
+    # (fork)
     async def _send_attempts(
         self,
         method: HttpMethod,
         url: str,
         *,
         headers: dict[str, str] | None = None,
+        # (fork)
         cookies: CookieSource = None,
         data: Any | None = None,
         json: Any | None = None,
@@ -950,6 +1060,7 @@ class WebClient:
         total_attempts = 1 + self._max_retries
         attempts = max(1, total_attempts if max_attempts is None else min(max_attempts, total_attempts))
         t0 = time.monotonic()
+        # (fork)
         queue_s = 0.0  # 各次尝试里等并发名额与限速许可的时间合计: 记日志时从 elapsed_ms 里分出去, 别把排队当成请求变慢
         failure: RequestFailure | None = None
         resp: Response | None = None
@@ -997,7 +1108,13 @@ class WebClient:
                     self._buckets.enter_wait(*bucket)
                 async with lease.slot() if lease is not None else self._limiters.slot(host):  # (fork)
                     if need_permit:
-                        await (lease.permit() if lease is not None else self._limiters.get(host).acquire())  # (fork)
+                        if lease is not None:  # (fork)
+                            await lease.permit()
+                        else:  # (fork, Q485) 过盾记录直连不经出口路由: 限速按它实际走的出口归桶
+                            routed = None
+                            if access is not None and self.exit_router is not None and host:
+                                routed = self.exit_router.rendered_limiter(host, access.proxy)
+                            await (routed or self._limiters.get(host)).acquire()
                         need_permit = False
                     if self._rate_headers is not None and host:  # (fork) 站点响应头说额度快用完 / 被叫停: 发出前按它等
                         await self._rate_headers.pause(host, exit_name or "direct")
@@ -1028,6 +1145,7 @@ class WebClient:
                     if access is not None:  # (fork)
                         proxy = access.proxy
                         sent_cookies = {**(sent_cookies or {}), **access.cookies}
+                    _SENT_VIA_PROXY.set(bool(proxy))  # (fork) 见 ``_ensure_connected``
                     # (fork) 第一层记出口名; 过盾记录走代理时出口名不明, 记空 (同时清掉上一次请求留下的)
                     note_exit(url, (exit_name or "direct") if access is None or access.proxy is None else None)
                     resp = await session.request(
@@ -1068,12 +1186,14 @@ class WebClient:
                     )
                     return resp
 
+                # (fork)
                 challenged = _is_cloudflare_challenge(resp)
                 failure = RequestFailure(
                     kind=FailureKind.HTTP_STATUS,
                     status=resp.status_code,
                     message=f"HTTP {resp.status_code}",
                     body=_failure_body(resp),
+                    # (fork)
                     reason=FailureReason.CLOUDFLARE_CHALLENGE if challenged else None,
                     retry_after=parse_retry_after(resp.headers.get("Retry-After")),
                 )
@@ -1173,12 +1293,14 @@ class WebClient:
                 rotated = self._fingerprints.rotate(key)
                 if rotated is None:
                     logger.warning("host rejected every fingerprint", url=url, status=resp.status_code)
+                # (fork)
                 elif rotations < (
                     max(_MAX_IMPERSONATE_ROTATIONS, self._challenge_rotations)
                     if challenged
                     else _MAX_IMPERSONATE_ROTATIONS
                 ):
                     rotations += 1
+                    # (fork)
                     (logger.info if challenged else logger.warning)(
                         "impersonate rotated",
                         url=redact_url(url),
@@ -1186,6 +1308,7 @@ class WebClient:
                         rejected=impersonate,
                         impersonate=rotated,
                     )
+                    # (fork)
                     # 轮换重发是同一 host 的额外请求, 与首次请求一样要限速许可 (严格平滑桶不允许突发); 下一轮占到名额后再取.
                     need_permit = True
                     await self._close(resp)
@@ -1207,9 +1330,11 @@ class WebClient:
             )
             await self._close(resp)
             await asyncio.sleep(wait)
+            # (fork)
             need_permit = True  # 重发也是同一 host 的一次请求, 下一轮占到名额后重新取限速许可
 
         await self._close(resp)
+        # (fork)
         # 快速失败的质询是预期内的转交, 不是故障: 上层转浏览器失败时自会报错.
         if get_bound_http_recorder() is not None:
             log_failed = logger.debug
@@ -1239,6 +1364,7 @@ class WebClient:
         )
         raise RequestError(url, failure)
 
+    # (fork)
     def _observe_cookies(self, url: str, issued: int, resp: Response) -> None:
         """应答里的 Set-Cookie 交给站点会话 (见 ``site_session``); 任何失败都不影响请求本身."""
         if self._sessions is None:
@@ -1312,11 +1438,14 @@ class WebClient:
         url: str,
         *,
         headers: dict[str, str] | None = None,
+        # (fork)
         cookies: CookieSource = None,
         encoding: str = "utf-8",
         use_proxy: bool = True,
+        # (fork)
         challenge_fails_fast: bool = False,
     ) -> str:
+        # (fork)
         resp = await self.request(
             "GET",
             url,
@@ -1337,8 +1466,10 @@ class WebClient:
         url: str,
         *,
         headers: dict[str, str] | None = None,
+        # (fork)
         cookies: CookieSource = None,
         use_proxy: bool = True,
+        # (fork)
         fail_fast_statuses: frozenset[int] | None = None,
     ) -> Any:
         resp = await self.request(
@@ -1346,7 +1477,7 @@ class WebClient:
         )
         emit_response("GET", url, resp)
         try:
-            return resp.json()
+            return response_json(resp)  # (fork)
         except Exception as e:
             raise RequestError(
                 url, RequestFailure(kind=FailureKind.UNEXPECTED, message=f"JSON parse error: {e}")
@@ -1357,12 +1488,15 @@ class WebClient:
         url: str,
         *,
         headers: dict[str, str] | None = None,
+        # (fork)
         cookies: CookieSource = None,
         use_proxy: bool = True,
         egress: EgressPolicy | None = None,
+        # (fork)
         fail_fast_statuses: frozenset[int] | None = None,
     ) -> bytes:
         with skip_body_recording():
+            # (fork)
             resp = await self.request(
                 "GET",
                 url,
@@ -1381,6 +1515,7 @@ class WebClient:
         data: Any | None = None,
         json: Any | None = None,
         headers: dict[str, str] | None = None,
+        # (fork)
         cookies: CookieSource = None,
         encoding: str = "utf-8",
         use_proxy: bool = True,
@@ -1388,6 +1523,7 @@ class WebClient:
         resp = await self.request(
             "POST", url, data=data, json=json, headers=headers, cookies=cookies, use_proxy=use_proxy
         )
+        # (fork)
         emit_response("POST", url, resp)
         try:
             resp.encoding = encoding
@@ -1402,6 +1538,7 @@ class WebClient:
         data: Any | None = None,
         json: Any | None = None,
         headers: dict[str, str] | None = None,
+        # (fork)
         cookies: CookieSource = None,
         use_proxy: bool = True,
     ) -> Any:
@@ -1410,23 +1547,25 @@ class WebClient:
         )
         emit_response("POST", url, resp)
         try:
-            return resp.json()
+            return response_json(resp)  # (fork)
         except Exception as e:
             raise RequestError(
                 url, RequestFailure(kind=FailureKind.UNEXPECTED, message=f"JSON parse error: {e}")
             ) from e
 
+    # (fork)
     async def head_info(
         self, url: str, *, use_proxy: bool = True, egress: EgressPolicy | None = None
     ) -> RemoteInfo | None:
-        """HEAD 探测远端的 ``RemoteInfo``; 只有网络层失败 (连接 / 超时 / 出站被拒) 返回 ``None``, 不重试
+        # (fork)
+        """HEAD 探测远端的 ``RemoteInfo``; 只有网络层失败 (连接 / 超时 / 出站被拒) 或逐请求闸门不放行 (账号停用 / 预算) 返回 ``None``, 不重试
         (同主机连续 3 次 405 后 6 小时内不再发, 交回 ``skipped=True`` 的 405 结果).
 
-        4xx / 5xx (含 405 不支持 HEAD、404 / 410 已下架、403) 不当失败: 不走通用失败路径 (不记 ERROR、不因 403 / 406
+        4xx / 5xx (含 405 不支持 HEAD、404 / 410 已下架、403) 不当失败: 不走通用失败路径 (不记 ERROR、不因 403 / 406 (fork)
         轮换指纹), 带状态码和 content-type 原样交回, 由调用方判断. 发 ``Accept-Encoding: identity``:
         带压缩协商时有的上游 (awsimgsrc) 对 HEAD 偶发 405, 长度也可能是压缩后的.
 
-        与 ``download`` 走同一个 ``request`` 入口: 出站检查 (``egress``, 重定向逐跳复查)、代理、按 host 的限速都一样.
+        与 ``download`` 走同一个 ``request`` 入口: 出站检查 (``egress``, 重定向逐跳复查)、代理、按 host 的限速都一样. (fork)
         选 HEAD 而不是「GET 后只读头就中断」: 后者在 curl 里要先建立整段传输再切断, 对大文件仍可能被上游计费 / 限速.
         """
         host = (httpx.URL(url).host or "").lower()
@@ -1447,6 +1586,9 @@ class WebClient:
         except RequestError as e:
             logger.info("head probe failed", url=url, status=e.failure.status if e.failure else None, error=e.message)
             return None
+        except _SkippedRequest as e:  # (fork) Q412: 账号停用 / 预算用完, 请求没发出, 按取不到处理
+            logger.info("head probe skipped", url=url, reason=e.reason, detail=e.detail)
+            return None
         try:
             info = remote_info(resp, url, head=True)
         finally:
@@ -1466,11 +1608,13 @@ class WebClient:
     async def peek_bytes(
         self,
         url: str,
+        # (fork)
         limit: int,
         *,
         use_proxy: bool = True,
         egress: EgressPolicy | None = None,
     ) -> PeekResult:
+        # (fork)
         """只取正文开头至多 ``limit`` 字节 (读图片尺寸用): ``Range: bytes=0-{limit-1}`` 的流式 GET, 读够就切断, 不下载整份.
 
         与 ``download`` 走同一个 ``request`` 入口 (出站检查、代理、按 host 的限速与并发闸门、证书校验都一样), 不重试.
@@ -1478,6 +1622,7 @@ class WebClient:
         (长度与位置对不上), 当取不到. 不抛异常: ``PeekResult.status`` 为 ``None`` 表示没有拿到应答 (连接 / 超时 / 出站被拒),
         状态码 >= 400 时 ``data`` 为 ``None``; 调用方据此区分「网络问题」与「上游没有」.
         """
+        # (fork)
         try:
             with skip_body_recording():
                 resp = await self.request(
@@ -1496,6 +1641,7 @@ class WebClient:
             return PeekResult(None, status, None, str(e) or type(e).__name__)
         final_url = str(resp.url) if resp.url else url
         try:
+            # (fork)
             if resp.status_code not in (200, 206):
                 return PeekResult(None, resp.status_code, final_url, "unexpected status")
             if resp.headers.get("Content-Encoding", "identity") != "identity":
@@ -1513,6 +1659,7 @@ class WebClient:
         finally:
             await self._close(resp)
 
+    # (fork)
     async def download(
         self,
         url: str,
@@ -1528,6 +1675,7 @@ class WebClient:
         fail_fast_statuses: frozenset[int] | None = None,  # (fork) 存档下载: 429 不走通用重试, 交存档门退避
         retry_after_out: list[float] | None = None,  # (fork) 失败应答的 Retry-After (秒) 追加进去
     ) -> bool:
+        # (fork)
         """单连接流式下载: 整段一次 GET, 边收边写临时文件, 完成并校验后原子改名到 ``dest``. 失败返回 False.
 
         内存只占一个缓冲块, 与文件大小无关. 整段下载在限速器上算一次请求 (重试与断流续传另计).
@@ -1596,9 +1744,11 @@ class WebClient:
             except OSError as e:
                 logger.warning("temp file cleanup failed", path=str(tmp), error=str(e))
 
+    # (fork)
     async def _stream_to_file(
         self,
         url: str,
+        # (fork)
         tmp: Path,
         *,
         use_proxy: bool,
@@ -1644,9 +1794,8 @@ class WebClient:
                 )
             except RequestError as e:
                 status = e.failure.status if e.failure else None
-                # (fork) 404 / 410 是上游下架或没有这个文件 (如 DMM 预告片的某档画质), 是预期结果, 不记 ERROR (Q220); 429 等真失败照旧.
-                log = logger.warning if status in _DOWNLOAD_NOT_FOUND_STATUSES else logger.error
-                log("download failed", url=url, status=status, reason=e.reason, error=e.message)
+                # (fork, Q492) 下载失败只影响这一个资源, 任务照常做完, 记 WARNING (429、断网、403、上游下架都一样)
+                logger.warning("download failed", url=url, status=status, reason=e.reason, error=e.message)
                 if status_out is not None and e.failure is not None and e.failure.status is not None:
                     status_out.append(e.failure.status)
                 # (fork)
@@ -1654,6 +1803,9 @@ class WebClient:
                     retry_after_out.append(e.failure.retry_after)
                 if failure_out is not None and e.failure is not None and e.failure.permanent:
                     failure_out.append(FAILURE_PERMANENT)
+                return None
+            except _SkippedRequest as e:  # (fork) Q412: 账号停用 / 预算用完, 请求没发出, 按下载失败 (瞬时) 返回
+                logger.info("download skipped", url=url, reason=e.reason, detail=e.detail)
                 return None
 
             interrupted: CurlError | None = None
@@ -1666,7 +1818,7 @@ class WebClient:
                         final = urljoin(url, location) if location else (str(resp.url) if resp.url else url)
                         if reject_final_url(final):
                             return None
-                negotiated = getattr(resp, "http_version", None)
+                negotiated = resp.http_version
                 partial = resp.status_code == 206
                 if resuming and partial:
                     resumed_at, total = _content_range(resp)
@@ -1721,7 +1873,7 @@ class WebClient:
                         failure_out.append(FAILURE_LOCAL_WRITE)  # (fork)
                     return None
                 except Exception as e:
-                    logger.error("download stream failed", url=url, error=f"{type(e).__name__}: {e}")
+                    logger.warning("download stream failed", url=url, error=f"{type(e).__name__}: {e}", exc_info=True)
                     return None
             finally:
                 await self._close(resp)
@@ -1739,7 +1891,7 @@ class WebClient:
             resumes += 1
             reason = f"{type(interrupted).__name__}: {interrupted}" if interrupted else "short body"
             if resumes > _MAX_RESUMES:
-                logger.error("download stream failed", url=url, written=written, expected=expected, error=reason)
+                logger.warning("download stream failed", url=url, written=written, expected=expected, error=reason)
                 if failure_out is not None and interrupted is None:
                     failure_out.append(FAILURE_LENGTH)  # (fork) 每次都正常收完却不够长
                 return None
@@ -1747,6 +1899,7 @@ class WebClient:
             await asyncio.sleep(random.uniform(1, 2))
 
     async def close(self) -> None:
+        # (fork)
         for session in (self._session, self._h1_session):
             try:
                 await session.close()

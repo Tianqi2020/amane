@@ -6,7 +6,7 @@
 - 对象: 当前重算结果里「要模型」标签以 ``translate`` 开头或是 ``adjudicate:unmask`` 的片 (``lineage.recompute.needs_model_movie_ids``), 只重算这些片 (``scope="metadata_ids"``, ``fields=["translation"]``), 关掉沿用上次结果 (``reuse_cache=False``, 否则「输入没变且上次要模型」会原样沿用), 带模型, 跑完离线采用差异;
 - 条件 (两类各看各的模型): 缺译文的要翻译模型已启用、配好、简介在翻译字段里 (与 ``AutoRetranslate`` 同一口径, 看 ``hot.llm``), 翻译后端的闸合着
   (连不上 / 模型不在列表) 时等; 打码还原的要打码还原开着、裁决模型 (``nfo_import``) 配好. 没有排队 / 运行中的重算; 不可用就不排, 下一轮 (启动后也会查一次) 再看. 要译文而翻译模型暂时用不了的片整部先不算 (裁决模型没配置 / 关掉时不挡译文);
-- 退避 (两类各记各的次数、各报各的用尽): 第 n 次后至少等 ``BACKOFF_BASE_SECONDS * 2**(n-1)`` 秒, 最多 ``MAX_ATTEMPTS`` 次 (次数存盘, 重启不清零; 出现上次没有的片才重新计数);
+- 退避 (两类各记各的次数、各报各的用尽): 第 n 次后至少等 ``BACKOFF_BASE_SECONDS * 2**(n-1)`` 秒, 最多 ``MAX_ATTEMPTS`` 次 (次数存盘, 重启不清零; 出现上次没有的片, 或打码还原的裁决型号 / 备用型号设置变了, 才重新计数);
 - ``llm.english_model`` 为空而这批片里有原文是罗马字的, 日志提示一次 (同一次运行里不重复, 不改设置).
 """
 
@@ -20,11 +20,13 @@ from typing import TYPE_CHECKING, NamedTuple
 import structlog
 
 from .. import failures  # (fork)
-from ..config import HotSettings, NfoLlmProvider
+from ..config import HotSettings
+from ..config.manager import LlmTask
 from ..db.models import TaskGroupKind, TaskStatus, TaskType
 from ..handlers.models import RecomputePayload
 from ..lineage import recompute as store_api
 from ..llm.availability import translation_gate
+from ..llm.router import task_settings, usable, with_unmask_fallback
 from .auto_retranslate import plot_translation_configured
 from .retry_counts import RetryCounts, RetryState
 
@@ -80,9 +82,7 @@ class AutoModelRerun:
     def unmask_ready(self) -> bool:
         """打码还原开着, 裁决模型配好 (与 ``llm.adjudicator.build_adjudicator`` 同一口径)."""
         hot = self._get_hot()
-        model = hot.nfo_import
-        keyed = model.provider is NfoLlmProvider.CLAUDE_CLI or bool(model.api_key)
-        return hot.unmask.enabled and model.llm_enabled and keyed
+        return hot.unmask.enabled and usable(hot.nfo_import, LlmTask.UNMASK)
 
     async def _hint_english_model(self, pending: set[int]) -> None:
         """没设英译模型、而待译的片里有原文是罗马字的: 提示一次 (这类简介会交给日译模型, 译不好)."""
@@ -124,8 +124,8 @@ class AutoModelRerun:
             if not ready or not (films := films - blocked):
                 continue  # 对应的模型没开 / 没配好 / 后端连不上: 下一轮再看
             state = self._counts.get(kind.key)
-            if state.count and films - set(state.seen):
-                state = RetryState()  # 有上次没见过的片: 重新计数
+            if state.count and (films - set(state.seen) or state.settings != self._settings_of(kind, hot)):
+                state = RetryState()  # 有上次没见过的片, 或裁决型号 / 备用设置变了: 重新计数
             if state.count >= MAX_ATTEMPTS:
                 await self._report_exhausted(kind, len(films))  # (fork)
                 continue
@@ -138,6 +138,8 @@ class AutoModelRerun:
         if await self._repo.find_tasks(
             task_types=[TaskType.RECOMPUTE], statuses=[TaskStatus.QUEUED, TaskStatus.RUNNING]
         ):
+            return None
+        if await self._repo.has_active_adopt_scrapes():  # (fork, Q337) 上一组重算排出的采用刮削做完再算
             return None
         pending = set().union(*(films for _, films, _ in due))
         group = await self._repo.create_task_group(
@@ -161,9 +163,17 @@ class AutoModelRerun:
                 await self._repo.delete_task_group_if_empty(group.id)
             return None
         for kind, films, attempt in due:
-            self._counts.set(kind.key, RetryState(attempt, self._clock(), tuple(sorted(films))))
+            state = RetryState(attempt, self._clock(), tuple(sorted(films)), self._settings_of(kind, hot))
+            self._counts.set(kind.key, state)
         logger.info("auto model rerun queued", pending=len(pending), attempts=[a for _, _, a in due], task_id=task.id)
         return task.id
+
+    def _settings_of(self, kind: _Kind, hot: HotSettings) -> str:
+        """(fork, Q539) 打码还原用的方式、型号与备用型号; 译文那一类不看设置 (返回空串)."""
+        if kind is not _UNMASK:
+            return ""
+        settings = task_settings(with_unmask_fallback(hot.nfo_import, hot.unmask.fallback_model), LlmTask.UNMASK)
+        return f"{settings.provider}|{settings.model}|{settings.fallback_model}"
 
     async def _report_exhausted(self, kind: _Kind, pending: int) -> None:  # (fork)
         """次数用完就不会再排了, 要说一声; 最后一次还在跑时先不说. 只报一次, 点过「知道了」不再冒出来."""

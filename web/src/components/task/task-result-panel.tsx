@@ -44,12 +44,13 @@ import {
   DiscardMovieNfoResultView,
 } from "@/components/task/discard-movie-nfo-result";
 import { DiscardDataPackResultView } from "@/components/task/discard-data-pack-result";
+import { R18ImportCounts, R18RollbackNote } from "@/components/task/r18-result"; // (fork)
 import { PagesCheckRescrape } from "@/components/task/pages-check-rescrape"; // (fork)
 import { FailedRejudgeUndo } from "@/components/reviews/failed-rejudge-undo"; // (fork)
 import { useUndoRejudgeTask } from "@/components/reviews/use-rejudge";
 import { assertNever } from "@/lib/exhaustive";
 import { toneColor } from "@/lib/ui-colors";
-import { javlibraryFailureLabel } from "@/lib/javlibrary-failure";
+import { forumFailureLabel, javlibraryFailureLabel } from "@/lib/javlibrary-failure";
 import { SITE_OUTCOME_KINDS } from "@/lib/exhaustive-maps";
 import type { TaskResult } from "@/lib/task/display";
 import { OriginLink } from "@/components/common/origin-link";
@@ -193,8 +194,11 @@ function resultBranch(
           <EmptyHint visible={!failed && (result.files_kept ?? 0) === 0} />
         </>
       );
-    case "upscale":
     case "r18_import":
+      return <R18ImportCounts result={result} failed={failed} />;
+    case "r18_rollback":
+      return <R18RollbackNote result={result} />;
+    case "upscale":
     case "rescrape":
     case "scan_invalid":
     case "delete":
@@ -1273,7 +1277,7 @@ function ForumSearchCounts({ result }: { result: Extract<TaskResult, { type: "fo
     );
   }
   const failures = Object.entries(result.failures ?? {})
-    .map(([category, count]) => `${category} ${count}`)
+    .map(([category, count]) => `${forumFailureLabel(t as never, category)} ${count}`) // 类型同下面 JavLibrary 那处
     .join(", ");
   return (
     <Stack gap={4}>
@@ -1602,7 +1606,10 @@ function LineageBackfillCounts({
 
 function RecomputeCounts({ result }: { result: Extract<TaskResult, { type: "recompute" }> }) {
   const { t } = useTranslation("tasks");
-  const blocked = Object.keys(result.blocked_side_effects ?? {});
+  // (fork) 内部写操作名换成说明, 并带上各自的片数.
+  const blocked = Object.entries(result.blocked_side_effects ?? {}).map(
+    ([name, n]) => `${t(`result.recompute.blockedName.${name}`, { defaultValue: name })} ${n}`,
+  );
   return (
     <Stack gap={4}>
       {result.affected_only && (
@@ -1733,10 +1740,13 @@ function OutputsStaleCheckCounts({
 }: {
   result: Extract<TaskResult, { type: "outputs_stale_check" }>;
 }) {
-  const { t } = useTranslation("tasks");
+  const { t } = useTranslation(["tasks", "dataUsage"]);
   const counts = result.counts ?? {};
   const problems = result.problems ?? [];
   const fields = Object.entries(result.by_field ?? {});
+  // (fork) 字段名、状态与影片详情「已写到 NAS」用同一套文案.
+  const fieldName = (name: string) =>
+    t(`dataUsage:outputs.stale.fields.${name}`, { defaultValue: name });
   return (
     <Stack gap={4}>
       <Group gap="xs">
@@ -1763,13 +1773,15 @@ function OutputsStaleCheckCounts({
       {fields.length > 0 && (
         <Text size="xs">
           {t("result.outputsStaleCheck.byField", {
-            list: fields.map(([name, n]) => `${name} ${n}`).join(", "),
+            list: fields.map(([name, n]) => `${fieldName(name)} ${n}`).join(", "),
           })}
         </Text>
       )}
       {problems.slice(0, 20).map((p) => (
         <Text key={p.id} size="xs" style={{ wordBreak: "break-all" }}>
-          {p.number ?? p.path}: {(p.changed_fields ?? []).join(", ") || p.status}
+          {p.number ?? p.path}:{" "}
+          {(p.changed_fields ?? []).map(fieldName).join(", ") ||
+            t(`dataUsage:outputs.stale.status.${p.status}`, { defaultValue: p.status })}
         </Text>
       ))}
       {result.truncated ? (
@@ -1923,35 +1935,43 @@ function NfoFieldSyncCounts({
   const failed = result.failed ?? 0;
   const reorganize = result.reorganize_tasks ?? 0;
   const skipped = result.skipped_unorganized ?? 0;
+  const problems = result.problems ?? []; // (fork) 没改成的逐项: 番号 路径: 原因
   return (
-    <Group gap="xs">
-      <Badge variant="light" color="teal">
-        {t("result.nfoSync.patched", { value: result.patched ?? 0 })}
-      </Badge>
-      <Badge variant="light" color="gray">
-        {t("result.nfoSync.unchanged", { value: result.unchanged ?? 0 })}
-      </Badge>
-      {notFound > 0 && (
-        <Badge variant="light" color="yellow">
-          {t("result.nfoSync.notFound", { value: notFound })}
+    <Stack gap={4}>
+      <Group gap="xs">
+        <Badge variant="light" color="teal">
+          {t("result.nfoSync.patched", { value: result.patched ?? 0 })}
         </Badge>
-      )}
-      {skipped > 0 && (
         <Badge variant="light" color="gray">
-          {t("result.nfoSync.skippedUnorganized", { value: skipped })}
+          {t("result.nfoSync.unchanged", { value: result.unchanged ?? 0 })}
         </Badge>
-      )}
-      {failed > 0 && (
-        <Badge variant="light" color="red">
-          {t("result.nfoSync.failed", { value: failed })}
-        </Badge>
-      )}
-      {reorganize > 0 && (
-        <Badge variant="light" color="blue">
-          {t("result.nfoSync.reorganize", { value: reorganize })}
-        </Badge>
-      )}
-    </Group>
+        {notFound > 0 && (
+          <Badge variant="light" color="yellow">
+            {t("result.nfoSync.notFound", { value: notFound })}
+          </Badge>
+        )}
+        {skipped > 0 && (
+          <Badge variant="light" color="gray">
+            {t("result.nfoSync.skippedUnorganized", { value: skipped })}
+          </Badge>
+        )}
+        {failed > 0 && (
+          <Badge variant="light" color="red">
+            {t("result.nfoSync.failed", { value: failed })}
+          </Badge>
+        )}
+        {reorganize > 0 && (
+          <Badge variant="light" color="blue">
+            {t("result.nfoSync.reorganize", { value: reorganize })}
+          </Badge>
+        )}
+      </Group>
+      {problems.slice(0, 20).map((p) => (
+        <Text key={p} size="xs" c="orange" style={{ wordBreak: "break-all" }}>
+          {p}
+        </Text>
+      ))}
+    </Stack>
   );
 }
 
@@ -2169,6 +2189,15 @@ function TagTranslationRepairCounts({
           value: result.alias_rules_deleted ?? 0,
         })}
       </Badge>
+      {(result.kept_manual_alias_rules?.length ?? 0) > 0 && (
+        <Tooltip multiline maw={320} label={result.kept_manual_alias_rules?.join("; ")}>
+          <Badge variant="light" color="yellow">
+            {t("result.tagRepair.manualRulesKept", {
+              value: result.kept_manual_alias_rules?.length ?? 0,
+            })}
+          </Badge>
+        </Tooltip>
+      )}
       <Badge variant="light" color="blue">
         {t("result.tagRepair.tagsChanged", { value: result.tags_changed ?? 0 })}
       </Badge>
@@ -2237,6 +2266,11 @@ function ActorOverviewTranslateCounts({
           </Badge>
         ))}
       </Group>
+      {result.note && (
+        <Text size="xs" c="dimmed">
+          {result.note}
+        </Text>
+      )}
       {failures.map((line) => (
         <Text key={line} size="xs" c="yellow">
           {translationFailureLine(t as unknown as (key: string) => string, line)}
@@ -2350,7 +2384,7 @@ function ReviewRejudgeCounts({
           .filter(([, n]) => n > 0)
           .map(([name, n]) => (
             <Badge key={name} variant="light" color="gray">
-              {name} {n}
+              {t(`result.reviewRejudge.outcome.${name}`, { defaultValue: name })} {n}
             </Badge>
           ))}
       </Group>
@@ -2451,6 +2485,11 @@ function PosterUpscaleCounts({
       {result.stop_reason === "gpu_busy" && (
         <Badge variant="light" color="yellow">
           {t("result.posterUpscale.gpuBusy")}
+        </Badge>
+      )}
+      {result.stop_reason === "sr_disabled" && (
+        <Badge variant="light" color="gray">
+          {t("result.posterUpscale.switchedOff")}
         </Badge>
       )}
       <Badge variant="light" color="teal">

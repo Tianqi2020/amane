@@ -15,7 +15,7 @@ from amane.db.discard import DiscardRecord
 from amane.db.models import TaskStatus
 from amane.db.online_check_models import OnlineCheck
 from amane.enums import CompletenessItem, MetadataField, SiteName, TaskType
-from amane.handlers import ScrapeHandler, ScrapePayload, backfill_run
+from amane.handlers import ScrapeHandler, ScrapePayload, backfill_run, online_check
 from amane.handlers.online_check import (
     MAX_ATTEMPTS,
     PRIORITY,
@@ -586,3 +586,46 @@ async def test_backfill_keeps_the_hourly_limit_without_a_daily_limit(repo: Repos
     for number in ("ABC-001", "ABC-002", "ABC-003"):
         await _film(repo, number)
     assert await queue_online_checks(repo, _javdb_limit(0, hourly=4), now=_T0) == 1
+
+
+def test_on_demand_sites_can_be_asked_for_a_rating() -> None:
+    """(fork) javdb / javlibrary 声明了只补哪些字段, 缺评分时照样问它们."""
+    limits = online_check._field_limits()
+    assert "score" in limits["javdb"]
+    assert "score" in limits["javlibrary"]
+    assert "score" not in limits["wayback_mgstage"]
+
+
+@pytest.mark.asyncio
+async def test_sites_the_crawler_would_skip_are_not_named(repo: Repository) -> None:
+    """(fork) wayback_official 的 ``accepts`` 不收这个番号 (点名问也不发请求): 不排, 也不挡核完."""
+    hot = _hot(
+        [CompletenessItem.THUMB],
+        sites=["dmm"],
+        rescue_routes={ContentType.CENSORED: ["wayback_official"]},
+    )
+    skipped = await _film(repo, "CLO-292")
+    assert skipped.id is not None
+    accepted = await _film(repo, "SSIS-960")  # Will 集团系列: 有官网原网址
+    assert accepted.id is not None
+
+    assert await queue_online_checks(repo, hot, now=_T0) == 1
+    (task,) = await _tasks(repo)
+    assert task.payload is not None
+    assert (task.payload["number"], task.payload["only_sites"]) == ("SSIS-960", ["wayback_official"])
+    check = (await repo.online_checks([skipped.id]))[skipped.id]
+    assert check.checked_at is not None
+
+
+@pytest.mark.asyncio
+async def test_film_with_a_task_already_queued_for_the_site_is_not_queued_again(repo: Repository) -> None:
+    hot = _hot()
+    await _film(repo)
+    await repo.create_tasks(
+        TaskType.SCRAPE,
+        [ScrapePayload(number="abc-123", content_type=ContentType.CENSORED, only_sites=["javdb"])],
+        priority=PRIORITY,
+    )
+
+    assert await queue_online_checks(repo, hot, now=_T0) == 0
+    assert len(await _tasks(repo)) == 1

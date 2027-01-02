@@ -16,7 +16,7 @@ from ...aggregate.special_edition import COMPILATION_TAG, is_compilation
 from ...compilation.kinds import TAG_LEVELS, CompilationKind, LinkBasis, LinkLevel
 from ...compilation.models import USER_ONLY, CompilationFilm, Judgment, Link, UserEdit, summarize
 from ...compilation.numbers import number_key
-from ...enums import MetadataField
+from ...enums import MetadataField, SiteName
 from ..compilation_models import CompilationEdit, CompilationLink, MovieCompilation
 from ..models import Metadata, MetadataTag, Resource, Tag
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
@@ -41,6 +41,30 @@ class CompilationFilmRow:
     """标签由用户锁着."""
     field_sources: dict[str, str]
     raw: str | None
+
+    def from_old_nfo(self, field: str) -> bool:
+        """(fork) 库里这个字段的值取自旧 NFO (含它的译文): 合集判定不用 (清单 A-16)."""
+        return self.field_sources.get(field, "").split(":", 1)[0] == SiteName.LOCAL_NFO
+
+    @property
+    def judging_title(self) -> str:
+        return "" if self.from_old_nfo("title") else self.title or ""
+
+    @property
+    def judging_release(self) -> str | None:
+        return None if self.from_old_nfo("release") else self.release
+
+    @property
+    def judging_runtime(self) -> int | None:
+        return None if self.from_old_nfo("runtime") else self.runtime
+
+    @property
+    def judging_studio(self) -> str:
+        return "" if self.from_old_nfo("studio") else self.studio or ""
+
+    @property
+    def judging_actors(self) -> tuple[str, ...]:
+        return () if self.from_old_nfo("actors") else self.actors
 
 
 @dataclass(frozen=True, slots=True)

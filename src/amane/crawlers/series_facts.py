@@ -4,14 +4,24 @@ DMM 系列一览给的日期是配信开始日, 片长与演员不带; 同一部
 系列编号也可能不同, 按作品编号认, 不按系列编号. 纯函数, 查询在 ``r18dev/repository.py::work_products``.
 """
 
-from collections.abc import Sequence
+import re
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
+from typing import Any
 
-from .editions import BLURAY_SUFFIXES, late_enough_for_reissue, parse_cid
+from .editions import BLURAY_SUFFIXES, REISSUE_SUFFIXES, late_enough_for_reissue, parse_cid
 from .r18dev.models import R18Product
 
-__all__ = ["OFFICIAL_GAP_DAYS", "WorkFact", "WorkKey", "sort_release", "work_facts"]
+__all__ = [
+    "OFFICIAL_GAP_DAYS",
+    "WorkFact",
+    "WorkKey",
+    "dmm_page_runtime",
+    "is_version_cid",
+    "sort_release",
+    "work_facts",
+]
 
 OFFICIAL_GAP_DAYS = 400
 """清单日期与官方发售日相差超过这么多天: 清单的日期多半是同号再上架 (重制版等), 按官方发售日排序."""
@@ -36,7 +46,7 @@ class WorkFact:
     ``dod`` / ``bod`` / ``ai`` 等版本行的日期, 版本作品也不取正片的. 空 = 镜像里没有可认的官方发售日 (以前存的值应清掉)."""
     actors: list[str]
     runtime_mins: int | None
-    """同一商品编号几行里最长的一个 (分割配信的单段不当整片片长)."""
+    """同一商品编号几行里最长的一个 (分割配信的单段不当整片片长); 没有本编号的行时取同版本行里最长的, 没有同版本行则空."""
 
 
 def _far(first: str | None, second: str | None) -> bool:
@@ -122,13 +132,35 @@ def _same_edition(key: WorkKey, found: Sequence[R18Product]) -> list[R18Product]
     ]
 
 
+_NUMBERED_REISSUE = re.compile(rf"^.+?\d(?:{'|'.join(sorted(REISSUE_SUFFIXES))})\d+$")
+_CID_IN_DETAIL_URL = re.compile(r"[?&/](?:id|cid)=([0-9a-z_]+)", re.IGNORECASE)
+
+
+def is_version_cid(content_id: str) -> bool:
+    """(fork, Q534) 版本 / 再贩条目的商品编号: 带版本后缀 (``ai`` / ``dod`` ...), 或带序号的再贩尾巴 (``rejo01``, ``parse_cid`` 拆不出)."""
+    suffix = _suffix(content_id)
+    return bool(suffix and suffix not in _PLAIN_SUFFIXES) or bool(_NUMBERED_REISSUE.match(content_id.lower()))
+
+
+def dmm_page_runtime(content_id: str, pages: Iterable[tuple[str, Mapping[str, Any]]]) -> int | None:
+    """(fork, Q534) 来源库里 DMM 详情页快照 ``(网址, 内容)`` (新的在前) 中, 网址商品编号与 ``content_id`` 逐字相同的第一份片长."""
+    wanted = content_id.lower()
+    for url, payload in pages:
+        found = _CID_IN_DETAIL_URL.search(url)
+        runtime = payload.get("runtime")
+        if found and found[1].lower() == wanted and isinstance(runtime, int) and runtime > 0:
+            return runtime
+    return None
+
+
 def work_facts(keys: Sequence[WorkKey], rows: Sequence[R18Product]) -> list[WorkFact]:
     out: list[WorkFact] = []
     for key in keys:
         found = _same_work(key, rows)
         if not found:
             continue
-        exact = [r for r in found if r.content_id.lower() == (key.content_id or "").lower()] or found
+        listed = [r for r in found if r.content_id.lower() == (key.content_id or "").lower()]
+        exact = listed or found
         same = _same_edition(key, found)
         dates = sorted(r.release_date.isoformat() for r in exact if r.release_date)
         earliest = sorted(r.release_date.isoformat() for r in same if r.release_date)
@@ -138,6 +170,7 @@ def work_facts(keys: Sequence[WorkKey], rows: Sequence[R18Product]) -> list[Work
         if official is None and earliest and _far(key.release, earliest[0]):
             official = earliest[0]
         actors = next((r.actresses for r in [*exact, *found] if r.actresses), [])
-        runtimes = [r.runtime_mins for r in exact if r.runtime_mins]
-        out.append(WorkFact(key.work_id, release, official, actors, max(runtimes) if runtimes else None))
+        # (fork) 片长不退用别的版本: 版本 / 再贩条目在镜像里没有自己的行时留空, 不取原片的.
+        runtime = max((r.runtime_mins for r in listed or same if r.runtime_mins), default=None)
+        out.append(WorkFact(key.work_id, release, official, actors, runtime))
     return out

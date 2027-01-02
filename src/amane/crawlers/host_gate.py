@@ -14,21 +14,23 @@ from weakref import WeakKeyDictionary
 
 from ..concurrency.priority import PrioritySemaphore
 from ..net.errors import RequestError
-from ..net.proxy_pool import EXIT_PACED_HOSTS, ExitRouter
+from ..net.proxy_pool import EXIT_PACED_HOSTS, ExitRouter, host_interval
 from .archive import COOLDOWN_DEFAULT, COOLDOWN_MAX, ArchiveGate, gate_scope
 from .queue_clock import queued_semaphore
 
 if TYPE_CHECKING:
+    from ..config.manager import SiteConfig
+    from ..enums import SiteName
     from .http import HttpClient
 
 SEESAAWIKI_HOST = "seesaawiki.jp"
-SEESAAWIKI_INTERVAL = 3.0
-"""seesaawiki.jp (素人系総合 wiki 的演员资料与作品两个来源合计) 相邻请求的最小间隔 (秒)."""
+SEESAAWIKI_INTERVAL = EXIT_PACED_HOSTS[SEESAAWIKI_HOST]
+"""(fork, Q374) seesaawiki.jp (三个 wiki 来源合计) 同一个 IP 相邻两次发出请求的最小间隔 (秒); 值在 ``proxy_pool.HOST_LIMITS``."""
 MINNANO_HOST = "www.minnano-av.com"
 MINNANO_INTERVAL = EXIT_PACED_HOSTS[MINNANO_HOST]
 """みんなのAV (演员页与作品页两个来源合计) 同一个 IP 相邻两次发出请求的最小间隔 (秒)."""
 
-SLOT_PACED_HOSTS: Mapping[str, float] = {SEESAAWIKI_HOST: EXIT_PACED_HOSTS[SEESAAWIKI_HOST]}
+SLOT_PACED_HOSTS: Mapping[str, float] = {SEESAAWIKI_HOST: SEESAAWIKI_INTERVAL}
 """(fork) 按「发出时刻间隔」限速的主机 -> 相邻两次请求发出的最小间隔 (秒): 不等上一个响应回来就可以发下一个, 但同时在途最多
 ``SLOT_MAX_IN_FLIGHT`` 个. seesaawiki.jp 单次响应约 3~4 秒, 旧做法 (串行、响应结束后再隔 3 秒) 每次合计约 6~7 秒, 几个演员任务并发时在
 门前排成长队. 新做法发出间隔 5 秒、在途最多 1 个 (即发出间隔取「5 秒」与「上一个响应结束」中晚的那个: 请求不会叠在一起, 频率上限每 5 秒一次,
@@ -103,11 +105,26 @@ def visits_waiting(client: HttpClient, host: str) -> int:
     return seats.turns.waiting if seats is not None else 0
 
 
+def site_interval(client: HttpClient, host: str, config: SiteConfig | None, site: SiteName, default: float) -> float:
+    """(fork, Q577) 来源的门间隔跟着限速设置调快: 生效限速 (``network.rate_limits`` 里的主机优先于站点 ``rate_limit``)
+    是该站默认限速的几倍, 间隔就缩短几倍. 调慢由限速器管, 门间隔仍是 ``default``."""
+    from ..config.manager import default_site_rate
+
+    lookup = getattr(client.web_client, "network_rate", None)
+    override = lookup(host) if callable(lookup) else None
+    rate = override if isinstance(override, float | int) else config.rate_limit if config else None
+    base = default_site_rate(site)
+    return default * min(1.0, base / rate) if rate and base else default
+
+
 async def paced[T](client: HttpClient, host: str, interval: float, call: Callable[[], Awaitable[T]]) -> T:
     """在主机门里执行 ``call``: 与上一次该主机的请求至少相隔 ``interval`` 秒 (``EXIT_PACED_HOSTS`` 与节点按每个 IP 算)."""
     if getattr(client.web_client, "offline_replay", False) is True:  # (fork) 重新解析只读存着的网页, 不排队
         return await call()
     slot_interval = SLOT_PACED_HOSTS.get(host)
+    interval = host_interval(host, interval)  # (fork, Q576) 间隔按设置
+    if slot_interval is not None:
+        slot_interval = host_interval(host, slot_interval)
     gate = gate_for(client, host)
     exits = getattr(client.web_client, "exit_router", None)  # (fork)
     request = call
@@ -142,7 +159,12 @@ async def paced[T](client: HttpClient, host: str, interval: float, call: Callabl
                     pass  # (fork) 整站暂停由路由记着, 门不另外冷却
                 elif left is None:
                     retry_after = exc.failure.retry_after if exc.failure else None
-                    gate.cool_down(min(retry_after if retry_after is not None else COOLDOWN_DEFAULT, COOLDOWN_MAX))
+                    gate.cool_down(
+                        min(
+                            retry_after if retry_after is not None else COOLDOWN_DEFAULT,
+                            COOLDOWN_MAX,
+                        )
+                    )
                 elif left > 0:  # (fork) 全部 IP 都不能用: 门停到最早恢复的一个, 不另外计时
                     gate.cool_down(min(left, COOLDOWN_MAX))
             raise

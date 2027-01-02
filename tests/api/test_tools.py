@@ -16,7 +16,8 @@ from httpx2 import ASGITransport, AsyncClient
 from amane.agent import external_guard
 from amane.api.app import create_app
 from amane.api.routes import API_PREFIX
-from amane.db.models import SavedQueryEntity
+from amane.db.models import SavedQueryEntity, TaskType
+from amane.handlers.models import Cloud115ApplyPayload
 from amane.semantic import SemanticHit
 from tests.api.conftest import hot_for_tests
 from tests.helpers import write_text
@@ -256,6 +257,23 @@ async def test_ordinary_calls_need_no_confirm(client: AsyncClient) -> None:
     assert "error" not in resp.json()
 
 
+@pytest.mark.asyncio
+async def test_retrying_a_cloud115_apply_needs_confirm(client: AsyncClient, app: FastAPI, stop_worker: None) -> None:
+    """(fork) 重跑 115 整理或撤销会动 115 上的文件: 不带 confirm 不建任务."""
+    repo = app.state.runtime.repo
+    task = await repo.create_task(TaskType.CLOUD115_APPLY, Cloud115ApplyPayload(undo_batch=3))
+    assert task.id is not None
+    await repo.fail_queued_tasks(error="x", task_ids=[task.id])
+
+    refused = await client.post("tools/retry_task", json={"args": {"task_id": task.id}})
+    assert refused.status_code == 409 and "confirm" in refused.json()["detail"]
+    assert len(await repo.find_tasks(task_types=[TaskType.CLOUD115_APPLY])) == 1
+
+    done = await client.post("tools/retry_task", json={"args": {"task_id": task.id, "confirm": True}})
+    assert done.status_code == 200
+    assert len(await repo.find_tasks(task_types=[TaskType.CLOUD115_APPLY])) == 2
+
+
 def test_every_gated_tool_needs_confirm() -> None:
     """内置助理要审批的写操作, 外部通道都要列进确认名单; 新增一个而漏登记时这里会红."""
     gated: set[str] = set()
@@ -263,6 +281,10 @@ def test_every_gated_tool_needs_confirm() -> None:
         gated.update(re.findall(r'tool="(\w+)",', source.read_text(encoding="utf-8")))
     gated -= {"sql_explore", "sql_deliver", "semantic_search"}  # 慢查询闸门, 只读
     gated -= {"batch_feed_items"}  # 只有 delete 动作要确认, 上面单独测
+    # 按请求内容另判: 重试 / 提交看任务类型 (needs_confirm), 建库与改整理设置在外部通道要带用户同意原话
+    gated -= {"submit_task", "retry_task", "create_library", "update_library"}
+    # (fork) 看定时任务的类型、看设置 facet_dedup.sync_nfo (needs_confirm)
+    gated -= {"create_schedule", "update_schedule", "trigger_schedule", "enqueue_actor_scrape"}
     assert gated, "匹配写法变了"
     assert gated <= external_guard.ALWAYS_CONFIRM
 
@@ -315,6 +337,11 @@ async def test_guide_is_public_and_constant(token_app: tuple[FastAPI, Path]) -> 
     assert TOKEN not in first.text
     assert str(data_dir) not in first.text, "公开端点不得泄露实例路径"
     assert "amane skill install" in first.text
+    # (fork, Q350) 只提示自己打包, 不给上游的下载地址.
+    assert "这是改过的版本, 请合并上游后自己打包" in first.text
+    assert "releases/latest/download" not in first.text
+    assert "https://github.com/sqzw-x/amane" not in first.text
+    assert "SHA256SUMS" not in first.text
 
 
 @pytest.mark.asyncio

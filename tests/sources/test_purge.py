@@ -50,6 +50,7 @@ from amane.sources.purge import (
     SourcesPurger,
     cutoff_for,
 )
+from amane.sources.safeopen import DatabaseUnavailable
 from amane.sources.store import SCHEMA_VERSION
 
 NOW = datetime(2026, 12, 12, 1, 0, tzinfo=UTC)
@@ -566,6 +567,18 @@ async def test_auto_purge_runs_at_most_once_a_day_and_only_when_enabled(env: Env
     assert await fresh.run_auto(enabled=True, **kw) is None
     env.clock = datetime.now(UTC) + timedelta(days=2)
     assert await env.purger.run_auto(enabled=True, **kw) is not None  # 过了一天又能跑 (这次没有可清的)
+
+
+@pytest.mark.asyncio
+async def test_auto_purge_only_logs_when_the_library_cannot_be_opened(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def broken() -> None:
+        raise DatabaseUnavailable("\u6253\u4e0d\u5f00")
+
+    monkeypatch.setattr(env.purger._store, "connection", broken)
+
+    assert await env.purger.run_auto(enabled=True, retention_days=183, scope=SourcesPurgeScope.SUPERSEDED_ONLY) is None
 
 
 @pytest.mark.asyncio
@@ -1528,7 +1541,7 @@ async def test_os_errors_while_packaging_become_purge_aborted_and_delete_nothing
     for target, name in (
         (tarfile, "open"),
         (purge_module, "_fsync_file"),
-        (purge_module, "_file_sha256"),
+        (purge_module, "file_sha256"),
         (Path, "mkdir"),
     ):
         with monkeypatch.context() as patch:
@@ -1546,7 +1559,7 @@ async def test_restore_hash_read_error_is_package_corrupt(env: Env, monkeypatch)
     def boom(*_a: Any, **_k: Any) -> str:
         raise OSError("read error")
 
-    monkeypatch.setattr(purge_module, "_file_sha256", boom)
+    monkeypatch.setattr(purge_module, "file_sha256", boom)
     with pytest.raises(PurgePackageCorrupt):
         await env.purger.restore(report.purge_id or 0)
 

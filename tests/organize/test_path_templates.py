@@ -87,12 +87,12 @@ class _RenderCase(NamedTuple):
 
 # 模板 + 源文件 → 整理后相对库根目录的路径. 标记来自 source; metadata 字段来自 _meta, 可由 meta 覆盖.
 RENDER_CASES: tuple[_RenderCase, ...] = (
-    # --- 默认模板: [-CD{cd?}][-{sub?}] 两个并列组 ---
+    # --- 默认模板: 只带分集, 有中字也不改视频文件名 (要求清单 A-29) ---
     _RenderCase("MIDV-123.mp4", VIDEO_TEMPLATE_DEFAULT, "StudioX/ABC-123/ABC-123.mp4"),
     _RenderCase("MIDV-123-CD1.mp4", VIDEO_TEMPLATE_DEFAULT, "StudioX/ABC-123/ABC-123-CD1.mp4"),
-    _RenderCase("MIDV-123-C.mp4", VIDEO_TEMPLATE_DEFAULT, "StudioX/ABC-123/ABC-123-C.mp4"),
-    _RenderCase("MIDV-123-CD1-C.mp4", VIDEO_TEMPLATE_DEFAULT, "StudioX/ABC-123/ABC-123-CD1-C.mp4"),
-    _RenderCase("MIDV-123-UC.mp4", VIDEO_TEMPLATE_DEFAULT, "StudioX/ABC-123/ABC-123-C.mp4"),
+    _RenderCase("MIDV-123-C.mp4", VIDEO_TEMPLATE_DEFAULT, "StudioX/ABC-123/ABC-123.mp4"),
+    _RenderCase("MIDV-123-CD1-C.mp4", VIDEO_TEMPLATE_DEFAULT, "StudioX/ABC-123/ABC-123-CD1.mp4"),
+    _RenderCase("MIDV-123-UC.mp4", VIDEO_TEMPLATE_DEFAULT, "StudioX/ABC-123/ABC-123.mp4"),
     # --- 单占位符可选组: 空则连字面量一起省略 ---
     _RenderCase("MIDV-123-CD2.mp4", "{number}/{number}[-Part {cd?}].{ext}", "ABC-123/ABC-123-Part 2.mp4"),
     _RenderCase("MIDV-123.mp4", "{number}/{number}[-Part {cd?}].{ext}", "ABC-123/ABC-123.mp4"),
@@ -1141,6 +1141,19 @@ class _FieldClipCase(NamedTuple):
 
 
 FIELD_CLIP_CASES: tuple[_FieldClipCase, ...] = (
+    # (fork) 系列 / 片商 / 厂牌同样按字节截
+    # (fork) 三个字段: 文件夹段放得下就原样, 超过 255 字节才截; 文件名里与标题相同.
+    _FieldClipCase("studio-folder-not-clipped", "{studio}/x", {"studio": "S" * 250}, "S" * 250 + "/x"),
+    _FieldClipCase("series-folder-kept", "{series}/x", {"series": "S" * 255}, "S" * 255 + "/x"),
+    _FieldClipCase("series-folder-clips", "{series}/x", {"series": _JP_90}, "あ" * 84 + PATH_FIELD_ELLIPSIS + "/x"),
+    _FieldClipCase("publisher-folder-clips", "{publisher}/x", {"publisher": "P" * 300}, "P" * 252 + "…/x"),
+    _FieldClipCase(
+        "two-long-in-one-folder",
+        "{studio} {series}/x",
+        {"studio": "S" * 250, "series": "T" * 300},
+        "S" * 124 + "… " + "T" * 124 + "…/x",
+    ),
+    _FieldClipCase("series-in-name-clips", "x/{series}", {"series": _JP_90}, "x/" + _CLIPPED_JP),
     _FieldClipCase(
         "title-cjk-over-clips",
         "{title}",
@@ -1188,12 +1201,6 @@ FIELD_CLIP_CASES: tuple[_FieldClipCase, ...] = (
         "{number}",
         {"number": "N" * 250, "title": _JP_90},
         "N" * 250,
-    ),
-    _FieldClipCase(
-        "studio-not-clipped",
-        "{studio}",
-        {"studio": "S" * 250, "title": _JP_90},
-        "S" * 250,
     ),
     _FieldClipCase(
         "keeps-number-cd-ext-around-clipped-title",

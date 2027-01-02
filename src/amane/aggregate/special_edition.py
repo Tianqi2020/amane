@@ -11,6 +11,7 @@ from typing import Any
 
 from ..crawlers.editions import EditionBasis, EditionKind, source_edition, special_marker
 from ..crawlers.models import FileDuration, MediaMetadata, SearchQuery
+from ..crawlers.series_kinds import LONG_RUNTIME_MINS, has_compilation_keyword
 from ..enums import MetadataField
 from ..observability import current
 from .edition_decision import special_by_deluxe_title_only
@@ -38,6 +39,7 @@ SPECIAL_EDITION_VARIANT_TAGS: dict[str, str] = {"mgs": "特典版·MGS", "dmm": 
 COMPILATION_TAG = "合集"
 """合集 / 总集编: 标题有合集关键词、且片长 4 小时以上 (两条互相独立的证据, 与系列清单的作品种类判定同口径); 只有其一不加."""
 _MGS_SITES = frozenset({"mgstage", "wayback_mgstage"})
+_ARCHIVE_OF = {"wayback_mgstage": "mgstage", "wayback_dmm": "dmm", "wayback_official": "official"}
 _DMM_SITES = frozenset({"dmm", "r18dev", "wayback_dmm"})
 
 
@@ -46,9 +48,12 @@ def special_edition_variant(
     kinds: Mapping[str, EditionKind] | None = None,
     demoted: Collection[str] = (),
 ) -> str | None:
-    """特典版的来源种类 (``mgs`` / ``dmm``), 认不出 (片商官网等别的站) 返回 ``None``: 取标题或片长的来源站决定."""
-    for field in (MetadataField.TITLE, MetadataField.RUNTIME):
-        source = result.field_sources.get(field)
+    """特典版的来源种类 (``mgs`` / ``dmm``), 认不出 (片商官网等别的站) 返回 ``None``: 取标题或片长的来源站决定.
+
+    (fork) 有来源被 ``kinds`` 判为特典版时看它的站: 标题取普通版、片长取特典版时不记成普通版那一站的种类 (Q410 G04b-11)."""
+    sources = [result.field_sources.get(field) for field in (MetadataField.TITLE, MetadataField.RUNTIME)]
+    special = [s for s in sources if s is not None and kinds is not None and kinds.get(s) is EditionKind.SPECIAL]
+    for source in [*special, *sources]:
         if source is None or source in demoted:
             continue
         site = source.split(":", 1)[0]
@@ -61,40 +66,38 @@ def special_edition_variant(
 
 def is_compilation(title: str | None, runtime: int | None) -> bool:
     """标题有合集关键词、且片长 4 小时以上 (两条独立证据); 带 リマスター / ノーカット 的不算 (同 ``series_kinds``)."""
-    from ..crawlers.series_kinds import _EXCLUDED, LONG_RUNTIME_MINS, _has_keyword
-
     if not title or runtime is None or runtime < LONG_RUNTIME_MINS:
         return False
-    import unicodedata
-
-    if _EXCLUDED.search(unicodedata.normalize("NFKC", title)) is not None:
-        return False
-    return _has_keyword(title)
+    return has_compilation_keyword(title)
 
 
 def has_special_edition(
     result: AggregatedMetadata,
     fetched: Mapping[str, MediaMetadata | None],
-    allowed_sites: Collection[str] | None = None,
+    excluded_sites: Collection[str] = (),
     kinds: Mapping[str, EditionKind] | None = None,
     demoted: Collection[str] = (),
 ) -> bool:
-    """标题或片长的取值来源选中的是特典版商品 (``allowed_sites`` 给出时, 来源站名去掉语言后缀后要在其中).
+    """标题或片长的取值来源选中的是特典版商品 (来源站名去掉语言后缀后在 ``excluded_sites`` 里的不算).
 
     (fork) ``kinds`` 是引擎按标题标记 / 商品编号后缀 / 片长给每个快照判的版次 (``edition_decision``): 取值来源的快照被判为
-    特典版就算, 不管是哪个站给出的 (原先只认 DMM / r18dev 自己标的版次).
+    特典版就算, 不限于 DMM / r18dev 自己标的版次. ``excluded_sites`` 是用户设的 ``field_blacklist[tags]``, 两种判法都不算;
+    不拿编译好的标签字段链判: 存档兜底站 (wayback_mgstage 等) 本来就不在链上 (清单 A-30, Q410 G04b-11).
     """
     for field in (MetadataField.TITLE, MetadataField.RUNTIME):
         source = result.field_sources.get(field)
         if source is not None and source in demoted:
             # 降级站 (版次与文件不同 / 另一件商品) 只是别的站都没值时的兜底: 它是特典版不说明文件是特典版
             continue
+        if source is not None:
+            site = source.split(":", 1)[0]
+            # (fork) 网页存档里的旧页与原站是同一份数据: 用户剔掉原站时一起剔
+            if site in excluded_sites or _ARCHIVE_OF.get(site) in excluded_sites:
+                continue
         if source is not None and kinds is not None and kinds.get(source) is EditionKind.SPECIAL:
             if special_by_deluxe_title_only(source, {k: d for k, d in fetched.items() if d is not None}):
                 continue
             return True
-        if source is not None and allowed_sites is not None and source.split(":", 1)[0] not in allowed_sites:
-            continue
         snapshot = fetched.get(source) if source is not None else None
         own = source_edition(snapshot.edition) if snapshot is not None else None
         if own is not None and own.kind is EditionKind.SPECIAL:
@@ -107,19 +110,20 @@ def apply_special_edition_tag(
     fetched: Mapping[str, MediaMetadata | None],
     *,
     allowed_sites: Collection[str] | None = None,
+    excluded_sites: Collection[str] = (),
     kinds: Mapping[str, EditionKind] | None = None,
     demoted: Collection[str] = (),
 ) -> bool:
     """需要时把「特典版」追加到标签末尾 (已有则不重复); 返回是否追加.
 
-    ``allowed_sites`` 是标签字段链上的站 (``field_blacklist[tags]`` 剔除的站不在其中): 给出特典版的站不在链上时不加, 与别的标签一样受字段黑名单约束.
+    ``allowed_sites`` 是标签字段链上的站, 只管合集标签; 特典版标签只受 ``excluded_sites`` (用户设的 ``field_blacklist[tags]``) 约束.
     """
     changed = False
     allowed = allowed_sites is None or any(site in allowed_sites for site in _tag_sites(result))
     if allowed and is_compilation(result.title, result.runtime) and COMPILATION_TAG not in result.tags:
         result.tags = [*result.tags, COMPILATION_TAG]
         changed = True
-    if has_special_edition(result, fetched, allowed_sites, kinds, demoted):
+    if has_special_edition(result, fetched, excluded_sites, kinds, demoted):
         extra = [SPECIAL_EDITION_TAG]
         variant = special_edition_variant(result, kinds, demoted)
         if variant is not None:

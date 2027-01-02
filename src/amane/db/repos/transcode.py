@@ -9,7 +9,7 @@ from sqlalchemy import case, func, or_
 from sqlalchemy import select as sa_select
 from sqlmodel import col, select
 
-from ..models import MediaFile, Metadata, SortOrder, metadata_number_predicate
+from ..models import MediaFile, Metadata, SortOrder, Task, TaskType, metadata_number_predicate
 from ..transcode_models import (
     REPLACEABLE,
     ReplaceRule,
@@ -24,11 +24,13 @@ from ..transcode_models import (
     TurnStage,
 )
 from ..transcode_sort import TranscodeSortField, job_order
-from .base import RepositoryMixinBase, chunks
+from .base import RepositoryMixinBase, acquire_write_lock, chunks
+from .tasks import _insert_tasks, _PendingTask, _resolve_group_id
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Sequence
 
+    from pydantic import BaseModel
     from sqlalchemy import ColumnElement
 
     from ..transcode_models import Archived, SavedFile
@@ -184,10 +186,28 @@ class TranscodeRepoMixin(RepositoryMixinBase):
             return (await session.exec(stmt)).first()
 
     async def change_transcode_job(self, job_id: int, **changes: Unpack[TranscodeChanges]) -> TranscodeJob:
+        row = await self._change_transcode(job_id, None, changes)
+        assert row is not None
+        return row
+
+    async def move_transcode_job(
+        self, job_id: int, *, frm: Collection[TranscodeStatus], **changes: Unpack[TranscodeChanges]
+    ) -> TranscodeJob | None:
+        """现在的状态在 ``frm`` 里才改 (同一次写事务里读改写), 否则不改, 返回空.
+
+        取消与服务自己写状态会交错, 改 ``status`` 都走这里, 免得用读到的旧状态盖掉对方刚写的.
+        """
+        return await self._change_transcode(job_id, frm, changes)
+
+    async def _change_transcode(
+        self, job_id: int, frm: Collection[TranscodeStatus] | None, changes: TranscodeChanges
+    ) -> TranscodeJob | None:
         async with self._write_session() as session:
             row = await session.get(TranscodeJob, job_id)
             if row is None:
                 raise LookupError(f"没有这件转码 {job_id}")
+            if frm is not None and row.status not in frm:
+                return None
             merged = {**changes}
             if "plan" in changes:
                 plan = dict(changes["plan"])
@@ -240,6 +260,33 @@ class TranscodeRepoMixin(RepositoryMixinBase):
             await session.commit()
             await session.refresh(row)
             return row
+
+    async def create_transcode_replace_task(
+        self, payload: BaseModel, priority: int, *, job_ids: Sequence[int], restore: bool
+    ) -> Task:
+        """建替换 / 换回任务, 同一写事务里给接着做的件记上任务号、清掉问题与次数 (换回以外的还重新排传输).
+
+        分两次写时处理器可能已经开跑, 迟到的那一次会把它刚记下的问题清掉."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            group = await _resolve_group_id(session, None)
+            pending = _PendingTask(TaskType.TRANSCODE_REPLACE, payload.model_dump(mode="json"), priority, None, group)
+            (task,) = await _insert_tasks(session, [pending])
+            now = datetime.now(UTC)
+            changes: dict[str, object] = {"task_id": task.id, "tries": 0, "problem": ""}
+            if not restore:  # 换回不重新排传输
+                changes["moved_at"] = now
+            for job_id in dict.fromkeys(job_ids):
+                row = await session.get(TranscodeJob, job_id)
+                if row is None or (turn := _turn(row)).stage is None:
+                    continue
+                changed = Turn.model_validate(dict(turn) | changes)
+                row.plan = {**row.plan, "turn": changed.model_dump(mode="json")}
+                row.updated_at = now
+                session.add(row)
+            await session.commit()
+        self._notify_groups([group])
+        return task
 
     async def transcodes_turning(self) -> list[TranscodeJob]:
         """点过替换、还没做完的."""

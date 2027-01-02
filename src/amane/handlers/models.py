@@ -179,6 +179,11 @@ class ScrapePayload(BaseModel):
     """(fork) 补问给没设每天上限的登录站定的每天请求份额 (站 -> 真正发出的请求数, 用完当预算用完); 只属于补问, 不改站点设置."""
     translation_retry: int = Field(default=0, ge=0, exclude_if=lambda v: not v)
     """(fork) 这是简介译文不合格后的第几次重译 (``handlers/translation_retry.py`` 排的); 0 = 不是, 不序列化."""
+    adopt_run_id: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    """(fork, Q336) 离线采用来自哪次离线重算 (``recompute_runs.run_id``): ``rule_rerun.adopt_payload`` 与 ``POST /api/recompute/adopt`` 填,
+    演员表改动记录 (``cast_changes.triggered_by``) 据此记运行编号与规则登记. 为空不序列化, 旧载荷照常加载."""
+    adopt_also: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """(fork, Q337) 排着的时候又并进来的采用来源: 别的重算运行编号, 或来源名 (``costar_adopt``). 改动记录的触发一并读."""
 
 
 def build_feed_scrape_payload(feed: Feed, number: str) -> ScrapePayload:
@@ -219,9 +224,10 @@ class ExcludedSource(BaseModel):
 class WitnessOutcome(BaseModel):
     """用户文件的证据参与身份核对的结果 (``aggregate.identity.WitnessReport``)."""
 
-    decision: Literal["none", "discredited", "user", "file", "vote", "duration", "held"]
+    decision: Literal["none", "discredited", "user", "file", "vote", "duration", "held", "unmatched"]
     """``user`` 用户本人定的 / ``file`` 文件时长印证 / ``vote`` 旧 NFO 加多个独立站点组 (无文件印证, 留待审) /
-    ``held`` 定不下 (对立站不供值, 留待审) / ``discredited`` 旧 NFO 失信, 照站与站之间的规则."""
+    ``held`` 定不下 (对立站不供值, 留待审) / ``discredited`` 旧 NFO 失信, 照站与站之间的规则 /
+    ``unmatched`` (fork) 手改值与所有来源都对不上 (不排除, 记存疑待审)."""
     strength: Literal["user", "file", "nfo"]
     supporting: list[str] = Field(default_factory=list)
     """与用户文件判为同一片的站."""
@@ -649,9 +655,12 @@ class LegacyCleanupResult(BaseModel):
 
 
 class TestModeUndoPayload(BaseModel):
-    """留空: 撤回范围是账本里的全部条目, 只经 `POST /test-mode/undo` 提交."""
+    """撤回范围是账本里的全部条目, 只经 `POST /test-mode/undo` 提交."""
 
     __test__ = False
+
+    through_seq: int | None = None
+    """(fork) 用户确认时账本到第几条; 开始撤回时账本里有更新的就不撤 (等用户看过再点). 空 = 旧任务, 不核."""
 
 
 class UndoReportItem(BaseModel):
@@ -897,9 +906,36 @@ class SourceGapScanResult(BaseModel):
     partial: dict[str, int] = Field(default_factory=dict, description="问过的都没有但还有站没问过, 按资料项")
 
 
+LineageBackfillStep = Literal["group_sha", "translations", "cast"]
+"""(fork, Q336) 第二层补记的步骤: 按组字段快照哈希 / 存量译文 / 演员表改动依据 (``lineage/cast_backfill.py``)."""
+
+
 class LineageBackfillPayload(BaseModel):
     """第二层补记: 补正按组字段来源行的快照哈希, 并给存量译文补记翻译记录. 只读主库与 ``translations.db``, 只写 ``lineage.db``; 可重跑 (幂等).
-    只经 `POST /api/lineage/backfill` 提交."""
+    只经 `POST /api/lineage/backfill` 提交 (fork, Q336: 以及启动时自动排一次的演员表改动补记)."""
+
+    steps: list[LineageBackfillStep] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """(fork, Q336) 只跑这几步; 空 = 全部 (旧载荷照常加载). 演员表改动补记不受「译文缓存为空时提前结束」影响."""
+
+
+class CastBackfillSummary(BaseModel):
+    """(fork, Q336) 演员表改动补记的计数 (``lineage_repairs`` 里 ``cast_changes_backfill_v1`` 一行也记这一份)."""
+
+    films_scanned: int = 0
+    batches: int = 0
+    """比过的相邻两批名单数."""
+    rows_written: int = 0
+    rows_skipped: int = 0
+    """``event_key`` 已有而跳过的 (重跑、与实时写重叠)."""
+    by_certainty: dict[str, int] = Field(default_factory=dict)
+    by_reason: dict[str, int] = Field(default_factory=dict)
+    backups_read: list[str] = Field(default_factory=list)
+    """读过的主库备份 (文件名, 不含路径)."""
+    backups_skipped: list[str] = Field(default_factory=list)
+    """读不了而跳过的备份 (``文件名: 原因``)."""
+    last_metadata_id: int | None = None
+    """分页位置 (中断后从这里接着跑)."""
+    done: bool = False
 
 
 class LineageBackfillResult(BaseModel):
@@ -915,6 +951,8 @@ class LineageBackfillResult(BaseModel):
     """库里有值但缓存里找不到同样输出的字段数 (原文本来就是中文、手改、缓存已清等)."""
     already_recorded: int = 0
     """已经有当前译文记录而跳过的字段数."""
+    cast: CastBackfillSummary | None = None
+    """(fork, Q336) 演员表改动补记; 这次没跑这一步为空."""
 
 
 class SourcesBackfillResult(BaseModel):
@@ -1226,7 +1264,7 @@ class UpscaleResult(BaseModel):
     enabled: bool = True
     """``sr.enabled`` 关闭时任务不运行, 为假."""
     stop_reason: str | None = None
-    """``gpu_busy``: 显存被翻译占着, 提前停下."""
+    """``gpu_busy``: 显存被翻译占着, 提前停下. ``sr_disabled``: 运行中超分开关被关掉."""
 
 
 # --- POSTER_UPSCALE ---
@@ -1295,7 +1333,7 @@ class PosterUpscaleResult(BaseModel):
     notes: list[str] = Field(default_factory=list)
     """跳过项的原因 (最多 20 条)."""
     stop_reason: str | None = None
-    """提前停下的原因: ``deadline`` 到截止时刻; ``outside_window`` 不在 [window_start, window_end) 内;
+    """提前停下的原因: ``deadline`` 到截止时刻; ``outside_window`` 不在 [window_start, window_end) 内; ``sr_disabled`` 运行中超分开关被关掉;
     ``gpu_busy`` 显存被翻译 / LLM 任务占着 (没给截止时刻, 或 worker 并发只有 1 不能空占);
     ``repair_aborted`` 旧资源修复阶段连续多次下载失败 (多半是网络 / 代理问题), 本次中止."""
     legacy_total: int = 0
@@ -1367,14 +1405,67 @@ class SemanticBenchmarkResult(BaseModel):
 class R18ImportPayload(BaseModel):
     force: bool = False
     """忽略已导入版本的元数据比对, 强制重新导入."""
+    import_now: bool = False
+    """(fork) 手动导入: 设置里没开自动导入时, 有新数据包也导入 (``force`` 隐含它)."""
+    allow_lost_hits: bool = False
+    """(fork) 本库影片查不到的超过门槛也照样换库 (只记不拒)."""
+
+
+R18ImportStatus = Literal[  # (fork)
+    "no_url",
+    "unchanged",
+    "remote_late",
+    "update_available",
+    "skipped_version",
+    "imported",
+    "external_unchanged",
+    "external_first",
+    "external_checked",
+]
 
 
 class R18ImportResult(BaseModel):
     type: Literal[TaskType.R18_IMPORT] = TaskType.R18_IMPORT
     imported: bool
-    """False 表示远程未变化而跳过, 不是导入失败."""
+    """False 表示没有换库 (见 ``status``), 不是导入失败."""
     etag: str | None = None
-    """导入后记录的 dump ETag, 供下次比对."""
+    """远端这份 dump 的 ETag."""
+    status: R18ImportStatus | None = None
+    """(fork) 这次的结局; 旧任务记录没有."""
+    dump_date: str | None = None
+    """(fork) 远端最新一份数据包的日期."""
+    checked: int = 0
+    """(fork) 换库前比对过的本库影片数 (= 下面四项 + ``both_missing``)."""
+    unchanged: int = 0  # (fork) ↓ 比对分类
+    changed: int = 0
+    newly: int = 0
+    lost: int = 0  # (fork) ↑
+    both_missing: int = 0
+    """(fork) 新旧两版都查不到的部数."""
+    lost_numbers: list[str] = Field(default_factory=list)
+    """(fork) 查不到了的番号 (前 ``R18_LOST_SAMPLE_LIMIT`` 个; 全部在清单文件里)."""
+    affected_file: str | None = None
+    """(fork) 受影响清单 (相对数据目录)."""
+    next_check_at: str | None = None
+    """(fork) 远端还没出新包时, 打算再查一次的时刻 (由下一次定时检查照办)."""
+
+
+R18_LOST_SAMPLE_LIMIT = 50  # (fork) 结果里列出的查不到番号上限
+
+
+# --- R18 ROLLBACK ---
+
+
+class R18RollbackPayload(BaseModel):
+    """(fork) 退回上一版 r18.dev 库."""
+
+
+class R18RollbackResult(BaseModel):
+    type: Literal[TaskType.R18_ROLLBACK] = TaskType.R18_ROLLBACK
+    dump_date: str | None = None
+    """换回来的那一版的数据包日期."""
+    skipped_etag: str | None = None
+    """被换下的那一版的 ETag, 之后定时检查不自动导入它."""
 
 
 # --- FACET NAMES SYNC ---
@@ -1788,6 +1879,9 @@ class ActorScrapePayload(BaseModel):
     """(fork) 排任务的调度器自己管退避: 执行器不再叠一层网络重试."""
     refetch_sites: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     """(fork) ``reparse_sites`` 里没存原文时允许联网补抓的站 (``RuleChange.refetch``); 默认空 = 不联网, 等缓存到期."""
+    fetch_absent_sites: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """(fork, Q529) 她还没有这几个站的快照时另排一次只取它们的联网刮削 (同一代码版本只排一次): 登记的 ``refetch`` 里不在它自己 ``reparse``
+    里的站 (``handlers/facet_rule_rerun._queue_actors``); 有快照的不动."""
     backfill: bool = Field(default=False, exclude_if=lambda v: not v)
     """(fork) 缺项补问 (``handlers/actor_site_backfill.py``): 开关 ``scraping.online_backfill`` 关掉后排着的直接跳过."""
     daily_share: dict[str, int] = Field(default_factory=dict, exclude_if=lambda v: not v)
@@ -2031,7 +2125,7 @@ class SeriesRefreshResult(BaseModel):
     link_samples: list[str] = Field(default_factory=list)
     """清理的例子 (最多 30 条)."""
     kind_unsure: int = 0
-    """拿不准、没有结论而按正片显示的作品数 (没配大模型、请求失败、把握度不够)."""
+    """拿不准、没有结论而按正片显示的作品数 (没配大模型、请求失败、把握度不够、大模型答拿不准)."""
 
 
 # --- NFO FIELD SYNC ---
@@ -2056,6 +2150,8 @@ class NfoFieldSyncResult(BaseModel):
     not_found: int = 0
     """找不到 NFO (含目录里有多个视频无法确定、库设置了链接模板)."""
     failed: int = 0
+    problems: list[str] = Field(default_factory=list)
+    """(fork, Q395) 没改成的逐项 (番号、路径、原因), 最多记 200 条; 全部记在任务日志里."""
     skipped_unorganized: int = 0
     """跳过: 影片所在库设了整理去向 (源库, 尚未整理); 不改源库的 NFO, 整理时会写新的."""
     reorganize_tasks: int = 0
@@ -2266,7 +2362,7 @@ class NfoTagRepairResult(BaseModel):
 
 
 class GenreCanonicalizePayload(BaseModel):
-    """按 JavLibrary 类别表收敛库里的标签 (只改库, 不写 NFO)."""
+    """按 JavLibrary 类别表收敛库里的标签 (NFO 只由用户发起的按设置同步, 见 ``handlers/nfo_follow.py``)."""
 
     dry_run: bool = Field(default=False, description="只预览: 按同一口径算数, 不写库、不联网")
     use_llm: bool = Field(
@@ -2275,6 +2371,7 @@ class GenreCanonicalizePayload(BaseModel):
     tags: list[str] | None = Field(
         default=None, description="只处理挂有这些标签的影片 (待审标签改判后按标签生效); 空表示全库"
     )
+    sync_nfo: bool = Field(default=False, description="(fork) 用户发起的: 改了标签的影片按设置同步 NFO")
 
 
 class GenreCanonicalizeResult(BaseModel):
@@ -2345,6 +2442,10 @@ class TagTranslationRepairResult(BaseModel):
     """删除的「中文字形 → 非中文字形」别名规则数."""
     deleted_alias_rules: list[str] = Field(default_factory=list)
     """删掉的别名规则, 逐条写成「源 → 目标」."""
+    kept_manual_alias_rules: list[str] = Field(default_factory=list)
+    """(fork) 同样指向非中文字形、因来路记为手动 (含用户手建和程序合并写下的) 而保留的别名规则, 逐条写成「源 → 目标」."""
+    backup: str | None = None
+    """(fork) 删别名规则前做的数据库备份; 没有要删的规则时为空."""
     tags_changed: int = 0
     """改名或并入已有标签的标签数."""
     metadata_affected: int = 0
@@ -2485,6 +2586,8 @@ class ActorOverviewTranslateResult(BaseModel):
     """简介为空 / 被锁定 / 处理中被改动而没处理的演员数."""
     failures: list[str] = Field(default_factory=list)
     """失败明细 (演员: 原因), 有上限."""
+    note: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    """(fork) 换过备用型号时写明次数."""
 
 
 # --- PERFORMER FLAG SYNC (fork) ---
@@ -2710,6 +2813,8 @@ class ForumSearchPayload(BaseModel):
     """论坛按番号搜帖、下载附件、抽出链接. ``numbers`` 给了就只搜这些 (手动指定, 立刻搜); 空 = 处理全部到期的追踪项."""
 
     numbers: list[str] = Field(default_factory=list)
+    keepalive: bool = False
+    """(fork, Q588) 只打开会员页保持登录, 不搜不下."""
 
 
 class ForumBoardQuota(BaseModel):
@@ -2895,6 +3000,8 @@ class Cloud115ApplyPayload(BaseModel):
     undo_batch: int | None = None
     archive_mode: str | None = None
     """提交时的归档方式; 执行时和设置不一致 (含没记) 就不执行. 撤销不看它."""
+    seen: list[str] | None = None
+    """提交时用户看到的清单各项的指纹 (``cloud115.plan.step_key``); 执行时只做这些, 没记就不执行. 撤销不看它."""
 
     @model_validator(mode="after")
     def _check(self) -> Self:
@@ -2930,6 +3037,10 @@ class Cloud115ApplyResult(BaseModel):
     """没轮到的项 (步数用完或中途停下); 再执行一次接着做."""
     stopped: str | None = None
     problems: list[str] = Field(default_factory=list)
+    unseen: int = 0
+    """看过清单以后才多出来的项数, 一项也没做."""
+    unseen_paths: list[str] = Field(default_factory=list)
+    """这些项的文件路径 (最多 30 条)."""
 
 
 class TranscodeReplacePayload(BaseModel):

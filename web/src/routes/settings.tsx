@@ -129,9 +129,19 @@ function SettingsPage() {
   // (fork) 保存后: 这次保存新增了要重启才生效的设置, 就问一次是否现在重启 (不能从界面重启就提示手动重启).
   const fetchRestartPending = () =>
     queryClient.fetchQuery({ ...getRestartPendingOptions(), staleTime: 0 });
+  const restartUnknown = () =>
+    notifications.show({
+      color: notificationColor("warning"),
+      message: t("restartPending.unknown"),
+    });
   const promptRestart = async (before: string[] | null) => {
+    // 保存前那次没读到: 分不出哪些是这次新增的, 不弹重启询问, 只说明.
+    if (before === null) {
+      restartUnknown();
+      return;
+    }
     const after = await fetchRestartPending();
-    const added = after.fields.filter((path) => !before?.includes(path));
+    const added = after.fields.filter((path) => !before.includes(path));
     if (added.length === 0) return;
     const names = added.map(restartLabel).join(t("restartPending.separator"));
     if (after.can_restart) {
@@ -221,8 +231,13 @@ function SettingsPage() {
       {
         onSuccess: () => {
           onSaved?.(); // (fork)
-          void notifyAfterSave(before).catch(() => undefined);
-          void promptRestart(restartBefore).catch(() => undefined);
+          void notifyAfterSave(before).catch(() =>
+            notifications.show({
+              color: notificationColor("warning"),
+              message: t("savedHint.failed"),
+            }),
+          );
+          void promptRestart(restartBefore).catch(restartUnknown);
         },
         onError: (error) => {
           const paths = extractClearConfirm(error);
@@ -240,6 +255,16 @@ function SettingsPage() {
     }
     return out;
   }, [saveMutation.error]);
+  // (fork) 保存栏里显示失败原因 (含说不出是哪一项的整句说明); 409 要确认清空的走弹窗, 不算
+  const { error: failure, variables: sent } = saveMutation;
+  const saveError = useMemo(() => {
+    const section = Object.keys(sent?.body ?? {}).find((name) => !name.startsWith("_"));
+    if (!failure || !section || extractClearConfirm(failure).length > 0) return undefined;
+    return {
+      section,
+      message: extractErrorMessage(failure, t("toast.operationFailed", { ns: "common" })),
+    };
+  }, [failure, sent, t]);
 
   const resolvedSchema = useMemo(() => (schema ? resolveSchema(schema, schema) : null), [schema]);
 
@@ -395,6 +420,7 @@ function SettingsPage() {
                 onSave={save}
                 saving={saveMutation.isPending}
                 serverErrors={serverErrors}
+                saveError={saveError}
               />
             </Box>
           </Box>

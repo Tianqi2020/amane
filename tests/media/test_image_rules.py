@@ -12,7 +12,7 @@ from PIL import Image
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from amane.aggregate.actor_avatar import ImageHolder, NamedPage, gfriends_usable, order_avatars
-from amane.aggregate.media_urls import drop_unusable_media, trailer_matches
+from amane.aggregate.media_urls import drop_unusable_media, maker_image_codes, trailer_matches
 from amane.aggregate.models import AggregatedMetadata
 from amane.config.manager import HotSettings
 from amane.db.models import TaskType
@@ -410,8 +410,8 @@ class TestUpkeep:
         path.write_bytes(path.read_bytes()[:-200])  # 库里存着的坏图
         await repo.upsert_metadata(number="ZZAB-012", thumb_urls=[url], extrafanart_urls={"dmm": urls("one", 2)})
 
-        await run_image_upkeep(repo, resource_store, web(fake), HotSettings(), tmp_path, delay=0)
-        await run_image_upkeep(repo, resource_store, web(fake), HotSettings(), tmp_path, delay=0)
+        await run_image_upkeep(repo, resource_store, web(fake), HotSettings, tmp_path, delay=0)
+        await run_image_upkeep(repo, resource_store, web(fake), HotSettings, tmp_path, delay=0)
 
         assert fake.requested == [url, url]  # 坏图重取一次
         assert quick_defect(path) is None
@@ -479,7 +479,7 @@ class TestReviewFixes:
         old = {"version": 1, "cursor": 7, "scanned": True, "queued": False, "queue_cursor": first.id}
         path.write_text(json.dumps({**old, "day": "2026-01-01", "queued_today": 200}), encoding="utf-8")
 
-        await run_image_upkeep(repo, resource_store, web(FakeWeb({})), HotSettings(), tmp_path, delay=0)
+        await run_image_upkeep(repo, resource_store, web(FakeWeb({})), HotSettings, tmp_path, delay=0)
 
         tasks = await repo.list_tasks(task_types=[TaskType.SCRAPE])
         assert [t.payload["number"] for t in tasks] == ["ZZAB-021"]
@@ -496,9 +496,20 @@ class TestReviewFixes:
         assert path is not None
         path.write_bytes(HTML)
 
-        await run_image_upkeep(repo, resource_store, web(fake), HotSettings(), tmp_path, delay=0)
+        await run_image_upkeep(repo, resource_store, web(fake), HotSettings, tmp_path, delay=0)
 
         assert path.read_bytes() == video
 
     def test_empty_priority_stays_empty(self) -> None:
         assert with_whole_sets({"javbus": urls("one", 8)}, []) == []
+
+
+def test_maker_cover_file_name_adds_the_other_code() -> None:
+    """(fork) 片商官网页的封面图名是另一个编号时, 那个编号的预告算本片的."""
+    codes = maker_image_codes(
+        [("nagae", ["https://x.example/2007/12/abcr-054_l.jpg"]), ("javbus", ["https://y.example/zzz-001.jpg"])]
+    )
+    assert codes == {"abcr-054"}
+    url = "https://cc3001.dmm.co.jp/litevideo/freepv/1/164/164abcr054r/164abcr054r_dmb_w.mp4"
+    assert not trailer_matches(url, {"ABCS-054"})
+    assert trailer_matches(url, {"ABCS-054", *codes})

@@ -14,6 +14,7 @@ import {
   updateConfigMutation,
 } from "@/client/@tanstack/react-query.gen";
 import { extractErrorMessage } from "@/lib/api-error";
+import { toneColor } from "@/lib/ui-colors";
 
 /** 最近一次运行的停止原因里要醒目显示的几种 (告警态). */
 const ALERT_STOPS = new Set([
@@ -45,7 +46,7 @@ export function JavlibrarySyncCard() {
   const onError = (err: unknown) =>
     notifications.show({
       message: extractErrorMessage(err, t("common:toast.operationFailed")),
-      color: "red",
+      color: toneColor("danger"),
     });
   const toggle = useMutation({
     ...updateConfigMutation(),
@@ -58,7 +59,7 @@ export function JavlibrarySyncCard() {
   const run = useMutation({
     ...runJavlibrarySyncMutation(),
     onSuccess: () => {
-      notifications.show({ color: "blue", message: t("javlibrarySync.submitted") });
+      notifications.show({ color: toneColor("progress"), message: t("javlibrarySync.submitted") });
       refresh();
     },
     onError,
@@ -66,7 +67,10 @@ export function JavlibrarySyncCard() {
   const emby = useMutation({
     ...readEmbyWatchedMutation(),
     onSuccess: () => {
-      notifications.show({ color: "blue", message: t("javlibrarySync.embySubmitted") });
+      notifications.show({
+        color: toneColor("progress"),
+        message: t("javlibrarySync.embySubmitted"),
+      });
       refresh();
     },
     onError,
@@ -86,17 +90,17 @@ export function JavlibrarySyncCard() {
         }
       />
       {data?.write_locked && (
-        <Alert color="yellow" title={t("javlibrarySync.writeLocked.title")}>
+        <Alert color={toneColor("warning")} title={t("javlibrarySync.writeLocked.title")}>
           {t("javlibrarySync.writeLocked.body")}
         </Alert>
       )}
       {data?.test_mode && (
-        <Alert color="blue" title={t("javlibrarySync.testMode.title")}>
+        <Alert color={toneColor("progress")} title={t("javlibrarySync.testMode.title")}>
           {t("javlibrarySync.testMode.body")}
         </Alert>
       )}
       {stopped !== undefined && ALERT_STOPS.has(stopped) && (
-        <Alert color="red" variant="filled" title={t("javlibrarySync.alert.title")}>
+        <Alert color={toneColor("danger")} variant="filled" title={t("javlibrarySync.alert.title")}>
           {t(`tasks:result.javlibrarySync.stopped.${stopped}` as never)}
         </Alert>
       )}
@@ -107,7 +111,11 @@ export function JavlibrarySyncCard() {
           disabled={data === undefined || !data.enabled || data.running}
           onClick={() => run.mutate({})}
         >
-          {data?.running ? t("javlibrarySync.running") : t("javlibrarySync.runNow")}
+          {data?.held
+            ? t("javlibrarySync.held")
+            : data?.running
+              ? t("javlibrarySync.running")
+              : t("javlibrarySync.runNow")}
         </Button>
         <Button
           size="xs"
@@ -139,11 +147,13 @@ export function JavlibrarySyncCard() {
                 })}
           </Text>
           {last && (
-            <Text size="xs" c={last.error ? "red" : "dimmed"}>
+            <Text size="xs" c={last.error ? toneColor("danger") : "dimmed"}>
               {last.error
                 ? t("javlibrarySync.lastFailed", { error: last.error })
                 : t("javlibrarySync.lastRun", {
-                    status: last.status,
+                    status: t(`tasks:status.${last.status as "done"}`, {
+                      defaultValue: last.status,
+                    }),
                     added: last.result?.added ?? 0,
                     removed: last.result?.removed ?? 0,
                     failed: last.result?.failed ?? 0,
@@ -151,7 +161,7 @@ export function JavlibrarySyncCard() {
             </Text>
           )}
           {lastEmby?.error && (
-            <Text size="xs" c="red">
+            <Text size="xs" c={toneColor("danger")}>
               {lastEmby.error}
             </Text>
           )}

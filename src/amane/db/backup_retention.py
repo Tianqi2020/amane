@@ -45,6 +45,7 @@ from typing import Any
 
 import structlog
 
+from ..sources.safeopen import sqlite_uri
 from ..utils.path import is_name_surrogate_dir
 from ..utils.replace import replace_with_retry
 from . import backup_trash
@@ -111,7 +112,16 @@ LAST_RUN_FILE = "last-run.json"
 CONFIRMED_FILE = "confirmed.json"
 MANIFEST_SUFFIX = ".json"
 _TRACES = frozenset(
-    (*STATE_FILES, LOG_FILE, VERIFIED_FILE, LAST_RUN_FILE, CONFIRMED_FILE, "daily.json", backup_trash.TRASH_DIRNAME)
+    (
+        *STATE_FILES,
+        LOG_FILE,
+        VERIFIED_FILE,
+        LAST_RUN_FILE,
+        CONFIRMED_FILE,
+        "daily.json",
+        "daily-others.json",
+        backup_trash.TRASH_DIRNAME,
+    )
 )
 """``backups/`` 里有其中任何一样 (或备份的登记、清单、人工数据小文件), 就是做过备份或清理了."""
 TOP_TRACE = "backups.started"
@@ -165,6 +175,10 @@ class RetentionPolicy:
     """全部库的备份合计上限; 0 表示不限."""
     min_good: int = 3
     """一个库判为完整的备份不足这么多时, 这个库一份都不删."""
+    over_keep_days: int = 2
+    """(Q618) 超总量要减主库时, 最近这么多份每日备份不删."""
+    over_keep_weeks: int = 1
+    """(Q618) 同上, 每日那几份之外最近这么多份每周备份不删."""
 
 
 @dataclass(frozen=True)
@@ -208,6 +222,8 @@ class DropReason(StrEnum):
 
 
 class WarningCode(StrEnum):
+    DIR_UNREADABLE = "dir_unreadable"
+    """(fork, Q619) ``backups`` 不是文件夹或读不了; ``target`` 是它的路径."""
     NO_VERIFIED = "no_verified"
     FAILED_CHECK = "failed_check"
     OVER_LIMIT = "over_limit"
@@ -267,6 +283,8 @@ class Selection:
     """超总量, 这次还没动主库 (先提醒)."""
     over_limit: bool = False
     """减到只剩各库最近几份仍超过总量上限."""
+    floor_bytes: int = 0
+    """(Q618) 超总量时怎么减也减不掉的合计 (含不参与分层的)."""
 
 
 def select_keep(
@@ -340,19 +358,28 @@ def select_keep(
         limit = policy.max_total_gb * _GIB
         kept = [i for i in items if i.path in selection.keep]
         total = sum(i.size for i in kept)
+        # (Q618) 主库留最近几份每日备份和这之外最近几份每周备份
+        main = sorted((i for i in kept if i.db == _MAIN_DB), key=lambda i: (i.when, str(i.path)), reverse=True)
+        daily = [i.path for i in main if KeepReason.DAILY in selection.keep[i.path]][: policy.over_keep_days]
+        weekly = [i.path for i in main if KeepReason.WEEKLY in selection.keep[i.path] and i.path not in daily]
+        spared = {*daily, *weekly[: policy.over_keep_weeks]}
+        fixed = {i.path for i in kept if i.held or KeepReason.LATEST in selection.keep[i.path]} | spared
+        selection.floor_bytes = sum(i.size for i in kept if i.path in fixed) + other_bytes
         # 先减其它库的, 还超才动主库的每天 / 每周那几份
         for item in sorted(kept, key=lambda i: (i.db == _MAIN_DB, i.when, str(i.path))):
             if total <= limit:
                 break
+            if item.path in fixed:
+                continue
             if item.db == _MAIN_DB and not trim_main:
                 selection.main_over = True
                 break
-            if item.held or KeepReason.LATEST in selection.keep[item.path]:
-                continue
             del selection.keep[item.path]
             selection.drop[item.path] = DropReason.OVER_LIMIT
             total -= item.size
         selection.over_limit = not selection.main_over and total + other_bytes > limit
+        if selection.over_limit:  # (Q618) 停下时还占着的全部才是「至少需要」: 坏备份等顶超时好备份不会减到下限
+            selection.floor_bytes = total + other_bytes
     return selection
 
 
@@ -653,7 +680,7 @@ def _removals(data_dir: Path) -> Removals:
     """有据可查的删除; 在用库读不到时弃置包当没有 (结果是多钉)."""
     packed: dict[str, str] = {}
     try:
-        uri = f"{(data_dir / _MAIN_DB).resolve().as_uri()}?mode=ro"
+        uri = sqlite_uri(data_dir / _MAIN_DB, "ro")
         with closing(sqlite3.connect(uri, uri=True)) as conn:
             columns = {row[1] for row in conn.execute("PRAGMA table_info(discard_packs)")}
             variant = "variant" if "variant" in columns else "''"
@@ -1186,9 +1213,10 @@ def _plan(
     warnings.extend(RetentionWarning(WarningCode.TOO_FEW_GOOD, db) for db in sorted(blocked_dbs))
     cap = f"{policy.max_total_gb:g} GB"
     if selection.over_limit:
-        warnings.append(RetentionWarning(WarningCode.OVER_LIMIT, cap))
+        warnings.append(RetentionWarning(WarningCode.OVER_LIMIT, cap, after=selection.floor_bytes))
     if selection.main_over:
-        warnings.append(RetentionWarning(WarningCode.MAIN_OVER, cap, at=(records.over_since or now) + OVER_NOTICE))
+        notice = (records.over_since or now) + OVER_NOTICE
+        warnings.append(RetentionWarning(WarningCode.MAIN_OVER, cap, after=selection.floor_bytes, at=notice))
     return RetentionPlan(
         entries=entries,
         warnings=warnings,

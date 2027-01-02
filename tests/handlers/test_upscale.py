@@ -1,6 +1,7 @@
 """测试 UPSCALE handler - 扫描资源就地超分, 跳过判据为标记加盘上字节."""
 
 import io
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import pytest
@@ -443,3 +444,49 @@ async def test_avatar_off_without_repo_warns(resource_store: ResourceStore, _fak
 
     assert result.result is not None and result.result.upscaled == 1
     assert any(e["log_level"] == "warning" and "actor_avatar" in e["event"] for e in logs)
+
+
+@pytest.mark.asyncio
+async def test_already_upscaled_never_reaches_the_gpu_gate(
+    resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch
+):
+    """已有成品的图在过显存守卫之前就跳过: 守卫会卸模型, 显卡忙时还会停掉整批."""
+    await _seed_upscaled(resource_store, _URL, product_damaged=False)
+    waited: list[object] = []
+
+    class Gate:
+        async def wait(self, *args: object) -> str:
+            waited.append(args)
+            return "gpu_busy"
+
+    handler = UpscaleHandler(resource_store, _hot())
+    monkeypatch.setattr(handler, "_gate", Gate())
+    result = await handler.handle(UpscalePayload())
+
+    assert result.result is not None
+    assert (waited, result.result.skipped, result.result.stop_reason) == ([], 1, None)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_stops_when_super_resolution_is_switched_off(
+    resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(Q556) 关掉超分开关要停正在跑的, 不只挡新提交."""
+    for name in ("a", "b"):
+        await _seed_image(resource_store, f"https://s/{name}.jpg", _LOW_QUALITY_SIZE)
+    live = _hot()
+    ran: list[Path] = []
+
+    async def run(inp: Path, out: Path, cfg: object, data_dir: Path) -> object:
+        ran.append(inp)
+        out.write_bytes(_jpeg_bytes(_SR_SIZE, "green"))
+        live.sr.enabled = False
+        return SimpleNamespace(success=True)
+
+    monkeypatch.setattr(upscale_mod, "run_SR", run)
+    source = SimpleNamespace(hot=lambda: live)
+    result = await UpscaleHandler(resource_store, _hot(), hot_source=source).handle(UpscalePayload())  # type: ignore[arg-type]
+
+    assert result.result is not None
+    assert (result.result.upscaled, result.result.stop_reason) == (1, "sr_disabled")
+    assert len(ran) == 1

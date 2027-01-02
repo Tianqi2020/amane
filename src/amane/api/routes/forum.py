@@ -21,7 +21,7 @@ from ...enums import ForumQuality, ForumSource
 from ...forum.auto import next_run_at
 from ...forum.codes import content_disposition, number_key, subtitle_download_name
 from ...forum.extract import SUBTITLE_SUFFIXES
-from ...forum.hub import DOWNLOADS_SUBDIR, TARGET_KEY
+from ...forum.hub import DOWNLOADS_SUBDIR, TARGET_KEY, ForumHub
 from ...forum.link_merge import MergedLink, adjoin_volumes, count_distinct, merge_links
 from ...forum.login import FORUM_LOGIN_FORM, FORUM_LOGIN_PROBE, LOGIN_PATH, forum_logged_in
 from ...forum.plan import ORIGIN_DOWNLOAD, ORIGIN_MANUAL, ORIGIN_WANTED, initial_schedule
@@ -51,6 +51,7 @@ from ..models.forum import (
     ForumTrackingList,
 )
 from ..models.site_cookies import LoginWindowResponse
+from ..support.queued_held import queued_held
 
 logger = structlog.get_logger()
 
@@ -72,7 +73,7 @@ def _window_response(status: LoginWindowStatus) -> LoginWindowResponse:
     )
 
 
-def _require_hub(runtime: RuntimeDep):
+def _require_hub(runtime: RuntimeDep) -> ForumHub:
     if runtime.forum is None:
         raise HTTPException(status_code=503, detail="论坛下载未初始化")
     return runtime.forum
@@ -167,6 +168,7 @@ async def _status(repo: RepoDep, config: ConfigDep, runtime: RuntimeDep) -> Foru
     return ForumStatus(
         enabled=cfg.enabled,
         running=bool(active),
+        held=queued_held(active, runtime, config),
         browser_busy=hub.lock.held,
         login=ForumLoginInfo(
             state=state.status,
@@ -176,7 +178,7 @@ async def _status(repo: RepoDep, config: ConfigDep, runtime: RuntimeDep) -> Foru
         boards=boards_result.boards if boards_result is not None else [],
         boards_read_at=boards_at,
         reset_at=boards_result.reset_at if boards_result is not None else None,
-        next_auto_run=next_run_at(cfg.cron, datetime.now(UTC)) if cfg.enabled else None,
+        next_auto_run=next_run_at(cfg.cron, datetime.now(UTC), cfg.cron_local) if cfg.enabled else None,
         retry_at=hub.retry_at if cfg.enabled else None,
         tracking=ForumTrackingCounts(**counts),
         last_run=last_run,
@@ -231,26 +233,16 @@ async def add_forum_tracking(
     now = datetime.now(UTC)
     releases = await repo.forum_release_dates(numbers)
     schedule = initial_schedule(ORIGIN_MANUAL, None, now)
-    existing = await repo.forum_tracking_get_many(numbers)
-    for number in numbers:
-        if (current := existing.get(number)) is not None and current.origin == ORIGIN_DOWNLOAD:
-            # 下载列表接管的番号: 来源不能改成手动 (取消下载时要还原), 只让它立即到期
-            await repo.forum_tracking_update(
-                number, found=False, next_search_at=schedule.next_search_at, stop_after=schedule.stop_after
-            )
-    await repo.forum_tracking_save(
-        [
-            TrackingRow(
-                number,
-                ORIGIN_MANUAL,
-                releases.get(number),
-                now,
-                schedule.next_search_at,
-                stop_after=schedule.stop_after,
-            )
-            for number in numbers
-            if number not in existing or existing[number].origin != ORIGIN_DOWNLOAD
-        ]
+    await repo.forum_tracking_add_manual(  # (fork) 已有行的来源与搜索记录保留
+        TrackingRow(
+            number,
+            ORIGIN_MANUAL,
+            releases.get(number),
+            now,
+            schedule.next_search_at,
+            stop_after=schedule.stop_after,
+        )
+        for number in numbers
     )
     task_id: int | None = None
     if req.search_now and config.hot.forum.enabled:

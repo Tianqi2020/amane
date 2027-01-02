@@ -10,7 +10,13 @@ from ..http import capture_response
 from ..login_form import LoginForm
 from ..login_probe import SUSPENDED_MARKERS, SUSPENDED_UNTIL_PATTERN, LoginProbe
 from ..models import FetchOptions, MediaMetadata, SearchQuery, film_actors
-from ..parsing import extract_all_texts, extract_text, is_same_number
+from ..parsing import (
+    extract_all_texts,
+    extract_text,
+    is_listed_number,
+    leading_token,
+    matching_number_indexes,
+)
 
 #: 登录探测 (「测试登录」用): 打开「我的帐号」页, 服务端对已登录给账号页、对未登录给登录页 (12-14 用真实应答核对过标题).
 #: 不能用首页的登出链接作标记: 每页脚本里同时写着登入、登出两种链接, 按 cookie 决定显示哪个, 源码里永远都有 (12-14 查明, 曾致误报已登录).
@@ -95,7 +101,7 @@ class JavLibraryCrawler(Crawler):
         return urls[0] if urls else None
 
     async def _search_all(self, query: SearchQuery, options: FetchOptions | None = None) -> list[str]:
-        """站内唯一命中时检索直接跳到详情页; 否则是结果列表: 标题里带这个番号的条目全部返回 (同号的几部片), 都不带时退回第一条 (旧行为)."""
+        """站内唯一命中时检索直接跳到详情页; 否则是结果列表: 番号对得上的条目全部返回 (同号的几部片), 都对不上时当没找到."""
         number = query.number
         url = f"{self.base_url}/cn/vl_searchbyid.php?keyword={number}"
         text = await self.client.get_html(url)
@@ -106,7 +112,7 @@ class JavLibraryCrawler(Crawler):
         if not html.xpath('//div[@class="video"]'):
             detail_number = extract_text(html, '//div[@id="video_id"]//td[@class="text"]/text()')
             canonical = html.xpath('//link[@rel="canonical"]/@href').get()
-            if canonical and is_same_number(detail_number, number):
+            if canonical and is_listed_number(detail_number, number):
                 detail_url = urljoin(url, canonical)
                 self._detail_pages[detail_url] = text  # 检索已经取到详情页: ``_scrape`` 直接用, 不再请求一次
                 while len(self._detail_pages) > _DETAIL_PAGE_KEEP:
@@ -121,23 +127,17 @@ class JavLibraryCrawler(Crawler):
 
         # 每个结果只有一个带 href 的链接, 其余 "我想要" 之类没有 href;
         # 链接相对检索页的 /cn/ 目录, 必须按检索 URL 解析, 按基址解析会落到 404.
-        fallback: str | None = None
-        target = number.upper()
-        matched: list[str] = []
+        entries: list[tuple[str, str]] = []
         for item in html.xpath('//div[@class="video"]'):
             href = item.xpath(".//a[@href]/@href").get()
             if not href:
                 continue
-            full_url = urljoin(url, href)
-            if fallback is None:
-                fallback = full_url
             title = item.xpath(".//a[@href]/@title").get() or ""
-            if target in title.upper():
-                matched.append(full_url)
+            listed = extract_text(item, './/div[@class="id"]/text()') or leading_token(title)
+            entries.append((listed, urljoin(url, href)))
 
-        if matched:
-            return list(dict.fromkeys(matched))
-        return [fallback] if fallback is not None else []
+        matched = matching_number_indexes([listed for listed, _ in entries], number)
+        return list(dict.fromkeys(entries[i][1] for i in matched))
 
     async def _scrape_hit(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:
         return await self._scrape(url, options, from_search=True)

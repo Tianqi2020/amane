@@ -4,16 +4,18 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import AsyncMock
 
 import pytest
 
 from amane.aggregate.costar_gate import COMPLETE_CAST_SITES
 from amane.aggregate.models import FetchAttempt
-from amane.config.manager import HotSettings
+from amane.config.manager import HotSettings, SiteConfig
 from amane.crawlers.http import CapturedPage
 from amane.crawlers.models import MediaMetadata, SeriesWork
+from amane.crawlers.sites.avwiki_perfect import AvWikiPerfectFilmCrawler
+from amane.crawlers.sites.minnano_film import MinnanoFilmCrawler
 from amane.db.models import Metadata, TaskStatus, TaskType
 from amane.db.repos.rescue_failures import NAMED_ASK, RescueOutcome
 from amane.db.repos.rule_reruns import RERUN_ALREADY_QUEUED, RuleRecompute
@@ -35,6 +37,7 @@ from .test_scrape_parts import _env, _new_task, _recorder, _Site
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from amane.crawlers.http import HttpClient
     from amane.db.repository import Repository
     from amane.media import ResourceStore
 
@@ -552,6 +555,31 @@ async def test_unasked_cast_followup_names_only_sites_that_can_answer(
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_unasked_cast_followup_judges_with_the_library_cast(
+    repo: Repository, resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(fork) 按演员名检索的两个站 (用真爬虫的 ``accepts``): 库里有女优时点名问, 没有演员名时不问."""
+    env = _env(repo, resource_store, monkeypatch)
+    for cls in (MinnanoFilmCrawler, AvWikiPerfectFilmCrawler):
+        env.factory.sites[str(cls.profile().name)] = cast(
+            "Any", cls(client=cast("HttpClient", None), config=SiteConfig())
+        )
+    # 厂牌表里没有的番号: avwiki_perfect 只能经演员名找
+    cases: list[tuple[str, list[str], list[str] | None]] = [
+        ("ZZW-901", ["山川三奈"], ["avwiki_perfect", "minnano_film"]),
+        ("ZZW-902", [], None),
+    ]
+    for number, actors, expected in cases:
+        meta = await repo.upsert_metadata(number=number, title="t", actors=actors, content_type=ContentType.CENSORED)
+        assert meta.id is not None
+        entry = {"name": "甲", "status": "pending", "reason": "single_source"}
+        await repo.replace_costar_records(meta.id, [entry | {"sources": [], "groups": [], "written": {}}])
+        payload = ScrapePayload(number=number, content_type=ContentType.CENSORED)
+        tasks = await env.handler._unasked_cast_followups(payload, "", meta, partial=False)
+        assert ([sorted(t.payload["only_sites"]) for t in tasks] or [None]) == [expected]
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_pending_refetch_skips_discarded_films(repo: Repository, monkeypatch: pytest.MonkeyPatch) -> None:
     await _pending_film(repo, "XQ-001")
     gone = await _pending_film(repo, "XQ-003")
@@ -603,3 +631,25 @@ async def test_dmm_catalog_rule_refetches_missed_films_with_a_listed_dvd(repo: R
         assert (payload.number, payload.only_sites, payload.fresh_sites) == ("VDD-001", ["dmm"], ["dmm"])
     finally:
         await sources.close()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_pending_refetch_does_not_name_sites_the_crawler_would_skip(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(fork, Q625) 爬虫不收这个番号的站点名问也不发请求: 补取任务里不点它的名."""
+    await _pending_film(repo, "XQ-001")
+    create = AsyncMock(return_value=1)
+    monkeypatch.setattr(repo, "create_rerun_group", create)
+    monkeypatch.setattr(repo, "rerun_groups", AsyncMock(return_value=[]))
+
+    async def named() -> set[str]:
+        await FacetRuleRerun(repo, lambda: None, get_hot=HotSettings)._queue_refetch({"costar-own-rows"})
+        assert create.await_args is not None
+        [(_task_type, data)] = create.await_args.args[2]
+        return set(data["only_sites"])
+
+    listed = await named()  # 片上没有演员名: 按演员名找作品的两个站会跳过这个番号
+    monkeypatch.setattr("amane.handlers.online_check._accepts", lambda _hot, _site, _query: True)
+
+    assert listed and await named() - listed == {"minnano_film", "avwiki_perfect"}

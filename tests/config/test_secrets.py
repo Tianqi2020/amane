@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import Annotated, Any, Literal
 
 import pytest
@@ -18,6 +20,7 @@ from amane.config.secrets import (
     SecretSchemaError,
     SecretText,
     UnsupportedSecretShape,
+    _label,
     bound_targets,
     check_cross_bindings,
     collect_submitted_secrets,
@@ -43,6 +46,12 @@ from amane.secret_scrub import is_secret_key, looks_like_secret_value, redact_ds
 NOT_SECRET_PATHS: frozenset[str] = frozenset(
     {
         "agent.model",
+        "cloud115.read_retry_waits",  # (fork, Q576) 重发等待的秒数列表
+        "llm.fallback_model",  # (fork) 备用型号名
+        "nfo_import.fallback_model",  # (fork) 同上
+        "unmask.fallback_model",  # (fork) 打码还原备用型号名
+        "nfo_import.task_models.*.model",  # (fork) 按任务覆盖的型号名
+        "nfo_import.task_models.*.fallback_model",  # (fork) 按任务覆盖的备用型号名
         "transcode.profile",  # (fork) 画质档位的名字
         "logging.debug_modules[]",  # 模块名列表 (如 amane.net.http), 不是凭据
         "actor_scraping.profile_sites_seen[]",  # 站点名列表 (内部记录: 用户见过的默认资料来源), 不是凭据
@@ -58,8 +67,8 @@ NOT_SECRET_PATHS: frozenset[str] = frozenset(
         "facet_dedup.serial_tag_exclude[]",  # 标签前缀列表, 不是凭据
         "actor_scraping.birthday_placeholder_manual[]",  # 「站点:MM-DD」占位日期写法, 不是凭据
         "network.tls_insecure_hosts[]",  # 主机名列表, 不是凭据
-        "access.allowed_networks[]",  # (fork) 允许访问的网段, 不是凭据
         "access.allowed_hosts[]",  # (fork) 访问地址里的主机名, 不是凭据
+        "access.allowed_networks[]",  # (fork) 允许访问的网段, 不是凭据
         "release_versions.categories[].name",  # (fork) 版本名称
         "nfo.version_folders[].path",  # (fork) 片源文件夹路径, 不是凭据
         "network.proxy_exits.*.egress_group",  # 出口分组名, 不是凭据
@@ -659,7 +668,7 @@ def test_site_base_url_is_bound_to_cookie_and_api_token() -> None:
     assert out["scraping"]["site_config"]["javdb"]["cookie"] == {"sid": "FAKE-NEW-COOKIE"}
     # 已有的条目按字段合并 (manager.py::_deep_merge): 补丁只带新地址时旧 cookie 会被沿用, 所以同样要求重填
     only_address = {"scraping": {"site_config": {"javdb": {"base_url": "https://new.example.test"}}}}
-    with pytest.raises(SecretConfigError, match="cookie"):
+    with pytest.raises(SecretConfigError, match="Cookie"):
         restore_secrets(HotSettings, only_address, current)
     # 只改别的字段、或站点原来没有凭据时照常保存
     same_address = current["scraping"]["site_config"]["javdb"]["base_url"]
@@ -850,7 +859,7 @@ def test_solver_change_with_carried_cookies_or_proxy_needs_confirmation() -> Non
     with pytest.raises(SecretConfigError) as err:
         check_cross_bindings(HotSettings, moved, current, frozenset())
     message = str(err.value)
-    assert "network.browser.solver_url" in message and "cookie" in message
+    assert err.value.path == ["network", "browser", "solver_url"] and "Cookie" in message
     assert all(v not in message for v in SECRETS.values())  # 消息只有路径, 没有值
     check_cross_bindings(HotSettings, moved, current, frozenset({_SOLVER}))  # 确认后放行
 
@@ -921,7 +930,7 @@ def test_network_proxy_swap_to_credential_free_proxy_needs_confirmation() -> Non
     moved = _with_network_proxy(current, "http://evil.example.test:3128")  # 新代理不带任何凭据
     with pytest.raises(SecretConfigError) as err:
         check_cross_bindings(HotSettings, moved, current, frozenset())
-    assert "network.proxy" in str(err.value) and "cookie" in str(err.value)
+    assert err.value.path == ["network", "proxy"] and "Cookie" in str(err.value)
     assert all(v not in str(err.value) for v in SECRETS.values())
     check_cross_bindings(HotSettings, moved, current, frozenset({_PROXY}))
 
@@ -931,7 +940,7 @@ def test_site_proxy_swap_needs_confirmation_per_site_only() -> None:
     moved = _with_site_proxy(current, "javdb", "http://evil.example.test:3128")
     with pytest.raises(SecretConfigError) as err:
         check_cross_bindings(HotSettings, moved, current, frozenset())
-    assert "scraping.site_config.javdb.proxy" in str(err.value)
+    assert err.value.path == ["scraping", "site_config", "javdb", "proxy"]
     check_cross_bindings(HotSettings, moved, current, frozenset({_site_proxy("javdb")}))
     # 确认的是另一个站点的代理: 不算
     with pytest.raises(SecretConfigError):
@@ -943,7 +952,7 @@ def test_site_api_token_is_bound_to_site_proxy() -> None:
     moved = _with_site_proxy(current, "theporndb", "http://evil.example.test:3128")
     with pytest.raises(SecretConfigError) as err:
         check_cross_bindings(HotSettings, moved, current, frozenset())
-    assert "api_token" in str(err.value)
+    assert "API Token" in str(err.value)
 
 
 def test_proxy_change_is_free_for_sites_without_credentials() -> None:
@@ -1158,3 +1167,61 @@ def test_gfriends_repo_credentials_are_masked_and_restored() -> None:
         restore_secrets(HotSettings, {"actor_scraping": shown["actor_scraping"]}, current), current
     )
     assert back["actor_scraping"]["gfriends_repo"] == current["actor_scraping"]["gfriends_repo"]
+
+
+@pytest.mark.parametrize(
+    ("patch", "path"),
+    [
+        pytest.param({"r18": {"dsn": "postgresql://u:***@other:5432"}}, ["r18", "dsn"], id="连接串改了地址却留着占位"),
+        pytest.param(
+            {"r18": {"dsn": "postgresql://u:n@other:5432", "read_password": SECRET_PLACEHOLDER}},
+            ["r18", "read_password"],
+            id="连接串改了没重填只读密码",
+        ),
+    ],
+)
+def test_secret_errors_say_which_field_by_its_label(patch: dict[str, Any], path: list[str]) -> None:
+    current = HotSettings().model_dump(mode="json")
+    current["r18"] |= {"dsn": "postgresql://u:p@db:5432", "read_password": "secret-read"}
+    with pytest.raises(SecretConfigError) as err:
+        restore_secrets(HotSettings, patch, current)
+    assert err.value.path == path
+    assert "dsn" not in str(err.value) and "read_password" not in str(err.value)
+
+
+def test_every_bound_secret_field_label_matches_the_ui() -> None:
+    """报错里的栏名要和界面上那一栏的一样 (按完整路径对照 zh-CN 的 settings.json)."""
+    text = (Path(__file__).parents[2] / "web/src/i18n/locales/zh-CN/settings.json").read_text(encoding="utf-8")
+    fields = json.loads(text)["fields"]
+
+    def ui_label(path: str) -> str:
+        node = fields
+        for part in path.replace("*", "$").split("."):
+            node = node[part]
+        return node["label"]
+
+    paths: set[str] = set()
+    for path, extra, _model, _name in iter_field_extras(HotSettings):
+        for bound in bound_targets(extra):
+            paths.add(path)
+            paths.add(bound.lstrip("/") if bound.startswith("/") else f"{path.rpartition('.')[0]}.{bound}")
+
+    assert {p: _label(p) for p in paths} == {p: ui_label(p) for p in paths}
+
+
+def test_rebinding_error_names_the_fields_like_the_ui() -> None:
+    current = _current()
+    moved = _with_network_proxy(current, "http://other.example.test:3128")
+    with pytest.raises(SecretConfigError) as err:
+        check_cross_bindings(HotSettings, moved, current, frozenset())
+    assert str(err.value) == "「代理」改了: 已保存的凭据 (「Cookie」、「API Token」) 会发往新地址, 请确认后再保存"
+
+
+def test_changed_site_address_asks_for_the_cookie_by_its_ui_label() -> None:
+    current = HotSettings().model_dump(mode="json")
+    current["scraping"]["site_config"] = {"javdb": {"cookie": "c=1", "base_url": "https://a.example"}}
+    patch = {"scraping": {"site_config": {"javdb": {"base_url": "https://b.example", "cookie": SECRET_PLACEHOLDER}}}}
+    with pytest.raises(SecretConfigError) as err:
+        restore_secrets(HotSettings, patch, current)
+    assert str(err.value) == "「自定义域名」改了, 请重新填写「Cookie」"
+    assert err.value.path == ["scraping", "site_config", "javdb", "cookie"]

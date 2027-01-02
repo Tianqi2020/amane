@@ -27,13 +27,13 @@ from ...db.models import TaskStatus
 from ...enums import TaskType
 from ...library.pack_io import MEDIA_NAME, SUMS_NAME
 from ...library.pack_locate import PackNotFound, locate_pack, recorded_name
-from ...library.rar import RarError
+from ...library.rar import RarError, RarOpenError
 from ...media.packs import PackJob, pack_files, pack_sums, unpack
 from ...media.video_probe import media_report, probe_video_size
 from ..parts import base_stem, is_fix, special_of
 from ..repack.inspect import DurationRule
 from ..versions import Versions
-from .records import JobDropped, JobFile, JobTrouble, JobWaits, plan_of
+from .records import JobDropped, JobFile, JobTrouble, JobWaits, local_fault, plan_of
 from .sending import Outgoing, Sender
 from .source import Provenance, provenance
 
@@ -203,6 +203,8 @@ class _Upload:
                 await pack_files(self._repo, discard, [job])
                 written = await self._repo.cloud115_registered_pack(str(target))
         except (RarError, OSError) as exc:
+            if isinstance(exc, OSError) and local_fault(exc):
+                raise
             raise JobTrouble(Cloud115JobProblem.BAD_ARCHIVE, f"{parcel.path.name}: {exc}") from exc
         finally:
             await asyncio.to_thread(_remove_tree, files)
@@ -236,6 +238,8 @@ class _Upload:
                 seconds=picture.duration if picture is not None else None,
                 rule=DurationRule(video.duration_tolerance_percent, video.duration_tolerance_minutes),
             )
+        except RarOpenError:  # (fork) 打不开文件是本机的毛病, 不记成坏包
+            raise
         except RarError as exc:
             raise JobTrouble(Cloud115JobProblem.BAD_ARCHIVE, f"{parcel.path.name}: {exc}") from exc
 

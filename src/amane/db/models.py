@@ -3,7 +3,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, NoReturn
 
-from sqlalchemy import BigInteger, Column, Index, String, Text, UniqueConstraint, event, exists, func, text
+from sqlalchemy import BigInteger, Column, Index, String, Text, UniqueConstraint, event, exists, false, func, text
 from sqlalchemy.engine import Connection
 from sqlalchemy.orm import Mapped, Mapper
 from sqlalchemy.sql.elements import ColumnElement
@@ -284,6 +284,8 @@ class MediaFile(SQLModel, table=True):
     #: `has_external_subtitle`. 判定依据与结论在 `subtitle_judgement`.
     chinese_subtitle: bool | None = Field(default=None, index=True)
     subtitle_judgement: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON, nullable=True))
+    #: (fork, Q556) 中字生效值变了、NFO 与图片上的文件标记还没校正成 (任务失败 / 没跑成): 库扫描据此补排.
+    file_marks_pending: bool = Field(default=False, sa_column_kwargs={"server_default": false()})
     #: 实测的视频画面宽高 (像素), 读不出为空. 登记时读取, 库扫描只对空值补读.
     video_width: int | None = None
     video_height: int | None = None
@@ -508,6 +510,13 @@ class Task(SQLModel, table=True):
         Index("ix_tasks_group_status_finished", "group_id", "status", "finished_at"),
         # (fork) 任务列表默认按它倒序取一页; 没有它时每次把整张表连同结果列读一遍再排序
         Index("ix_tasks_created_at", text("created_at DESC")),
+        # (fork) 按番号查「已成功刮过的任务」(``list_site_ok_numbers``); 查询里的表达式与条件须与这里一致
+        Index(
+            "ix_tasks_scrape_done_number",
+            text("upper(json_extract(payload, '$.number'))"),
+            "finished_at",
+            sqlite_where=text("type = 'SCRAPE' AND status = 'DONE'"),
+        ),
     )
 
     id: int | None = Field(default=None, primary_key=True)
@@ -561,6 +570,7 @@ class Library(SQLModel, table=True):
     """每个 MediaFile 必须持久关联到唯一 Library (library_id 非空 FK)."""
 
     __tablename__ = "libraries"  # type: ignore[assignment]
+    __table_args__ = {"sqlite_autoincrement": True}  # (fork, Q623) 删掉的库号不复用: 整理记录按库号关联
 
     id: int | None = Field(default=None, primary_key=True)
     name: str = Field(nullable=False)
@@ -2263,5 +2273,6 @@ from . import rescue_failure_models as _rescue_failure_models  # noqa: E402, F40
 from . import review_rejudge_models as _review_rejudge_models  # noqa: E402, F401
 from . import source_gap_models as _source_gap_models  # noqa: E402, F401  (fork)
 from . import transcode_models as _transcode_models  # noqa: E402, F401  (fork) 视频转码
+from . import ui_session_models as _ui_session_models  # noqa: E402, F401  (fork)
 from . import undo_models as _undo_models  # noqa: E402, F401  (fork) 撤销记录
 from . import unmask_word_models as _unmask_word_models  # noqa: E402, F401  (fork)

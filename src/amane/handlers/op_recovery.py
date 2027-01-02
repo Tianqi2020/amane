@@ -9,7 +9,7 @@ import asyncio
 import os
 import re
 import shutil
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -21,7 +21,8 @@ from ..library.discard import RESTORE_DIRNAME_PREFIX, STAGE_MARK
 from ..library.presence import RootState, confirm_missing, probe_root
 from ..library.recycle import TrashBatchKind
 from ..library.trash import TrashBatch, move_to_trash
-from .delete import DeleteHandler
+from ..utils.settle import write_in_thread
+from .delete import delete_index_rows
 from .duration_review import recheck_after_removal
 
 if TYPE_CHECKING:
@@ -67,6 +68,69 @@ def _move_back(source: Path, dest: Path, library_root: Path | None) -> None:
     fsops.move(dest, source, library_root=library_root, mover=fsops.raw_move)
 
 
+def _all_files(paths: Sequence[str]) -> bool:
+    return all(Path(p).is_file() for p in paths)
+
+
+def _finish_discard(
+    members: list[dict[str, Any]], staged: dict[str, str], videos: list[str], partials: list[str]
+) -> bool:
+    """库里已记弃置: 删掉暂存的原文件与半成品包. 还有暂存件而压缩包不全时什么都不动, 返回 ``False``."""
+    left = [m for m in members if _exists(staged[m["path"]])]
+    if left and not _all_files(videos):
+        return False
+    for member in left:
+        fsops.remove(
+            Path(staged[member["path"]]),
+            library_root=Path(member["library_root"]),
+            name_as=Path(member["path"]),
+        )
+    for pack in partials:
+        _remove_partials(pack)
+    return True
+
+
+def _revert_discard(
+    members: list[dict[str, Any]], staged: dict[str, str], partials: list[str], packs: list[str]
+) -> bool:
+    """库里没记弃置: 原文件改回原名, 删掉本次写的包. 原文件没能全部回来时返回 ``False``."""
+    for member in members:
+        temp, original = staged[member["path"]], member["path"]
+        if _exists(temp) and not _exists(original):
+            _move_back(Path(original), Path(temp), Path(member["library_root"]))
+    if not all(_size_is(m["path"], m["size"]) and not _exists(staged[m["path"]]) for m in members):
+        return False
+    for pack in partials:
+        _remove_partials(pack)
+    for pack in packs:
+        if Path(pack).is_file():
+            fsops.remove(Path(pack), own_new_file=True)  # 被打断的那次自己写的包
+    return True
+
+
+def _remove_half_copies(members: list[dict[str, Any]]) -> None:
+    for member in members:
+        fsops.part_path(Path(member["path"])).unlink(missing_ok=True)
+
+
+def _placed(members: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [m for m in members if _exists(m["path"])]
+
+
+def _return_moved(moves: list[list[str]], library_root: Path) -> tuple[bool, bool]:
+    """挪进回收目录的放回原位. 返回 (有没能放回的, 有放回了的)."""
+    stuck = moved = False
+    for source, dest in reversed(moves):
+        if not _exists(dest):
+            continue
+        if _exists(source):
+            stuck = True
+            continue
+        _move_back(Path(source), Path(dest), library_root)
+        moved = True
+    return stuck, moved
+
+
 async def _unreadable(roots: Sequence[str], others: Sequence[str | Path] = ()) -> str | None:
     """盘不在线时什么都不能判: 返回第一个读不到的目录. ``roots`` 是片库根, 能列出但是空的也算 (挂载点没挂上的样子,
     与 ``handlers/missing_files.py`` 同样当可疑); ``others`` 是包所在的目录, 只看列不列得出."""
@@ -99,30 +163,12 @@ async def _discard(repo: Repository, record: dict[str, Any], report: RecoveryRep
     # (fork) 按视频包认: 沿用旧包时 ``packs`` 里只有新写的 .data
     committed = film is not None and film.discarded_at is not None and any(p in archives for p in record["videos"])
     if committed:
-        left = [m for m in members if _exists(staged[m["path"]])]
-        if left and not all(Path(p).is_file() for p in record["videos"]):
+        if not await write_in_thread(_finish_discard)(members, staged, record["videos"], record["partials"]):
             return _keep(record, report, f"{label}: 库里已记弃置, 但压缩包不全, 暂存的原文件保留")
-        for member in left:
-            fsops.remove(
-                Path(staged[member["path"]]),
-                library_root=Path(member["library_root"]),
-                name_as=Path(member["path"]),
-            )
-        for pack in record["partials"]:
-            _remove_partials(pack)
         report.finished.append(label)
         return True
-    for member in members:
-        temp, original = staged[member["path"]], member["path"]
-        if _exists(temp) and not _exists(original):
-            _move_back(Path(original), Path(temp), Path(member["library_root"]))
-    if not all(_size_is(m["path"], m["size"]) and not _exists(staged[m["path"]]) for m in members):
+    if not await write_in_thread(_revert_discard)(members, staged, record["partials"], packs):
         return _keep(record, report, f"{label}: 原文件没能全部回到原名, 压缩包与暂存文件保留")
-    for pack in record["partials"]:
-        _remove_partials(pack)
-    for pack in packs:
-        if Path(pack).is_file():
-            fsops.remove(Path(pack), own_new_file=True)  # 被打断的那次自己写的包
     await repo.release_discard_packs(packs)
     report.reverted.append(label)
     return True
@@ -137,13 +183,12 @@ async def _restore(repo: Repository, record: dict[str, Any], report: RecoveryRep
     if root := await _unreadable([m["library_root"] for m in record["members"]], dirs):
         return _keep(record, report, f"{label}: 读不到 ({root}), 接上后再试", offline=True)
     # 跨盘放回复制到一半时断电, 留下的是目标旁的临时名 (见 fsops.staged_copy), 不清掉以后每次撤销都失败.
-    for member in record["members"]:
-        fsops.part_path(Path(member["path"])).unlink(missing_ok=True)
+    await write_in_thread(_remove_half_copies)(record["members"])
     film = await repo.get_metadata(record["metadata_id"])
     committed = film is None or film.discarded_at is None
-    archives_present = all(Path(p).is_file() for p in record["packs"])
+    archives_present = await asyncio.to_thread(_all_files, record["packs"])
     if not committed:
-        placed = [m for m in record["members"] if _exists(m["path"])]
+        placed = await asyncio.to_thread(_placed, record["members"])
         if placed and not archives_present:
             return _keep(record, report, f"{label}: 放回了一部分, 但压缩包不在, 已放回的文件保留")
         odd: list[str] = []
@@ -152,13 +197,13 @@ async def _restore(repo: Repository, record: dict[str, Any], report: RecoveryRep
         for member in placed:
             path, root_dir = Path(member["path"]), Path(member["library_root"])
             row = await repo.get_media_file_by_path(member["path"])
-            if _size_is(member["path"], member["size"]):
+            if await asyncio.to_thread(_size_is, member["path"], member["size"]):
                 if row is not None and row.id is not None:
                     removed.append(await repo.delete_media_file(row.id, record=False))
-                fsops.remove(path, library_root=root_dir)
-            elif row is None and path.stat().st_size < member["size"]:
+                await write_in_thread(fsops.remove)(path, library_root=root_dir)
+            elif row is None and (await asyncio.to_thread(path.stat)).st_size < member["size"]:
                 # 动手前原位是空的, 库里也没登记, 又比原件小: 复制到一半的副本, 收进回收目录.
-                move_to_trash(path, batch, root_dir)
+                await write_in_thread(move_to_trash)(path, batch, root_dir)
             else:  # 大小对不上: 行和文件都不动
                 odd.append(member["path"])
         await recheck_after_removal(repo, None, removed)  # 此处没有设置: 与删除的收尾一致, 由启动后的重判补上
@@ -181,7 +226,7 @@ async def _delete(repo: Repository, record: dict[str, Any], report: RecoveryRepo
     targets: list[str] = record["targets"]
     found = await confirm_missing({path: path for path in targets}, root)
     gone = [Path(p) for p in found.absent]
-    await DeleteHandler(repo, None)._delete_index_rows(record["library_id"], gone)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
+    await delete_index_rows(repo, None, record["library_id"], gone)
     if found.unknown:
         line = f"{label}: {len(found.unknown)}/{len(targets)} 项读不出是否已删, 库记录保留"
         return _keep(record, report, line, offline=True)
@@ -197,15 +242,7 @@ async def _recycle(repo: Repository, record: dict[str, Any], report: RecoveryRep
     media = await repo.get_media_file(record["media_id"])
     if media is None or media.path != record["path"]:
         return True
-    stuck = moved = False
-    for source, dest in reversed(record.get("moves", [])):
-        if not _exists(dest):
-            continue
-        if _exists(source):
-            stuck = True
-            continue
-        _move_back(Path(source), Path(dest), Path(record["library_root"]))
-        moved = True
+    stuck, moved = await write_in_thread(_return_moved)(record.get("moves", []), Path(record["library_root"]))
     if stuck:
         return _keep(record, report, f"{label}: 原位置又有了同名文件, 回收目录里的保留")
     if moved:
@@ -216,10 +253,11 @@ async def _recycle(repo: Repository, record: dict[str, Any], report: RecoveryRep
 _HANDLERS = {"discard": _discard, "restore": _restore, "delete": _delete, "recycle": _recycle}
 
 
-async def retry_offline_ops(repo: Repository) -> RecoveryReport:
+async def retry_offline_ops(repo: Repository, listed: Collection[str] | None = None) -> RecoveryReport:
     """「再试一次」: 只处理上次因为盘读不到而留下的记录 (别的记录可能属于正在跑的操作, 不碰). 调用方先持有库锁.
     返回的 ``kept`` 是现在仍保留的全部说明."""
-    report = await recover_interrupted_ops(repo, [r for r in op_intents.pending() if r.get("offline")])
+    records = [r for r in op_intents.pending() if r.get("offline") and (listed is None or r["token"] in listed)]
+    report = await recover_interrupted_ops(repo, records)
     report.kept = [r["kept"] for r in op_intents.pending() if r.get("kept")]
     return report
 

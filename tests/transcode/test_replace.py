@@ -6,11 +6,13 @@ import asyncio
 import errno
 import hashlib
 import shutil
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Unpack
 
 import pytest
@@ -34,6 +36,7 @@ from amane.library.presence import RootState
 from amane.library.rules import TRASH_DIRNAME
 from amane.transcode import replace as replace_module
 from amane.transcode.records import Compared, Swap, TranscodePlan, plan_of
+from tests.helpers import LOAD_TOLERANT_TIMEOUT
 
 from .conftest import stuck_stat
 
@@ -65,6 +68,8 @@ class Shelf:
     hot: HotSettings
     store: ResourceStore
     job_ids: list[int] = field(default_factory=list)
+    board: replace_module.ReplaceBoard = field(default_factory=replace_module.ReplaceBoard)
+    """换文件时没停下的读写; 换一个新的相当于程序重启."""
 
     async def job(self, **changes: object) -> TranscodeJob:
         values: dict[str, object] = {
@@ -86,7 +91,7 @@ class Shelf:
         return job
 
     async def replace(self, *jobs: TranscodeJob, restore: bool = False) -> TaskResult[TranscodeReplaceResult]:
-        handler = TranscodeReplaceHandler(self.repo, self.hot, resource_store=self.store)
+        handler = TranscodeReplaceHandler(self.repo, self.hot, resource_store=self.store, replace_board=self.board)
         return await handler.handle(TranscodeReplacePayload(job_ids=[job.id or 0 for job in jobs], restore=restore))
 
     async def registered(self) -> tuple[str, int | None, str | None, float | None]:
@@ -572,10 +577,10 @@ async def test_an_unresponsive_drive_leaves_the_replacement_unfinished(
     # 盘恢复, 放下的线程结束; 程序重启后内存里的记录没有了, 中途退出可能留下复制了一半的文件.
     hang.set()
     for _ in range(1000):
-        if not replace_module._busy(shelf.media.id or 0):
+        if not shelf.board.busy(shelf.media.id or 0):
             break
         await asyncio.sleep(0.01)
-    replace_module._RUNNING.clear()
+    shelf.board = replace_module.ReplaceBoard()
     monkeypatch.undo()
     if make_stuck is _stuck_copy:
         fsops.part_path(shelf.old.with_name(shelf.old.name + ".amane-new")).write_bytes(b"half")
@@ -686,7 +691,7 @@ class _Run:
     def __init__(self, shelf: Shelf) -> None:
         self.locks = LibraryTaskLocks()
         rule = ReplaceRule.of(shelf.hot.transcode)
-        self.replacer = replace_module.Replacer(shelf.repo, self.locks, shelf.keep, rule)
+        self.replacer = replace_module.Replacer(shelf.repo, self.locks, shelf.keep, rule, board=shelf.board)
 
     async def lock(self, shelf: Shelf) -> asyncio.Lock:
         return await self.locks.get(shelf.media.library_id)
@@ -816,6 +821,41 @@ async def test_gives_up_on_a_copy_without_progress(
     assert OLD in shelf.files().values()
 
 
+class _Checks:
+    """代替看进展那一层的钟: 只有读写线程要求时才「过去」一次检查, 机器快慢不影响结果.
+
+    原样用墙钟时, 复制前后那些不报进展的步骤 (开文件、落盘、改名、删源) 在忙的机器上超过耐心就被当成盘没有响应.
+    """
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.passed = 0
+        self._wanted, self._seen = threading.Event(), threading.Event()
+        self._waiting = False
+        monkeypatch.setattr(detached, "asyncio", SimpleNamespace(**{**vars(asyncio), "wait": self._wait}))
+
+    def let_pass(self, count: int) -> None:
+        """(读写线程里) 过去 ``count`` 次检查这么久, 期间不报进展."""
+        for _ in range(count):
+            self._seen.clear()
+            self._wanted.set()
+            assert self._seen.wait(LOAD_TOLERANT_TIMEOUT), "没有人来看进展"
+
+    async def _wait(self, works: set[Any], *, timeout: float | None = None) -> tuple[set[Any], set[Any]]:
+        if timeout != detached._LOOK_S:  # 别的等待照旧
+            return await asyncio.wait(works, timeout=timeout)
+        if self._waiting:  # 上一次检查看完了
+            self._waiting = False
+            self._seen.set()
+        while not all(work.done() for work in works):
+            if self._wanted.is_set():
+                self._wanted.clear()
+                self._waiting = True
+                self.passed += 1
+                return set(), works
+            await asyncio.wait(works, timeout=0.01)
+        return works, set()
+
+
 @pytest.mark.parametrize("step", ["copy", "move_away"])
 async def test_a_slow_copy_that_progresses_is_not_given_up(
     shelf: Shelf, monkeypatch: pytest.MonkeyPatch, step: str
@@ -823,6 +863,7 @@ async def test_a_slow_copy_that_progresses_is_not_given_up(
     """总时长远超过 ``_COPY_PATIENCE_S``, 但每一块都有进展. 移走旧文件按跨盘复制."""
     monkeypatch.setattr(replace_module, "_COPY_PATIENCE_S", 0.8)
     monkeypatch.setattr(replace_module, "_LEAVE_S", 0.1)  # 超时以后不再等它自己做完
+    checks = _Checks(monkeypatch)
     monkeypatch.setattr(fsops, "_COPY_CHUNK", 1)
     real_copy, real_rename = fsops.staged_copy, Path.rename
 
@@ -835,12 +876,12 @@ async def test_a_slow_copy_that_progresses_is_not_given_up(
         watched = source.name.endswith(".amane-old") is (step == "move_away")
 
         def slow() -> None:
-            time.sleep(0.2)
+            checks.let_pass(3)  # 每块慢到看了三次, 还不到耐心
             assert on_chunk is not None
             on_chunk()
 
         if watched and on_chunk is None:
-            time.sleep(1.8)  # 没有传进度回调的样子: 慢而不报
+            checks.let_pass(9)  # 没有传进度回调的样子: 慢而不报
         real_copy(source, dest, on_chunk=slow if watched and on_chunk is not None else on_chunk, **options)
 
     job = await (_only_move_left(shelf) if step == "move_away" else shelf.job())
@@ -848,6 +889,7 @@ async def test_a_slow_copy_that_progresses_is_not_given_up(
     monkeypatch.setattr(fsops, "staged_copy", copy)
     result = await shelf.replace(job)
     assert result.success, result.result
+    assert checks.passed * detached._LOOK_S > 3 * 0.8, "复制的总时长应远超过耐心"
     assert _but_trash(shelf) == UNTOUCHED | {"lib/ABC-123/ABC-123.mp4": NEW, "keep/ABC-123/ABC-123.mp4": OLD}
 
 

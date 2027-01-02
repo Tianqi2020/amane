@@ -88,6 +88,23 @@ _WAIFU2X_RELEASE = "https://github.com/nihui/waifu2x-ncnn-vulkan/releases/downlo
 _WAIFU2X_SELF_RELEASE = "https://github.com/sqzw-x/waifu2x-ncnn-vulkan/releases/download/amane-linux-1"
 
 
+# (fork) 下载包的 SHA-256 (取自 GitHub 发布接口的资产摘要). Real-ESRGAN 那版发布没有摘要, 仍不核对.
+_SHA256: Mapping[str, str] = {
+    f"{_WAIFU2X_RELEASE}/waifu2x-ncnn-vulkan-20250915-macos.zip": (
+        "a5b58b239eb3aa030db5464f6759637fe412d8c07891a4346ea57f708b514d42"
+    ),
+    f"{_WAIFU2X_SELF_RELEASE}/waifu2x-ncnn-vulkan-20250915-linux-x86_64.zip": (
+        "ecc4bea5bff36fe4085fc48e2db456e0ff7a57908a8fb835ec29c025e3d66c34"
+    ),
+    f"{_WAIFU2X_SELF_RELEASE}/waifu2x-ncnn-vulkan-20250915-linux-arm64.zip": (
+        "efd8ad6ad00baee4866fbbcd5d449f1603ae1e05b2defce871731faf6cc98533"
+    ),
+    f"{_WAIFU2X_RELEASE}/waifu2x-ncnn-vulkan-20250915-windows.zip": (
+        "7425be94b94e4c8f37a1e433ac0e0100c43790e2c37418f4b65d8235adfbdc87"
+    ),
+}
+
+
 _TOOL_META: Mapping[SrTool, ToolMeta] = {
     SrTool.REALESRGAN: ToolMeta(
         binary_name="realesrgan-ncnn-vulkan",
@@ -130,6 +147,11 @@ _TOOL_META: Mapping[SrTool, ToolMeta] = {
 
 def get_tool_meta(tool: SrTool) -> ToolMeta:
     return _TOOL_META[tool]
+
+
+def get_download_sha256(url: str) -> str | None:
+    """(fork) 固定版本下载包应有的 SHA-256; 没有记录的为 ``None``."""
+    return _SHA256.get(url)
 
 
 def get_download_url(tool: SrTool, platform: str, machine: str) -> str:

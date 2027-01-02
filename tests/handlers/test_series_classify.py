@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 from pydantic import ValidationError
 
+from amane import task_issues
 from amane.crawlers.factory import CrawlerFactory
 from amane.crawlers.models import SeriesWork
 from amane.crawlers.r18dev.models import R18WorkTraits
@@ -436,6 +437,28 @@ async def test_llm_undecided_keeps_original_with_reason_and_is_asked_again(repo:
     assert report.undecided == 1
 
 
+@pytest.mark.asyncio(loop_scope="function")
+async def test_llm_undecided_is_counted_in_the_task_result(repo: Repository) -> None:
+    """Q481: 大模型答拿不准的作品按正片显示, 任务结果的 ``kind_unsure`` 要算上它."""
+    source = _source()
+    source.r18_series.return_value = None
+    source.dmm_series.return_value = None
+    source.list_works.return_value = _mixed()
+    factory = AsyncMock(spec=CrawlerFactory)
+    factory.get_series_source.return_value = source
+    judge = _Judge({"DUP-010": KindRuling(number="DUP-010", kind=None, confidence=0.2, reason="缺演员证据")})
+    handler = SeriesRefreshHandler(repo, factory, classifier=SeriesKindClassifier(repo, judge))
+    await repo.upsert_metadata("SEED-001", series="系列甲")
+    ref = next(r for r in await repo.list_series_without_catalog() if r.name == "系列甲")
+    catalog = await repo.link_series_catalog(ref.id, "100", "系列甲")
+    assert catalog.id is not None
+
+    result = await handler.handle(SeriesRefreshPayload(catalog_id=catalog.id))
+    assert result.success and result.result is not None
+    unsure = [w for w in await repo.list_series_catalog_works(catalog.id) if w.kind_version == 0]
+    assert result.result.kind_unsure == len(unsure) > 0
+
+
 @pytest.mark.asyncio
 async def test_use_llm_false_leaves_uncertain_works_untouched(repo: Repository) -> None:
     """(12-21 审计 P2) 规则登记的自动重跑不问模型, 规则判不出的作品原样不动 (不写「待大模型判定」); 规则判得出的照写."""
@@ -473,6 +496,29 @@ async def test_official_facts_override_runtime_and_fill_blanks(repo: Repository)
     assert (work.release, work.official_release, work.runtime_mins) == ("2024-02-20", None, 137)
 
 
+@pytest.mark.parametrize(
+    ("page_cid", "expected"),
+    [
+        pytest.param("1fct00002rejo01", 118, id="本编号有DMM页-取页上片长"),
+        pytest.param("1fct00002", 177, id="只有原片的页-保留存值"),
+        pytest.param(None, 177, id="没有证据-保留存值"),
+    ],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_reissue_runtime_follows_its_own_dmm_page(repo: Repository, page_cid: str | None, expected: int) -> None:
+    """(fork, Q534) 镜像里认不出的再贩条目: 只按同一商品编号的 DMM 页改存着的片长."""
+    catalog_id = await _catalog(repo, [SeriesWork(number="FCT-002", content_id="1fct00002rejo01", title="例の作品")])
+    source = _source({"1fct00002rejo01": R18WorkTraits(runtime_mins=177)})
+    source.work_facts.return_value = []
+    sources = AsyncMock()
+    url = f"https://video.dmm.co.jp/av/content/?id={page_cid}"
+    sources.movie_detail_payloads.return_value = [(url, {"runtime": 118})] if page_cid else []
+
+    await SeriesKindClassifier(repo, sources=sources).classify([catalog_id], source, use_llm=False)
+
+    assert (await _work(repo, catalog_id, "FCT-002")).runtime_mins == expected
+
+
 @pytest.mark.asyncio(loop_scope="function")
 async def test_failed_trait_query_leaves_the_catalog_untouched(repo: Repository) -> None:
     """(fork) 片长与分类查失败: 这个清单不按只有标题的规则落结论, 报出来下次再判."""
@@ -489,3 +535,12 @@ async def test_failed_trait_query_leaves_the_catalog_untouched(repo: Repository)
     [row] = await repo.list_series_catalog_works(catalog.id)
     assert row.kind_version is None or row.kind_version == 0
     assert any("片长与分类" in line for line in report.warnings)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_unanswered_batch_is_reported(repo: Repository, monkeypatch: pytest.MonkeyPatch) -> None:
+    warned: list[tuple[str, str]] = []
+    monkeypatch.setattr(task_issues, "warn", lambda step, subject, reason: warned.append((step, subject)))
+    catalog_id = await _catalog(repo, _mixed())
+    await SeriesKindClassifier(repo, _Judge(fail=True)).classify([catalog_id], _source())
+    assert warned == [("请模型判定系列类型", "3 部作品")]

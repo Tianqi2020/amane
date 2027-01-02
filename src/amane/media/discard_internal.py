@@ -36,7 +36,7 @@ from .resource_store import (
     DISCARDED_DIRNAME,
     DISCARDED_RESOURCES,
     DISCARDED_SR,
-    META_SR_LEGACY,
+    SR_META_KEYS,
     ResourceStore,
     _sha256_file,
     _url_hash,
@@ -99,7 +99,7 @@ def _row_files(store: ResourceStore, row: Resource) -> list[CachedFile]:
             found.append(CachedFile(tree, _original(rel), path, path.stat().st_size))
 
     add("resources", store.full_path(row), row.file_path)
-    for key in ("sr", META_SR_LEGACY):
+    for key in SR_META_KEYS:
         block = (row.meta or {}).get(key)
         info = block.get("file") if isinstance(block, dict) else None
         rel = info.get("path") if isinstance(info, dict) else None
@@ -125,7 +125,7 @@ async def collect_cached(store: ResourceStore, refs: list[str], shared: set[str]
 
 def _row_json(row: Resource) -> dict[str, Any]:
     meta = json.loads(json.dumps(row.meta or {}, default=str))
-    for key in ("sr", META_SR_LEGACY):
+    for key in SR_META_KEYS:
         block = meta.get(key)
         info = block.get("file") if isinstance(block, dict) else None
         if isinstance(info, dict) and isinstance(info.get("path"), str):

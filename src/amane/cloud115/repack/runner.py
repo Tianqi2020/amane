@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
-from ...db.cloud115_models import Cloud115OriginalProblem, Cloud115OriginalStatus
+from ...db.cloud115_models import Cloud115OriginalProblem, Cloud115OriginalStatus, Cloud115OriginalStep
 from ..api import Cloud115Error, LoginLost, StopReason, Unreachable, stop_reason
 
 if TYPE_CHECKING:
@@ -38,10 +38,15 @@ _CAP_CHECK_S = 600.0
 _REFUSALS = frozenset({Cloud115OriginalProblem.BAD_DOWNLOAD, Cloud115OriginalProblem.BAD_UPLOAD})
 
 
+_DONE_STATUSES = (Cloud115OriginalStatus.VERIFIED, Cloud115OriginalStatus.PACKED)
+
+
 @dataclass
 class RepackReport:
     done: Counter[Cloud115OriginalStatus] = field(default_factory=Counter)
     """这一次做完的份数, 按结果分."""
+    recounted: int = 0
+    """(fork) 其中以前算过「做完」的 (停在等钥匙、这次接着删): 试做的份数不重复扣."""
     problems: Counter[Cloud115OriginalProblem] = field(default_factory=Counter)
     uploaded: int = 0
     """这一次传上去的字节数."""
@@ -86,6 +91,7 @@ class RepackRunner:
         self.blocked = False
         self._sleep = sleep
         self._started = 0
+        self._waited: set[int] = set()  # (fork)
         self._refused = 0
         self._offline = 0
         self._resume_at = 0.0
@@ -138,6 +144,8 @@ class RepackRunner:
             if not rows or rows[0].id is None:
                 return True
             self._started += 1
+            if rows[0].step == Cloud115OriginalStep.PLACED and rows[0].status in _DONE_STATUSES:  # (fork)
+                self._waited.add(rows[0].id)
             running[asyncio.create_task(self._repacker.process(rows[0].id))] = rows[0].id
         return False
 
@@ -172,6 +180,9 @@ class RepackRunner:
         self._offline = 0
         status = Cloud115OriginalStatus(row.status)
         report.done[status] += 1
+        if original_id in self._waited:  # (fork)
+            self._waited.discard(original_id)
+            report.recounted += 1
         if status is not Cloud115OriginalStatus.PROBLEM:
             report.uploaded += row.pack_size or 0
         problem = Cloud115OriginalProblem(row.problem) if row.problem is not None else None

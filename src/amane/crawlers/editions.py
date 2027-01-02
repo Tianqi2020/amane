@@ -585,7 +585,7 @@ def has_reissue_mark(title: str) -> bool:
 
 
 _PACKAGING_MARK = re.compile(
-    r"[+＋]\s*通販限定特典(?:付き?)?|通販限定特典付き?|特典(?:DVD|ディスク)?付き?|生写真付き?|【(?:FANZA|DMM)限定】|【数量限定】"
+    r"[+＋]\s*通販限定特典(?:付き?)?|通販限定特典付き?|特典(?:DVD|ディスク)?付き?|生写真\s*(?:\d+\s*枚)?付き?|【(?:FANZA|DMM)限定】|【数量限定】"
 )
 """包装版标记: 实物赠品与 DMM 通販的限定商品 (【数量限定】【FANZA限定】附照片、海报等, 本编内容与普通版相同)."""
 _BLURAY_MARK = re.compile(r"[（(]\s*(?:ブルーレイディスク|Blu-?ray(?:\s*Disc)?)\s*[）)]", re.IGNORECASE)

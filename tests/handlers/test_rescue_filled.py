@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import pytest
+from structlog.testing import capture_logs
 
 from amane.config import HotSettings, ScrapingConfig
 from amane.db.repos.rescue_failures import RescueOutcome
@@ -39,7 +40,10 @@ async def test_filled_rows_resolved_and_revertable(repo: Repository) -> None:
     assert filled not in left
 
     assert await resolve_filled_elsewhere(repo, HOT) == 0  # 再跑不重复
-    assert await revert_filled_elsewhere(repo) == 1
+    with capture_logs() as logs:
+        assert await revert_filled_elsewhere(repo) == 1
+    [reopened] = [r for r in logs if r["event"] == "rescue failures reopened"]
+    assert reopened["count"] == 1 and len(reopened["ids"]) == 1
     assert len(await repo.unresolved_rescue_failures()) == 3
     assert FILLED_ELSEWHERE == "filled_elsewhere"
 

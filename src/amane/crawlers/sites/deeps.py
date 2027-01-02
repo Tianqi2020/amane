@@ -3,7 +3,8 @@
 作品页 ``/item/detail.php?<小写番号带短横线>`` 是静态 UTF-8 页面, 无年龄墙. 不存在的番号同样回 200,
 正文是「この商品は廃盤もしくは存在しません」且没有作品信息表 ``table.t1``, 因此以信息表判定存在.
 
-出演栏写的是企划描述 (「本物素人娘50人」) 不是女优名, 监督栏写的是制作公司, 两者都不进 ``actors`` / ``directors``.
+出演栏多数作品写的是企划描述 (「本物素人娘50人」), 少数写真名; 描述 (带数字、○, 或以称呼 / 人数结尾) 不进 ``actors``.
+监督栏写导演名, 进 ``directors``.
 封面 ``img/<前缀>/<番号>.jpg`` 是正反面合一的横版全封, 站内没有单独的竖版正面, 因此只给 ``thumb_urls``.
 """
 
@@ -17,7 +18,7 @@ from parsel import Selector
 from ...enums import SiteName
 from ...net.errors import FailureReason, SourceError
 from ..base import Crawler, CrawlerProfile
-from ..models import FetchOptions, MediaMetadata, SearchQuery
+from ..models import FetchOptions, FilmActor, MediaMetadata, SearchQuery
 from ..number_prefix_data import DEEPS_PREFIXES
 from ..parsing import extract_all_texts, extract_text, prefix_digits
 
@@ -28,6 +29,8 @@ _PAGE_NUMBER = re.compile(r"([A-Z]+-\d+)")
 #: 站点番号的数字至少 3 位 (``dvmm-453`` / ``mmgo-020``).
 _DIGITS = 3
 _MISSING_NOTICE = "廃盤もしくは存在しません"
+#: 出演栏里的企划描述与素人称呼: 带数字或 ○, 或以称呼 / 人数结尾 (「女優2名」「○○さん」「カップル4組」).
+_NOT_A_PERSON = re.compile(r"[0-9０-９○●]|企画|(?:さん|ちゃん|くん|[名人組])$")
 
 
 def page_slug(number: str) -> str | None:
@@ -84,6 +87,9 @@ class DeepsCrawler(Crawler):
         tags = extract_all_texts(html, f"{_row('カテゴリ')}//a/text()")
         plot = "\n".join(extract_all_texts(html, '//div[@class="item_content"]//p//text()'))
 
+        cast = extract_all_texts(html, f"{_row('出演')}//a/text()")
+        directors = extract_all_texts(html, f"{_row('監督')}//a/text()")
+
         cover = extract_text(html, '//figure[@class="jacket"]//img/@src')
         previews = extract_all_texts(html, '//ul[@class="sample_img"]//img/@src')
 
@@ -95,6 +101,8 @@ class DeepsCrawler(Crawler):
             release_physical=release,
             runtime=int(runtime_match.group(0)) if runtime_match else None,
             tags=tags,
+            actors=[FilmActor(name=name) for name in cast if not _NOT_A_PERSON.search(name)],
+            directors=directors,
             series=series[0] if series else None,
             plot=plot or None,
             thumb_urls=[urljoin(url, cover)] if cover else [],

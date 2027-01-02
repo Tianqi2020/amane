@@ -33,6 +33,7 @@ from amane.sources.backfill import (
     write_snapshots,
 )
 from amane.sources.store import TIME_BASIS_ARCHIVE, TIME_BASIS_IMPORT_INFERRED, TIME_BASIS_TASK, decode_payload
+from tests.helpers import wait_until
 
 T1 = datetime(2026, 12, 9, 10, 0, tzinfo=UTC)
 T2 = datetime(2026, 12, 10, 10, 0, tzinfo=UTC)
@@ -655,6 +656,24 @@ def test_resource_items_history_and_sr_legacy_each_get_a_row_with_prior_hash() -
     assert '"reason": "local_missing"' in json.dumps(items[1].detail)
 
 
+def test_resource_items_no_restored_row_while_the_legacy_marker_is_still_there() -> None:
+    """(fork) 取回原图没做完 (``sr`` 标记还在、没有 ``file``): 盘上仍是超分结果, 不记 ``restored``."""
+    meta = {
+        "sr": {"scale": 2},
+        "sr_legacy": {"file": {"sha256": "srprod"}, "archived_at": "2026-12-06T00:00:00+00:00"},
+    }
+    items = backfill.resource_items(
+        url="https://s/a.jpg",
+        content_hash="srprod",
+        size=3,
+        mime_type="image/jpeg",
+        meta=meta,
+        downloaded_at=datetime(2026, 12, 5, tzinfo=UTC),
+        windows=backfill.TaskWindowIndex(),
+    )
+    assert "restored" not in [i.outcome for i in items]
+
+
 def test_resource_items_sr_marker_sha_rules() -> None:
     index = backfill.TaskWindowIndex()
     base = {
@@ -987,8 +1006,7 @@ async def test_cancel_while_reading_archive_is_not_masked_by_close_value_error(
     sources_runtime.set_store(store)
     try:
         task = asyncio.create_task(SourcesBackfillHandler(repo, data_dir=data).handle(SourcesBackfillPayload()))
-        while not entered.is_set():
-            await asyncio.sleep(0.01)
+        await wait_until(entered.is_set)
         task.cancel()
         try:
             with pytest.raises(asyncio.CancelledError):

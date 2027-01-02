@@ -13,14 +13,17 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 from ..observability import current
+from .actor_merge import NON_INDEPENDENT_SITES
 
 if TYPE_CHECKING:
     from ..crawlers.models import MediaMetadata
     from .models import AggregatedMetadata
 
-__all__ = ["cid_parts", "drop_unusable_media", "is_bare_host", "known_ids", "trailer_matches"]
+__all__ = ["cid_parts", "drop_unusable_media", "image_matches", "is_bare_host", "known_ids", "trailer_matches"]
 
 _PREVIEW_DIRS = frozenset({"freepv", "pv"})
+_CODED_MAKER_SITES = frozenset({"nagae"})
+"""(fork) 实测封面按商品编号命名的片商官网."""
 _MAKER_PREFIX = re.compile(r"^(?:[a-z]_\d+|\d+)")
 _CID = re.compile(r"([a-z]+)0*(\d+)[a-z]*$")
 _IMAGE_CID = re.compile(r"/(?:video|movie(?:/adult)?)/([a-z0-9_]+)/")
@@ -53,7 +56,16 @@ def trailer_matches(url: str, known: Iterable[str]) -> bool:
     """预告片网址里的编号对得上本片任一已知编号 (``known``); 网址里认不出编号、或没有可比的已知编号时算对得上.
 
     同一字母段下, 序号相同或网址的序号以本片序号结尾 (前面多拼了年份等数字) 算同一个."""
-    cid = _trailer_cid(url)
+    return _cid_known(_trailer_cid(url), known)
+
+
+def image_matches(url: str, known: Iterable[str]) -> bool:
+    """(fork, Q573) DMM 样式图片网址目录里的编号对得上本片任一已知编号; 认不出编号的网址算对得上."""
+    match = _IMAGE_CID.search(url.lower())
+    return _cid_known(match.group(1) if match else None, known)
+
+
+def _cid_known(cid: str | None, known: Iterable[str]) -> bool:
     if cid is None or (found := cid_parts(cid)) is None:
         return True
     ids = [parts for text in known if (parts := cid_parts(text)) is not None]
@@ -61,6 +73,22 @@ def trailer_matches(url: str, known: Iterable[str]) -> bool:
         return True
     letters, serial = found
     return any(letters == other and (serial == number or serial.endswith(number.zfill(3))) for other, number in ids)
+
+
+_MAKER_IMAGE_CODE = re.compile(r"/([a-z]{2,8}-\d{2,5})(?:_[a-z])?\.(?:jpe?g|png|webp)$")
+"""(fork) 片商官网把封面按商品编号命名: ``…/sbnr-054_l.jpg``."""
+
+
+def maker_image_codes(snapshots: Iterable[tuple[str, Iterable[str]]]) -> set[str]:
+    """(fork) 片商官网本片页面的封面文件名里的编号, 与番号不同时是同一作品的另一个编号 (SBNS-054 页的图名是 sbnr-054,
+    DMM 就用 SBNR 编号放预告). ``snapshots`` 是 (站点, 封面地址)."""
+    return {
+        match.group(1)
+        for site, urls in snapshots
+        if site in _CODED_MAKER_SITES
+        for url in urls
+        if (match := _MAKER_IMAGE_CODE.search(urlsplit(url).path.lower()))
+    }
 
 
 def known_ids(numbers: Iterable[str | None], images: Iterable[str]) -> set[str]:
@@ -75,12 +103,13 @@ def _result_ids(result: AggregatedMetadata, fetched: Mapping[str, MediaMetadata 
     images = [*result.thumb_urls, *result.poster_urls]
     for urls in result.extrafanart_urls.values():
         images.extend(urls)
-    for data in fetched.values():
-        if data is None:
+    for key, data in fetched.items():
+        if data is None or key.split(":", 1)[0] in NON_INDEPENDENT_SITES:  # (fork) 旧 NFO 的番号不当已知编号
             continue
         numbers.extend(filter(None, (data.number, data.external_id)))
         images.extend((*data.thumb_urls, *data.poster_urls, *data.extrafanart))
-    return known_ids(numbers, images)
+    pages = ((key.split(":", 1)[0], data.thumb_urls) for key, data in fetched.items() if data is not None)
+    return known_ids([*numbers, *maker_image_codes(pages)], images)
 
 
 def drop_unusable_media(result: AggregatedMetadata, fetched: Mapping[str, MediaMetadata | None], number: str) -> None:

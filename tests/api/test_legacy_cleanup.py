@@ -12,7 +12,7 @@ from httpx2 import ASGITransport, AsyncClient
 from amane.api.routes import API_PREFIX
 from amane.config import HotSettings, LegacyCleanupConfig
 from amane.handlers import DISABLED_MESSAGE
-from tests.api.conftest import UI_HEADERS, make_app
+from tests.api.conftest import make_app, ui_headers
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -25,7 +25,7 @@ async def enabled_client(tmp_path: Path):
     ctx = app.router.lifespan_context(app)
     await ctx.__aenter__()
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url=f"http://test{API_PREFIX}/", headers=UI_HEADERS
+        transport=ASGITransport(app=app), base_url=f"http://test{API_PREFIX}/", headers=await ui_headers(app)
     ) as c:
         yield c
     await ctx.__aexit__(None, None, None)

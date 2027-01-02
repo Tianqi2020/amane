@@ -4,59 +4,61 @@ from typing import TYPE_CHECKING, assert_never
 
 from ...db.models import TaskType
 from ...handlers import (
-    ActorDupMergePayload,
+    ActorDupMergePayload,  # (fork)
     ActorOverviewTranslatePayload,
     ActorPushPayload,
     ActorScrapePayload,
     CleanupPayload,
     DeletePayload,
-    FacetDedupPayload,
+    FacetDedupPayload,  # (fork)
     FacetNamesSyncPayload,
     GenreCanonicalizePayload,
     LegacyCleanupPayload,
     NfoTagRepairPayload,
     OrganizePayload,
-    PosterUpscalePayload,
+    PosterUpscalePayload,  # (fork)
     R18ImportPayload,
+    R18RollbackPayload,  # (fork)
     RefreshPayload,
     RescrapePayload,
     ScanInvalidPayload,
     ScrapePayload,
     SemanticBenchmarkPayload,
     SemanticIndexPayload,
-    SeriesRefreshPayload,
+    SeriesRefreshPayload,  # (fork)
     TagTranslateLeftoverPayload,
     TagTranslationRepairPayload,
     UpscalePayload,
-    VideoInfoBackfillPayload,
+    VideoInfoBackfillPayload,  # (fork)
 )
 from ..models import (
-    ActorDupMergeSubmission,
+    ActorDupMergeSubmission,  # (fork)
     ActorOverviewTranslateSubmission,
     ActorPushSubmission,
     ActorScrapeSubmission,
     CleanupSubmission,
     DeleteSubmission,
-    FacetDedupSubmission,
+    FacetDedupSubmission,  # (fork)
     FacetNamesSyncSubmission,
     GenreCanonicalizeSubmission,
     LegacyCleanupSubmission,
     NfoTagRepairSubmission,
     OrganizeSubmission,
-    PosterUpscaleSubmission,
+    PosterUpscaleSubmission,  # (fork)
     R18ImportSubmission,
+    R18RollbackSubmission,  # (fork)
     RefreshSubmission,
     RescrapeSubmission,
     ScanInvalidSubmission,
     ScrapeSubmission,
     SemanticBenchmarkSubmission,
     SemanticIndexSubmission,
-    SeriesRefreshSubmission,
+    SeriesRefreshSubmission,  # (fork)
     TagTranslateLeftoverSubmission,
     TagTranslationRepairSubmission,
     TaskSubmission,
     UpscaleSubmission,
-    VideoInfoBackfillSubmission,
+    VideoInfoBackfillSubmission,  # (fork)
 )
 
 if TYPE_CHECKING:
@@ -67,18 +69,19 @@ ResolvedPayload = (
     | ScrapePayload
     | ScanInvalidPayload
     | DeletePayload
-    | LegacyCleanupPayload
+    | LegacyCleanupPayload  # (fork)
     | OrganizePayload
     | CleanupPayload
     | UpscalePayload
     | R18ImportPayload
+    | R18RollbackPayload
     | ActorScrapePayload
     | ActorPushPayload
-    | ActorOverviewTranslatePayload
+    | ActorOverviewTranslatePayload  # (fork)
     | RescrapePayload
     | SemanticIndexPayload
     | SemanticBenchmarkPayload
-    | SeriesRefreshPayload
+    | SeriesRefreshPayload  # (fork)
     | PosterUpscalePayload
     | FacetDedupPayload
     | FacetNamesSyncPayload
@@ -124,7 +127,7 @@ async def resolve_submission(req: TaskSubmission, repo: Repository) -> tuple[Tas
             return TaskType.ORGANIZE, req
         case DeleteSubmission():
             return TaskType.DELETE, req
-        case LegacyCleanupSubmission():
+        case LegacyCleanupSubmission():  # (fork)
             return TaskType.LEGACY_CLEANUP, req
         case ScanInvalidSubmission():
             await req.resolve(repo)
@@ -141,7 +144,11 @@ async def resolve_submission(req: TaskSubmission, repo: Repository) -> tuple[Tas
                 max_dim_threshold=req.max_dim_threshold, max_bytes_threshold=req.max_bytes_threshold, limit=req.limit
             )
         case R18ImportSubmission():
-            return TaskType.R18_IMPORT, R18ImportPayload(force=req.force)
+            return TaskType.R18_IMPORT, R18ImportPayload(
+                force=req.force, import_now=req.import_now, allow_lost_hits=req.allow_lost_hits
+            )
+        case R18RollbackSubmission():  # (fork)
+            return TaskType.R18_ROLLBACK, R18RollbackPayload()
         case ActorScrapeSubmission():
             return TaskType.ACTOR_SCRAPE, ActorScrapePayload(
                 actor_id=req.actor_id,
@@ -169,7 +176,7 @@ async def resolve_submission(req: TaskSubmission, repo: Repository) -> tuple[Tas
             return TaskType.SEMANTIC_INDEX, SemanticIndexPayload(limit=req.limit, force=req.force, kinds=req.kinds)
         case SemanticBenchmarkSubmission():
             return TaskType.SEMANTIC_BENCHMARK, SemanticBenchmarkPayload()
-        case SeriesRefreshSubmission():
+        case SeriesRefreshSubmission():  # (fork)
             return TaskType.SERIES_REFRESH, SeriesRefreshPayload(
                 series_id=req.series_id,
                 catalog_id=req.catalog_id,
@@ -189,7 +196,7 @@ async def resolve_submission(req: TaskSubmission, repo: Repository) -> tuple[Tas
             )
         case GenreCanonicalizeSubmission():
             return TaskType.GENRE_CANONICALIZE, GenreCanonicalizePayload(
-                dry_run=req.dry_run, use_llm=req.use_llm, tags=req.tags
+                dry_run=req.dry_run, use_llm=req.use_llm, tags=req.tags, sync_nfo=req.sync_nfo
             )
         case ActorDupMergeSubmission():
             return TaskType.ACTOR_DUP_MERGE, ActorDupMergePayload(dry_run=req.dry_run, sync_nfo=req.sync_nfo)

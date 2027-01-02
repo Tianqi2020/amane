@@ -1,15 +1,18 @@
 """占位图: 疑似占位待审清单、用户裁决、已存资源的一次性扫描 (见 ``media/placeholders.py``)."""
 
+from typing import Literal
+
 import structlog
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ValidationError
 
-from ...media.placeholder_auto import AutoReport, auto_adjudicate, undo_rule
+from ...media.placeholder_auto import AutoReport, auto_adjudicate, undo_rule, undo_targets
 from ...media.placeholder_scan import RowInfo, ScanHit, ScanReport, Usage, scan_stored_resources
 from ...media.placeholders import size_policy_from_config
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models.placeholders import (
     ConfirmedHash,
+    PlaceholderAutoUndoPreview,
     PlaceholderAutoUndoRequest,
     PlaceholderAutoUndoResponse,
     PlaceholderAutoVerdict,
@@ -22,6 +25,7 @@ from ..models.placeholders import (
     PlaceholderVerdictResponse,
     SuspectedPlaceholder,
 )
+from ..support.seen import digest, require_seen
 
 logger = structlog.get_logger()
 
@@ -124,11 +128,22 @@ async def scan_placeholders(
     )
 
 
+@router.get("/auto-undo")
+async def preview_auto_rule_undo(
+    rule: Literal["calibrated", "same_as_other_site", "shared_url"], runtime: RuntimeDep
+) -> PlaceholderAutoUndoPreview:
+    """(fork) 撤销这条规则会动多少, 撤销时带回 ``seen``."""
+    hashes, urls = await undo_targets(runtime.resource_store, rule)
+    return PlaceholderAutoUndoPreview(verdicts=len(hashes), rows=len(urls), seen=digest([*hashes, *urls]))
+
+
 @router.post("/auto-undo")
 async def undo_auto_rule(req: PlaceholderAutoUndoRequest, runtime: RuntimeDep) -> PlaceholderAutoUndoResponse:
     """(fork) 撤销一条自动规则: 它的自动裁决移回待审清单, 它打的占位标记去掉 (不动文件). 要让它不再自动判, 关设置 scraping.placeholder_auto."""
     try:
-        reverted, unmarked = await undo_rule(runtime.resource_store, req.rule)
+        targets = await undo_targets(runtime.resource_store, req.rule)  # (fork) 只撤看到的那一批
+        require_seen(req.seen, [*targets[0], *targets[1]])
+        reverted, unmarked = await undo_rule(runtime.resource_store, req.rule, targets)
     except OSError as e:
         raise HTTPException(status_code=503, detail=f"待审清单暂时不能写入: {e}") from e
     return PlaceholderAutoUndoResponse(reverted_verdicts=reverted, unmarked_rows=unmarked)

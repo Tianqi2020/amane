@@ -23,14 +23,13 @@ from ..concurrency.priority import task_priority
 from ..config.proxy_exits import NODE_SITE_SOURCES, NodeSite
 from ..crawlers.queue_clock import queue_wait
 from .limiter_book import LIMITER_BOOK_KEY, LimiterBook
-from .original_route import note_node_use, original_only, original_route
+from .original_route import note_exit_use, note_node_use, original_only, original_route
 from .proxy_pool import (
     ALL_COOLING_WAIT_MAX,
     BLOCK_LADDER,
     EXIT_DIRECT,
     EXIT_GLOBAL,
     EXIT_PACED_HOSTS,
-    HOST_LIMITS,
     REJECT_THRESHOLD,
     ExitHealth,
     ExitLease,
@@ -38,7 +37,9 @@ from .proxy_pool import (
     ExitSpec,
     HostLimits,
     SitePlan,
+    _address_group,
     exit_key,
+    host_limits,
     missing_image,
     pinned_exit,
 )
@@ -119,7 +120,7 @@ class NodeLease(ExitLease):
     def bar(self, reason: str) -> None:
         """停用这个节点."""
         if self.spec.node is not None:
-            limits = HOST_LIMITS.get(self.host)
+            limits = host_limits(self.host)
             self._line.bar(
                 self._node_host.site,
                 self.spec.node,
@@ -318,6 +319,7 @@ class NodeExitRouter(ExitRouter):
         own = replace(plan, scope="exit", sticky=False) if spec.node is not None else found.base
         lease = NodeLease(self, own, spec, host, pinned=pinned, node_host=found, line=self._line)
         note_node_use(lease if spec.node is not None else None)
+        note_exit_use(lease)  # (fork, Q374)
         return lease
 
     def pause_site(self, host: str, retry_after: float | None, *, exit_name: str, reason: str) -> None:
@@ -412,7 +414,7 @@ def _node_hosts(
             single = hot.network.rate_limits.get(host, base.rate)
             jitter = 0.0 if host in hot.network.rate_limits else base.jitter
             multiple = hot.network.surfshark.total_multiple
-            limits = HOST_LIMITS.get(host)
+            limits = host_limits(host)
             if limits is not None:  # 单个 IP 的频率取站点设置与最小间隔中较慢的
                 single = min(single, 1 / limits.interval)
                 multiple = min(multiple, limits.total_multiple or multiple)
@@ -443,7 +445,7 @@ def _original_plan(
     key = exit_key(name, proxy)
     return SitePlan(
         sites=(site,),
-        exits=(ExitSpec(name, proxy, "unknown", key, key),),
+        exits=(ExitSpec(name, proxy, "unknown", _address_group(proxy, {}), key),),
         scope="site",
         sticky=False,
         rate=cfg.rate_limit if cfg.rate_limit is not None else hot.network.default_rate_limit,

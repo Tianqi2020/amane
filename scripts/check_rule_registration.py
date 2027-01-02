@@ -2,7 +2,8 @@
 """(fork) CI 检查: 改了影片 / 分类 / 演员规则文件的 PR 要登记规则变更, 或在正文写明不影响已有数据.
 
 影片规则文件与登记表都在 ``src/amane/lineage/rule_changes_movie.py`` (``MOVIE_RULE_PATHS`` / ``MOVIE_RULE_EXCLUDES`` / ``MOVIE_RULES``).
-改了规则文件时, 登记表文件也在改动里才算登记 (演员: ``rule_changes.py`` 里新增了 ``subject="actor"`` 的登记).
+改了规则文件时, 登记表里要有新增的登记才算登记 (影片 / 分类: 要有新编号, 改旧编号的生效时刻或给它加站不算;
+演员: ``rule_changes.py`` 里新增了 ``subject="actor"`` 的登记). 只改了登记表文件里的别的内容不算.
 另外提醒 (只警告, 不让 CI 失败): 改了某个站的解析, 而它的旧快照既不能用存着的原文重新解析 (``sources/reparse.py``), 这次又没登记
 补取 (``MOVIE_RULES_REFETCH``), 库里按旧解析取到的值会一直留着. 确实不影响已有值的写 ``rule-change(site): none <理由>``.
 
@@ -64,6 +65,23 @@ def registers_actor_rule(diff: str) -> bool:
     return any(line.startswith("+") and 'subject="actor"' in line for line in diff.splitlines())
 
 
+def table_entries(source: str) -> set[str]:
+    """影片 / 分类登记表里登记的编号; 只认 ``MOVIE_RULES`` / ``FACET_RULES`` 的行: 补取 / 重新解析表里没有对应行的编号,
+    运行时会被忽略. 源码为空时没有."""
+    namespace: dict[str, Any] = {}
+    exec(compile(source, "registry", "exec"), namespace)  # 登记表只放纯数据
+    found: set[str] = set()
+    for name in ("MOVIE_RULES", "FACET_RULES"):
+        found |= {row[0] for row in namespace.get(name, ())}
+    return found
+
+
+def registers_table_rule(before: str, after: str) -> bool:
+    """影片 / 分类登记表这次有没有新编号 (``before`` / ``after``: 改动前后登记表的源码). 只有新编号会触发自动重跑:
+    改旧编号的生效时刻、给旧编号加站都不算."""
+    return bool(table_entries(after) - table_entries(before))
+
+
 def rule_files(changed: Sequence[str], prefixes: Sequence[str], excludes: Sequence[str]) -> list[str]:
     """改动里属于影片规则的文件: 前缀命中且没被排除."""
     patterns = [re.compile(p) for p in excludes]
@@ -119,12 +137,16 @@ def added_refetch(base: str, head: str) -> set[str]:
     return {site for rule, sites in table(head).items() if rule not in old for site in sites}
 
 
-def unreachable_sites(changed: Sequence[str], body: str, *, reparsable: set[str], refetched: set[str]) -> list[str]:
-    """解析改了、旧快照却改不到的站."""
+def unreachable_sites(
+    changed: Sequence[str], body: str, *, reparsable: set[str], refetched: set[str], added: Sequence[str] = ()
+) -> list[str]:
+    """解析改了、旧快照却改不到的站. ``added``: 这次新增的文件, 新加的站没有按旧解析取到的值."""
     if any((w.group("kind") or "site").lower() in ("site", "movie") for w in WAIVER.finditer(body)):
         return []
     stems = (
-        f.removeprefix(SITE_DIR).removesuffix(".py") for f in changed if f.startswith(SITE_DIR) and f.endswith(".py")
+        f.removeprefix(SITE_DIR).removesuffix(".py")
+        for f in changed
+        if f.startswith(SITE_DIR) and f.endswith(".py") and f not in added
     )
     sites = {SITE_FILES.get(s, s) for s in stems if "/" not in s and not s.startswith("_")}
     return sorted(sites - reparsable - refetched)
@@ -139,6 +161,13 @@ def main(argv: Sequence[str]) -> int:
         ["git", "diff", "--name-only", f"{argv[1]}...HEAD"], capture_output=True, text=True, check=True, cwd=root
     )
     changed, body = diff.stdout.split(), os.environ.get("PR_BODY", "")
+    added = subprocess.run(
+        ["git", "diff", "--name-only", "--no-renames", "--diff-filter=A", f"{argv[1]}...HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+        cwd=root,
+    ).stdout.split()
     registry_diff = subprocess.run(
         ["git", "diff", f"{argv[1]}...HEAD", "--", ACTOR_REGISTRY],
         capture_output=True,
@@ -148,20 +177,33 @@ def main(argv: Sequence[str]) -> int:
     )
     registered = registers_actor_rule(registry_diff.stdout)
     actor_changed = changed if registered else [f for f in changed if f != ACTOR_REGISTRY]
+
+    forked = subprocess.run(
+        ["git", "merge-base", argv[1], "HEAD"], capture_output=True, text=True, check=True, cwd=root
+    ).stdout.strip()  # 与上面的三点比较同一个基点: 基线分支之后自己加的登记不算数
+
+    def source_at_base(path: str) -> str:
+        shown = subprocess.run(
+            ["git", "show", f"{forked}:{path}"], capture_output=True, encoding="utf-8", check=False, cwd=root
+        )
+        return shown.stdout if shown.returncode == 0 else ""
+
+    def counted(registry: str) -> list[str]:
+        """登记表文件只在有新增登记时留在改动列表里."""
+        new = (root / registry).read_text(encoding="utf-8")
+        if registers_table_rule(source_at_base(registry), new):
+            return changed
+        return [f for f in changed if f != registry]
+
     results = [
-        check(changed, body, *load_paths(root)),
-        check(changed, body, *load_facet_paths(root), registry=FACET_REGISTRY),
+        check(counted(REGISTRY), body, *load_paths(root)),
+        check(counted(FACET_REGISTRY), body, *load_facet_paths(root), registry=FACET_REGISTRY),
         check(actor_changed, body, *load_actor_paths(root), registry=ACTOR_REGISTRY),
     ]
     for ok, message in results:
         print(message if ok else f"::error::{message}")  # noqa: T201
-    base = subprocess.run(
-        ["git", "show", f"{argv[1]}:{REGISTRY}"], capture_output=True, encoding="utf-8", check=False, cwd=root
-    )
-    refetched = added_refetch(
-        base.stdout if base.returncode == 0 else "", (root / REGISTRY).read_text(encoding="utf-8")
-    )
-    if stale := unreachable_sites(changed, body, reparsable=load_reparsable(root), refetched=refetched):
+    refetched = added_refetch(source_at_base(REGISTRY), (root / REGISTRY).read_text(encoding="utf-8"))
+    if stale := unreachable_sites(changed, body, reparsable=load_reparsable(root), refetched=refetched, added=added):
         print(  # noqa: T201
             f"::warning::这些站的解析文件改了, 旧快照既不能重新解析、这次也没登记补取: {', '.join(stale)}. "
             "改到了取值的在 MOVIE_RULES_REFETCH 登记补取; 不影响已有值的在 PR 正文写 `rule-change(site): none <理由>`."

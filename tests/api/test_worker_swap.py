@@ -25,7 +25,7 @@ from amane.db.task_group_context import as_user_request, is_user_request
 from amane.handlers.models import RefreshPayload, RefreshResult
 from amane.handlers.protocol import TaskHandler, TaskResult
 from amane.scheduler.worker import CANCEL_ERROR, AsyncWorker
-from tests.api.conftest import UI_HEADERS, make_app
+from tests.api.conftest import make_app, ui_headers
 from tests.helpers import LOAD_TOLERANT_TIMEOUT
 
 if TYPE_CHECKING:
@@ -85,7 +85,9 @@ async def swap_client(
     ctx = app.router.lifespan_context(app)
     await ctx.__aenter__()
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url=f"http://test{API_PREFIX}/", headers=UI_HEADERS) as client:
+    async with AsyncClient(
+        transport=transport, base_url=f"http://test{API_PREFIX}/", headers=await ui_headers(app)
+    ) as client:
         yield client, blocker, app.state.runtime
     await ctx.__aexit__(None, None, None)
 
@@ -254,12 +256,26 @@ async def test_worker_start_interval_triggers_rebuild(
     """改 worker.start_interval 会重建 worker, 新值传入新 worker."""
     _client, _blocker, runtime = swap_client
     old = runtime.worker
-    assert old._start_interval == 0
+    assert old._start_interval == 2
     runtime.config.update({"worker": {"start_interval": 3}})
     await runtime.apply_rebuild()
     assert runtime.worker is not old
     assert runtime.worker._start_interval == 3
     assert old.is_main is False
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_claim_hold_carries_over_to_rebuilt_worker(
+    swap_client: tuple[AsyncClient, BlockingRefresh, AppRuntime],
+) -> None:
+    """(fork) 正在清除数据时改了设置: 换上的 worker 一样不认领, 放开后两边都放开."""
+    _client, _blocker, runtime = swap_client
+    old = runtime.worker
+    async with old.claim_gate.hold():
+        runtime.config.update({"worker": {"start_interval": 3}})
+        await runtime.apply_rebuild()
+        assert runtime.worker is not old and runtime.worker.claim_gate.held
+    assert not runtime.worker.claim_gate.held
 
 
 @pytest.mark.asyncio(loop_scope="function")

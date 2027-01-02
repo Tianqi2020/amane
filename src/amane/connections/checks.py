@@ -55,7 +55,7 @@ def skip_reason(runtime: AppRuntime, site: LoginSite, now: float, *, manual: boo
                 return "budget_exhausted"
     if any(s.site == site.key and s.paused for s in anon_walls().status()):
         return "anon_wall"
-    browser = getattr(runtime, "browser", None)
+    browser = runtime.browser
     if not manual and browser is not None and browser.paused(site.key):
         return "browser_paused"
     return None

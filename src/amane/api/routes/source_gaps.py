@@ -2,6 +2,7 @@
 
 from fastapi import APIRouter, HTTPException
 
+from ...db.models import Metadata
 from ...handlers.source_gap_detail import film_records
 from ...handlers.source_gaps import request_scan, retry_all, retry_film
 from ...sources import runtime as sources_runtime
@@ -22,7 +23,7 @@ from ..models.source_gaps import (
 router = APIRouter(tags=["source-gaps"])
 
 
-async def _movie(repo: RepoDep, metadata_id: int):
+async def _movie(repo: RepoDep, metadata_id: int) -> Metadata:
     meta = await repo.get_metadata(metadata_id)
     if meta is None:
         raise HTTPException(status_code=404, detail="影片不存在")

@@ -20,6 +20,8 @@ from urllib.parse import quote
 import aiosqlite
 import structlog
 
+from .. import failures
+
 logger = structlog.get_logger()
 
 SQLITE_MAGIC = b"SQLite format 3\x00"
@@ -28,6 +30,26 @@ COOLDOWN_SECONDS = 600.0
 
 class DatabaseUnavailable(RuntimeError):
     """库打不开 / 不安全: 旁路写入应放弃, 不重试."""
+
+
+class DatabaseTooNew(DatabaseUnavailable):
+    """(fork) 库的表结构版本比本程序认识的新 (程序被退回旧版): 不读不写, 写入方要让任务记失败."""
+
+
+def too_new(
+    name: str, found: int, known: int, *, consequence: str = "这个库现在不读不写, 本应记进去的内容会丢"
+) -> DatabaseTooNew:
+    """(fork) 记 error 并进告警栏, 返回要抛的异常."""
+    message = f"{name} 的表结构版本 {found} 比本程序认识的新 (本程序认到 {known})"
+    logger.error("sqlite database newer than program", db=name, db_version=found, code_version=known)
+    failures.note(
+        f"db_newer:{name}",
+        f"{name} 是更新版本的程序写过的",
+        f"{message}. {consequence}",
+        threshold=1,
+        hint="换回新版程序; 一定要用旧版时, 停掉程序后用升级前备份换回这个库 (见 docs/dev/database.md「退回旧版」)",
+    )
+    return DatabaseTooNew(message)
 
 
 def _size(path: Path) -> int:
@@ -113,15 +135,17 @@ class OpenBackoff:
         self._name = name
         self._until = 0.0
         self._reason = ""
+        self._error: type[DatabaseUnavailable] = DatabaseUnavailable
 
     def check(self) -> None:
         if self._until and time.monotonic() < self._until:
-            raise DatabaseUnavailable(self._reason)
+            raise self._error(self._reason)  # (fork) 冷却期内仍分得清是不是「库比程序新」
         self._until = 0.0
 
     def fail(self, exc: BaseException) -> DatabaseUnavailable:
         self._reason = f"{self._name} 打开失败 (冷却 {int(COOLDOWN_SECONDS // 60)} 分钟内不再重试): {exc}"
         self._until = time.monotonic() + COOLDOWN_SECONDS
+        self._error = type(exc) if isinstance(exc, DatabaseUnavailable) else DatabaseUnavailable
         logger.error("sqlite open failed", db=self._name, error=str(exc), cooldown_s=COOLDOWN_SECONDS)
         if isinstance(exc, DatabaseUnavailable):
             return exc

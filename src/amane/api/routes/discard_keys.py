@@ -7,7 +7,7 @@ import base64
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from fastapi import APIRouter, HTTPException, Response
+from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from pydantic import SecretStr
@@ -18,13 +18,15 @@ from ...enums import TaskType
 from ...handlers.discard_keys import pack_key_usage, packs_by_key
 from ...library.discard_export import ExportError, build_export, clean_master_key, read_export
 from ...library.rar import RarError
-from ..deps import ConfigDep, RepoDep
+from ...operator_context import approval_text  # (fork)
+from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models.discard_keys import (
     DiscardKeyExportRequest,
     DiscardKeyImportRequest,
     DiscardKeyImportResponse,
     DiscardKeyInfo,
     DiscardKeyList,
+    DiscardKeysSavedRequest,
     DiscardPackInfo,
     DiscardPackList,
     DiscardRetireRequest,
@@ -56,6 +58,9 @@ class _NoEchoRoute(APIRoute):
         return run
 
 
+KEY_IDS_HEADER = "X-Amane-Key-Ids"
+"""导出响应里列出包里有哪几把钥匙, 界面确认存好时原样带回."""
+
 router = APIRouter(prefix="/discard/keys", tags=["discard"], route_class=_NoEchoRoute)
 
 
@@ -86,7 +91,7 @@ def _require_not_current(key_id: str, discard: DiscardConfig) -> None:
 
 
 @router.delete("/{key_id}", status_code=204)
-async def delete_discard_key(key_id: str, repo: RepoDep, config: ConfigDep) -> None:
+async def delete_discard_key(key_id: str, repo: RepoDep, config: ConfigDep, runtime: RuntimeDep) -> None:
     """删掉一把不再用的钥匙. 现在打包还在用它、有打包任务、或还有没退役的包用它时 409; 删了就解不开用它打的包了."""
     discard = config.hot.discard
     if all(key.id != key_id for key in discard.keys):
@@ -106,6 +111,7 @@ async def delete_discard_key(key_id: str, repo: RepoDep, config: ConfigDep) -> N
     _require_not_current(key_id, discard)
     remaining = [key.model_dump() for key in discard.keys if key.id != key_id]
     config.update({"discard": {"keys": remaining}}, confirm_clear=["discard.keys"])
+    await runtime.apply_rebuild(skip_if_unchanged=True)  # (fork, Q610) 处理器持有的是构造时的设置
 
 
 @router.get("/{key_id}/packs")
@@ -140,7 +146,9 @@ def _master_key(value: SecretStr) -> str:
 
 
 @router.post("/export", response_class=Response)
-async def export_discard_keys(req: DiscardKeyExportRequest, repo: RepoDep, config: ConfigDep) -> Response:
+async def export_discard_keys(
+    req: DiscardKeyExportRequest, request: Request, repo: RepoDep, config: ConfigDep, runtime: RuntimeDep
+) -> Response:
     """钥匙表与包登记打成用主密钥加密的 rar 返回; 服务器上不留副本."""
     master = _master_key(req.master_key)
     discard = config.hot.discard
@@ -156,15 +164,36 @@ async def export_discard_keys(req: DiscardKeyExportRequest, repo: RepoDep, confi
         raise HTTPException(status_code=409, detail=str(exc)) from None
     except RarError, OSError:
         raise HTTPException(status_code=409, detail="打包失败, 请检查 rar 程序设置") from None
-    await repo.note_keys_exported([key.id for key in discard.keys])
+    # (fork) 带同意原话的脚本导出才在这里记; 界面里可能在「另存为」时取消, 用户确认存好后另调 ``/export/saved``
+    if approval_text(request.headers) is not None:
+        await _note_exported(repo, runtime, [key.id for key in discard.keys])
     name = f"amane-discard-keys-{datetime.now(UTC):%Y%m%d-%H%M%S}.rar"
-    headers = {"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"}
+    headers = {
+        "Content-Disposition": f'attachment; filename="{name}"',
+        "Cache-Control": "no-store",
+        KEY_IDS_HEADER: ",".join(key.id for key in discard.keys),
+    }
     return Response(content=content, media_type="application/vnd.rar", headers=headers)
+
+
+@router.post("/export/saved", status_code=204)
+async def confirm_discard_keys_saved(
+    req: DiscardKeysSavedRequest, repo: RepoDep, config: ConfigDep, runtime: RuntimeDep
+) -> None:
+    """(fork) 用户确认导出的文件存好了: 这些钥匙记为已导出, 等着它们的旧文件可以删了."""
+    known = {key.id for key in config.hot.discard.keys}
+    await _note_exported(repo, runtime, [key_id for key_id in req.key_ids if key_id in known])
+
+
+async def _note_exported(repo: RepoDep, runtime: RuntimeDep, key_ids: list[str]) -> None:
+    await repo.note_keys_exported(key_ids)
+    if runtime.cloud115_repack is not None:  # 等着钥匙导出的旧文件可以删了
+        runtime.cloud115_repack.touch()
 
 
 @router.post("/import")
 async def import_discard_keys(
-    req: DiscardKeyImportRequest, repo: RepoDep, config: ConfigDep
+    req: DiscardKeyImportRequest, repo: RepoDep, config: ConfigDep, runtime: RuntimeDep
 ) -> DiscardKeyImportResponse:
     """按编号合并钥匙 (同编号密码不同则整个拒绝, 什么都不改), 缺的包登记补上, 已有的不动."""
     master = _master_key(req.master_key)
@@ -190,6 +219,7 @@ async def import_discard_keys(
     if added:
         merged = [key.model_dump() for key in (*discard.keys, *added)]
         config.update({"discard": {"keys": merged}})
+        await runtime.apply_rebuild(skip_if_unchanged=True)  # (fork, Q610) 不重建的话还原仍按旧钥匙表找密码
     return DiscardKeyImportResponse(keys_added=len(added), packs_added=await repo.import_discard_packs(packs))
 
 

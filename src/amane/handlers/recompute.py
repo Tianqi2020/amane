@@ -22,10 +22,13 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from .. import failures  # (fork, Q336)
+from ..aggregate.edition_decision import EditionFacts, EditionTolerance, conflicting_minutes  # (fork)
 from ..build_info import code_version
 from ..db.raw_archive import payload_sha256
 from ..lineage import recompute as store_api
 from ..lineage import runtime as lineage_runtime
+from ..lineage.cast_changes import CastMember, ChangeKind, diff_cast  # (fork, Q336)
 from ..lineage.first_layer import match_first_layer  # (fork)
 from ..lineage.image_drift import last_materialized
 from ..lineage.recorder import still_holders  # (fork)
@@ -34,6 +37,8 @@ from ..lineage.store import JUDGMENTS, VALUES, VERDICTS  # (fork)
 from ..llm.offline import OfflineGate, offline_gate
 from ..llm.shared_slots import SharedModelSlots
 from ..observability.recorder import get_task_id, suppress_recorder
+from ..release_version.detect import usable_snapshots  # (fork)
+from ..release_version.service import edition_conflict_answered, load_file_facts  # (fork)
 from ..sources import runtime as sources_runtime
 from ..sources.reparse import reparse_movies  # (fork)
 from ..sources.reparse_sync import sync_reparsed  # (fork)
@@ -46,7 +51,7 @@ from .scrape_sandbox import Sandbox, build_sandbox_raw, current_snapshots, sandb
 from .translation_retry import retry_followups  # (fork)
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Mapping, Sequence
     from pathlib import Path
 
     from ..config import RatingConfig
@@ -502,9 +507,12 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
                 rules_by_kind=rules,
             )
             legacy = await self._legacy_review_fields(metadata_id)
+            # (fork) 该有版次冲突待审行而库里没有的: 算有差异, 走一次采用, 行由 ``_sync_rule_reviews`` 建.
+            edition_reviews = await _missing_edition_review(self._repo, meta, self._scrape.edition_tolerance())
             # (fork) 上次联网物化的输入与结果: 候选与库里的图都没变时, 候选外的图 (探测 / 兜底补的) 不算差异
             materialized = await last_materialized(lineage_runtime.get_store(), number, variant)
             stored_unmask = {str(r.field): list(r.spans) for r in await self._repo.list_unmask_records(metadata_id)}
+            cast_before = await _cast_members_of(self._repo, metadata_id)  # (fork, Q336)
             cmp = store_api.compare(
                 meta,
                 sb.outcome,
@@ -513,13 +521,17 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
                 raw=sb.raw,
                 facet_preview=facet_preview,
                 legacy_review_fields=legacy,
+                edition_review_fields=edition_reviews,  # (fork)
                 materialized=materialized,
                 settled_hd=await self._scrape.settled_covers(meta, candidate),  # (fork)
+                restored=await self._scrape.restorable_images(meta, sb.outcome.written_raw or sb.raw, candidate),
                 stored_unmask=stored_unmask,
                 stale_costar_names=await _stale_costar_names_of(self._repo, metadata_id),
                 costar_changes=await _costar_changes_of(self._repo, metadata_id, sb.outcome),  # (fork)
                 stale_hashes=await _stale_hashes(self._repo, meta, sources),  # (fork)
                 reparsed_sites=reparsed,  # (fork)
+                cast_before=cast_before,  # (fork, Q336)
+                cast_gaps=await _cast_gaps_of(self._repo, meta, cast_before, facet_preview, candidate),
             )
             row = store_api.result_row(
                 run_id=run_id,
@@ -593,6 +605,39 @@ async def _costar_changes_of(repo: Any, metadata_id: int, outcome: Any) -> list[
     return pending_costar_changes(rows, outcome.costars, entity_ids, unavailable)
 
 
+async def _cast_members_of(repo: Any, metadata_id: int) -> list[CastMember] | None:
+    """(fork, Q336) 库里名单带演员 id (重算预览用); 读不了返回 ``None``, 预览只按写法比."""
+    try:
+        return [CastMember(*item) for item in await repo.get_movie_cast_members(metadata_id)]
+    except Exception:
+        logger.warning("cast members unreadable", metadata_id=metadata_id, exc_info=True)
+        return None
+
+
+async def _cast_gaps_of(
+    repo: Any,
+    meta: Any,
+    before: Sequence[CastMember] | None,
+    facet_preview: Mapping[str, Any] | None,
+    candidate: Any,
+) -> dict[str, Any]:
+    """(fork, Q336) 库里名单上、候选名单里没有的人的反证缺口 (重算预览写进原因). 读不了只记, 不挡重算."""
+    try:
+        names = (facet_preview or {}).get("actors") or [a.name for a in candidate.actors]
+        gone = {
+            change.person: {change.actor_id}
+            for change in diff_cast(before or [], list(names))
+            if change.change is ChangeKind.REMOVED and change.actor_id is not None
+        }
+        if not gone:
+            return {}
+        return await repo.costar_coverage_gaps(gone, meta.number, exclude_metadata_id=meta.id)
+    except Exception as exc:
+        logger.warning("cast change preview gaps unreadable", metadata_id=meta.id, exc_info=True)
+        failures.lost("cast_changes", "演员表改动预览没算出来", exc)
+        return {}
+
+
 async def _pending_costars_of(repo: Any, metadata_id: int) -> list[str]:
     """(fork) 库里现在待审的共演, ``名字|原因``."""
     from ..db.models import CostarStatus
@@ -639,9 +684,28 @@ async def _legacy_review_fields_of(repo: Any, metadata_id: int) -> list[str]:
         str(row.review.field)
         for row in rows
         if row.review.status is not NfoReviewStatus.MANUAL
-        # (fork) 「片长对不上任何版本」的版次待定现在不进待审: 旧行算要结案的, 采用时撤掉
+        # (fork) 旧格式的「片长对不上任何版本」版次待定行 (没有片长数字, 没有可看的依据): 算要结案的, 采用时撤掉
         and (not row.review.reason.startswith(RULE_REASON_PREFIX) or "版本的片长都对不上" in row.review.reason)
     ]
+
+
+async def _missing_edition_review(repo: Any, meta: Any, tolerance: EditionTolerance) -> list[str]:
+    """(fork) 该有版次冲突待审行 (``conflicting_minutes``) 而库里没有: 返回 ``["title"]``. 片名锁住、标题字段已有待审 / 处理过的行、
+    用户手动选过版本、已有待处理的「片长不符」审核时都不建."""
+    from ..db.models import NfoReviewStatus
+
+    if "title" in {str(name) for name in meta.locked_fields}:
+        return []
+    facts = await load_file_facts(repo, meta.id)
+    edition = EditionFacts(seconds=facts.seconds, height=facts.height, name=facts.name, tolerance=tolerance)
+    if conflicting_minutes(usable_snapshots(meta.raw or {}), edition) is None:
+        return []
+    if await edition_conflict_answered(repo, meta.id):
+        return []
+    rows, _ = await repo.list_nfo_reviews(metadata_id=meta.id, limit=1000)
+    if any(str(row.review.field) == "title" and row.review.status is not NfoReviewStatus.SUPERSEDED for row in rows):
+        return []
+    return ["title"]
 
 
 def _model_gate(payload: RecomputePayload, slots: SharedModelSlots | None) -> OfflineGate:

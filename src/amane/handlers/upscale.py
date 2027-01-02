@@ -1,4 +1,4 @@
-"""就地超分低质图. 跳过判据是 ``meta`` 的 sr 标记且磁盘仍是记录的那份字节 (覆盖原文件, URL 不变).
+"""超分低质图: 成品另存, 原图不动, URL 不变. 已有有效成品 (或早先就地覆盖过) 的跳过.
 单个失败不阻断整批.
 """
 
@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from ..config import HotSettings
     from ..db.repository import Repository
     from ..media import ResourceStore
+    from .hot_source import HotSource
 
 logger = structlog.get_logger()
 
@@ -65,11 +66,13 @@ class UpscaleHandler(TaskHandler[UpscalePayload, UpscaleResult]):
         *,
         repo: Repository | None = None,
         ollama_factory: Callable[[str], OllamaApi] | None = None,
+        hot_source: HotSource | None = None,  # (fork)
     ):
         super().__init__(payload_t=UpscalePayload, result_t=UpscaleResult)
         self._store = resource_store
         self._config = config
         self._repo = repo
+        self._hot_source = hot_source
         # 与 POSTER_UPSCALE 同一个显存守卫; 没给 repo (查不到排队的翻译任务) 时不检查.
         self._gate = None
         if repo is not None:
@@ -109,6 +112,10 @@ class UpscaleHandler(TaskHandler[UpscalePayload, UpscaleResult]):
         for res in resources:
             if upscaled >= payload.limit:
                 break
+            # (fork, Q556) 运行中关掉开关就停: 正在做的这张做完, 后面的不做
+            if not (self._hot_source.hot() if self._hot_source is not None else self._config).sr.enabled:
+                stop_reason = "sr_disabled"
+                break
             scanned += 1
 
             if res.url in avatars:
@@ -120,9 +127,13 @@ class UpscaleHandler(TaskHandler[UpscalePayload, UpscaleResult]):
                 skipped += 1
                 continue
 
+            # (fork) 已有成品的在过显存守卫之前就跳过: 原图永远低于阈值, 守卫会卸模型或在显卡忙时停掉整批.
+            if self._store.is_upscaled(res) or self._store.is_legacy_upscaled(res):
+                skipped += 1
+                continue
+
             size = probe_size(full)
             file_bytes = full.stat().st_size if full.exists() else 0
-            # 超分处的判据是标记加盘上字节; 已超分的图尺寸已达阈值, 在此跳过.
             if not needs_upscale(
                 size,
                 file_bytes,

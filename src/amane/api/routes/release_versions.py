@@ -3,6 +3,7 @@
 import structlog
 from fastapi import APIRouter, HTTPException
 
+from ...aggregate.edition_decision import EditionTolerance
 from ...config.manager import ReleaseVersionCategory
 from ...db.models import Metadata
 from ...enums import MetadataField
@@ -65,7 +66,13 @@ async def get_release_version(metadata_id: int, repo: RepoDep, config: ConfigDep
         raise HTTPException(status_code=404, detail="metadata not found")
     categories = config.hot.release_versions.categories
     facts = await load_file_facts(repo, metadata_id)
-    detection = detect(meta.raw or {}, categories, facts, runtime=meta.runtime)
+    detection = detect(
+        meta.raw or {},
+        categories,
+        facts,
+        runtime=meta.runtime,
+        tolerance=EditionTolerance.from_settings(config.hot.video_info),
+    )
     return _info(meta, categories, detection, facts, await repo.get_release_version_choice(metadata_id))
 
 
@@ -82,8 +89,16 @@ async def set_release_version(
     if req.name is not None and category is None:
         raise HTTPException(status_code=422, detail=f"登记表里没有版本「{req.name}」")
     facts = await load_file_facts(repo, metadata_id)
-    detection = detect(meta.raw or {}, categories, facts, runtime=meta.runtime)
+    detection = detect(
+        meta.raw or {},
+        categories,
+        facts,
+        runtime=meta.runtime,
+        tolerance=EditionTolerance.from_settings(config.hot.video_info),
+    )
     await repo.set_release_version_choice(metadata_id, req.name)
+    if req.name is not None:
+        await repo.drop_pending_edition_reviews(metadata_id)  # (fork) 版本已经由用户回答
     product = runtime_product(detection, category, facts.seconds) if category is not None else None
     if product is not None and (
         product.runtime != meta.runtime or (meta.field_sources or {}).get(MetadataField.RUNTIME) != product.key

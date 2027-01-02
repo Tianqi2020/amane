@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..crawlers.models import FilmActor
 from ..enums import SiteName
+from ..lineage.cast_changes import CastEvidence
 
 if TYPE_CHECKING:
     from ..crawlers.http import CapturedPage  # 运行时不导入: crawlers.http 经 config.manager 绕回 aggregate, 会成环
@@ -106,8 +107,8 @@ class AggregatedMetadata:
     studio: str | None = None
     publisher: str | None = None
     release: str | None = None
-    release_physical: str | None = None
-    release_digital: str | None = None
+    release_physical: str | None = None  # (fork) 实体发售日
+    release_digital: str | None = None  # (fork) 配信日
     runtime: int | None = None
     series: str | None = None
     plot: str | None = None
@@ -190,6 +191,8 @@ class AggregateResult:
     """被排除站的快照 (节点键 → 带 ``_identity`` 标记的快照): 不进 ``raw`` (下游按 raw 现算的路径不会把另一部片带回来), 只供落库保留."""
     identity_disputes: list[dict[str, Any]] = field(default_factory=list)
     """站级身份核对里存疑却没有排除的站 (平票 / 权威来源之间冲突 / 会排掉路由第一站): 取值与 raw 照旧, 只记身份待审."""
+    unverified_keys: list[str] = field(default_factory=list)
+    """(fork, Q579) 没通过无参照兜底核对的快照键: 这次一个字段也没取它们."""
     field_disagreements: list[dict[str, Any]] = field(default_factory=list)
     """字段级比对记录 (只记录, 不改值): ``field`` / ``chosen_site`` / ``chosen`` / ``majority`` / ``values``."""
     evidence_fill_sites: dict[str, list[str]] = field(default_factory=dict)
@@ -236,5 +239,9 @@ class AggregateResult:
     """名单之外的非男共演的处置 (``rescue.costar_entry``): ``name`` / ``status`` (已补入 / 待审) / ``reason`` / ``sources`` / ``groups`` / ``written``."""
     agreed_cast: list[list[str]] = field(default_factory=list)
     """(fork) 两个独立站点组一致的完整演员表 (非男, 各一份; ``costar_gate``)."""
+    remaster_dropped: list[str] = field(default_factory=list)
+    """(fork, Q559) 文件不是重制版时, 链接和站内编号被去掉的重制版快照键: 重算据此知道少掉它们是有意的."""
+    cast_evidence: dict[str, CastEvidence] = field(default_factory=dict)
+    """(fork, Q336) 名字 → 各来源与资料页里列了她的证据 (``cast_evidence.build_cast_evidence``); 只用于演员表改动的依据记录, 不影响取值."""
     stills_context: StillsContext | None = None  # (fork) 下架片剧照兜底
     """聚合结束时第三段的身份核对参照, 供刮削下载完图片后的「只补剧照」回合沿用 (``stills_rescue``); 不入库."""

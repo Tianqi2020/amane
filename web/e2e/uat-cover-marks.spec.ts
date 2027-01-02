@@ -26,9 +26,13 @@ async function open(page: Page): Promise<void> {
   await settle(page);
 }
 
-const saved = (page: Page) =>
+/** 等保存设置的那次 PATCH; 给了 `contains` 就只认请求体里带它的那次 (自动保存连着几次时, 前一次的响应可能晚到). */
+const saved = (page: Page, contains?: string) =>
   page.waitForResponse(
-    (r) => r.request().method() === "PATCH" && new URL(r.url()).pathname === "/api/config",
+    (r) =>
+      r.request().method() === "PATCH" &&
+      new URL(r.url()).pathname === "/api/config" &&
+      (contains === undefined || (r.request().postData() ?? "").includes(contains)),
   );
 const item = (page: Page, key: string) => page.locator(`[data-mark="${key}"]`);
 const pick = (page: Page, key: string) =>
@@ -96,7 +100,7 @@ test("颜色、字体、只显示图标: 演员封面照着变; 手打到一半�
     .click();
   await page.getByRole("option", { name: "楷体" }).click();
   await pick(page, "actor.films");
-  const done = saved(page);
+  const done = saved(page, '"icon"');
   await editor.getByText("只图标", { exact: true }).click();
   await done;
 

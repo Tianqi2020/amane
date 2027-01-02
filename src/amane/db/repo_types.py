@@ -26,6 +26,7 @@ from ..utils.dates import normalize_calendar_date
 from .models import (
     ActorOverviewFilter,
     ActorSortField,
+    DuplicateResolution,
     FacetDedupReview,
     FacetDedupSource,
     FacetKind,
@@ -297,6 +298,8 @@ class FacetChange(BaseModel):
     item: FacetItem | None = None
     renames: list[FacetRename] = Field(default_factory=list)
     changes: list[MetadataFacetChange] = Field(default_factory=list)
+    relinked: list[MetadataFacetChange] = Field(default_factory=list)
+    """(fork) 名单 / 标签文字没变 (锁住的、按别名挂着的) 而关联行被改到合并后实体的影片; 只给撤销重建关联行用."""
     aliased: list[str] = Field(default_factory=list)
     """爬取侧分类: 写成指向目标的别名规则的来源名."""
     added_aliases: list[str] = Field(default_factory=list)
@@ -320,6 +323,8 @@ class TagTranslationChange(BaseModel):
 
     item: TagTranslation
     old: str
+    old_manual: bool = False
+    """(fork) 改动前的手改标记, 和 ``old`` 一样在写事务里读."""
     facet: FacetChange | None = None
 
 
@@ -338,12 +343,15 @@ class TagFilmRaw:
 
     metadata_id: int
     tags: list[str]
-    raw_tags: list[str]
     number: str = ""
     genre_codes: list[tuple[str, str]] = field(default_factory=list)
     """``raw.javlibrary.genre_codes``: 作品页的 (类别代码, 名字); 老数据没有这个字段时为空."""
     makers: list[str] = field(default_factory=list)
     """这部片的片商与发行商 (有值的): 标签与它们同名 (站点把厂牌写进分类) 的不是影片类型, 见 ``parsing/generated_tags.is_maker_tag``."""
+    online_raw_tags: list[str] = field(default_factory=list)
+    """(fork) 各在线来源快照里的标签原文. 不含旧 NFO 快照 (``local_nfo``): 它不能当判定依据, 这里也不提供含它的字段."""
+    source_raw_tags: list[str] = field(default_factory=list)
+    """(fork) 标签字段当前取的那一站 (``field_sources["tags"]``) 快照里的原文; 来源是旧 NFO / 手改时为空."""
 
 
 @dataclass(frozen=True)
@@ -443,7 +451,7 @@ class FacetGroupDraft(BaseModel):
     reason: str = ""
     source: FacetDedupSource
     batch_hold: str = ""
-    """(fork) 原自动合并的护栏命中 (``pruned`` / ``variant`` / ``studio`` / ``id`` / ``declined``): 非空时这组不进「建议批量确认」, 界面显示原因; 存在待审行的 ``affected['batch_hold']``."""
+    """(fork) 原自动合并的护栏命中 (``pruned`` / ``variant`` / ``studio`` / ``id`` / ``declined`` / ``readings``): 非空时这组不进「建议批量确认」, 界面显示原因; 存在待审行的 ``affected['batch_hold']``."""
     namesake: bool = False
     """(fork) 凭单人片署名投票提的 (``handlers/actor_cast_namesake.py``); 存在待审行的 ``affected[NAMESAKE_KEY]``."""
 
@@ -509,6 +517,8 @@ class MergeRecord(BaseModel):
     renamed_from: str | None = None
     """标准名是新名字时, 被改名的实体原来的名字."""
     changes: list[MetadataFacetChange] = Field(default_factory=list)
+    relinked: list[MetadataFacetChange] = Field(default_factory=list)
+    """(fork) 见 ``FacetChange.relinked``."""
     rule_changes: list[RuleChange] = Field(default_factory=list)
     added_aliases: list[str] = Field(default_factory=list)
     source_aliases: dict[str, list[str]] = Field(default_factory=dict)
@@ -746,6 +756,8 @@ class DurationFacts:
 
     runtime: int | None
     files: list[CopyFile]
+    old_nfo_runtime: bool = False
+    """(fork) 库里的标称片长只来自旧 NFO (这时 ``runtime`` 给 None)."""
 
 
 @dataclass
@@ -760,6 +772,19 @@ class DurationSyncResult:
     @property
     def cleared(self) -> int:
         return len(self.cleared_files)
+
+
+@dataclass(frozen=True)
+class DuplicateOutcome:
+    """(fork) 删文件行同时结掉的重复审核: 与删行同一事务、同一条修改记录."""
+
+    review_id: int
+    resolution: DuplicateResolution
+    label: str
+    """修改记录标题里的处理方式."""
+    path: str | None = None
+    """移进回收目录后的位置 (被拦下的文件 / 库里已有的文件), 没动的一侧为空."""
+    other_path: str | None = None
 
 
 @dataclass(frozen=True)
@@ -795,6 +820,7 @@ class MediaFileUpdates(TypedDict, total=False):
     has_external_subtitle: bool
     chinese_subtitle: bool | None
     subtitle_judgement: dict[str, object] | None
+    file_marks_pending: bool
     mosaic: Mosaic | None
 
 

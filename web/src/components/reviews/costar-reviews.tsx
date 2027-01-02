@@ -6,7 +6,6 @@ import { useUrlEnum, useUrlPage, useUrlSort } from "@/lib/url-state";
 import { useTranslation } from "react-i18next";
 import {
   adoptCostarRecordMutation,
-  decideCostarGroupMutation,
   listCostarGroupsOptions,
   listCostarGroupsQueryKey,
   listCostarRecordsOptions,
@@ -14,16 +13,19 @@ import {
   revokeCostarRecordMutation,
   unrevokeCostarRecordMutation,
 } from "@/client/@tanstack/react-query.gen";
-import type { CostarItem, CostarSortField } from "@/client/types.gen";
+import { decideCostarGroup } from "@/client/sdk.gen";
+import type { CostarGroup, CostarItem, CostarSortField } from "@/client/types.gen";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { ListPagination } from "@/components/common/list-pagination";
 import { QueryError } from "@/components/common/query-error";
 import { SortableTh } from "@/components/common/sortable-th";
 import { ExpandableFilms } from "@/components/reviews/expandable-films";
+import { CostarEvidence } from "@/components/reviews/costar-evidence";
 import { RejudgeButton } from "@/components/reviews/rejudge-button";
 import { RejudgeNote } from "@/components/reviews/rejudge-note";
 import { ReviewSuggestButtons } from "@/components/reviews/review-suggest-buttons";
 import { ReviewTabLayout } from "@/components/reviews/review-tab-layout";
+import { useUndoToast, withUndoBatch } from "@/lib/undo-toast";
 import { extractErrorMessage } from "@/lib/api-error";
 import { OriginLink } from "@/components/common/origin-link";
 
@@ -40,18 +42,25 @@ const STATUS_VALUE = {
 } as const;
 
 /** 待审共演按演员归组: 一个名字一个操作, 同名所有待审记录一起采纳或驳回. */
-function CostarGroups() {
+export function CostarGroups() {
   const { t } = useTranslation(["nfoReviews", "common"]);
   const queryClient = useQueryClient();
+  const showUndo = useUndoToast();
   const { data, error, refetch } = useQuery(listCostarGroupsOptions());
   const [page, setPage] = useState(1);
   const decide = useMutation({
-    ...decideCostarGroupMutation(),
-    onSuccess: (res) =>
-      notifications.show({
-        message: t("costars.groups.done", { num: res.records }),
-        color: "teal",
-      }),
+    mutationFn: (options: Parameters<typeof decideCostarGroup>[0]) =>
+      withUndoBatch(decideCostarGroup({ ...options, throwOnError: true })),
+    onSuccess: (res) => {
+      const skipped = res.skipped?.length ?? 0;
+      showUndo(
+        skipped > 0
+          ? t("costars.groups.doneSkipped", { num: res.records, skipped })
+          : t("costars.groups.done", { num: res.records }),
+        skipped > 0 ? "yellow" : "teal",
+        res.undoBatch,
+      );
+    },
     onError: (err) =>
       notifications.show({
         message: extractErrorMessage(err, t("common:toast.operationFailed")),
@@ -68,6 +77,11 @@ function CostarGroups() {
   }
   if (groups.length === 0) return null;
   const totalPages = Math.ceil(groups.length / GROUP_PAGE_SIZE);
+  // 只处理这一组此刻列出的记录: 列表刷新后新进的待审不会被带上.
+  const decideGroup = (group: CostarGroup, action: "adopt" | "revoke") =>
+    decide.mutate({
+      body: { name: group.name, action, record_ids: group.films.map((film) => film.record_id) },
+    });
   // 只让被点的那一组转圈.
   const pendingName = decide.isPending ? decide.variables?.body.name : undefined;
   return (
@@ -98,7 +112,7 @@ function CostarGroups() {
               variant="default"
               loading={pendingName === group.name}
               disabled={decide.isPending}
-              onClick={() => decide.mutate({ body: { name: group.name, action: "adopt" } })}
+              onClick={() => decideGroup(group, "adopt")}
             >
               {t("costars.groups.adoptAll")}
             </Button>
@@ -108,7 +122,7 @@ function CostarGroups() {
               color="gray"
               loading={pendingName === group.name}
               disabled={decide.isPending}
-              onClick={() => decide.mutate({ body: { name: group.name, action: "revoke" } })}
+              onClick={() => decideGroup(group, "revoke")}
             >
               {t("costars.groups.revokeAll")}
             </Button>
@@ -370,6 +384,7 @@ export function CostarReviews({ film }: { film?: number }) {
                       {item.basis}
                     </Text>
                   )}
+                  <CostarEvidence item={item} />
                 </Table.Td>
                 <Table.Td>{actions(item)}</Table.Td>
               </Table.Tr>

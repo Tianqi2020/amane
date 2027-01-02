@@ -27,7 +27,7 @@ _SLACK = timedelta(minutes=5)
 """115 的时刻与本机时钟的容差."""
 _COPY_NUMBER = re.compile(r"\(\d{1,3}\)(?=\.[^.]*$|$)")
 """115 给同名的新副本加的编号."""
-_COPY_SHOWS_WITHIN = timedelta(minutes=1)
+COPY_SHOWS_WITHIN = timedelta(minutes=1)
 """复制发出后这么久目标里仍没有, 才算没做成 (115 的副本不一定马上列得到)."""
 
 
@@ -177,7 +177,7 @@ async def settle(
         return Verdict(None, f"现在叫 {entry.name}")
     if op.kind == Cloud115OpKind.COPY:
         verdict = await _copied(drive, op, indexed)
-        wait = min(_COPY_SHOWS_WITHIN - (now() - as_utc(op.created_at)), _COPY_SHOWS_WITHIN)
+        wait = min(COPY_SHOWS_WITHIN - (now() - as_utc(op.created_at)), COPY_SHOWS_WITHIN)
         if verdict.done is False and wait > timedelta(0):  # 刚发出就重启的: 等满时间再看一次, 免得多复制一份
             await sleep(wait.total_seconds())
             verdict = await _copied(drive, op, indexed)

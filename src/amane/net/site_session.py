@@ -47,6 +47,7 @@ import structlog
 
 from .. import failures  # (fork)
 from ..account_keys import ACCOUNT_SEP, SITES_WITH_ACCOUNTS, account_key, split_account_key  # (fork) 多账号
+from ..utils.replace import write_via_unique_tmp  # (fork)
 from .cookie_import import registered_domain
 
 if TYPE_CHECKING:
@@ -66,7 +67,7 @@ WEAK_LIMIT = 3
 """弱信号 (页面里的「未登录」标记) 在本进程没见过「已登录」时, 连续这么多次才熔断."""
 
 last_send_seq: ContextVar[int | None] = ContextVar("site_session_last_send_seq", default=None)
-"""当前任务里最近一次真正发出的请求的序号 (``WebClient`` 占到并发名额、取完许可、合并完 cookie 后才领): 登录信号带它, 序号不大于
+"""当前任务里最近一次真正发出的请求的序号 (``WebClient`` 占到并发名额、取完许可后、合并 cookie 之前领): 登录信号带它, 序号不大于
 ``login_floor`` (重置 / 解除熔断之前发出的) 的忽略; 抓取开始时清成 ``None``."""
 
 CIRCUIT_OPEN_DETAIL = "circuit_open"
@@ -76,9 +77,10 @@ ACCOUNT_SUSPENDED_DETAIL = "account_suspended"
 """账号停用期间被跳过的刮削 (outcome ``account_suspended``); 到期后探测请求又撞到停用页时 detail 是 ``suspended`` (真的请求了, 算失败)."""
 
 BUDGET_EXHAUSTED_DETAIL = "budget_exhausted"
+"""请求预算 (每小时 / 每天上限) 用完而被跳过的刮削 (outcome ``rate_limited``)."""
+
 BACKFILL_SHARE_DETAIL = "backfill_share"
 """缺项补问自己的份额用完: 同样没发请求, 但不是站点预算用完, 「预算恢复后补抓」不认它."""
-"""请求预算 (每小时 / 每天上限) 用完而被跳过的刮削 (outcome ``rate_limited``)."""
 
 SKIP_DETAILS = frozenset(
     {CIRCUIT_OPEN_DETAIL, ACCOUNT_SUSPENDED_DETAIL, BUDGET_EXHAUSTED_DETAIL, BACKFILL_SHARE_DETAIL}
@@ -86,11 +88,11 @@ SKIP_DETAILS = frozenset(
 """outcome 的 detail 是这些之一 = 这次没发请求: 不算失败, 库里的快照原样保留, 聚合按「冻结」处理 (见 ``aggregate.engine``)."""
 
 DEFAULT_SUSPEND_SECONDS = 24 * 3600
+"""停用页没写 (或没解析出) 恢复时间时按这么久算."""
 MAX_SUSPEND_SECONDS = 7 * 24 * 3600
 """页面写的恢复时间最多信到这么远 (解析错 / 页面里别处的日期不能把一个站停上几年)."""
 PAST_SUSPEND_SECONDS = 3600
 """页面写的恢复时间已经过去 (服务器时区解析偏差 / 时钟差): 1 小时后放一个探测去看看."""
-"""停用页没写 (或没解析出) 恢复时间时按这么久算."""
 
 PROBE_TIMEOUT = 300.0
 """到期后放行的那个探测请求, 这么久还没结束就当它丢了, 允许下一个来探测."""
@@ -113,7 +115,7 @@ _BACKFILL_SHARE: ContextVar[dict[str, int] | None] = ContextVar("backfill_share"
 
 
 @contextmanager
-def backfill_share_scope(shares: dict[str, int]):
+def backfill_share_scope(shares: dict[str, int]) -> Generator[None]:
     token = _BACKFILL_SHARE.set(dict(shares) or None)
     try:
         yield
@@ -812,7 +814,9 @@ class SessionStore:
         try:
             path.replace(target)
         except OSError as exc:
-            logger.warning("site state file unreadable and could not be set aside, starting empty", path=str(path))
+            logger.warning(
+                "site state file unreadable and could not be set aside, starting empty", path=str(path), exc_info=True
+            )
             failures.note("site_state_broken", title, exc, threshold=1, hint="如有账号被停用过, 请先别大量刮削")
             return
         logger.warning("site state file unreadable, set aside and starting empty", path=str(path), kept=str(target))
@@ -857,12 +861,11 @@ class SessionStore:
             else:
                 merged.pop(site, None)
         self._state = merged
-        tmp = self._state_path.with_name(self._state_path.name + ".tmp")
         try:
             with failures.watch("site_state_save", "站点状态存不下, 重启后额度与停用记录会丢"):
-                self._state_path.parent.mkdir(parents=True, exist_ok=True)
-                tmp.write_text(json.dumps({"sites": merged}, ensure_ascii=False), encoding="utf-8")
-                tmp.replace(self._state_path)
+                write_via_unique_tmp(
+                    self._state_path, json.dumps({"sites": merged}, ensure_ascii=False).encode("utf-8")
+                )
         except OSError as exc:
             logger.warning("persisting site state failed", error=type(exc).__name__)
 

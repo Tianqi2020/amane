@@ -57,8 +57,9 @@ async def settle[R](
             warned = True
             logger.warning("cancelled but still waiting for a write to finish", what=what, at=_caller())
     if cancelled is not None:
-        if not task.cancelled():
-            task.exception()  # 已按取消抛出, 标记异常取过
+        if not task.cancelled() and (failed := task.exception()) is not None:
+            # (fork, Q610) 按取消抛出, 这里不记就再没有地方看得到了
+            logger.warning("write failed after cancel", what=what, at=_caller(), exc_info=failed)
         raise cancelled
     return task.result()
 
@@ -70,6 +71,26 @@ async def settle_before_cancel[R](write: Coroutine[Any, Any, R], *, what: str | 
         return await settle(asyncio.ensure_future(write), stop.set, what=what)
     finally:
         _stops.reset(token)
+
+
+async def finish_despite_cancel[R](write: Coroutine[Any, Any, R], on_dropped: Callable[[], object] | None = None) -> R:
+    """(fork, Q610) 不可打断的最后一段: 这期间来的取消等它做完后作罢 —— 做成了就照常返回结果 (任务按完成记, 不报「已取消」).
+
+    不置 ``stop_requested``: 这一段必须整段做完. 做失败时照 ``settle`` 抛取消.
+    作罢时记一行日志并调 ``on_dropped``, 让调用方告诉用户取消来晚了."""
+    task = asyncio.ensure_future(write)
+    try:
+        return await settle(task)
+    except asyncio.CancelledError:
+        if not task.done() or task.cancelled() or task.exception() is not None:
+            raise
+        current = asyncio.current_task()
+        while current is not None and current.cancelling():
+            current.uncancel()
+        logger.info("cancel came too late, the last step was already done", at=_caller())
+        if on_dropped is not None:
+            on_dropped()
+        return task.result()
 
 
 class write_in_thread[**P, R](in_thread[P, R]):

@@ -18,6 +18,7 @@ from amane.aggregate.birthday_slip import (
     days_apart,
     outnumbering_sites,
     pooled_days,
+    shifted_birthday,
     slipped_placeholders,
     widest_backed,
 )
@@ -110,7 +111,9 @@ def test_slipped_placeholders(birthdays: dict[str, str | None], expected: dict[s
             "1990-01-19",
             id="两边都有常早一天的站",
         ),
-        pytest.param({"1990-01-18": ["xslist"], "1990-01-19": ["wikipedia"]}, "1990-01-19", id="xslist整站早一天"),
+        pytest.param(  # (fork, Q538) xslist 进计票前已先挪过一天 (``shifted_birthday``), 这里不再挪第二次
+            {"1990-01-18": ["xslist"], "1990-01-19": ["wikipedia"]}, "1990-01-18", id="xslist已先挪过"
+        ),
         pytest.param({}, "1990-01-18", id="没有站给出"),
         pytest.param({"1990-00-00": ["minnano", "avbase"]}, "1990-01-18", id="不完整的日期不算"),
     ],
@@ -461,3 +464,17 @@ def test_relayed_page_does_not_settle_the_birthday_alone(
         tiers=DEFAULT_BIRTHDAY_TIERS,
     ).votes["birthday"]
     assert vote.winner == expected
+
+
+@pytest.mark.parametrize(
+    ("site", "value", "expected"),
+    [
+        ("xslist", "1990-01-18", "1990-01-19"),
+        ("xslist", "1990-12-31", "1991-01-01"),
+        ("xslist", "1990-00-00", "1990-00-00"),
+        ("xslist", None, None),
+        ("javstash", "1990-01-18", "1990-01-18"),
+    ],
+)
+def test_q538_shifted_birthday(site: str, value: str | None, expected: str | None) -> None:
+    assert shifted_birthday(site, value) == expected

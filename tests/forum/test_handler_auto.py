@@ -12,9 +12,12 @@ import structlog
 from amane.config import ForumConfig, HotSettings
 from amane.db.models import TaskType
 from amane.db.repos import TrackingRow
+from amane.downloads.service import DownloadService
+from amane.enums import ForumWindowMode
 from amane.forum.auto import ForumAuto, next_run_at
 from amane.forum.errors import StopReason
 from amane.forum.hub import ForumHub
+from amane.forum.offscreen import launch_blocker
 from amane.forum.plan import BEIJING, ORIGIN_MANUAL
 from amane.forum.state import LoginStatus
 from amane.handlers.forum_search import ForumSearchHandler
@@ -42,8 +45,14 @@ def _handler(
     repo: Repository, tmp_path: Path, gateway: FakeGateway, *, enabled: bool = True
 ) -> tuple[ForumSearchHandler, ForumHub]:
     hub = ForumHub(tmp_path)
+    hot = _hot(enabled=enabled)
     handler = ForumSearchHandler(
-        repo, _hot(enabled=enabled), hub, data_dir=tmp_path, gateway_factory=lambda _cfg: gateway
+        repo,
+        hot,
+        hub,
+        data_dir=tmp_path,
+        gateway_factory=lambda _cfg: gateway,
+        reconcile=DownloadService(repo, lambda: hot.forum).reconcile,
     )
     return handler, hub
 
@@ -195,7 +204,14 @@ async def test_zero_daily_limit_skips_without_any_request(repo: Repository, tmp_
     hot = HotSettings()
     hot.forum = ForumConfig(enabled=True, **LENIENT, daily_limit_per_board=0)
     hub = ForumHub(tmp_path)
-    handler = ForumSearchHandler(repo, hot, hub, data_dir=tmp_path, gateway_factory=lambda _cfg: gateway)
+    handler = ForumSearchHandler(
+        repo,
+        hot,
+        hub,
+        data_dir=tmp_path,
+        gateway_factory=lambda _cfg: gateway,
+        reconcile=DownloadService(repo, lambda: hot.forum).reconcile,
+    )
     await _add(repo, "AAA-001")
     res = await handler.handle(ForumSearchPayload())
     assert res.success and res.result is not None and res.result.skipped
@@ -482,3 +498,151 @@ async def test_daily_restarts_do_not_hide_the_24_hour_warning(repo: Repository, 
     with structlog.testing.capture_logs() as logs:
         hub.defer_retry(t0 + 2 * day + timedelta(minutes=10))
     assert [entry for entry in logs if entry["log_level"] == "warning"]
+
+
+@pytest.mark.asyncio
+async def test_auto_keeps_the_session_alive(repo: Repository, tmp_path: Path) -> None:
+    """Q588: 登录着且超过设定时间没用过论坛时排一次续登录任务; 0 = 不续; 没登录不续."""
+    hub = ForumHub(tmp_path)
+    hot = _hot()
+    hot.forum.cron = "0 0 1 1 *"
+    auto = ForumAuto(repo, _Config(hot), hub, lambda _cfg: None)  # type: ignore[arg-type]
+    now = datetime(2026, 3, 2, 12, tzinfo=UTC)
+    assert await auto.tick(now) is None  # 没登录过
+    hub.state.mark_logged_in(now.timestamp())
+    assert await auto.tick(now + timedelta(hours=11)) is None
+    hot.forum.keepalive_hours = 0
+    assert await auto.tick(now + timedelta(hours=13)) is None
+    hot.forum.keepalive_hours = 12
+    assert await auto.tick(now + timedelta(hours=13)) is not None
+    assert [t.payload["keepalive"] for t in await _tasks(repo)] == [True]
+
+
+@pytest.mark.asyncio
+async def test_keepalive_run_only_opens_the_member_page(repo: Repository, tmp_path: Path) -> None:
+    calls: list[str] = []
+
+    class Gateway:
+        async def fetch_wallet(self) -> None:
+            calls.append("wallet")
+
+        async def aclose(self) -> None:
+            calls.append("close")
+
+    handler, hub = _handler(repo, tmp_path, Gateway())  # type: ignore[arg-type]
+    result = await handler.handle(ForumSearchPayload(keepalive=True))
+
+    assert result.success and calls == ["wallet", "close"]
+    assert hub.state.get().visited_at is not None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("mode", [ForumWindowMode.OFFSCREEN, ForumWindowMode.VISIBLE])
+async def test_keepalive_waits_until_the_user_has_left(repo: Repository, tmp_path: Path, mode: ForumWindowMode) -> None:
+    """Q588: 搜索默认不等离开电脑, 续登录要等够 ``keepalive_idle_minutes``; 重试间隔按设置."""
+    hub = ForumHub(tmp_path)
+    hot = _hot()
+    hot.forum.cron = "0 0 1 1 *"
+    hot.forum.window_mode = mode
+    assert hot.forum.idle_minutes == 0
+    idle = 0.0
+
+    def blocker(cfg: ForumConfig) -> StopReason | None:
+        return launch_blocker(
+            cfg.window_mode, cfg.idle_minutes, platform="win32", idle_seconds=lambda: idle, state=lambda: "ok"
+        )
+
+    auto = ForumAuto(repo, _Config(hot), hub, blocker)  # type: ignore[arg-type]
+    now = datetime(2026, 3, 2, 12, tzinfo=UTC)
+    assert await auto.tick(now) is None
+    hub.state.mark_logged_in(now.timestamp())
+    later = now + timedelta(hours=25)
+    idle = 9 * 60
+    assert await auto.tick(later) is None and not await _tasks(repo)
+    idle = 10 * 60
+    assert await auto.tick(later) is not None
+    for task in await _tasks(repo):
+        await repo.delete_task(task.id)
+    hot.forum.keepalive_retry_minutes = 30
+    assert await auto.tick(later + timedelta(minutes=29)) is None
+    assert await auto.tick(later + timedelta(minutes=30)) is not None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_keepalive_browser_checks_idle_time_again(repo: Repository, tmp_path: Path) -> None:
+    """Q588: 任务开跑时按续登录的离开时长开浏览器 (排队期间用户可能回来了)."""
+    seen: list[ForumConfig] = []
+    hot = _hot()
+    hot.forum.window_mode = ForumWindowMode.VISIBLE
+
+    def factory(cfg: ForumConfig) -> FakeGateway:
+        seen.append(cfg)
+        return FakeGateway()
+
+    handler = ForumSearchHandler(
+        repo,
+        hot,
+        ForumHub(tmp_path),
+        data_dir=tmp_path,
+        gateway_factory=factory,
+        reconcile=DownloadService(repo, lambda: hot.forum).reconcile,
+    )
+    await handler.handle(ForumSearchPayload(keepalive=True))
+
+    assert [(c.idle_minutes, c.window_mode) for c in seen] == [(10, ForumWindowMode.OFFSCREEN)]
+
+
+async def _queue_keepalive(repo: Repository, hot: HotSettings, hub: ForumHub) -> tuple[ForumAuto, datetime]:
+    """定时 04:00; 前一天登录过, 03:00 先排上一条续登录."""
+    hot.forum.cron = "0 4 * * *"
+    auto = ForumAuto(repo, _Config(hot), hub, lambda _cfg: None)  # type: ignore[arg-type]
+    hub.state.mark_logged_in(datetime(2026, 3, 1, 1, tzinfo=UTC).timestamp())
+    assert await auto.tick(datetime(2026, 3, 2, 3, tzinfo=UTC)) is not None
+    assert [t.payload["keepalive"] for t in await _tasks(repo)] == [True]
+    return auto, datetime(2026, 3, 2, 4, 1, tzinfo=UTC)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_scheduled_search_replaces_a_queued_keepalive(repo: Repository, tmp_path: Path) -> None:
+    hot = _hot()
+    auto, due = await _queue_keepalive(repo, hot, ForumHub(tmp_path))
+    hot.worker.held_types = [TaskType.FORUM_SEARCH]  # 排上之后才扣住
+    assert await auto.tick(due) is not None
+    assert [t.payload["keepalive"] for t in await _tasks(repo)] == [False]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_scheduled_search_waits_behind_a_running_keepalive(repo: Repository, tmp_path: Path) -> None:
+    auto, due = await _queue_keepalive(repo, _hot(), ForumHub(tmp_path))
+    assert await repo.claim_next_task() is not None
+    assert await auto.tick(due) is not None
+    assert sorted((t.status, t.payload["keepalive"]) for t in await _tasks(repo)) == [
+        ("queued", False),
+        ("running", True),
+    ]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_no_keepalive_while_forum_tasks_are_held(repo: Repository, tmp_path: Path) -> None:
+    hub = ForumHub(tmp_path)
+    hot = _hot()
+    hot.forum.cron = "0 4 * * *"
+    hot.worker.held_types = [TaskType.FORUM_SEARCH]
+    auto = ForumAuto(repo, _Config(hot), hub, lambda _cfg: None)  # type: ignore[arg-type]
+    hub.state.mark_logged_in(datetime(2026, 3, 1, 1, tzinfo=UTC).timestamp())
+    assert await auto.tick(datetime(2026, 3, 2, 3, tzinfo=UTC)) is None and not await _tasks(repo)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_local_cron_fires_at_local_time(repo: Repository, tmp_path: Path) -> None:
+    """Q583 ④: ``cron_local`` 开时 04:00 是本机的 04:00."""
+    hot = _hot()
+    hot.forum.cron = "0 4 * * *"
+    hot.forum.cron_local = True
+    auto = ForumAuto(repo, _Config(hot), ForumHub(tmp_path), lambda _cfg: None)  # type: ignore[arg-type]
+    now = datetime(2026, 3, 2, 12, tzinfo=UTC)
+    due = next_run_at(hot.forum.cron, now, True)
+    assert (due.astimezone().hour, due.astimezone().minute) == (4, 0)
+    assert await auto.tick(now) is None
+    assert await auto.tick(due - timedelta(seconds=1)) is None
+    assert await auto.tick(due) is not None

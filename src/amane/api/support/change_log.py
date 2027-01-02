@@ -2,9 +2,9 @@
 
 from fastapi import Request
 
-from ...operator_context import classify
+from ..ui_session import request_operator
 
 
 def request_actor(request: Request) -> str:
     """取值见 ``amane.operator_context``."""
-    return classify(request.headers)
+    return request_operator(request)

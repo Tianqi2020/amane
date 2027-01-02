@@ -75,3 +75,38 @@ async def test_waiting_english_does_not_block_japanese_or_leak_counts() -> None:
     await asyncio.wait_for(_job(switch, "J2", True, 0.0, log), timeout=LOAD_TOLERANT_TIMEOUT)
     assert log == ["+J1", "-J1", "+J2", "-J2"]
     assert switch.active is True
+
+
+@pytest.mark.asyncio
+async def test_japanese_is_not_starved_by_english_arriving_after_it() -> None:
+    """英译前后交叠地不断来: 日文请求只等比它先来的, 后来的英译排到它后面."""
+    switch = ModelSwitch(idle_seconds=U)
+    log: list[str] = []
+
+    async def delayed(name: str, primary: bool, delay: float) -> None:
+        await asyncio.sleep(delay * U)
+        await _job(switch, name, primary, 2 * U, log)
+
+    english = [delayed(f"E{i}", False, i) for i in range(20)]
+    await asyncio.wait_for(asyncio.gather(*english, delayed("J", True, 1.5)), timeout=LOAD_TOLERANT_TIMEOUT)
+    order = [entry[1:] for entry in log if entry.startswith("+")]
+    assert order.index("J") <= 5
+    assert len(order) == 21
+
+
+@pytest.mark.asyncio
+async def test_cancelled_japanese_releases_the_english_behind_it() -> None:
+    switch = ModelSwitch(idle_seconds=0)
+    log: list[str] = []
+    first = asyncio.create_task(_job(switch, "E1", False, 5 * U, log))
+    await asyncio.sleep(U)
+    japanese = asyncio.create_task(_job(switch, "J1", True, 0, log))
+    await asyncio.sleep(U)
+    second = asyncio.create_task(_job(switch, "E2", False, 0, log))
+    await asyncio.sleep(U)
+    japanese.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await japanese
+    await asyncio.wait_for(second, timeout=LOAD_TOLERANT_TIMEOUT)
+    assert "+E2" in log and "-E1" not in log  # E1 还在跑时 E2 就做完了
+    await first

@@ -48,7 +48,13 @@ import { QueryError } from "@/components/common/query-error";
 import { useCloud115Status, useCloud115Tasks, useRefreshCloud115 } from "./use-cloud115";
 
 const PAGE_SIZE = 50;
-const SORT_FIELDS = ["folder", "files"] as const satisfies readonly Cloud115SourceSortField[];
+const SORT_FIELDS = [
+  "folder",
+  "files",
+  "recognized", // (fork)
+  "source",
+  "transcoded",
+] as const satisfies readonly Cloud115SourceSortField[];
 
 /** 「来源」页看全部文件夹, 还是只看里面有定不了来源的. */
 export const CLOUD115_SOURCE_SHOWS = ["all", "undecided"] as const;
@@ -183,9 +189,9 @@ export function Cloud115SourcesTab() {
                 <Table.Tr>
                   <SortableTh field="folder" label={t("sources.folder")} {...sort} />
                   <SortableTh field="files" label={t("sources.files")} {...sort} ta="right" />
-                  <Table.Th style={{ whiteSpace: "nowrap" }}>{t("sources.recognized")}</Table.Th>
-                  <Table.Th style={{ whiteSpace: "nowrap" }}>{t("sources.source")}</Table.Th>
-                  <Table.Th style={{ whiteSpace: "nowrap" }}>{t("sources.transcoded")}</Table.Th>
+                  <SortableTh field="recognized" label={t("sources.recognized")} {...sort} />
+                  <SortableTh field="source" label={t("sources.source")} {...sort} />
+                  <SortableTh field="transcoded" label={t("sources.transcoded")} {...sort} />
                   <Table.Th />
                 </Table.Tr>
               </Table.Thead>
@@ -196,7 +202,8 @@ export function Cloud115SourcesTab() {
                     row={row}
                     own={row.path === folder}
                     choices={data.choices}
-                    saving={save.isPending}
+                    // (fork) 整张规则表一起存: 重取回来之前再改会盖掉上一笔.
+                    saving={save.isPending || query.isFetching}
                     canScan={canScan && !scan.isPending}
                     onEnter={() => enter(row.path)}
                     onRule={setRule}

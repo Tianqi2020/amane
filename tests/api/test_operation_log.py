@@ -10,11 +10,12 @@ from httpx2 import ASGITransport, AsyncClient
 
 from amane.api import middleware
 from amane.api.routes import API_PREFIX
+from amane.api.ui_session import HEADER_TOKEN
 from amane.db.repository import Repository
+from tests.api.conftest import as_script, ui_headers
 from tests.api.test_auth import TOKEN, make_token_app
 from tests.helpers import LOAD_TOLERANT_TIMEOUT
 
-_UI = {"Origin": "http://test"}
 _APPROVAL = "go ahead and add it"
 _NAMED = {"X-Amane-Operator": "sync-script", "X-Amane-Approval": quote(_APPROVAL)}
 _SECRET = "do-not-store-this"
@@ -35,12 +36,13 @@ async def _kept(repo: Repository) -> dict[str, str | None]:
 async def test_every_write_is_logged_with_its_operator_and_without_content(
     client: AsyncClient, repo: Repository
 ) -> None:
-    del client.headers["Origin"]  # 夹具默认按界面发; 这里要看脚本
+    ui = {name: client.headers[name] for name in ("Cookie", HEADER_TOKEN)}
+    as_script(client)  # 夹具默认按界面发; 这里要看脚本
     # 脚本不带头: api, 不能记成 ui (用不限人工的接口)
     assert (await client.post("tasks/worker/pause")).status_code == 200
-    await _keep(client, "写法乙", _UI)
+    await _keep(client, "写法乙", ui)
     await _keep(client, "写法丙", _NAMED)
-    assert (await client.patch("tag-translations/999999", json={"translated": "x"}, headers=_UI)).status_code == 404
+    assert (await client.patch("tag-translations/999999", json={"translated": "x"}, headers=ui)).status_code == 404
     assert (await client.get("genres/changes")).status_code == 200  # 读请求不记
 
     assert await _kept(repo) == {"写法乙": "ui", "写法丙": "api:sync-script"}
@@ -70,9 +72,12 @@ async def test_failed_log_write_does_not_block_the_request(
     async def broken(_row: object) -> None:
         raise RuntimeError("disk full")
 
+    lost: list[str] = []
     monkeypatch.setattr(repo, "add_operation", broken)
-    await _keep(client, "写法甲", _UI)
+    monkeypatch.setattr(middleware.failures, "lost", lambda key, _title, _error: lost.append(key))
+    await _keep(client, "写法甲", {})
     assert await _kept(repo) == {"写法甲": "ui"}
+    assert lost == ["operation_log"]  # (fork, Q404) 进告警栏, 不只写日志
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -85,7 +90,7 @@ async def test_requests_rejected_before_authentication_are_not_logged(tmp_path: 
             assert (await far.put("genres/mappings", json=body)).status_code == 403
         async with AsyncClient(transport=ASGITransport(app=app), base_url=f"http://test{API_PREFIX}/") as near:
             assert (await near.put("genres/mappings", json=body)).status_code == 401
-            auth = {"Authorization": f"Bearer {TOKEN}", **_UI}
+            auth = {"Authorization": f"Bearer {TOKEN}", **await ui_headers(app)}
             assert (await near.put("genres/mappings", json={}, headers=auth)).status_code == 422
             assert (
                 await near.patch("tag-translations/999999", json={"translated": "x"}, headers=auth)
@@ -119,7 +124,7 @@ async def test_a_raising_request_does_not_wait_for_a_stuck_log_write(
     monkeypatch.setattr(app.state.runtime.worker, "set_paused", boom)
     monkeypatch.setattr(middleware, "_FAILED_LOG_WAIT", 0.05)
     transport = ASGITransport(app=app, raise_app_exceptions=False)
-    async with AsyncClient(transport=transport, base_url=f"http://test{API_PREFIX}/", headers=_UI) as quiet:
+    async with AsyncClient(transport=transport, base_url=f"http://test{API_PREFIX}/") as quiet:
         # ``release`` 之前写库永远写不完, 能返回就说明没等它; 时限只防挂死
         resp = await asyncio.wait_for(quiet.post("tasks/worker/pause"), timeout=LOAD_TOLERANT_TIMEOUT)
     release.set()

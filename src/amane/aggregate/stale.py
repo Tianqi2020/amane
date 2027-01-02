@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from ..crawlers.models import MediaMetadata
 from ..net.errors import BROWSER_PAUSED_DETAIL
 from ..observability.models import SiteOutcomeKind, SiteOutcomeRecord
 
@@ -133,8 +134,9 @@ def is_stale(snapshot: object) -> bool:
 
 
 NARROWED_REASON = "nfo_narrowed"
-"""窄化重聚合丢掉的站的排除理由 (旧 NFO 与几个站一致、这些站与它们判为不同片; 没有逐维冲突, 理由只能是这个). 这是大模型身份裁决的结果,
-离线重判 (``engine.rejudge_identity_marks``) 不能去掉它: 站级核对重算不出这个判断."""
+"""窄化重聚合丢掉的站的排除理由 (旧 NFO 与几个站一致、这些站与它们判为不同片; 没有逐维冲突, 理由只能是这个). 现行代码不再写这种标记,
+只有旧库里留下的. (fork) 依据里掺了旧 NFO (清单 A-16: 不能决定是不是同一部), 按旧 NFO 证人标记处理: 离线重判时去掉、只按站与站之间重新核对,
+不拿它挡回重判结果 (``identity.is_nfo_witness_mark``)."""
 
 IDENTITY_DEMOTED = "demoted"
 """``_identity.state`` 的取值之一: 同作品、不同商品的站 (片长与文件差很远): 站点数据当证据照常用, 但商品字段不取; 缓存模式重新请求."""
@@ -214,8 +216,6 @@ def release_identity_marks(
 
     默认不动被排除 (``excluded``) 的快照; ``include_excluded`` 时一并放行 (用户选「是网上那部」: 被文件证据排除的站也算支持方).
     """
-    from .identity import site_dims  # 延后导入: identity 不依赖本模块, 但这里只在放行时才需要
-
     targets = {
         key
         for key, snap in raw.items()
@@ -226,14 +226,14 @@ def release_identity_marks(
             or not (isinstance(snap.get(IDENTITY_MARK), Mapping) and snap[IDENTITY_MARK].get("state") == "excluded")
         )
     }
-    from ..crawlers.models import MediaMetadata
-
     items: list[tuple[str, MediaMetadata | None]] = []
     for key in sorted(targets):
         try:
             items.append((key, MediaMetadata.model_validate(raw[key])))
         except ValueError:
             continue
+    from .identity import site_dims  # 延后导入: identity 顶层引用本模块的 NARROWED_REASON, 这里顶层导入会循环
+
     prints = site_dims(items)
     out: dict[str, Any] = {}
     for key, snap in raw.items():
@@ -351,7 +351,8 @@ class StalePlan:
     retained_sites: Collection[str] = ()
     """本次重新请求失败、聚合退回使用旧快照的节点键: 库里的旧快照内容与内部键整份保留, ``_stale`` 换成本次的 ``marks``."""
     frozen_sites: Collection[str] = ()
-    """这次没发请求的站名 (只补抓别的站 / 登录熔断跳过): 库里这些站的快照整份原样保留, 不打标记、不改 ``_stale``."""
+    """这次没发请求的站名 (只补抓别的站 / 登录熔断跳过 / 兜底没触发): 库里这些站的快照整份原样保留, 不打标记、不改 ``_stale``.
+    (fork, Q329) 例外: 原因是 ``not_fetched`` 的标记撤掉 — 没发请求不说明快照旧了, 这种标记是以前把没请求的站当成没取到时打的."""
     exempt_sites: Collection[str] = ()
     """没有明确标记时不打默认标记的站名 (如 ``local_nfo``: 不带文件的刮削没去读 NFO, 它的快照保持原样)."""
     rejudged_sites: Collection[str] = ()
@@ -406,11 +407,11 @@ def merge_raw_keep_stale(kept: Mapping[str, Any], incoming: Mapping[str, Any], p
             base = {**snap, **(incoming.get(key) or {})}
             if key in rejudged and key in incoming and IDENTITY_MARK not in incoming[key]:
                 # (fork) 离线重判判为可用、聚合用了它: 不能留着旧的排除 / 搁置标记, 否则字段取自「被排除的站」, 来源追溯自相矛盾.
-                # 没重判的 (存疑快照照常当证据用、大模型窄化的标记) 副本同样不带标记, 旧标记得原样留着.
+                # 没重判的 (存疑快照照常当证据用) 副本同样不带标记, 旧标记得原样留着.
                 base.pop(IDENTITY_MARK, None)
             if key in frozen_keys:
                 # 没发请求: 本次身份核对叠上来的内容 (``_identity`` / ``_rescue`` 等) 照常生效, 但 ``_stale`` 连原因与时间都不动.
-                if STALE_MARK in snap:
+                if STALE_MARK in snap and stale_reason(snap) != REASON_NOT_FETCHED:  # (fork, Q329)
                     base[STALE_MARK] = snap[STALE_MARK]
                 else:
                     base.pop(STALE_MARK, None)

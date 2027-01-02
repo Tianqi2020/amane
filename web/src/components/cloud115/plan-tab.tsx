@@ -29,7 +29,7 @@ import { useSearchUpdater, useUrlEnum, useUrlPage, useUrlSort } from "@/lib/url-
 import { formatFileSize } from "@/lib/utils";
 import { useStoppedLabel } from "./format";
 import { QueryError } from "@/components/common/query-error";
-import { useCloud115Status, useCloud115Tasks } from "./use-cloud115";
+import { useCloud115Status, useCloud115Tasks, useRefreshCloud115 } from "./use-cloud115";
 
 const PAGE_SIZE = 50;
 const SORT_FIELDS = ["file", "result", "size"] as const satisfies readonly Cloud115PlanSortField[];
@@ -95,9 +95,11 @@ export function Cloud115PlanTab() {
       <ExecutePanel
         counts={data.counts}
         sizes={data.sizes}
+        digests={data.digests ?? {}}
         loggedIn={status.data?.login != null}
         busy={status.data?.scanning === true || status.data?.applying === true}
-        applying={status.data?.applying === true}
+        applying={status.data?.applying === true && status.data?.apply_held !== true}
+        held={status.data?.apply_held === true}
       />
       <TabToolbar
         start={
@@ -114,6 +116,11 @@ export function Cloud115PlanTab() {
             {(data.counts.copied ?? 0) > 0 && (
               <Text size="sm" c="dimmed">
                 {t("plan.copied", { count: data.counts.copied ?? 0 })}
+              </Text>
+            )}
+            {(data.counts.key_held ?? 0) > 0 && (
+              <Text size="sm" c="orange">
+                {t("plan.keyHeld", { count: data.counts.key_held ?? 0 })}
               </Text>
             )}
             {(data.counts.unreturned ?? 0) > 0 && (
@@ -236,21 +243,28 @@ function PlanRow({ item }: { item: Cloud115PlanItem }) {
 function ExecutePanel({
   counts,
   sizes,
+  digests,
   loggedIn,
   busy,
   applying,
+  held,
 }: {
   counts: Record<string, number>;
   sizes: Record<string, number>;
+  /** 这一份清单各类的摘要: 执行时带回, 后端按它核对用户看到的是不是现在的清单. */
+  digests: Record<string, string>;
   loggedIn: boolean;
   busy: boolean;
   applying: boolean;
+  /** (fork, Q620) 整理排着队但被挡住, 没有在跑. */
+  held: boolean;
 }) {
   const { t } = useTranslation("cloud115");
   const stoppedLabel = useStoppedLabel();
   const status = useCloud115Status();
   const { data: config } = useConfig();
   const { apply } = useCloud115Tasks();
+  const refresh = useRefreshCloud115();
   const [picked, setPicked] = useState<Cloud115PlanKind[]>([]);
   const [untilDone, setUntilDone] = useState(false);
   const available = CLOUD115_PLAN_KINDS.filter((kind) => (counts[kind] ?? 0) > 0);
@@ -258,6 +272,8 @@ function ExecutePanel({
   const kinds = available.filter((kind) => picked.includes(kind));
   const last = status.data?.last_apply;
   const run = () => {
+    // 点按钮这一刻看到的摘要; 确认框开着时清单重取了也不换
+    const seen = Object.fromEntries(kinds.map((kind) => [kind, digests[kind] ?? ""]));
     void confirm({
       title: t("plan.executeTitle"),
       message: (
@@ -285,7 +301,8 @@ function ExecutePanel({
       confirmLabel: t("plan.execute"),
       danger: kinds.some((kind) => kind === "junk" || kind === "identical"),
     }).then((ok) => {
-      if (ok) apply.mutate({ body: { kinds, until_done: untilDone } });
+      // 失败多半是清单变了 (409): 重取一遍给用户看
+      if (ok) apply.mutate({ body: { kinds, until_done: untilDone, seen } }, { onError: refresh });
     });
   };
   return (
@@ -322,6 +339,11 @@ function ExecutePanel({
           >
             {t("plan.execute")}
           </Button>
+          {held && (
+            <Text size="xs" c={toneColor("warning")}>
+              {t("plan.applyHeld")}
+            </Text>
+          )}
           {!loggedIn && (
             <Text size="xs" c="dimmed">
               {t("plan.needLogin")}
@@ -344,6 +366,16 @@ function ExecutePanel({
               {stoppedLabel(last.result.stopped)}
             </Alert>
           ))}
+        {!applying && (last?.result?.unseen ?? 0) > 0 && (
+          <Alert color={toneColor("warning")} variant="light" p="xs">
+            {t("plan.unseen", { count: last?.result?.unseen ?? 0 })}
+            {last?.result?.unseen_paths?.map((path) => (
+              <Text key={path} size="xs" style={{ overflowWrap: "anywhere" }}>
+                {path}
+              </Text>
+            ))}
+          </Alert>
+        )}
       </Stack>
     </Paper>
   );

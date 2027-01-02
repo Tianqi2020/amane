@@ -5,15 +5,18 @@ from typing import Annotated, Any
 from weakref import WeakKeyDictionary
 
 import structlog
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Response
 
+from ... import failures  # (fork)
 from ...db.models import FacetDedupReview, FacetDedupSource, FacetDedupStatus, FacetKind, SortOrder
 from ...db.repo_types import BATCH_HOLD_KEY, FacetGroupDraft
 from ...db.repos.facet_dedup_reviews import FILM_LIST_LIMIT
 from ...db.review_sort import FacetDedupSortField
 from ...handlers.nfo_field_sync import reverse_sync_payloads
 from ...handlers.tag_translation import follow_tag_translations
+from ...operator_context import refuse_unattended_organize  # (fork)
 from ...parsing import is_vr_tag
+from ...undo import new_batch  # (fork)
 from ...utils.glyphs import to_target_glyphs
 from ...utils.language import has_kana
 from ...utils.script_lang import guess_name_script
@@ -25,6 +28,7 @@ from ..models.facet_dedup_reviews import (
     FacetDedupBatchSuggestions,
     FacetDedupManualMergeRequest,
     FacetDedupMergeRequest,
+    FacetDedupRejectRequest,
     FacetDedupReviewItem,
     FacetDedupReviewListResponse,
     FacetDedupSourcesResponse,
@@ -33,6 +37,7 @@ from ..models.facet_dedup_reviews import (
     FacetNameSourcesItem,
 )
 from ..support.facet_sync import submit_change_sync, submit_nfo_sync
+from ..support.undo_header import offer_undo  # (fork)
 
 logger = structlog.get_logger()
 
@@ -76,11 +81,11 @@ def _item(review: FacetDedupReview, name_info: dict[str, FacetNameBrief] | None 
 BRIEF_TTL_SECONDS = 300.0
 BRIEF_CACHE_MAX = 4096
 WITH_SOURCES_MAX_LIMIT = 50
+"""带来源概要的列表一页最多这么多项."""
 BRIEF_FILMS = 5
 """列表里每个写法直接列出的影片数 (其余点开「来源」看, 可要求显示全部)."""
 SOURCES_FILMS_MAX = 500
 """来源明细一次最多返回的影片数."""
-"""带来源概要的列表一页最多这么多项."""
 
 _BRIEF_CACHES: WeakKeyDictionary[object, dict[tuple[FacetKind, str, int], tuple[float, FacetNameBrief]]] = (
     WeakKeyDictionary()
@@ -163,6 +168,7 @@ async def list_facet_dedup_reviews(
     return FacetDedupReviewListResponse(items=items, total=total)
 
 
+_BATCH_FAILURE_KEY = "facet_dedup_batch_confirm"
 BATCH_LIST_LIMIT = 200
 BATCH_SCAN_PAGE = 200
 
@@ -213,34 +219,65 @@ async def get_batch_suggestions(
 
 @router.post("/batch-confirm")
 async def batch_confirm(
-    req: FacetDedupBatchConfirmRequest, repo: RepoDep, config: ConfigDep
+    req: FacetDedupBatchConfirmRequest, repo: RepoDep, config: ConfigDep, response: Response
 ) -> FacetDedupBatchConfirmResponse:
     """把「建议批量确认」里的组按各自的建议名一次合并 (逐组走与 ``/merge`` 相同的路径, 同样排 NFO 同步、每组可单独撤销).
 
-    ``ids`` 给出时只处理其中仍是建议批量确认项的组; 某一组失败 (名字已变等) 不影响别的组, 记进 ``failed`` 留在待审里."""
-    rows = await _batch_suggested(repo, config, req.kind)
-    if req.ids is not None:
-        wanted = set(req.ids)
-        rows = [r for r in rows if r.id in wanted]
+    只处理 ``items`` 里写法与建议名都没变、仍是建议批量确认项的组 (合并时写锁内再核对仍是待审), 其余记进 ``skipped``;
+    某一组失败 (名字已变等) 不影响别的组, 记进 ``failed``. 合并的几组记在同一个修改记录批次 (应答头 ``X-Undo-Batch``), 可整批撤销."""
+    batch = new_batch()  # (fork)
+    if req.reorganize:  # (fork, Q505)
+        refuse_unattended_organize()
+    wanted = {item.id: item for item in req.items}
+    rows = [
+        r
+        for r in await _batch_suggested(repo, config, req.kind)
+        if r.id in wanted
+        and frozenset(r.names) == frozenset(wanted[r.id].names)
+        and r.suggested_canonical == wanted[r.id].suggested_canonical
+    ]
+    found = {r.id for r in rows}
+    skipped = [i for i in wanted if i not in found]
+    broken = False
     merged: list[int] = []
     failed: dict[int, str] = {}
     sync_ids: list[int] = []
     for row in rows:
         assert row.id is not None and row.suggested_canonical is not None
         try:
-            result = await merge_facet_dedup_review(
+            result = await _merge_review(
                 row.id,
-                FacetDedupMergeRequest(canonical=row.suggested_canonical, reorganize=req.reorganize),
+                # (fork) 带 names: 这期间行被重新查重换掉的话对不上, 不合并.
+                FacetDedupMergeRequest(
+                    canonical=row.suggested_canonical, names=list(row.names), reorganize=req.reorganize
+                ),
                 repo,
                 config,
+                batch=batch,
             )
         except HTTPException as exc:
             failed[row.id] = str(exc.detail)
             continue
+        except Exception as exc:
+            # (fork) 每组单独提交: 中途抛错也要把已合并的报回去. 出错这一组可能已经合并、只是 NFO 同步没排上.
+            logger.error("facet dedup batch confirm failed", review_id=row.id, exc_info=True)
+            failures.note(
+                _BATCH_FAILURE_KEY,
+                "批量确认分类重名出错",
+                exc,
+                threshold=1,
+                hint="请到分类重名里核对这几组是否已合并、NFO 是否已同步",
+            )
+            broken = True
+            failed[row.id] = f"合并时出错 ({type(exc).__name__}), 请刷新核对这一组是否已合并、NFO 是否已同步"
+            continue
         merged.append(row.id)
         sync_ids.extend(result.sync_task_ids)
-    logger.info("facet dedup batch confirmed", merged=len(merged), failed=len(failed))
-    return FacetDedupBatchConfirmResponse(merged=merged, failed=failed, sync_task_ids=sync_ids)
+    if merged and not broken:
+        failures.ok(_BATCH_FAILURE_KEY)
+    offer_undo(response, batch, len(merged) + broken)  # (fork) 出错那组可能已经合并
+    logger.info("facet dedup batch confirmed", merged=len(merged), failed=len(failed), skipped=len(skipped))
+    return FacetDedupBatchConfirmResponse(merged=merged, failed=failed, skipped=skipped, sync_task_ids=sync_ids)
 
 
 @router.get("/{review_id}/sources")
@@ -280,6 +317,15 @@ async def merge_facet_dedup_review(
     标签翻译开着且目标是中文时, 标签的标准名会转成目标字形 (合并写下的别名不会是「中文 → 日文」).
     已处理的项返回 409; 组里的实体已被别处合并掉、不够合并时也返回 409, 请重新查重.
     """
+    return await _merge_review(review_id, req, repo, config)
+
+
+async def _merge_review(
+    review_id: int, req: FacetDedupMergeRequest, repo: RepoDep, config: ConfigDep, *, batch: str | None = None
+) -> FacetDedupActionResponse:
+    """(fork) ``batch``: 批量确认时这一批合并的修改记录批次号."""
+    if req.reorganize:  # (fork, Q505)
+        refuse_unattended_organize()
     review = await repo.get_facet_dedup_review(review_id)
     if review is None:
         raise HTTPException(status_code=404, detail="待确认项不存在")
@@ -308,7 +354,13 @@ async def merge_facet_dedup_review(
     try:
         # 演员的合并一律存档, 撤销时才能按存档还原双方.
         merged = await repo.merge_facet_group(
-            review.kind, names, canonical, review=review_id, archive_actors=review.kind == FacetKind.ACTOR, record=True
+            review.kind,
+            names,
+            canonical,
+            review=review_id,
+            archive_actors=review.kind == FacetKind.ACTOR,
+            record=True,
+            record_batch=batch,
         )
     except ValueError as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
@@ -330,6 +382,8 @@ async def manual_merge_facets(
     与按待审项合并走同一条路径 (演员一律存档); 记录里的逐片改写也让之后重刮时这些片仍归合并成的演员
     (``db/repos/actor_merge_memory.py``). 组里现存的实体不足两个时 409.
     """
+    if req.reorganize:  # (fork, Q505)
+        refuse_unattended_organize()
     names = list(dict.fromkeys(n.strip() for n in req.names if n.strip()))
     canonical = req.canonical.strip()
     if len(names) < 2 or not canonical:
@@ -360,11 +414,13 @@ async def manual_merge_facets(
 
 
 @router.post("/{review_id}/reject")
-async def reject_facet_dedup_review(review_id: int, repo: RepoDep) -> FacetDedupActionResponse:
+async def reject_facet_dedup_review(
+    review_id: int, req: FacetDedupRejectRequest, repo: RepoDep
+) -> FacetDedupActionResponse:
     """记为「不是同一个」: 以后查重不再提出这一组 (及其子集). 已处理的项返回 409."""
     _BRIEF_CACHES.pop(repo, None)
     try:
-        review = await repo.reject_facet_dedup(review_id)
+        review = await repo.reject_facet_dedup(review_id, names=req.names)
     except ValueError as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
     if review is None:

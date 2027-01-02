@@ -17,6 +17,7 @@ from ...config.restart_pending import pending_restart
 from ...config.secrets import (
     CONFIRM_KEY,
     SECRET_PLACEHOLDER,
+    SecretConfigError,
     check_cross_bindings,
     collect_submitted_secrets,
     redact_secrets,
@@ -26,6 +27,7 @@ from ...config.secrets import (
     scrub_with,
 )
 from ...db import Repository
+from ...enums import TaskType  # (fork)
 from ...events import Event, EventType
 from ...handlers.cloud115 import ensure_rules  # (fork)
 from ...library.discard import DiscardError, ensure_outside_libraries
@@ -34,6 +36,7 @@ from ...llm.service_detect import detect_local_service
 from ...secret_scrub import collect_secret_values
 from ..config_errors import validation_error_items
 from ..deps import ConfigDep, PluginManagerDep, RepoDep, RuntimeDep
+from ..human_only import require_ui  # (fork)
 from ..support.config_history import (  # (fork)
     config_lock,
     keep_holds,
@@ -42,6 +45,7 @@ from ..support.config_history import (  # (fork)
     recorded_changes,
     unapplied,
 )
+from ..ui_session import ui_verdict  # (fork)
 
 logger = structlog.get_logger()
 
@@ -255,6 +259,10 @@ async def _save_config_patch(
         # 逐字段的中文说明: 前端挂到对应字段下 (见 config_errors.py); 日志里仍记原文 (已脱敏)
         logger.warning("config update rejected", error=scrub(str(e)), sections=changed_sections)
         raise HTTPException(status_code=422, detail=validation_error_items(e, scrub)) from e
+    except SecretConfigError as e:  # (fork) 知道是哪一项就挂到字段下, 形状同上
+        logger.warning("config update rejected", error=scrub(str(e)), sections=changed_sections)
+        detail: Any = [{"field_path": scrub(".".join(e.path)), "message": scrub(str(e))}] if e.path else scrub(str(e))
+        raise HTTPException(status_code=422, detail=detail) from e
     except (KeyError, ValueError, DiscardError) as e:
         logger.warning(
             "config update rejected", error=scrub(type(e).__name__ + ": " + str(e)), sections=changed_sections
@@ -306,8 +314,29 @@ async def _save_config_patch(
 async def update_config(
     req: dict[str, Any], request: Request, config: ConfigDep, runtime: RuntimeDep, repo: RepoDep
 ) -> dict[str, Any]:
-    await save_config_patch(req, config, runtime, repo, origin=request_origin(request))  # (fork) origin
+    # (fork, Q501) 从「挡住的任务类型」里拿掉整理只认界面: 整理只由用户本人发起
+    releases = TaskType.ORGANIZE in config.hot.worker.held_types and _releases_organize(req)
+    if releases:
+        require_ui(request)
+    try:
+        await save_config_patch(req, config, runtime, repo, origin=request_origin(request))  # (fork) origin
+    finally:  # (fork) 设置生效后的步骤出错也要记下是谁放行的
+        if releases and TaskType.ORGANIZE not in config.hot.worker.held_types:
+            await runtime.ui_sessions.note_organize_released(ui_verdict(request).session_id)
     return public_config(config)
+
+
+def _releases_organize(patch: dict[str, Any]) -> bool:
+    """(fork) 这次补丁应用后整理还在不在 ``worker.held_types`` 里. ``worker`` 或该字段置空 = 回到默认 (不挡)."""
+    if "worker" not in patch:
+        return False
+    worker = patch["worker"]
+    if not isinstance(worker, dict):
+        return True
+    if "held_types" not in worker:
+        return False
+    held = worker["held_types"]
+    return not isinstance(held, list) or TaskType.ORGANIZE not in held
 
 
 class ConfigRevertResponse(BaseModel):

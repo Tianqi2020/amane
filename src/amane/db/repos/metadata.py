@@ -1,7 +1,7 @@
 import asyncio
 import copy
 import json
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path, PurePath
 from typing import Any, NamedTuple, Unpack, cast
@@ -18,13 +18,17 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ... import failures  # (fork)
 from ...aggregate.content_retype import retyped  # (fork)
+from ...aggregate.edition_decision import evidence_snapshots
 from ...aggregate.maker_composite import MakerLexicon  # (fork)
 from ...aggregate.rating import compute_rating, score_counts_from_raw, valid_score_count
 from ...aggregate.series_gate import SeriesCensus  # (fork)
 from ...aggregate.stale import (
+    IDENTITY_DISPUTED,
     IDENTITY_MARK,
     StalePlan,
     clear_released_marks,
+    is_identity_marked,
+    is_stale,
     merge_raw_keep_stale,
     release_identity_marks,
     stale_sites,
@@ -32,14 +36,20 @@ from ...aggregate.stale import (
 from ...compilation.filters import CompilationFilter  # (fork)
 from ...config.manager import RatingConfig, RatingMode
 from ...enums import ActorGender, CompletenessItem, Language, MetadataField
-from ...lineage.guard import lineage_entry, note_source, set_decided_by
+from ...lineage.guard import (
+    annotate_cast_films,
+    lineage_entry,
+    lineage_write,
+    note_source,
+    set_decided_by,
+)
 from ...parsing import ContentType, Mosaic, infer_content_type
 from ...performer_flag.filters import PerformerFlagFilter  # (fork)
 from ...undo import BATCH_SIZE, Staged, new_batch, recording, staged  # (fork)
 from ...undo.restore import YIELD_SECONDS  # (fork)
 from ...utils.collections import unique_ids
 from ...utils.text import decode_entities, normalize_long_text
-from ..actor_lookup import CREATED_ACTORS_KEY
+from ..actor_lookup import CAST_CREDITS_KEY, CREATED_ACTORS_KEY
 from ..completeness import missing_condition, source_none_condition, stats_columns
 from ..discard import DeletedFilm, DiscardedCountMismatch, DiscardRecord, PackFile
 from ..facet_rules import RulesByKind
@@ -170,6 +180,28 @@ def _write_columns(instance: Metadata, fields: MetadataFields) -> None:
     for key, value in fields.items():
         setattr(instance, key, value)
     _flag_ordered(instance, fields)
+
+
+def _new_cast_names(old: Mapping[str, Any] | None, new: Mapping[str, Any] | None) -> set[str]:
+    """(fork, Q601) 新的网上快照出演名单里、写库前任何快照都没有过的名字 (旧 NFO、带旧数据或身份标记的不算新依据)."""
+    if not new:
+        return set()
+
+    def names(raw: Mapping[str, Any], *, current: bool) -> set[str]:
+        found: set[str] = set()
+        for snap in raw.values():
+            if not isinstance(snap, Mapping):
+                continue
+            if current and (is_stale(snap) or is_identity_marked(snap)):
+                continue
+            for actor in snap.get("actors") or ():
+                name = actor.get("name") if isinstance(actor, Mapping) else actor
+                if isinstance(name, str) and name.strip():
+                    found.add(name.strip())
+        return found
+
+    # 旧 NFO 的署名不算新依据
+    return names(evidence_snapshots(new), current=True) - names(old or {}, current=False)
 
 
 def _without_raw_sites(raw: Mapping[str, Any], sites: Collection[str]) -> dict[str, Any]:
@@ -926,6 +958,20 @@ class MetadataRepoMixin(RepositoryMixinBase):
             )
             return list((await session.exec(stmt)).all())
 
+    async def list_metadata_by_numbers(self, numbers: Sequence[str]) -> dict[str, list[Metadata]]:
+        """(fork) ``list_metadata_by_number`` 的批量版: 键是传入的番号写法, 查不到的不在返回里."""
+        rows: dict[str, list[Metadata]] = {}
+        async with self._session() as session:
+            for chunk in chunks(list(dict.fromkeys(numbers))):
+                stmt = (
+                    select(Metadata)
+                    .where(col(Metadata.number).collate("NOCASE").in_(chunk))
+                    .order_by(col(Metadata.variant) != "", col(Metadata.id))
+                )
+                for row in await session.exec(stmt):
+                    rows.setdefault(row.number.lower(), []).append(row)
+        return {number: rows[number.lower()] for number in numbers if number.lower() in rows}
+
     async def list_dmm_cover_urls_by_maker(self, letters: str, *, limit: int = 300) -> list[str]:  # (fork)
         """库里同厂牌 (番号字母前缀) 其他片的封面里用到的 DMM 图床地址 (去重): 按图床规则直取 DVD 封面时, 从中取商品编号的店铺前缀与补零宽度."""
         escaped = letters.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
@@ -1120,6 +1166,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
                     drop_sites=drop_raw_sites,
                 )
                 prior_names = film_facet_names(existing)
+                if added := _new_cast_names(existing.raw, fields.get("raw")):  # (fork, Q601)
+                    session.info.setdefault(CAST_CREDITS_KEY, {}).setdefault(existing.id, set()).update(added)
                 _write_columns(existing, fields)
                 existing.content_type = retyped(existing.content_type, existing.number, existing.raw)  # (fork)
                 existing.rating = _derive_rating(existing, self._current_rating_config())
@@ -1381,10 +1429,12 @@ class MetadataRepoMixin(RepositoryMixinBase):
     ) -> list[str]:
         """条目 ``raw`` 里身份未定 (``_identity.state == held``) 的快照改记 ``released`` (并记下内容指纹): 这些站当支持方, 下次刮削不再扣.
 
-        ``include_excluded`` 时被排除的 (``excluded``) 快照一并放行 (用户选「是网上那部」). 只写 ``raw`` 一列 (同 ``mark_raw_stale``). 返回被改的快照键.
+        ``include_excluded`` 时被排除的 (``excluded``) 与存疑的 (``disputed``) 快照一并放行 (用户选「是网上那部」). 只写 ``raw`` 一列 (同 ``mark_raw_stale``). 返回被改的快照键.
         """
         stamp = at or _utcnow().isoformat()
-        states = {"held", "excluded"} if include_excluded else {"held"}
+        states = (
+            {"held", "excluded", IDENTITY_DISPUTED} if include_excluded else {"held"}
+        )  # (fork, Q621) 存疑的兜底快照一并放行
         async with self._write_session() as session:
             await acquire_write_lock(session)
             meta = await session.get(Metadata, metadata_id)
@@ -1447,9 +1497,12 @@ class MetadataRepoMixin(RepositoryMixinBase):
         mode: WriteMode = WriteMode.AUTO,
         actor_genders: Mapping[str, ActorGender] | None = None,
         tag_glyph_target: Language | None = None,
+        derive: Callable[[Metadata], MetadataFields] | None = None,
         **updates: Unpack[MetadataFields],
     ) -> Metadata | None:
-        """不存在返回 None; 写入策略见 WriteMode. 个人评分越界抛 ``ValueError``. ``tag_glyph_target`` 同 ``upsert_metadata``."""
+        """不存在返回 None; 写入策略见 WriteMode. 个人评分越界抛 ``ValueError``. ``tag_glyph_target`` 同 ``upsert_metadata``.
+
+        (fork) ``derive``: 写锁内按读到的行算要写的字段, 代替 ``updates``; 它抛的异常原样传出, 什么都不写."""
         if "user_rating" in updates:
             check_user_rating(updates["user_rating"])
         updates = _normalize_text_fields(updates)
@@ -1461,6 +1514,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
             metadata = await session.get(Metadata, metadata_id)
             if metadata is None:
                 return None
+            if derive is not None:  # (fork)
+                updates = _normalize_text_fields(derive(metadata))
             # 手改字段留改前改后记录 (自动写入由各任务自己记).
             tracked = [key for key in updates if key not in _UNTRACKED_FIELDS] if mode is WriteMode.MANUAL else []
             old_values = {key: copy.deepcopy(getattr(metadata, key)) for key in tracked}
@@ -1567,15 +1622,22 @@ class MetadataRepoMixin(RepositoryMixinBase):
                     else:
                         sources[key] = site
                     fields["field_sources"] = sources
-                before = await self._write_metadata_fields(
-                    session,
-                    metadata,
-                    cast("MetadataFields", fields),
-                    mode=WriteMode.AUTO,
-                    records=records,
-                    actor_genders=actor_genders,
-                    bypass_locks=True,
-                )
+                async with lineage_write("write_fields"):  # (fork, Q336) 程序按旧 NFO 审核定值, 不是手改
+                    if "actors" in fields:
+                        note = {
+                            "reason": "nfo_review",
+                            "refs": {"program": "settle_nfo_review", "review_id": review_id},
+                        }
+                        await annotate_cast_films(session, {metadata_id: note})
+                    before = await self._write_metadata_fields(
+                        session,
+                        metadata,
+                        cast("MetadataFields", fields),
+                        mode=WriteMode.AUTO,
+                        records=records,
+                        actor_genders=actor_genders,
+                        bypass_locks=True,
+                    )
             # 程序按判定改值不是用户加锁: 锁定状态回到写入前 (写入时已被锁的仍锁着), ``unlock`` 为真时再解开该字段.
             _set_locks(metadata, [f for f in prior_locks if not (unlock and f == str(review.field))])
             session.add(metadata)
@@ -1871,13 +1933,18 @@ class MetadataRepoMixin(RepositoryMixinBase):
     async def sync_discard_packs(self) -> None:
         """(fork) 启动对账 (可重复跑): 按现有弃置记录把包登记补齐 (大小与 SHA-1 留空, 不读包); 打包中断留下、文件也不在的占位删掉.
         别的行从不删, 本机那份已移走 (上传后清掉) 的也留着."""
+        # 查盘放在写锁外 (文件可能在慢盘或网络盘上)
+        async with self._session() as session:
+            stmt = select(col(DiscardPack.id), col(DiscardPack.path)).where(col(DiscardPack.state) == "writing")
+            writing = list((await session.exec(stmt)).all())
+        missing = await asyncio.to_thread(lambda: {i for i, path in writing if not Path(path).is_file()})
         async with self._write_session() as session:
             await acquire_write_lock(session)
             for film in (await session.exec(select(Metadata).where(col(Metadata.discarded_at).is_not(None)))).all():
                 if record := _discard_record(film):
                     await _register_packs(session, film, record)
             for row in (await session.exec(select(DiscardPack).where(col(DiscardPack.state) == "writing"))).all():
-                if not await asyncio.to_thread(Path(row.path).is_file):
+                if row.id in missing:
                     await session.delete(row)
             await session.commit()
 
@@ -1917,13 +1984,16 @@ class MetadataRepoMixin(RepositoryMixinBase):
         """(fork) 用户确认这些包在 115 上已删除: 记退役时间, 不删行."""
         async with self._write_session() as session:
             await acquire_write_lock(session)
-            result = await session.exec(
-                update(DiscardPack)
-                .where(col(DiscardPack.id).in_(list(ids)), col(DiscardPack.retired_at).is_(None))
-                .values(retired_at=_utcnow())
-            )
+            now, retired = _utcnow(), 0
+            for part in chunks(list(ids)):
+                result = await session.exec(
+                    update(DiscardPack)
+                    .where(col(DiscardPack.id).in_(part), col(DiscardPack.retired_at).is_(None))
+                    .values(retired_at=now)
+                )
+                retired += result.rowcount
             await session.commit()
-            return result.rowcount
+            return retired
 
     async def record_discard_pack_upload(
         self,
@@ -2006,6 +2076,12 @@ class MetadataRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             return list((await session.exec(select(DiscardPack))).all())
 
+    async def list_film_numbers(self) -> list[tuple[int, str]]:
+        """(fork) 全部影片条目的 ``(id, 番号)``."""
+        async with self._session() as session:
+            rows = (await session.exec(select(col(Metadata.id), col(Metadata.number)))).all()
+        return [(film_id, number) for film_id, number in rows if film_id is not None]
+
     async def numbers_present(self, numbers: Collection[str]) -> set[str]:
         """(fork) 这些番号 (忽略大小写) 里库里还有条目的那些 (返回大写)."""
         wanted = sorted({n.upper() for n in numbers})
@@ -2014,7 +2090,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             found: set[str] = set()
             for chunk in chunks(wanted):
-                stmt = select(Metadata.number).where(func.upper(col(Metadata.number)).in_(chunk))
+                # 走 ix_metadata_number
+                stmt = select(Metadata.number).where(col(Metadata.number).collate("NOCASE").in_(chunk))
                 found.update(n.upper() for n in (await session.exec(stmt)).all())
             return found
 

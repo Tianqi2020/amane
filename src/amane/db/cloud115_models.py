@@ -7,7 +7,8 @@
 - ``cloud115_ops``: 整理时对 115 做的每一步 (新建目录、移动、改名、删到回收站), 按批次 (任务 id) 撤销.
 - ``cloud115_originals``: 后台重新打包的原档, 一份一行 (分卷合成一份): 做到哪一步、核实没有、什么问题.
 - ``cloud115_jobs``: 要与 115 传输的事 (弃置包上传、取回本机等), 一部片的一件事一行.
-- ``discard_key_exports``: 打包钥匙的导出时间, 只作记录, 不作任何操作的前提.
+- ``discard_key_exports``: 打包钥匙的导出时间. 换包后删旧文件以新包的钥匙导出过为前提.
+- ``cloud115_key_holds``: 钥匙没导出而留着没删的旧文件 (待确认清单), 以及用户确认删除的记录.
 """
 
 from datetime import UTC, datetime
@@ -29,6 +30,8 @@ class Cloud115OpKind(StrEnum):
     """删到 115 回收站."""
     COPY = "copy"
     """复制一份; ``file_id`` 做成后记新文件的 id, ``path_before`` 是原件."""
+    CANCEL_TASK = "cancel_task"
+    """(fork) 撤离线任务: ``file_id`` 是任务编号, ``path_before`` 是链接, 批次 0, 不能撤销."""
 
 
 class Cloud115OpReason(StrEnum):
@@ -53,6 +56,8 @@ class Cloud115OpReason(StrEnum):
     """弃置的包传上来归位."""
     CLOUD_MOVE = "cloud_move"
     """云下载的文件夹换了位置, 里面的跟着搬."""
+    CLOUD_TASK = "cloud_task"
+    """(fork) 撤掉挡住重下的旧离线任务."""
 
 
 class Cloud115OpStatus(StrEnum):
@@ -351,6 +356,10 @@ class Cloud115JobProblem(StrEnum):
     """能交的链接都试过了, 115 都没下成."""
     NO_QUOTA = "no_quota"
     """这个月的云下载配额用完了."""
+    NOTHING_TO_FETCH = "nothing_to_fetch"
+    """撤销弃置要用的包都在本机, 没有要从 115 取回的."""
+    OLD_TASK = "old_task"
+    """(fork) 115 上早有的离线任务挡住了重下, 等用户确认撤掉它."""
 
 
 class Cloud115Job(SQLModel, table=True):
@@ -388,6 +397,30 @@ class Cloud115JobState(SQLModel, table=True):
     """自己停下的原因 (``cloud115.stops.Cloud115PauseReason``); 用户停的为空."""
     error: str | None = None
     updated_at: datetime = Field(default_factory=_utcnow)
+
+
+class Cloud115KeyHold(SQLModel, table=True):
+    """换包后因为钥匙没导出过而留着的一个旧文件. ``confirmed_at`` 有值 = 用户确认过不导出也删; 记录一直留着."""
+
+    __tablename__ = "cloud115_key_holds"  # type: ignore[assignment]
+
+    file_id: str = Field(primary_key=True)
+    key_id: str = Field(primary_key=True)
+    """装着它内容的新包用的钥匙; 查不到是哪把时为空串."""
+    pack_id: str
+    original_id: int | None = Field(default=None, index=True)
+    """``cloud115_originals.id``."""
+    number: str | None = None
+    name: str
+    path: str
+    size: int
+    sha1: str | None = None
+    held_at: datetime = Field(default_factory=_utcnow)
+    confirmed_at: datetime | None = None
+    confirmed_by: str | None = None
+    """谁: ``ui`` 是界面里点的, 脚本是自报的名字 (``amane.operator_context``)."""
+    statement: str | None = None
+    """按的哪个按钮, 或脚本带来的用户同意原话."""
 
 
 class DiscardKeyExport(SQLModel, table=True):

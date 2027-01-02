@@ -25,7 +25,10 @@ from ..organize import normalize_link_template, resolve_companion_paths
 from ..organize.template import PathEngine
 from ..parsing import is_protected_vr_spelling, media_file_info
 from ..utils.settle import settle_before_cancel
-from ._common import LibraryTaskLocks
+from ._common import (
+    LibraryTaskLocks,
+    stalled_postpone,  # (fork, Q425)
+)
 from .models import NfoFieldSyncPayload, NfoFieldSyncResult, OrganizePayload
 from .protocol import FollowupTask, RetryPlan, TaskHandler, TaskResult
 
@@ -122,6 +125,13 @@ _TEMPLATE_PLACEHOLDERS: dict[FacetKind, tuple[str, ...]] = {
     FacetKind.DIRECTOR: (),
 }
 _ORGANIZE_CHUNK = 500
+_PROBLEMS_KEPT = 200
+_PROBLEM_TEXT: dict[FileMarksNfoOutcome, str] = {
+    FileMarksNfoOutcome.NO_NFO: "找不到 NFO",
+    FileMarksNfoOutcome.AMBIGUOUS: "目录里有几个视频, 认不出是哪一份 NFO",
+    FileMarksNfoOutcome.SKIPPED_LINK: "库设置了链接模板, NFO 位置不确定, 跳过",
+    FileMarksNfoOutcome.FAILED: "写不进",
+}
 
 
 def nfo_sync_payload(
@@ -162,6 +172,8 @@ class NfoFieldSyncHandler(TaskHandler[NfoFieldSyncPayload, NfoFieldSyncResult]):
         libraries = {lib.id: lib for lib in await self._repo.list_libraries() if lib.id is not None}
 
         done = 0
+        if waiting := await stalled_postpone(self._repo, libraries):  # (fork, Q425) 下面要拿全部库锁
+            return waiting
         async with AsyncExitStack() as stack:
             # (fork) 先上锁再读影片与文件清单: 等锁期间名字和路径都可能变. 全部库按 id 升序取 (与整理同序).
             for library_id in sorted(libraries):
@@ -177,9 +189,18 @@ class NfoFieldSyncHandler(TaskHandler[NfoFieldSyncPayload, NfoFieldSyncResult]):
                     if library is not None and library.organize_target_id is not None:
                         result.skipped_unorganized += 1
                     else:
-                        outcome = await self._patch_one(media, metadata.get(media.metadata_id or 0), library, renames)
+                        film = metadata.get(media.metadata_id or 0)
+                        why: list[str] = []  # (fork, Q395)
+                        outcome = await self._patch_one(media, film, library, renames, why)
                         self._count(result, outcome)
-                        if outcome not in (FileMarksNfoOutcome.CHANGED, FileMarksNfoOutcome.UNCHANGED):  # (fork)
+                        if reason := _PROBLEM_TEXT.get(outcome):
+                            reason = why[0] if why else reason
+                            number = film.number if film is not None else ""
+                            logger.warning("nfo not synced", number=number, path=media.path, reason=reason)
+                            if len(result.problems) < _PROBLEMS_KEPT:
+                                result.problems.append(f"{number} {media.path}: {reason}".strip())
+                        # (fork) 只有写不进的能重做成功: 链接模板库、没有 NFO、多份对不上的, 原样再跑还是一样.
+                        if outcome is FileMarksNfoOutcome.FAILED:
                             failed_ids.append(media.metadata_id or 0)
                     done += 1
                     await self.report_progress(done, len(files), f"{done}/{len(files)}")
@@ -189,7 +210,7 @@ class NfoFieldSyncHandler(TaskHandler[NfoFieldSyncPayload, NfoFieldSyncResult]):
         again = None
         if ids := sorted({i for i in failed_ids if i}):  # (fork)
             retry_payload = payload.model_copy(update={"metadata_ids": ids}).model_dump(mode="json")
-            again = RetryPlan("NFO 找不到或写不进", retry_payload, len(ids), network=False)
+            again = RetryPlan("NFO 写不进", retry_payload, len(ids), network=False)
         return TaskResult(success=True, result=result, followups=followups, retry=again)
 
     @staticmethod
@@ -221,7 +242,12 @@ class NfoFieldSyncHandler(TaskHandler[NfoFieldSyncPayload, NfoFieldSyncResult]):
 
     @owned_by(media_arg())
     async def _patch_one(
-        self, media: MediaFile, metadata: Metadata | None, library: Library | None, renames: Sequence[FacetRename]
+        self,
+        media: MediaFile,
+        metadata: Metadata | None,
+        library: Library | None,
+        renames: Sequence[FacetRename],
+        why: list[str],
     ) -> FileMarksNfoOutcome:
         if library is None:
             return FileMarksNfoOutcome.NO_NFO
@@ -262,11 +288,12 @@ class NfoFieldSyncHandler(TaskHandler[NfoFieldSyncPayload, NfoFieldSyncResult]):
                         rendered=rendered,
                     )
                 )
-        except Exception:  # 一个文件出错不能中断整批
+        except Exception as exc:  # 一个文件出错不能中断整批
             logger.exception("nfo field sync failed", media_id=media.id, path=media.path)
+            why.append(f"写不进 ({type(exc).__name__})")
             return FileMarksNfoOutcome.FAILED
-        if found.outcome is FileMarksNfoOutcome.FAILED:
-            logger.warning("nfo field sync failed", path=media.path, reason=found.reason)
+        if found.outcome is FileMarksNfoOutcome.FAILED and found.reason:
+            why.append(f"写不进: {found.reason}")
         return found.outcome
 
     @staticmethod

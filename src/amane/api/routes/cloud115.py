@@ -1,7 +1,7 @@
 """115 网盘整理 (fork): 账号密码与扫码登录、盘点、文件索引、整理清单预览、执行与撤销、影片详情的「115 原档」.
 
 登录不经任务: 账号密码取自设置 (请求与应答都不带它们); 扫码由前端轮询 ``/login/status``. 得到的 cookie 写进数据目录的会话文件. 盘点与整理都是任务 (CLOUD115_SCAN / CLOUD115_APPLY).
-清单预览与执行用同一个 ``handlers.cloud115.current_plan``, 预览只是参考, 执行时按当时的索引重算.
+清单预览与执行用同一个 ``handlers.cloud115.current_plan``; 执行时按当时的索引重算, 只做提交时用户看到过的项.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ from ...cloud115.api import (
 from ...cloud115.classify import Cloud115Category, JunkRule, match_key
 from ...cloud115.jobs.copies import one_of_each
 from ...cloud115.password_login import has_credentials, password_login, send_sms, sms_login
-from ...cloud115.plan import FILM_CATEGORIES, Cloud115PlanKind, DeleteStep, Plan, locate
+from ...cloud115.plan import FILM_CATEGORIES, Cloud115PlanKind, DeleteStep, Plan, locate, seen_digest
 from ...cloud115.scan import list_all
 from ...cloud115.scope import Scope
 from ...cloud115.session_store import clear_session, load_session, save_session
@@ -44,6 +44,7 @@ from ...db.models import SortOrder, TaskType
 from ...db.repos.cloud115 import ROOT_ID, BatchSummary, FileMark, FileQuery, FileRow, LibraryFilm, child_path
 from ...handlers import Cloud115ApplyPayload, Cloud115ApplyResult, Cloud115ScanPayload, Cloud115ScanResult
 from ...handlers.cloud115 import NO_SCOPE_TEXT, build_web_api, current_plan, located_films
+from ...handlers.cloud115_stale import STALE_APPLY_ALERT
 from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
 from ..cloud115_table_sort import sort_plan, sort_sources
 from ..deps import ConfigDep, RepoDep, RuntimeDep
@@ -71,6 +72,7 @@ from ..models.cloud115 import (
     Cloud115PlanPreview,
     Cloud115PlanReason,
     Cloud115PlanView,
+    Cloud115QrConfirm,
     Cloud115QrState,
     Cloud115QrToken,
     Cloud115ScanInfo,
@@ -84,11 +86,13 @@ from ..models.cloud115 import (
     Cloud115VersionChoice,
 )
 from ..models.tasks import TaskBatchAction
+from ..support.queued_held import queued_held
 from ..support.task_batch import execute_task_batch
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
+    from ...app.runtime import AppRuntime
     from ...cloud115.api import Cloud115Api
     from ...config import ConfigManager
     from ...db import Repository
@@ -98,6 +102,8 @@ logger = structlog.get_logger()
 router = APIRouter(prefix="/cloud115", tags=["cloud115"])
 
 _ACTIVE = (TaskStatus.QUEUED, TaskStatus.RUNNING)
+
+
 _STOP_WAIT_S = 20.0
 """停盘点时等正在列的那个文件夹收尾的上限; 一次请求的间隔加应答通常几秒."""
 _STOP_POLL_S = 0.1
@@ -182,10 +188,10 @@ def _trust(item: Cloud115FileItem) -> int:
 
 @router.get("/status")
 async def cloud115_status(repo: RepoDep, config: ConfigDep, runtime: RuntimeDep) -> Cloud115Status:
-    return await runtime.cloud115_status.run(lambda: _status(repo, config))
+    return await runtime.cloud115_status.run(lambda: _status(repo, config, runtime))
 
 
-async def _status(repo: Repository, config: ConfigManager) -> Cloud115Status:
+async def _status(repo: Repository, config: ConfigManager, runtime: AppRuntime) -> Cloud115Status:
     cfg = config.hot.cloud115
     latest = await repo.cloud115_latest_scan()
     finished = await repo.cloud115_latest_scan(finished=True)
@@ -223,6 +229,8 @@ async def _status(repo: Repository, config: ConfigManager) -> Cloud115Status:
         last_finished_scan_at=finished.finished_at if finished is not None else None,
         scanning=any(task.type == TaskType.CLOUD115_SCAN for task in active),
         applying=any(task.type == TaskType.CLOUD115_APPLY for task in active),
+        apply_held=queued_held([t for t in active if t.type == TaskType.CLOUD115_APPLY], runtime, config),
+        scan_held=queued_held([t for t in active if t.type == TaskType.CLOUD115_SCAN], runtime, config),
         last_scan=Cloud115LastScan(
             task_id=scan_task.id,
             status=scan_task.status,
@@ -339,20 +347,30 @@ async def cloud115_login_status(
     time: Annotated[int, Query(ge=0)],
     sign: Annotated[str, Query(max_length=128)],
 ) -> Cloud115QrState:
-    """二维码的状态 (115 会挂起到状态变化或约 30 秒); 手机上确认后在这里取登录信息并保存, 之后的任务都用它."""
+    """二维码的状态 (115 会挂起到状态变化或约 30 秒). (fork, Q606) 只读: 确认后由页面另发 ``POST /login/qrcode/confirm`` 登录."""
     token = QrToken(uid=uid, time=time, sign=sign, content="")
     cfg = config.hot.cloud115
     http = new_http(cfg.proxy)
     try:
-        status = await qr_status(http, token)
-        if status is not Cloud115QrStatus.CONFIRMED:
-            return Cloud115QrState(status=status)
-        session = await qr_login(http, uid, cfg.login_app)
+        return Cloud115QrState(status=await qr_status(http, token))
     except Cloud115Error as exc:
         raise HTTPException(status_code=502, detail=f"查询扫码状态失败: {exc}") from None
     finally:
         await http.close()
-    return Cloud115QrState(status=status, login=_logged_in(config, session, by="qrcode"))
+
+
+@router.post("/login/qrcode/confirm")
+async def cloud115_qr_confirm(req: Cloud115QrConfirm, config: ConfigDep) -> Cloud115QrState:
+    """(fork, Q606) 手机上确认后取登录信息并保存, 之后的任务都用它. 写请求: 过来源检查, 记进修改记录."""
+    cfg = config.hot.cloud115
+    http = new_http(cfg.proxy)
+    try:
+        session = await qr_login(http, req.uid, cfg.login_app)
+    except Cloud115Error as exc:
+        raise HTTPException(status_code=502, detail=f"扫码登录失败: {exc}") from None
+    finally:
+        await http.close()
+    return Cloud115QrState(status=Cloud115QrStatus.CONFIRMED, login=_logged_in(config, session, by="qrcode"))
 
 
 @router.delete("/login", status_code=204)
@@ -362,14 +380,22 @@ async def cloud115_logout(config: ConfigDep) -> None:
     logger.info("cloud115 logged out")
 
 
-async def _ask[T](config: ConfigDep, session: Session, label: str, call: Callable[[Cloud115Api], Awaitable[T]]) -> T:
-    """在请求里直接问一次 115 (连不上时不重发, 由用户再点); 发现登录失效时清掉本机的登录信息."""
-    api = build_web_api(session, config.hot.cloud115, config.cold.data_dir, retry_waits=())
+async def _ask[T](
+    config: ConfigDep, session: Session, label: str, call: Callable[[Cloud115Api], Awaitable[T]], *, write: bool = False
+) -> T:
+    """在请求里直接问一次 115 (连不上时不重发, 由用户再点).
+
+    (fork, Q606) ``write`` 只给写请求: 登录失效时用保存的账号密码重新登录, 不成就清掉本机的登录信息. 读请求只报失效, 两样都不做.
+    """
+    api = build_web_api(session, config.hot.cloud115, config.cold.data_dir, retry_waits=(), auto_relogin=write)
     try:
         return await call(api)
     except LoginLost as exc:
-        clear_session(config.cold.data_dir)
-        raise HTTPException(status_code=409, detail=f"115 登录已失效, 请重新登录 ({exc})") from None
+        if write:
+            clear_session(config.cold.data_dir)
+            raise HTTPException(status_code=409, detail=f"115 登录已失效, 请重新登录 ({exc})") from None
+        detail = f"115 登录已失效: 到 115 登录卡点「查看空间」或重新登录 ({exc})"
+        raise HTTPException(status_code=409, detail=detail) from None
     except Cloud115Error as exc:
         raise HTTPException(status_code=502, detail=f"{label}失败: {exc}") from None
     finally:
@@ -397,11 +423,21 @@ async def cloud115_folders(
 
 @router.get("/account")
 async def cloud115_account(config: ConfigDep) -> Cloud115Account:
-    """向 115 查一次账号与空间 (顺带检查登录是否还有效)."""
+    """向 115 查一次账号与空间. (fork, Q606) 只读: 登录失效时只报, 不动本机的登录信息."""
+    return await _account(config, write=False)
+
+
+@router.post("/login/check")
+async def cloud115_check_login(config: ConfigDep) -> Cloud115Account:
+    """(fork, Q606) 检查登录还有没有效: 失效时用保存的账号密码重新登录, 不成就清掉本机的登录信息."""
+    return await _account(config, write=True)
+
+
+async def _account(config: ConfigDep, *, write: bool) -> Cloud115Account:
     session = load_session(config.cold.data_dir)
     if session is None:
         raise HTTPException(status_code=409, detail="还没登录 115")
-    account = await _ask(config, session, "查询 115 账号", lambda api: api.account())
+    account = await _ask(config, session, "查询 115 账号", lambda api: api.account(), write=write)
     return Cloud115Account(
         user_id=account.user_id,
         user_name=account.user_name,
@@ -493,17 +529,32 @@ async def cloud115_scan_stop(
 
 
 @router.post("/apply", status_code=202)
-async def cloud115_apply(req: Cloud115ApplyRequest, repo: RepoDep, config: ConfigDep) -> Cloud115TaskSubmitted:
-    """执行整理清单里选中的几类 (删除只进 115 回收站; 每一步记账, 可按批撤销)."""
+async def cloud115_apply(
+    req: Cloud115ApplyRequest, repo: RepoDep, config: ConfigDep, runtime: RuntimeDep
+) -> Cloud115TaskSubmitted:
+    """执行整理清单里选中的几类 (删除只进 115 回收站; 每一步记账, 可按批撤销).
+
+    ``seen`` 是预览给的摘要: 看过以后清单变了就 409, 重新看过再提交. 提交后才多出来的项执行时不做, 在结果里列出.
+    """
     latest = await repo.cloud115_latest_scan()
     if latest is None or not latest.completed:
         raise HTTPException(status_code=409, detail="盘点还没做完: 先把盘点做完再整理")
-    payload = Cloud115ApplyPayload(
-        kinds=list(dict.fromkeys(req.kinds)),
-        until_done=req.until_done,
-        archive_mode=config.hot.cloud115.archive_mode,
-    )
-    return await submit(repo, config, TaskType.CLOUD115_APPLY, payload)
+    await require_idle(repo, config)
+    cfg = config.hot.cloud115
+    kinds = list(dict.fromkeys(req.kinds))
+    films = await repo.cloud115_library_films()
+    plan = await current_plan(repo, cfg, films, config.hot.compilation.folder_kinds)
+    seen: list[str] = []
+    # 清单有几万项时算指纹要一阵, 不在事件循环里做.
+    keys_of = await asyncio.to_thread(lambda: {kind: plan.seen({kind}) for kind in kinds})
+    for kind, keys in keys_of.items():
+        if seen_digest(keys) != req.seen[kind]:
+            raise HTTPException(status_code=409, detail="清单和你看到的不一样了: 重新看过清单再执行")
+        seen += keys
+    payload = Cloud115ApplyPayload(kinds=kinds, until_done=req.until_done, archive_mode=cfg.archive_mode, seen=seen)
+    submitted = await submit(repo, config, TaskType.CLOUD115_APPLY, payload)
+    runtime.alerts.clear(STALE_APPLY_ALERT)  # (fork, R-94) 看过当前清单点了执行, 老任务的提醒可以撤了
+    return submitted
 
 
 @router.post("/batches/{batch}/undo", status_code=202)
@@ -681,7 +732,7 @@ async def cloud115_plan(
     sort: Annotated[Cloud115PlanSortField | None, Query()] = None,
     order: Annotated[SortOrder | None, Query()] = None,
 ) -> Cloud115PlanPreview:
-    """整理清单预览 (按当前索引与设置算; 执行时会再算一次)."""
+    """整理清单预览 (按当前索引与设置算). ``digests`` 在提交执行时带回; 执行时会再算一次, 只做看到过的项."""
     cfg = config.hot.cloud115
     finished = await repo.cloud115_latest_scan(finished=True)
     if finished is None:
@@ -695,10 +746,20 @@ async def cloud115_plan(
     kept = sum(step.kept for step in plan.deletes)
     counts.update(blocked=len(plan.blocked), in_place=plan.in_place, copied=plan.copied, kept=kept)
     counts.update(unreturned=plan.unreturned, restore_held=plan.restore_held)
+    counts["key_held"] = await repo.cloud115_count_key_held(  # (fork) 执行时会留着、要先导出钥匙或确认的
+        [(s.file, s.keeper.id) for s in plan.deletes if s.in_pack and s.keeper is not None and not s.kept]
+    )
     items, total = _plan_items(plan, view, lookup, offset, limit)
     copying = cfg.archive_mode == "copy"
     return Cloud115PlanPreview(
-        ready=True, counts=counts, sizes=sizes, view=view, items=items, total=total, copying=copying
+        ready=True,
+        counts=counts,
+        sizes=sizes,
+        view=view,
+        items=items,
+        total=total,
+        copying=copying,
+        digests=await asyncio.to_thread(plan.digests),
     )
 
 
@@ -720,8 +781,8 @@ async def cloud115_sources(
     folders = source_folders(files, scope.archive, scope.include, parent)
     if undecided_only:
         folders = [folder for folder in folders if folder.undecided > 0]
-    folders = sort_sources(folders, parent, sort, order)
     rules = {rule.path: rule for rule in cfg.folder_rules}
+    folders = sort_sources(folders, parent, sort, order, rules)
     return Cloud115Sources(
         ready=await repo.cloud115_latest_scan() is not None,
         choices=[

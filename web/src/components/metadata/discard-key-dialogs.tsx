@@ -17,7 +17,8 @@ import {
   listDiscardKeyPacksOptions,
   retireDiscardKeyPacksMutation,
 } from "@/client/@tanstack/react-query.gen";
-import { exportDiscardKeys } from "@/client/sdk.gen";
+import { confirmDiscardKeysSaved, exportDiscardKeys } from "@/client/sdk.gen";
+import { confirm } from "@/lib/confirm";
 import { FormModal } from "@/components/common/form-modal";
 import { extractErrorMessage } from "@/lib/api-error";
 
@@ -108,6 +109,7 @@ export function RetirePacksModal({ keyId, onClose }: { keyId: string; onClose: (
 /** 主密钥输入: 粘贴或选文件; 只放在组件状态里, 不保存. */
 function MasterKeyInput({ value, onChange }: { value: string; onChange: (v: string) => void }) {
   const { t } = useTranslation("settings");
+  const readFailed = useReadFailed();
   return (
     <Stack gap={4}>
       <Group align="flex-end" gap="xs" wrap="nowrap">
@@ -118,7 +120,9 @@ function MasterKeyInput({ value, onChange }: { value: string; onChange: (v: stri
           value={value}
           onChange={(event) => onChange(event.currentTarget.value)}
         />
-        <FileButton onChange={(file) => void file?.text().then((text) => onChange(text.trim()))}>
+        <FileButton
+          onChange={(file) => void file?.text().then((text) => onChange(text.trim()), readFailed)}
+        >
           {(props) => (
             <Button variant="default" {...props}>
               {t("discardKeys.master.file")}
@@ -150,6 +154,14 @@ export function ExportKeysModal({ onClose }: { onClose: () => void }) {
       link.download = /filename="([^"]+)"/.exec(disposition)?.[1] ?? "amane-discard-keys.rar";
       link.click();
       URL.revokeObjectURL(link.href);
+      // (fork) 「另存为」可能被取消: 用户确认存好了才记为已导出 (之后会删 115 上的原件)
+      const saved = await confirm({
+        title: t("discardKeys.saved.title"),
+        message: t("discardKeys.saved.body"),
+        confirmLabel: t("discardKeys.saved.confirm"),
+      });
+      const ids = response?.headers.get("x-amane-key-ids")?.split(",").filter(Boolean) ?? [];
+      if (saved) await confirmDiscardKeysSaved({ body: { key_ids: ids }, throwOnError: true });
     },
     onSuccess: onClose,
     onError,
@@ -172,6 +184,18 @@ export function ExportKeysModal({ onClose }: { onClose: () => void }) {
   );
 }
 
+/** (fork) 读本地文件失败的提示. */
+function useReadFailed() {
+  const { t } = useTranslation("settings");
+  return (err: unknown) =>
+    notifications.show({
+      message: t("discardKeys.readFailed", {
+        reason: extractErrorMessage(err, t("discardKeys.readFailedUnknown")),
+      }),
+      color: "red",
+    });
+}
+
 function toBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -185,6 +209,7 @@ export function ImportKeysModal({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation("settings");
   const queryClient = useQueryClient();
   const onError = useErrorToast();
+  const readFailed = useReadFailed();
   const [master, setMaster] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const mutation = useMutation({
@@ -215,8 +240,9 @@ export function ImportKeysModal({ onClose }: { onClose: () => void }) {
       submitDisabled={master.trim() === "" || file === null}
       onSubmit={() => {
         if (file) {
-          void toBase64(file).then((encoded) =>
-            mutation.mutate({ body: { master_key: master, file_base64: encoded } }),
+          void toBase64(file).then(
+            (encoded) => mutation.mutate({ body: { master_key: master, file_base64: encoded } }),
+            readFailed,
           );
         }
       }}

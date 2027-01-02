@@ -40,6 +40,7 @@ from ..models import (
     SeriesWorkKind,
     metadata_vr_predicate,
 )
+from ..sql_casefold import folded  # (fork)
 from .base import RepositoryMixinBase, chunks
 
 if TYPE_CHECKING:
@@ -664,7 +665,8 @@ class Cloud115RepoMixin(RepositoryMixinBase):
         if query.path_prefix is not None:
             conditions.append(_under(query.path_prefix))
         if query.text:
-            conditions.append(func.instr(func.lower(col(Cloud115File.name)), query.text.casefold()) > 0)
+            needle = query.text.casefold()
+            conditions.append(func.instr(folded(col(Cloud115File.name), needle), needle) > 0)
         if query.unrecognized:
             conditions.extend([col(Cloud115File.category) == "video", col(Cloud115File.match_key).is_(None)])
         if query.held is not None:
@@ -840,6 +842,16 @@ class Cloud115RepoMixin(RepositoryMixinBase):
             session.add(mark)
             await self._resequence(session, entry.parent_id)
             await session.commit()
+
+    async def cloud115_done_copies(self, file_id: str) -> list[Cloud115Op]:
+        """复制出这个文件、做成了且没撤销的记录."""
+        query = select(Cloud115Op).where(
+            col(Cloud115Op.file_id) == file_id,
+            col(Cloud115Op.kind) == Cloud115OpKind.COPY.value,
+            col(Cloud115Op.status) == Cloud115OpStatus.DONE.value,
+        )
+        async with self._session() as session:
+            return list((await session.exec(query)).all())
 
     async def cloud115_made_by_copy(self, file_id: str) -> bool:
         """这个文件是不是本软件复制出来、没撤销的."""

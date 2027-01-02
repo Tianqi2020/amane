@@ -2,7 +2,8 @@
 
 只用行里存的来源 / 站点组 / 写法、影片现在的演员名单、演员库与演员页作品列表 (``costar_identity_check``), 不联网:
 - 只有旧 NFO 给出他 (``sources`` 全是旧 NFO; 旧 NFO 不是可靠来源, 不当共演证据) -> 撤回;
-- 名字 (规范化后) 或演员库里对应的实体已在现在的演员名单里 (不论名单从哪来: 补他进名单什么都不会改变), 或演员库里他现在是男性 -> 撤回
+- 名字 (规范化后) 或演员库里对应的实体已在现在的演员名单里 (补他进名单什么都不会改变; 名单来自旧 NFO 时要两个以上站点组列了他,
+  单一来源的当名单里没有他, 走下面几条), 或演员库里他现在是男性 -> 撤回
   (``withdrawn``, 原因写在重审日志里, 行不删); 例外是同名异人的指认待审 (``identity_ambiguous``, 两个以上站点组列了或各站写法不同):
   人本来就在名单里, 问的是挂哪个实体, 见 ``_judge_entity_pick``;
 - (fork) 片名人数 / 官方名单的人数核对转出来的 (``count_mismatch`` / ``official_count_matched``)、可能是改名的 (``possible_rename``) -> 保持:
@@ -37,12 +38,14 @@ from ...aggregate.stale import current_sources
 from ...crawlers.cast_names import cast_roster_scope, clean_cast_names, costar_display_name  # (fork)
 from ...crawlers.models import FilmActor
 from ...db.models import CostarRecord, CostarStatus
+from ...db.repos.costars import costar_change_trigger  # (fork, Q336)
 from ...handlers.cast_roster import CastRosterCache  # (fork)
 from ...handlers.conflict_rules import load_actor_identity  # (fork)
 from ...handlers.legacy_nfo import NFO_SOURCE
+from ...lineage.cast_changes import CostarTransition, Reason, TriggerKind  # (fork, Q336)
 from ...parsing.actor_name import has_unbalanced_brackets
 from .base import RowRejudger
-from .protocol import RejudgeKind, RejudgeOutcome, RejudgeVerdict
+from .protocol import ApplyResult, RejudgeContext, RejudgeKind, RejudgeOutcome, RejudgeVerdict
 
 ADOPT_REASON = "现行规则会把他补进名单, 要重刮才能写名单"
 
@@ -103,8 +106,10 @@ class CostarRejudger(RowRejudger):
             row.name
         ):  # (fork) 旧规则拆开的括号残段: 按缓存重算后接回「现名（旧名、旧名）」, 这行由整组替换换掉
             return RejudgeOutcome.NEEDS_RESCRAPE, UNBALANCED_REASON, None
-        if row.reason == CostarReason.PAGE_UNMATCHED_LISTED:  # (fork) 人在名单里, 问的是这部是不是她演的
-            return RejudgeOutcome.KEEP, "资料页补进、认不出页面条目是不是本片: 没自动撤下, 等人定", None
+        if (
+            row.reason == CostarReason.PAGE_UNMATCHED_LISTED
+        ):  # (fork) 当初凭资料页补进、这次撤下的, 问的是这部是不是她演的
+            return RejudgeOutcome.KEEP, "当初凭资料页补进、这次认不出页面条目或有反证而撤下: 等人定", None
         listed = list(meta.actors or [])
         noted = await self._judge_noted_name(row, listed, meta)  # (fork) Q213 名字是编辑备注 / 连写
         if noted is not None:
@@ -117,17 +122,21 @@ class CostarRejudger(RowRejudger):
         if row.sources and all(str(site).split(":", 1)[0] in NON_INDEPENDENT_SITES for site in row.sources):
             return RejudgeOutcome.WITHDRAW, "只有旧 NFO 给出他, 旧 NFO 不是可靠来源, 不作共演依据", None
         ids = await self._repo.actor_ids_by_name([row.name, *listed])
-        # 名单里已有他: 名字规范化后相同 (繁简 / 全半角 / 括号别名) 或演员库里对应同一个实体. 名单来源不论 (也含旧 NFO 导入并进来的):
-        # 补他进名单不会改变任何东西, 待审没有可定的事. 判定在聚合阶段 (名单还没并入旧 NFO 的人) 时记下的行, 之后名单变了才会留成这样.
+        # 名单里已有他: 名字规范化后相同 (繁简 / 全半角 / 括号别名) 或演员库里对应同一个实体. 名单来自旧 NFO 的, 要两个以上站点组列了他
+        # 才算数 (旧 NFO 不作判定依据, 单一来源不采用); 否则当名单里没有他, 走下面的分支. 判定在聚合阶段 (名单还没并入旧 NFO 的人) 时记下的行,
+        # 之后名单变了才会留成这样.
         mine = name_keys(row.name)
         in_list = row.name in listed or (bool(mine) and any(mine & name_keys(n) for n in listed))
         same_person = row.name in ids and any(ids.get(n) == ids[row.name] for n in listed)
         nfo_only = (meta.field_sources or {}).get("actors") == NFO_SOURCE
         via = "旧 NFO 导入并进名单的, 网上来源也列了他" if nfo_only else "名单来自网上来源"
+        groups = tuple(g for g in row.groups if str(g).split(":", 1)[0] not in NON_INDEPENDENT_SITES)  # 旧 NFO 不算一组
+        if nfo_only and len(groups) < MIN_COSTAR_GROUPS:
+            in_list = same_person = False
         if (
             in_list
             and row.reason == CostarReason.IDENTITY_AMBIGUOUS
-            and (len(row.groups) >= MIN_COSTAR_GROUPS or len(set(row.written.values())) >= 2)
+            and (len(groups) >= MIN_COSTAR_GROUPS or len(set(row.written.values())) >= 2)
         ):
             return await self._judge_entity_pick(row, meta)
         if in_list:
@@ -171,7 +180,7 @@ class CostarRejudger(RowRejudger):
         extra = ExtraCostar(
             actor=FilmActor(name=row.name),
             written=dict(row.written),
-            groups=tuple(row.groups),
+            groups=groups,
             ambiguous=row.reason == CostarReason.IDENTITY_AMBIGUOUS,
         )
         context = await self._single_source_context(row, meta, listed, CostarIdentity(verdict))  # (fork)
@@ -221,6 +230,16 @@ class CostarRejudger(RowRejudger):
         def same(a: str, b: str) -> bool:
             return a == b or bool(name_keys(a) & name_keys(b))
 
+        if (meta.field_sources or {}).get("actors") == NFO_SOURCE:
+            # 名单来自旧 NFO: 它不作判定依据, 「名单」改用网上快照里的名字 (不含被判的这个人)
+            web = list(dict.fromkeys(n for _, names in keyed for n in names if n))
+            ids = await self._repo.actor_ids_by_name([row.name, *web])
+            mine = (row.name, *(str(v) for k, v in row.written.items() if not k.startswith("_")))
+            listed = [
+                n
+                for n in web
+                if not (any(same(n, m) for m in mine) or (row.name in ids and ids.get(n) == ids[row.name]))
+            ]
         live = live_official_lists(current_sources(getattr(meta, "raw", None)))
         official = official_names_by_source(list(live.items()), OFFICIAL_ACTOR_SITES)
         identity = await load_actor_identity(
@@ -267,8 +286,8 @@ class CostarRejudger(RowRejudger):
         males = await self._repo.costar_male_names(list(names))
         if not males:
             return males
-        # 与刮削同一个函数, 标签 / 标题 / 演员标记取自全部现行快照 (meta.raw), 不只看 meta.tags / meta.title
-        snaps = [s for s in current_sources(getattr(meta, "raw", None)).values() if isinstance(s, Mapping)]
+        # 与刮削同一个函数, 标签 / 标题 / 演员标记取自现行网上来源快照 (旧 NFO 不作判定依据), 不只看 meta.tags / meta.title
+        snaps = self._web_snapshots(meta)
         marks = [m for s in snaps for m in (s.get("placeholder_values") or {}).get("actor_marks", [])]
         texts = [*(t for s in snaps for t in (s.get("tags") or [])), *(s.get("title") or "" for s in snaps)]
         identity = await load_actor_identity(self._repo, list(males))
@@ -301,6 +320,32 @@ class CostarRejudger(RowRejudger):
             f"名字带备注或连写, 按缓存重算后会换成 {'、'.join(cleaned)} (缓存重算不请求站点; 带 only_sites 的重刮仍会去请求)",
             None,
         )
+
+    async def apply(self, verdict: RejudgeVerdict, ctx: RejudgeContext) -> ApplyResult:
+        """(fork, Q336) 重审撤回是状态变化: 落库后记进演员表改动 (改写原因不算)."""
+        before = (
+            await self._repo.get_costar_record(verdict.row_id) if verdict.outcome is RejudgeOutcome.WITHDRAW else None
+        )
+        result = await super().apply(verdict, ctx)
+        if not result.applied or before is None:
+            return result
+        after = await self._repo.get_costar_record(verdict.row_id)
+        if after is not None and after.status != before.status:
+            transition = CostarTransition(
+                record_id=after.id,
+                status_before=str(before.status),
+                status_after=str(after.status),
+                reason_before=before.reason,
+                reason_after=after.reason,
+                basis=after.basis,
+            )
+            await self._repo.note_costar_transitions(
+                [(after.metadata_id, after.name, transition)],
+                reason=Reason.COSTAR_RECOMPUTED,
+                trigger=costar_change_trigger("rejudge", TriggerKind.REJUDGE),
+                detail=verdict.reason,
+            )
+        return result
 
     def mutate_for(self, verdict: RejudgeVerdict) -> Callable[[CostarRecord], None]:
         from ...db.repo_types import _utcnow

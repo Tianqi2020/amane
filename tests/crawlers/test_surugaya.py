@@ -706,3 +706,12 @@ class TestChallengedDetailPage:
         assert searched[0].kwargs["cookies"] == {"safe_search_option": "3"}
         rendered = [call.args[0] for call in client.get_html.await_args_list]
         assert rendered and all("/product/detail/" in url for url in rendered)
+
+    def test_a_later_product_lends_only_its_cast(self) -> None:
+        """(fork) 发售日差得远的后出商品只借出演, 不借日期."""
+        plain = _product("RCTD-072_detail_131891719", "131891719")
+        later = _product("RCTD-072_detail_131891719", "131891719")
+        plain.actors, later.actors, later.release = [], ["架空花子"], "2030-01-01"
+        meta = merge_work([plain], [later])
+        assert [actor.name for actor in meta.actors] == ["架空花子"]
+        assert meta.release == "2018-02-08"

@@ -9,7 +9,7 @@ import structlog
 
 from ..net.errors import FailureReason, SourceError
 from .models import MediaMetadata, SeriesRef, SeriesWork
-from .r18dev import R18Database, R18Repository
+from .r18dev import R18Database, R18Repository, report_read_failure
 from .r18dev.mapper import gallery_urls
 from .r18dev.models import R18SeriesWork, R18WorkTraits
 from .series_facts import WorkFact, WorkKey, work_facts
@@ -58,15 +58,16 @@ class SeriesCatalogSource:
         return None if self._mgstage is None else await fetch_work_detail(self._mgstage, site_number)
 
     async def r18_series(self, number: str) -> SeriesRef | None:
-        """按番号在 r18 镜像里查系列; 镜像未配置、查询失败或没有系列时返回 None, 不抛错."""
+        """按番号在 r18 镜像里查系列; 镜像未配置或没有系列时返回 None. (fork) 查询失败抛 ``SeriesLookupError`` (和「没有系列」分开)."""
         if self._r18_db is None:
             return None
         try:
             async with self._r18_db.session() as session:
                 named = await R18Repository(session).find_series(number)
-        except Exception:
+        except Exception as e:
             logger.warning("r18 series lookup failed", number=number, exc_info=True)
-            return None
+            report_read_failure("从 r18 查系列", number, e)  # (fork)
+            raise SeriesLookupError("系列查询") from e
         if named is None or named.id is None:
             return None
         return SeriesRef(id=str(named.id), name=named.name_ja or named.name_en or "")
@@ -80,6 +81,7 @@ class SeriesCatalogSource:
                 found = await R18Repository(session).list_maker_series(number)
         except Exception as e:
             logger.warning("r18 maker series lookup failed", number=number, exc_info=True)
+            report_read_failure("从 r18 查片商系列列表", number, e)  # (fork)
             raise SeriesLookupError("片商系列列表查询") from e
         return [SeriesRef(id=str(s.id), name=s.name_ja) for s in found if s.id is not None and s.name_ja]
 
@@ -131,6 +133,7 @@ class SeriesCatalogSource:
                 return await R18Repository(session).work_traits(content_ids, sorted(RELEVANT_CATEGORY_IDS))
         except Exception as e:
             logger.warning("r18 work traits failed", exc_info=True)
+            report_read_failure("从 r18 查片长与分类", "", e)  # (fork)
             raise SeriesLookupError("片长与分类查询") from e
 
     async def work_facts(self, keys: Sequence[WorkKey]) -> list[WorkFact]:
@@ -144,6 +147,7 @@ class SeriesCatalogSource:
                 )
         except Exception as e:
             logger.warning("r18 work facts failed", exc_info=True)
+            report_read_failure("从 r18 查作品资料", "", e)  # (fork)
             raise SeriesLookupError("作品资料查询") from e
         return work_facts(keys, rows)
 
@@ -154,15 +158,17 @@ class SeriesCatalogSource:
         try:
             async with self._r18_db.session() as session:
                 rows = await R18Repository(session).list_series_works(int(series_id))
-        except Exception:
+        except Exception as e:
             logger.warning("r18 series works failed", series_id=series_id, exc_info=True)
+            report_read_failure("从 r18 查系列作品", series_id, e)  # (fork)
             return [], "作品查询"
         failed = None
         try:  # (fork) 分开查: 同名系列查不到时不连累本系列的作品
             async with self._r18_db.session() as session:
                 rows = [*rows, *await twin_works(R18Repository(session), int(series_id))]
-        except Exception:
+        except Exception as e:
             logger.warning("r18 twin series lookup failed", series_id=series_id, exc_info=True)
+            report_read_failure("从 r18 查同名系列", series_id, e)  # (fork)
             failed = "同名系列查询"
         return list(_merge([_r18_work(row) for row in rows]).values()), failed
 

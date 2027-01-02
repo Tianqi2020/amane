@@ -24,7 +24,7 @@ from amane.plugins.models import SourceCapability
 
 from ....parsing.actor_name import split_actor_aliases
 from ...base import CrawlerProfile
-from ...host_gate import paced
+from ...host_gate import paced, site_interval
 from ..base import ActorCrawler, known_site_ids
 from ..models import ActorMetadata
 
@@ -69,6 +69,9 @@ def parse_actress(data: object, actress_id: str) -> ActorMetadata | None:
     name, aliases = split_actor_aliases(str(actress.get("name") or ""))  # 改过名的写成 ``新名（旧名）``
     if not name:
         return None
+    # (fork, Q529, 清单 B-29) 官方读音 (``nameRuby``, 改过名的同样写成 ``新读音（旧读音）``) 当别名收下
+    ruby, former = split_actor_aliases(str(actress.get("nameRuby") or ""))
+    aliases = [*aliases, *(r for r in dict.fromkeys([ruby, *former]) if r and r != name and r not in aliases)]
     bust_text = str(actress.get("bust") or "").strip()
     bust = _BUST.fullmatch(bust_text)
     image = str(actress.get("imageUrl") or "").strip()
@@ -113,7 +116,7 @@ class DmmActorCrawler(ActorCrawler):
         response = await paced(
             self.client,
             HOST,
-            MIN_INTERVAL,
+            site_interval(self.client, HOST, self.config, SiteName.DMM, MIN_INTERVAL),
             lambda: self.client.post_json(
                 GRAPHQL_URL, json=actress_payload(actress_id), headers=self.headers, cookies=self.cookies
             ),

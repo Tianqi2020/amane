@@ -391,7 +391,7 @@ async def test_organize_custom_cd_suffix(repo: Repository, resource_store: Resou
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_organize_writes_subtitle_tag(repo: Repository, resource_store: ResourceStore, tmp_path: Path) -> None:
-    """记着有中文外挂字幕时, 默认模板可选组写出 -C; 没有则不写 (文件名里的 -C 不算)."""
+    """记着有中文外挂字幕时, 带 {sub?} 的模板写出 -C; 没有则不写 (文件名里的 -C 不算)."""
     lib_root = tmp_path / "lib"
     src_dir = lib_root / "incoming"
     src_dir.mkdir(parents=True)
@@ -400,7 +400,12 @@ async def test_organize_writes_subtitle_tag(repo: Repository, resource_store: Re
     bare = src_dir / "NSFS-040.mp4"
     bare.write_bytes(b"bare")
 
-    lib = await repo.create_library(name="t", path=str(lib_root), write_nfo=False)
+    lib = await repo.create_library(
+        name="t",
+        path=str(lib_root),
+        write_nfo=False,
+        video_template="{studio}/{number}/{number}[-CD{cd?}][-{sub?}].{ext}",  # 默认模板不带 {sub?}
+    )
     assert lib.id is not None
     meta_c = await repo.upsert_metadata(number="NSFS-039", studio="Studio")
     meta_b = await repo.upsert_metadata(number="NSFS-040", studio="Studio")

@@ -3,7 +3,7 @@
 import asyncio
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -21,13 +21,15 @@ from ...db.models import (
     Metadata,
     Task,
 )
-from ...db.repos import DuplicateReviewRow
+from ...db.repo_types import DuplicateOutcome  # (fork)
+from ...db.repos import DuplicateAlreadyResolved, DuplicateReviewRow
 from ...db.siblings import match_sibling, new_variant_label
 from ...handlers.duplicates import find_duplicates, finish_trash, trash_media_file
 from ...handlers.duration_review import recheck_after_removal
 from ...handlers.models import CacheKind, OrganizePayload, ScrapePayload
 from ...handlers.multi_version import keep_both_names, looks_same_file
 from ...library import MEDIA_EXTENSIONS, TrashBatch, TrashBatchKind
+from ...operator_context import refuse_unattended_organize  # (fork)
 from ...organize.duplicates import (
     NfoSummary,
     compare_content,
@@ -201,7 +203,7 @@ async def _source_changed(
     detail: str, repo: RepoDep, review: DuplicateReview, media: MediaFile | None, other: MediaFile | None
 ) -> JSONResponse:
     assert review.id is not None
-    resolved = await repo.resolve_duplicate(review.id, DuplicateResolution.SOURCE_CHANGED)
+    resolved = await repo.resolve_duplicate(review.id, DuplicateResolution.SOURCE_CHANGED, only_pending=True)
     return await _conflict(detail, repo, resolved or review, media, other)
 
 
@@ -380,6 +382,10 @@ async def _resolve_locked(
     metadata = await repo.get_metadata(media.metadata_id) if media is not None and media.metadata_id else None
     if media is None or media.id is None or metadata is None or metadata.id is None:
         return await _source_changed("文件已不在库中", repo, review, media, other)
+    owner = await repo.get_library(media.library_id)  # (fork, Q505) 处理完会接着排整理
+    if action is not DuplicateAction.KEEP_OLD and owner is not None and owner.auto_organize:
+        refuse_unattended_organize()
+    since = datetime.now(UTC)  # (fork)
     duplicates = await find_duplicates(repo, media, metadata)
     if not duplicates:
         return await _source_changed("已无重复", repo, review, media, other)
@@ -391,7 +397,11 @@ async def _resolve_locked(
         or metadata.id != review.metadata_id
         or review.media_file_id != media.id
     ):
-        refreshed = await repo.hold_duplicate(media.id, first.id, metadata.id, media.path, first.path)
+        try:
+            refreshed = await repo.hold_duplicate(media.id, first.id, metadata.id, media.path, first.path, since=since)
+        except DuplicateAlreadyResolved:  # (fork)
+            current = await repo.get_duplicate_review(review.id)
+            return await _conflict("该项已处理", repo, current or review, media, first)
         return await _conflict("情况已变化, 请重新确认", repo, refreshed, media, first)
     assert other.id is not None
     # 动手前核对留下的那一份还在磁盘上: 数据库里有行不等于文件还在 (被外部删除 / 挪走 / 盘离线),
@@ -427,11 +437,11 @@ async def _resolve_locked(
                 )
             except OSError as exc:
                 raise HTTPException(status_code=500, detail=f"移入回收目录失败: {exc}") from exc
-            await recheck_after_removal(
-                repo, config.hot.video_info, await repo.delete_media_file(other.id, moved=moved)
-            )
+            done = DuplicateOutcome(review_id, DuplicateResolution.REPLACE, "替换", other_path=str(trashed))
+            removed = await repo.delete_media_file(other.id, moved=moved, duplicate=done)  # (fork) 审核项同一条记录
+            await recheck_after_removal(repo, config.hot.video_info, removed)
             finish_trash()
-            resolved = await repo.resolve_duplicate(review_id, DuplicateResolution.REPLACE, other_path=str(trashed))
+            resolved = await repo.get_duplicate_review(review_id)
             other = None
         case DuplicateAction.KEEP_OLD:
             library = await repo.get_library(media.library_id)
@@ -449,16 +459,18 @@ async def _resolve_locked(
                 )
             except OSError as exc:
                 raise HTTPException(status_code=500, detail=f"移入回收目录失败: {exc}") from exc
-            await recheck_after_removal(
-                repo, config.hot.video_info, await repo.delete_media_file(media.id, moved=moved)
-            )
+            done = DuplicateOutcome(review_id, DuplicateResolution.KEEP_OLD, "保留旧的", path=str(trashed))
+            removed = await repo.delete_media_file(media.id, moved=moved, duplicate=done)  # (fork) 审核项同一条记录
+            await recheck_after_removal(repo, config.hot.video_info, removed)
             finish_trash()
-            resolved = await repo.resolve_duplicate(review_id, DuplicateResolution.KEEP_OLD, path=str(trashed))
+            resolved = await repo.get_duplicate_review(review_id)
             queue_organize = False
             media = None
         case DuplicateAction.KEEP_BOTH:
             approved = [d.id for d in duplicates if d.id is not None]
-            resolved = await repo.resolve_duplicate(review_id, DuplicateResolution.KEEP_BOTH, approved)
+            resolved = await repo.resolve_duplicate(  # (fork) 进修改记录, 可退回待处理; 已排上的整理不撤
+                review_id, DuplicateResolution.KEEP_BOTH, approved, record=f"重复审核 (两个都留): {metadata.number}"
+            )
         case DuplicateAction.DIFFERENT_FILMS:
             year = await _split_year(repo, media, other, req_year)
             if year is None:
@@ -526,7 +538,7 @@ async def resolve_duplicate_review(
     被拦下的文件重新绑定同号的另一个条目 (没有就新建; 年份取请求的 ``year``, 没给取它旁边 Amane 写的 NFO 的年份, 都没有返回 409), 两个文件都入队重新刮削, 被拦下的文件的整理由刮削成功后的自动整理接上. 移入回收目录的视频带配套的外挂字幕, 文件行随之删除;
     视频所在的番号文件夹 (目录名以番号开头, 且其中没有别的视频与文件行) 连同其中的 NFO、图片等整个移入回收目录,
     其父目录因此变空则一并删除.
-    入队的整理不看库的自动整理开关: 这份文件本来就是整理时被拦下的.
+    只有文件所在的库开了自动整理才接着排整理 (整理只由用户本人发起); 没开时不排, 响应里提示用户自己发起.
 
     处理前先核对现状: 记录须待确认, 两份文件仍在库且在磁盘上, 且仍互为重复, 不符返回 409 (已无重复时记为
     ``source_changed``). 与涉及的库的整理 / 删除任务互斥: 等锁至多 ``_LOCK_WAIT_SECONDS``, 仍被占用返回 409.

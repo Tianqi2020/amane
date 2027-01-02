@@ -1,6 +1,8 @@
+import type { Page } from "@playwright/test";
+
 import { expect, test } from "./support/fixtures";
 import { shelfMovies, shelfPageLength } from "./support/manifest";
-import { settle, shownNumbers } from "./support/page";
+import { expectPageLoaded, settle, shownNumbers } from "./support/page";
 import { PAGE_URLS, resolveUrl } from "./support/routes";
 import { toSearch } from "./support/search";
 
@@ -14,6 +16,14 @@ test.describe.configure({ mode: "parallel" });
 const NO_MATCH = "暂无影片记录";
 /** 参数校验不通过时 React 会把错误写进控制台, 页面本身已经接住. */
 const INVALID_PARAMS = /"path": \[/;
+
+/**
+ * 正文里的字数. 要配合 `expect.poll` 用, 不能只读一次: `settle` 超时后页面可能还在加载, 尤其是参数不合法时, 本页先换一次
+ * 地址, 路由代码取回来之前正文区是空的 (机器忙时超过几秒).
+ */
+async function mainTextLength(page: Page): Promise<number> {
+  return (await page.locator("main").innerText()).trim().length;
+}
 
 // 搜索词里的通配符、引号等都要按字面处理: 合成数据的番号与标题里没有这些字符, 因此都不该有结果.
 for (const [name, term] of [
@@ -110,8 +120,7 @@ for (const url of Object.values(PAGE_URLS).flat()) {
     await page.goto(`${target}${target.includes("?") ? "&" : "?"}${GARBAGE}`);
     await settle(page);
     await expect(page.locator("nav").getByRole("link", { name: "片库" })).toBeVisible();
-    const text = (await page.locator("main").innerText()).trim();
-    expect(text.length, `正文是空的: ${url}`).toBeGreaterThan(0);
+    await expectPageLoaded(page, issues, url);
   });
 }
 
@@ -190,16 +199,16 @@ for (const [name, url, status] of [
     await page.goto(url);
     await settle(page);
     // 正文里要有内容可看 (提示、返回入口或退回的默认分页), 不能是空白.
-    const text = (await page.locator("main").innerText()).trim();
-    expect(text.length, `正文是空的: ${url}`).toBeGreaterThan(0);
+    await expect.poll(() => mainTextLength(page), `正文是空的: ${url}`).toBeGreaterThan(0);
   });
 }
 
 for (const url of Object.values(PAGE_URLS).flat()) {
-  test(`窄屏 390px 不横向溢出 ${url}`, async ({ page, manifest }) => {
+  test(`窄屏 390px 不横向溢出 ${url}`, async ({ page, manifest, issues }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(resolveUrl(url, manifest));
     await settle(page);
+    await expectPageLoaded(page, issues, url);
     const overflow = await page.evaluate(
       () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
     );
@@ -227,7 +236,6 @@ for (const [name, url, api] of [
     );
     await page.goto(url);
     await settle(page);
-    const text = (await page.locator("main").innerText()).trim();
-    expect(text.length, `正文是空的: ${url}`).toBeGreaterThan(0);
+    await expect.poll(() => mainTextLength(page), `正文是空的: ${url}`).toBeGreaterThan(0);
   });
 }

@@ -20,7 +20,11 @@ concurrency:
 
 jobs:
   build:
+    # (fork) 本 fork 没跑过; 只构建文档站.
+    timeout-minutes: 10
     runs-on: ubuntu-latest
+    outputs:
+      deploy: ${{ steps.pages.outputs.deploy }}
     steps:
       - uses: actions/checkout@v7
 
@@ -46,8 +50,30 @@ jobs:
         with:
           path: site
 
+      # 预发布 tag 不部署 (线上文档描述的是正式版); 仓库没开 Pages 时跳过部署, 不让整次发布失败.
+      - name: Decide whether to deploy
+        id: pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          deploy=false
+          if [[ "$GITHUB_REF" == refs/tags/* && ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::notice::预发布 tag $GITHUB_REF_NAME 只构建文档, 不部署"
+          elif out="$(gh api "repos/$GITHUB_REPOSITORY/pages" 2>&1)"; then
+            deploy=true
+          elif [[ "$out" == *"HTTP 404"* ]]; then
+            echo "::warning::仓库未开启 GitHub Pages, 跳过文档部署. 需要部署时到 Settings > Pages 把 Source 设为 GitHub Actions 后重跑"
+          else
+            echo "$out" >&2
+            exit 1
+          fi
+          echo "deploy=$deploy" >> "$GITHUB_OUTPUT"
+
   deploy:
+    # (fork) 本 fork 没跑过; 只部署构建好的页面.
+    timeout-minutes: 10
     needs: build
+    if: needs.build.outputs.deploy == 'true'
     runs-on: ubuntu-latest
     environment:
       name: github-pages

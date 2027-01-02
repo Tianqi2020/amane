@@ -277,7 +277,8 @@ async def test_batch_delete_by_filter_keeps_translation_failed_scrapes(
     bad = await _done_scrape(repo, "KEEP-003", _FAILED_RESULT)
     good = await _done_scrape(repo, "KEEP-004", _CLEAN_RESULT)
 
-    res = (await client.post("tasks/batch", json={"action": "delete", "status": ["done"]})).json()
+    listed = (await client.get("tasks/batch/scope", params={"action": "delete", "status": "done"})).json()["ids"]
+    res = (await client.post("tasks/batch", json={"action": "delete", "status": ["done"], "seen_ids": listed})).json()
 
     assert res["skipped_translation_failed"] == 1
     assert res["skipped_status"] == 0  # 补全来源库的完成记录跟着清掉, 不再挡下
@@ -297,7 +298,8 @@ async def test_translation_failed_scrape_becomes_clearable_once_retranslated(
     old = await _done_scrape(repo, "KEEP-005", {**_FAILED_RESULT, "metadata_id": 77})
     await _done_scrape(repo, "KEEP-005", {**_CLEAN_RESULT, "metadata_id": 77})
 
-    res = (await client.post("tasks/batch", json={"action": "delete", "status": ["done"]})).json()
+    listed = (await client.get("tasks/batch/scope", params={"action": "delete", "status": "done"})).json()["ids"]
+    res = (await client.post("tasks/batch", json={"action": "delete", "status": ["done"], "seen_ids": listed})).json()
 
     assert res["skipped_translation_failed"] == 0
     assert await repo.get_task(old) is None

@@ -8,7 +8,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -58,6 +58,7 @@ class AskResult:
 class ConfirmResult:
     done: list[int] = field(default_factory=list)
     failed: dict[int, str] = field(default_factory=dict)
+    skipped: list[int] = field(default_factory=list)
 
 
 class ReviewSuggestService:
@@ -205,7 +206,8 @@ class ReviewSuggestService:
         return s.confidence >= self._threshold and self._fresh(s, updated_at)
 
     async def _queue_actor_merge(self, actor_id: int) -> None:
-        """确认「是同一人」后排一次按缓存的演员刮削 (不请求站点): 把这个站的资料按新的身份结论并进字段."""
+        """确认「是同一人」后排一次按缓存的演员刮削 (不请求站点): 把这个站的资料按新的身份结论并进字段.
+        (fork) 它并进的别名按演员查确认记录记下 (``facets._recording_aliases``), 载荷里不带批次号."""
         await self._repo.create_task(
             task_type=TaskType.ACTOR_SCRAPE,
             payload=ActorScrapePayload(
@@ -213,25 +215,31 @@ class ReviewSuggestService:
             ),
         )
 
-    async def confirm(self, kind: ReviewSuggestionKind, ids: Sequence[int] | None) -> ConfirmResult:
+    async def confirm(
+        self, kind: ReviewSuggestionKind, picks: Mapping[int, str], *, batch: str | None = None
+    ) -> ConfirmResult:
+        """``batch``: 这一次确认的修改记录批次号, 可整批撤销."""
         result = ConfirmResult()
-        items = [i for i in await self.suggested(kind) if i.applies and (ids is None or i.ref_id in set(ids))]
+        # (fork) 结论和用户看到的不一样 (之后重问过) 的也跳过
+        items = [i for i in await self.suggested(kind) if i.applies and picks.get(i.ref_id) == i.choice]
+        found = {i.ref_id for i in items}
+        result.skipped = [i for i in picks if i not in found]
         for item in items:
             try:
                 if kind is ReviewSuggestionKind.COSTAR:
                     status = CostarStatus.ADOPTED if item.choice == "adopt" else CostarStatus.REVOKED
-                    row = await self._repo.set_costar_decision(item.ref_id, status)
+                    row = await self._repo.set_costar_decision(item.ref_id, status, pending_only=True, batch=batch)
                     if row is None:
-                        result.failed[item.ref_id] = "记录已不存在"
+                        result.failed[item.ref_id] = "记录已处理过或已不存在"
                         continue
                 elif item.choice == "same":
-                    review = await self._repo.adopt_actor_source(item.ref_id)
+                    review = await self._repo.adopt_actor_source(item.ref_id, batch=batch)
                     if review is None:
                         result.failed[item.ref_id] = "记录已不存在"
                         continue
                     await self._queue_actor_merge(review.actor_id)
                 else:
-                    review = await self._repo.resolve_actor_field_review(item.ref_id)
+                    review = await self._repo.resolve_actor_field_review(item.ref_id, batch=batch)
                     if review is None:
                         result.failed[item.ref_id] = "记录已不存在"
                         continue

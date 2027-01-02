@@ -28,7 +28,7 @@ from .cloud115_originals import Cloud115OriginalsRepoMixin  # (fork) 115 原档�
 from .compilations import CompilationsRepoMixin, CompilationView  # (fork) 合集识别
 from .costars import CostarsRepoMixin
 from .downloads import DownloadRow, DownloadsRepoMixin, LibraryInfo  # (fork)
-from .duplicate_reviews import DuplicateReviewRow, DuplicateReviewsRepoMixin
+from .duplicate_reviews import DuplicateAlreadyResolved, DuplicateReviewRow, DuplicateReviewsRepoMixin
 from .facet_covers import FacetCover, FacetCoversRepoMixin  # (fork)
 from .facet_dedup_reviews import DEDUP_KINDS, FacetDedupReviewsRepoMixin
 from .facet_names import FacetNamesRepoMixin
@@ -46,6 +46,7 @@ from .identity_reviews import (
 from .image_reviews import (
     ImageAlreadyResolved,
     ImageFinding,
+    ImageReviewChanged,
     ImageReviewGroupRows,
     ImageReviewRow,
     ImageReviewsRepoMixin,
@@ -108,9 +109,16 @@ from .task_inline import InlineTasksRepoMixin  # (fork)
 from .task_transient import TaskTransientRepoMixin  # (fork)
 from .tasks import TasksRepoMixin
 from .transcode import TranscodeRepoMixin  # (fork) 视频转码
+from .ui_sessions import UiSessionRepoMixin  # (fork)
 from .undo import UndoRepoMixin  # (fork)
 from .unmask import UnmaskDecisionInput, UnmaskRecordRow, UnmaskRepoMixin, decisions_by_field
-from .unresolved import ActorFieldAlreadyResolved, UnresolvedItem, UnresolvedRepoMixin, UnresolvedSummary
+from .unresolved import (
+    ActorFieldAlreadyResolved,
+    ActorScrapeRunning,
+    UnresolvedItem,
+    UnresolvedRepoMixin,
+    UnresolvedSummary,
+)
 
 __all__ = [
     "DEDUP_KINDS",
@@ -146,6 +154,7 @@ __all__ = [
     "DecisionRow",
     "DownloadRow",
     "DownloadsRepoMixin",  # (fork)
+    "DuplicateAlreadyResolved",
     "DuplicateReviewRow",
     "DuplicateReviewsRepoMixin",
     "FacetCover",  # (fork)
@@ -165,6 +174,7 @@ __all__ = [
     "IdentityReviewsRepoMixin",
     "ImageAlreadyResolved",
     "ImageFinding",
+    "ImageReviewChanged",
     "ImageReviewGroupRows",
     "ImageReviewRow",
     "ImageReviewsRepoMixin",
@@ -243,6 +253,7 @@ __all__ = [
     "TrackingRow",
     "TranscodeRepoMixin",  # (fork)
     "TranslationCandidateRow",
+    "UiSessionRepoMixin",  # (fork)
     "UndoRepoMixin",
     "UnmaskDecisionInput",
     "UnmaskRecordRow",

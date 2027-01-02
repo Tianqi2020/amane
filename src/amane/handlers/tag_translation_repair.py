@@ -3,15 +3,18 @@
 只在标签翻译开启且目标是中文时运行. 步骤与规则见 ``docs/dev/task-system.md``; 全程不调大模型, 可重复执行.
 """
 
+import asyncio
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
+from pathlib import Path
 
 import structlog
 
 from ..config import HotSettings
-from ..db.models import FacetKind, TaskType
+from ..db.models import FacetKind, FacetRuleOrigin, TaskType
 from ..db.repo_types import FacetDedupEntity, FacetRename, MechanicalTagTranslation, MetadataFacetChange
 from ..db.repository import Repository
+from ..db.sqlite_migrate import BACKUP_DIRNAME, backup_sqlite_database
 from ..enums import Language
 from ..parsing import is_protected_vr_spelling
 from ..utils.glyphs import is_target_glyph, to_target_glyphs
@@ -24,6 +27,9 @@ from .tag_translation import submit_rename_sync
 logger = structlog.get_logger()
 
 __all__ = ["TagTranslationRepairHandler", "canonical_tag_name"]
+
+_BACKUP_KEEP = 5
+_DB_FILENAME = "amane.db"
 
 
 def canonical_tag_name(group: Sequence[FacetDedupEntity], target: Language) -> str:
@@ -61,16 +67,28 @@ class _Run:
 
 
 class TagTranslationRepairHandler(TaskHandler[TagTranslationRepairPayload, TagTranslationRepairResult]):
-    def __init__(self, repo: Repository, hot: HotSettings) -> None:
+    def __init__(self, repo: Repository, hot: HotSettings, *, data_dir: Path | None = None) -> None:
         super().__init__(payload_t=TagTranslationRepairPayload, result_t=TagTranslationRepairResult)
         self._repo = repo
         self._hot = hot
+        self._data_dir = data_dir
 
     async def handle(self, payload: TagTranslationRepairPayload) -> TaskResult[TagTranslationRepairResult]:
         target = self._hot.tag_glyph_target()
         if target is None:
             return TaskResult(success=False, error="标签翻译未开启, 或标签的目标语言不是中文")
         run = _Run()
+        # 要删别名规则时先备份数据库; 备份不成就什么也不改.
+        rules = await self._repo.list_non_target_tag_alias_rules(target)
+        for source, rule_target, origin in rules:
+            if origin == FacetRuleOrigin.MANUAL:
+                run.result.kept_manual_alias_rules.append(f"{source} → {rule_target}")
+                logger.warning("tag repair kept manual alias rule", source=source, target=rule_target)
+        if any(origin != FacetRuleOrigin.MANUAL for _source, _target, origin in rules):
+            backup = await self._backup()
+            if backup is None:
+                return TaskResult(success=False, error="数据库备份失败 (或没有数据目录), 未改动任何东西")
+            run.result.backup = str(backup)
         try:
             await self._run(run, target)
         finally:
@@ -107,6 +125,21 @@ class TagTranslationRepairHandler(TaskHandler[TagTranslationRepairPayload, TagTr
 
         await self.report_progress(5, 6, "清理译名表")
         run.result.translations_deleted = await self._repo.delete_tag_translations([row.id for row in rows])
+
+    async def _backup(self) -> Path | None:
+        if self._data_dir is None:
+            return None
+        try:
+            return await asyncio.to_thread(
+                backup_sqlite_database,
+                self._data_dir / _DB_FILENAME,
+                dest_dir=self._data_dir / BACKUP_DIRNAME,
+                keep=_BACKUP_KEEP,
+                label="tag-repair",
+            )
+        except Exception:
+            logger.error("tag repair backup failed", exc_info=True)
+            return None
 
     async def _move(self, run: _Run, old: str, new: str) -> None:
         alias_target = await self._repo.tag_alias_target(new)
@@ -169,7 +202,7 @@ class TagTranslationRepairHandler(TaskHandler[TagTranslationRepairPayload, TagTr
         values: list[MetadataFacetChange] = []
         nfo: dict[int, list[FacetRename]] = {}
         for film in await self._repo.list_tag_films_by_keys(set(wanted)):
-            raw_keys = {match_key(tag) for tag in film.raw_tags}
+            raw_keys = {match_key(tag) for tag in film.online_raw_tags}  # 旧 NFO 不能当判定依据
             new_tags = list(film.tags)
             renames: list[tuple[str, str]] = []
             for tag in film.tags:

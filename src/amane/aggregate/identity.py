@@ -23,12 +23,14 @@ from typing import Any, NamedTuple
 from ..crawlers.models import FileDuration, MediaMetadata
 from ..crawlers.same_number import CLOSEST_MAX_MINUTES, RUNNER_UP_MIN_MINUTES, RUNNER_UP_RATIO, clearly_closer
 from ..enums import ActorGender, SiteName
+from ..lineage.product import product_key_of_url
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
 from ..utils.film_page_date import unrelated_titles  # (fork)
 from ..utils.name_key import match_key
 from .actor_merge import ActorEntity, site_group
 from .given_name import given_fits, given_only  # (fork)
 from .reconcile import norm_text
+from .stale import NARROWED_REASON
 
 DATE_AGREE_DAYS = 60
 """任一对日期相差不超过它算一致 (实体版与配信日常差几周)."""
@@ -324,8 +326,6 @@ def build_views(items: Iterable[tuple[str, MediaMetadata | None]]) -> list[SiteV
         if meta.title:
             acc["titles"].append(meta.title)
         if not acc["product"] and meta.source_url:
-            from ..lineage.product import product_key_of_url  # 延迟导入: lineage 包反过来依赖 aggregate
-
             acc["product"] = product_key_of_url(meta.source_url, meta.number) or ""
         if not acc["lead"] and (lead := _LEAD_DIGITS.match(meta.number or "")) is not None:
             acc["lead"] = lead.group(1)
@@ -1360,8 +1360,9 @@ USER_WITNESS_BASIS = "user_witness"
 
 def is_nfo_witness_mark(mark: Mapping[str, Any]) -> bool:
     """(旧记录) 用旧 NFO 当证人判出来的排除 / 搁置标记 (离线重判时作废): ``basis`` 是 ``file_witness``; 12-15 那批标记还没写 ``basis``,
-    冲突对象只有 ``file_witness`` 的同样算. 与别的站一起判的 (冲突对象里还有站) 不算: 去掉旧 NFO 后站与站之间的冲突仍在."""
-    if mark.get("basis") == WITNESS_BASIS:
+    冲突对象只有 ``file_witness`` 的同样算. 与别的站一起判的 (冲突对象里还有站) 不算: 去掉旧 NFO 后站与站之间的冲突仍在.
+    (fork) 旧 NFO 窄化打的 (``NARROWED_REASON``: 按旧 NFO 挑站后丢掉其余的) 同样算."""
+    if mark.get("basis") == WITNESS_BASIS or mark.get("reason") == NARROWED_REASON:
         return True
     conflicts = mark.get("conflicts_with")
     return (
@@ -1430,6 +1431,9 @@ class WitnessDecision(StrEnum):
     """文件时长与某些站差很远、与其余站吻合, 且与吻合的站判为不同片: 对立站排除, 不留待审."""
     HELD = "held"
     """(已弃用, 只为读旧记录; 旧 NFO 不再当一方, 不会再产生) 定不下: 不排除, 对立站 held (不供值), 记身份待审 ``witness_conflict``."""
+    UNMATCHED = "unmatched"
+    """(fork, Q591) 用户手改的值与所有来源都对不上 (没有一个支持方): 定不下是哪部片 (用户也可能只是纠正了几个字段), 一个站也不排除,
+    对立站记存疑、出身份待审, 取值照旧."""
 
 
 OVERRIDE_DECISIONS = frozenset(
@@ -1578,11 +1582,6 @@ class _WitnessPlan:
     pairs: dict[str, PairComparison]
 
 
-def user_basis(witness: FileWitness) -> SiteView | None:
-    """强度 USER 适用的比对视图: 只由用户手改锁定的字段组成 (旧 NFO 不参与, 见 ``build_file_witness``); 没有时 None."""
-    return witness.view
-
-
 def decision_basis(witness: FileWitness, decision: WitnessDecision | None) -> SiteView | None:
     """某个判定所依据的比对视图 (只有用户本人定的字段)."""
     return witness.view
@@ -1711,6 +1710,13 @@ def exclude_by_witness(
     cand = _build(view, [w], [(w, pair)], [(w, pair)], needs_review=False)
     cand.main_sites = list(main_sites)
     cand.basis = USER_WITNESS_BASIS
+    return cand
+
+
+def dispute_by_witness(view: SiteView, witness: FileWitness) -> SiteExclusion:
+    """(fork, Q591) 与用户定的值对不上、但没有一个来源支持用户那一边: 记存疑 (身份待审), 不排除."""
+    cand = exclude_by_witness(view, witness, (), WitnessDecision.USER)
+    cand.needs_review = True
     return cand
 
 
@@ -1900,6 +1906,13 @@ def _judge_with_witness(
         plain.witness = report
         return plain
     opposing = {v.site for v in plan.opp}
+    # (fork, Q591 / Q621) 支持方为空: 有「比不出」的中立站也一样; 用户放行过的站算支持方
+    unsupported = report.decision is WitnessDecision.USER and not plan.sup and not released_sites(views, witness)
+    if unsupported or all(v.site in opposing or v.site in plain.excluded for v in views):
+        for v in plan.opp:
+            plain.disputed[v.site] = dispute_by_witness(v, witness)
+        plain.witness = dataclasses.replace(report, decision=WitnessDecision.UNMATCHED, supporting=[])
+        return plain
     excluded = {v.site: exclude_by_witness(v, witness, (u.site for u in plan.sup), report.decision) for v in plan.opp}
     main_views = list(plan.sup)
     sup_sites = {v.site for v in main_views}

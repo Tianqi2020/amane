@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 from collections.abc import Mapping, Sequence
@@ -15,6 +16,8 @@ from pathlib import Path
 
 import aiosqlite
 
+from ..sources.safeopen import sqlite_uri
+from ..store_backup import backup_if_columns_missing
 from .avbase import AvbaseWork, WorkRef
 
 __all__ = ["ARCHIVE_CURSOR", "COMPILATION_DB_NAME", "CompilationStore", "now_iso", "read_release_dates"]
@@ -41,7 +44,7 @@ _COLUMNS = "number, prefix, title, release, actors, children, parents, fetched_a
 
 def read_release_dates(path: Path) -> list[tuple[str, str, bool, str]]:
     """(fork) 存着的作品的 ``(番号, 发行日期, 是否只有一位出演者, 片名)``, 只读打开 (认再版查母片日期用). 同步, 放进线程里调."""
-    with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as db:
+    with closing(sqlite3.connect(sqlite_uri(path, "ro"), uri=True)) as db:
         rows = db.execute("SELECT number, release, actors, title FROM avbase_works WHERE release IS NOT NULL")
         return [(number, release, len(json.loads(actors)) == 1, title) for number, release, actors, title in rows]
 
@@ -60,6 +63,8 @@ class CompilationStore:
     async def _db(self) -> aiosqlite.Connection:
         if self._conn is None:
             self._path.parent.mkdir(parents=True, exist_ok=True)
+            # (fork) 下面要补列: 先备份, 做不成就不打开
+            await asyncio.to_thread(backup_if_columns_missing, self._path, {"avbase_works": ("covers",)})
             conn = await aiosqlite.connect(self._path)
             await conn.execute("PRAGMA journal_mode=WAL")
             for statement in _SCHEMA:

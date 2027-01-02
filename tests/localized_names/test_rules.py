@@ -137,6 +137,11 @@ def test_decide_order() -> None:
         NameKind.ACTOR, "あおい", ZH, existing=_row(NameOrigin.MACHINE), recognized=None, machine_allowed=True
     )
     assert kept.draft is None and not kept.needs_machine
+    # 已有公认行, 这一轮公认来源缺席: 保留, 不要机翻也不删.
+    stays = decide(
+        NameKind.ACTOR, "あおい", ZH, existing=_row(NameOrigin.RECOGNIZED), recognized=None, machine_allowed=True
+    )
+    assert stays.draft is None and not stays.needs_machine and not stays.drop
     failed = _row(NameOrigin.MACHINE, LocalizedNameStatus.FAILED, None)
     assert decide(NameKind.ACTOR, "あおい", ZH, existing=failed, recognized=None, machine_allowed=True).needs_machine
     assert not decide(

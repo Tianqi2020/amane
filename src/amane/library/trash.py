@@ -23,15 +23,19 @@ from ..utils.path import is_descendant, path_key
 from ..utils.settle import write_in_thread
 from ..utils.threads import in_thread
 from . import fsops, op_intents
+from .journal import get_journal
 from .recycle import (
     BATCH_MANIFEST_NAME,
     BATCH_META_NAMES,
     TrashBatchKind,
     TrashBatchManifest,
+    discard_if_unused,
     is_reparse,
+    note_side_trash,
     read_manifest,
     trash_location,
     unstaged_name,
+    write_ignore_file,
 )
 from .rules import TRASH_DIRNAME
 
@@ -66,7 +70,8 @@ class TrashBatch:
         with self._lock:
             key = str(trash_dir)
             name = self._names.get(key)
-            if name is None:
+            # (fork) 批次目录没了 (回收站清空过、空批次删掉了) 就换一个新的, 不能往没有清单的目录里挪
+            if name is None or not (trash_dir / name / BATCH_MANIFEST_NAME).is_file():
                 base = self.started_at.strftime(BATCH_NAME_FORMAT)
                 name = base
                 suffix = 0
@@ -116,8 +121,26 @@ def move_to_trash(target: Path, batch: TrashBatch, library_root: Path | None) ->
     fsops.mkdir(dest.parent, library_root=library_root)
     op_intents.note_move(target, dest)  # (fork) 手动操作的意图记录
     fsops.move(target, dest, library_root=library_root, mover=_move)
+    # (fork) 库外的回收目录. 测试模式下不写: 这个文件不在记账里, 撤回时会让回收目录删不掉.
+    if not get_journal().active and (library_root is None or trash_dir != library_root / TRASH_DIRNAME):
+        write_ignore_file(trash_dir)
+        note_side_trash(trash_dir)
     logger.info("moved to trash", source=str(target), dest=str(dest))
     return dest
+
+
+def drop_empty_batch(trashed: Path, original: Path, library_root: Path | None) -> None:
+    """(fork) ``trashed`` 放回原处之后: 它所在的批次只剩清单就整个删掉."""
+    trash_dir, _ = _trash_location(original, library_root)
+    batch_dir = trash_dir / trashed.relative_to(trash_dir).parts[0]
+    folder = trashed.parent
+    while folder != batch_dir:
+        try:
+            folder.rmdir()
+        except OSError:
+            return
+        folder = folder.parent
+    discard_if_unused(batch_dir)
 
 
 def undo_trash(trashed: Path, original: Path, *, library_root: Path | None = None) -> str | None:

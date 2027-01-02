@@ -27,7 +27,7 @@ from ...transcode.turn import files_digest, library_files, sha1_now
 from ..parts import is_fix
 from ..scan import list_all
 from .copies import chosen_copies
-from .records import JobFile, JobTrouble, plan_of
+from .records import JobFile, JobTrouble, local_fault, plan_of
 from .sending import Outgoing
 
 if TYPE_CHECKING:
@@ -169,7 +169,7 @@ class TurnUpload:
             sent = await self._send_video(path, row.output_size, "new", self._source, keep_new, content)
             new = Archived(content=content, video=sent, extras=extras, digest=known)
         files: list[SavedFile] = []
-        listed = await library_files(self._repo, media, library, None)
+        listed = await library_files(self._repo, media, library, None, companion_targets=self._ctx.companion_targets)
         for name, path, size, mtime_ns in listed:
             if path != Path(media.path):
                 sha1 = await asyncio.to_thread(sha1_now, path)
@@ -357,6 +357,8 @@ async def pack_once(
         async with ctx.disk:
             await pack_files(ctx.repo, discard, [task])
     except (RarError, OSError) as exc:
+        if isinstance(exc, OSError) and local_fault(exc):
+            raise
         raise JobTrouble(Cloud115JobProblem.BAD_ARCHIVE, f"{path.name}: {exc}") from exc
     written = await ctx.repo.cloud115_registered_pack(str(path))
     assert written is not None

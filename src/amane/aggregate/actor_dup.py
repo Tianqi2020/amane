@@ -2,9 +2,13 @@
 
 判定口径 (每一对候选实体):
 
-- **强证据**: 至少两个**独立站点组**的 id 一致, 其中至少一组是 minnano / javdb / theporndb, 并且没有任何矛盾.
-  同一个站的 id 不同就是矛盾; 两边生日都有却不同也算矛盾 (降级).
-- **弱证据**: 只有一个站点组一致 / 只有 avbase 与 wikipedia 系一致 / 只有头像文件一致 (gfriends 按名字找图, 不是独立站, 不算) /
+- **强证据**: 没有任何矛盾、没有短名问题, 且下面三条之一成立 (``_Pair.id_strong``):
+  (1) 至少两个**独立站点组**的 id 一致, 其中至少一组是 minnano / javdb / theporndb;
+  (2) DMM 女优编号一致 (``dmm_same``: 影片署名的编号相同, 或 wikipedia 的 fanza 相同且另有 avbase / minnano / javdb / theporndb 之一一致),
+  单独就算, 不要求第二个站点组;
+  (3) 单一信息源 (``single_source``, 设了 ``single_source_min`` 时): 只有一个站点组一致, 但交叉署名够这么多条.
+  同一个站的 id 不同就是矛盾; 两边生日都有却不同也算矛盾 (降级). DMM 女优编号一致时, wikipedia 站给的编号不同不算矛盾.
+- **弱证据** (不满足上面任何一条时): 只有一个站点组一致 / 只有 avbase 与 wikipedia 系一致 / 只有头像文件一致 (gfriends 按名字找图, 不是独立站, 不算) /
   只是一边的展示名写在另一边的别名里, 或有矛盾. 只记待审, 不合并.
 - **共用 id**: 同一个 id 被 3 个以上实体共用 (``COLLECTIVE_MIN_SHARERS``), 或页面名明显是组合名 (``is_group_name``) 时, 这个 id 不算一致:
   它可能是合集页 (不指向一个人), 也可能是同一个人建了三条以上实体, 两种情况都不自动合并, 转待审人工看.
@@ -19,7 +23,7 @@ theporndb 的 stash-box 链接会把 iafd / freeones / twitter / imdb / wikidata
   只算一票、不算「锚点」; 实体下出现两个以上编号 (混了同名的人) 不计票.
 - ``gfriends``: 不算独立站 (只按名字找头像), 只用来发现候选.
 
-锚点: 强证据至少要有 minnano / javdb / theporndb 之一一致 (``ANCHOR_GROUPS``); 只有 avbase 加 wikipedia 系不够.
+锚点: 上面第 (1) 条至少要有 minnano / javdb / theporndb 之一一致 (``ANCHOR_GROUPS``); 只有 avbase 加 wikipedia 系不够.
 
 **每票要过两关**: (1) 该站页面的主名或别名里要有这个实体自己的展示名 (按比对键比; id 是按名字或别名搜出来的, 页面不是这个名字的人不算);
 (2) 该站的身份核对记录 (``actor_identity_records``) 若判了不通过 (``identity_failed_sites``), 这个站的票不算; 没有记录 (存量没核对过) 不当作不通过.
@@ -27,7 +31,8 @@ theporndb 的 stash-box 链接会把 iafd / freeones / twitter / imdb / wikidata
 
 **交叉署名佐证** (``judge_actor_duplicates`` 的 ``credits``): 影片站各自维护演员档案, 演员改名后站点会把旧片挂到新名字下. 实体 A 名下的影片 F, 在某个站 S 的
 最新快照里署名含 B 的正式名或别名、且不含 A 的正式名或别名, 就记一条 ``(F, S, B 的名字)`` (反方向也算; 同一部片在多个站出现按站各记一条). 它**只当佐证、不当锚点**:
-站点自己也会认错人, 所以不能单靠它判强证据; 站 id 的强证据条件不变, 再加一条: 至少要有 1 条交叉署名, 否则降为待审 (写明「没有交叉署名佐证」). 弱证据的组也统计、列在依据里,
+站点自己也会认错人, 所以不能单靠它判强证据; 站 id 的强证据条件不变, 再加一条: 至少要有 1 条交叉署名, 否则降为待审 (写明「没有交叉署名佐证」).
+免这一条的两种情况 (``cross_waived``): 一方在库里 0 部影片; DMM 女优编号一致 (一方名字太短且有多部影片、又没有锚点站佐证的除外). 弱证据的组也统计、列在依据里,
 但不改变它们的判定. 这条规则只会把原来的强降级, 不会把弱升级. ``credits=None`` 表示不核这一条 (只给单元测试的纯函数用).
 
 交叉署名的细则 (``_cross_credits``):
@@ -149,6 +154,8 @@ class Verdict(StrEnum):
 
 
 class WeakKind(StrEnum):
+    CONTRADICTORY = "contradictory"
+    """(用户 12-30) 站点编号说是两个人, 资料又说是同一个人: 依据互相矛盾, 进待审, 不记「不是同一人」."""
     DIFFERENT = "different"
     """明确是不同的人 (``_Pair.different_people``): 记为「不是同一人」, 以后不再提."""
     IMAGE_ONLY = "image_only"
@@ -656,6 +663,15 @@ def profile_evidence(
     return same, far
 
 
+def _identical_profile(x: ActorDupInput, y: ActorDupInput) -> bool:
+    """(fork) 完整生日相同, 身高与三围至少三项两边都有且全部一致、没有一项相差很大 (生日单独一项不算)."""
+    same, far = profile_evidence(x.birthday, x.body, y.birthday, y.body)
+    day = x.birthday or ""
+    if far or len(day) != 10 or "-00" in day or day != y.birthday:
+        return False
+    return sum(not item.startswith("生日") for item in same) >= 3
+
+
 def _content_notes(x: ActorDupInput, y: ActorDupInput) -> list[str]:
     """名字之外的内容证据写进判定依据 (``profile_evidence``); 只当依据给人看 (强弱仍按站点 id 判), 不改判定. 作品重叠即同时挂着两边的影片, 见 ``shared_films``.
     生日不兼容已在 ``conflicts`` 里, 这里只补一致与身高三围差别很大的提示 (可能是同名分人)."""
@@ -970,7 +986,15 @@ def judge_actor_duplicates(
         evidence.extend(pair.notes)
         lead = _pick_primary((p, q), films)
         kind = WeakKind.OTHER
-        if pair.different_people and not (pair.one_char and DMM_GROUP not in pair.conflict_groups):
+        apart = pair.different_people and not (pair.one_char and DMM_GROUP not in pair.conflict_groups)
+        if apart and (pair.one_char or _identical_profile(by_id[p], by_id[q])):
+            kind = WeakKind.CONTRADICTORY
+            reasons.append(
+                "依据互相矛盾 (站点编号不同, "
+                + ("展示名只差一个字且有旁证" if pair.one_char else "完整生日与身高三围都一样")
+                + "): 交人工判断"
+            )
+        elif apart:
             kind = WeakKind.DIFFERENT
             reasons.append(
                 "DMM 署名里的女优编号不同、没有任何一个站点 id 一致: 不是同一个人"

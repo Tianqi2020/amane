@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 
 from ...db.cloud115_models import Cloud115OriginalProblem
 from ...library.pack_io import rar_timeout
-from ...library.rar import RarCancelled, RarError, RarTool
+from ...library.rar import RarCancelled, RarError, RarOpenError, RarTool, RarWriteError
 from .inspect import OriginalTrouble
 
 if TYPE_CHECKING:
@@ -32,7 +32,7 @@ def unpack_rar(
     for password in passwords if encrypted else [""]:
         try:
             RarTool(exe, password).extract(first, dest, cancel=cancel, timeout=rar_timeout(size))
-        except RarCancelled:
+        except RarCancelled, RarWriteError, RarOpenError:
             raise
         except RarError as exc:
             error = str(exc)

@@ -69,7 +69,8 @@ class _TitleCrawler:
 
 class _TwoSites:
     async def get_crawlers(self, names: Iterable[str]) -> dict[str, Any]:
-        sites = {"dmm": _TitleCrawler("女子●生とJ●"), "javdb": _TitleCrawler("女子高生とJK【FANZA限定】")}
+        # 词表里没有能填的词, 同片证据也出不来: 原位定不下, 才轮到换来源
+        sites = {"dmm": _TitleCrawler("ぼ●起の記録"), "javdb": _TitleCrawler("ぼっ起の記録【FANZA限定】")}
         return {name: sites[name] for name in names if name in sites}
 
 
@@ -80,7 +81,7 @@ async def test_swap_compares_cleaned_candidate_title(repo: Repository, resource_
         scraping=ScrapingConfig.model_validate(
             {"content_routes": {"censored": ["dmm", "javdb"]}, "preferred_sites": {"censored": ["dmm"]}}
         ),
-        unmask=UnmaskConfig(enabled=True).model_copy(update={"minor_words": False}),
+        unmask=UnmaskConfig(enabled=True),
     )
     handler = ScrapeHandler(repo=repo, factory=_TwoSites(), resource_store=resource_store, pipeline_config=hot)
     media = await repo.create_media_file(library_id=1, path="/media/ABC-123.mp4")
@@ -89,4 +90,4 @@ async def test_swap_compares_cleaned_candidate_title(repo: Repository, resource_
     )
     assert result.success is True
     meta = await repo.get_metadata_by_number("ABC-123")
-    assert meta is not None and meta.title == "女子高生とJK" and meta.field_sources["title"] == "javdb"
+    assert meta is not None and meta.title == "ぼっ起の記録" and meta.field_sources["title"] == "javdb"

@@ -25,12 +25,12 @@ import {
   listDatabaseBackupsQueryKey,
   lineageBackfillMutation,
 } from "@/client/@tanstack/react-query.gen";
-import type { DataClearResult, DataUsagePart } from "@/client/types.gen";
+import type { DataClearResult, DataUsageItem, DataUsagePart } from "@/client/types.gen";
 import { EmptyState } from "@/components/common/empty-state";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { TabToolbar } from "@/components/common/tab-toolbar";
-import { BackupRunStatus } from "@/components/data-usage/backup-details"; // (fork)
+import { BackupRunStatus, DailyBackupStatus } from "@/components/data-usage/backup-details"; // (fork)
 import { ClearConfirmModal } from "@/components/data-usage/clear-confirm-modal";
 import { OnlineBackfillCard } from "@/components/data-usage/online-backfill-card"; // (fork)
 import { OrphanCleanupCard } from "@/components/data-usage/orphan-cleanup-card";
@@ -78,7 +78,8 @@ export function DataUsagePanel() {
     return queryClient.getQueryData(key) != null;
   });
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
-  const [confirming, setConfirming] = useState(false);
+  // (fork) 打开确认框时看到的条目: 之后数据刷新也按这一份清.
+  const [confirming, setConfirming] = useState<DataUsageItem[]>([]);
   const [results, setResults] = useState<DataClearResult[] | null>(null);
   const [purgingSources, setPurgingSources] = useState(false);
 
@@ -141,7 +142,7 @@ export function DataUsagePanel() {
         .then(() => queryClient.invalidateQueries({ queryKey }));
       setResults(response.results);
       setSelected(new Set());
-      setConfirming(false);
+      setConfirming([]);
     },
   });
 
@@ -347,6 +348,7 @@ export function DataUsagePanel() {
       ) : null}
 
       <BackupRunStatus />
+      <DailyBackupStatus />
 
       {data == null ? (
         pending.length === 0 ? null : (
@@ -499,7 +501,7 @@ export function DataUsagePanel() {
                 size="sm"
                 leftSection={<IconTrash size={16} />}
                 disabled={chosen.length === 0}
-                onClick={() => setConfirming(true)}
+                onClick={() => setConfirming(chosen)}
               >
                 {t("selection.clear")}
               </Button>
@@ -509,13 +511,20 @@ export function DataUsagePanel() {
           <SourcesPurgeModal opened={purgingSources} onClose={() => setPurgingSources(false)} />
 
           <ClearConfirmModal
-            items={confirming ? chosen : []}
+            items={confirming}
             pending={clearMutation.isPending}
-            onCancel={() => setConfirming(false)}
+            onCancel={() => setConfirming([])}
             onConfirm={(confirmLossy) =>
               clearMutation.mutate({
                 // 直接传确认框里勾选框的状态.
-                body: { keys: chosen.map((i) => i.key), confirm_lossy: confirmLossy },
+                body: {
+                  keys: confirming.map((i) => i.key),
+                  confirm_lossy: confirmLossy,
+                  // (fork) 库回收目录与撤销记录: 只清看到过的.
+                  snapshots: Object.fromEntries(
+                    confirming.flatMap((i) => (i.snapshot ? [[i.key, i.snapshot]] : [])),
+                  ),
+                },
               })
             }
           />

@@ -7,6 +7,7 @@ import json
 import logging
 import shutil
 import sys
+from collections import deque
 from collections.abc import Generator
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
@@ -19,7 +20,7 @@ import structlog
 
 from ..net.errors import FailureReason
 from ..net.recording import bind_http_recorder_lookup, skip_http_body
-from ..secret_scrub import scrub_text
+from ..secret_scrub import account_names, scrub_body, scrub_names, scrub_text
 from ..version import get_version
 from . import shared_config  # (fork)
 from .logging import SHARED_PROCESSORS
@@ -180,6 +181,10 @@ class Recorder:
         self.summary = TaskSummary()
         self._config_hot: str | None = None  # (fork) 设置快照共用副本的编号
         self._exchanges: list[_PendingExchange] = []
+        # (fork) 留存正文的总量上限: 正文要到任务结束才落盘, 不设上限内存只增不减
+        self._body_limit: int | None = None  # begin() 按 logging.capture_body_max_mb 设
+        self._body_bytes = 0
+        self._held_bodies: deque[_PendingExchange] = deque()
         self._seq = 0
         self._http_captured = False
         self._capture_reason = CaptureReason.NONE
@@ -199,6 +204,7 @@ class Recorder:
             legacy.unlink(missing_ok=True)
             _log.info("removed legacy plaintext secrets file", path=str(legacy))
         rec = cls(root, task.id)
+        rec._body_limit = hot.logging.capture_body_max_mb * 1024 * 1024  # (fork)
         rec._task_id_token = _task_id_ctx.set(task.id)
         rec._recorder_token = _recorder_ctx.set(rec)
         rec._install_log_handler()
@@ -265,7 +271,7 @@ class Recorder:
             body_file = f"bodies/{seq:04d}{ext}"
             stored = body
         self._exchanges.append(
-            _PendingExchange(
+            exchange := _PendingExchange(
                 meta=HttpExchangeMeta(
                     seq=seq,
                     site=site,
@@ -283,6 +289,8 @@ class Recorder:
                 body=stored,
             )
         )
+        if stored is not None:  # (fork)
+            self._hold_body(exchange, len(stored))
         payload: dict[str, Any] = {
             "seq": seq,
             "site": site,
@@ -306,6 +314,17 @@ class Recorder:
             self.warning("http exchange", **payload)
         else:
             self.debug("http exchange", **payload)
+
+    def _hold_body(self, exchange: _PendingExchange, size: int) -> None:
+        """(fork) 超过上限时从最早的正文丢起 (失败原因多在后面的请求里), 丢掉的在元信息里标明."""
+        self._held_bodies.append(exchange)
+        self._body_bytes += size
+        while self._body_limit is not None and self._body_bytes > self._body_limit:
+            dropped = self._held_bodies.popleft()
+            self._body_bytes -= len(dropped.body or b"")
+            dropped.body = None
+            dropped.meta.body_file = None
+            dropped.meta.body_note = "正文未保存（超过每个任务的留存上限）"
 
     def update_summary(self, **kwargs: Any) -> None:
         self.summary = self.summary.model_copy(update=kwargs)
@@ -452,6 +471,8 @@ class Recorder:
     def _flush_http(self, http_dir: Path, *, capture_images: bool = False, capture_videos: bool = False) -> None:
         http_dir.mkdir(parents=True, exist_ok=True)
         (http_dir / "bodies").mkdir(parents=True, exist_ok=True)
+        # (fork, Q490) 账号名先从全部正文里认出来: 别的页面里不在链接上的同一个名字也要换掉
+        names = set().union(*(account_names(item.body) for item in self._exchanges if item.body is not None))
         with (http_dir / "index.jsonl").open("w", encoding="utf-8") as f:
             for item in self._exchanges:
                 if item.body is not None and item.meta.body_file:
@@ -464,8 +485,8 @@ class Recorder:
                         item.meta.body_note = "正文未保存（二进制）"
                         item.body = None
                 if item.body is not None and item.meta.body_file:
-                    (http_dir / item.meta.body_file).write_bytes(item.body)
-                f.write(scrub_text(item.meta.model_dump_json()) + "\n")
+                    (http_dir / item.meta.body_file).write_bytes(scrub_body(item.body, names))
+                f.write(scrub_names(scrub_text(item.meta.model_dump_json()), names) + "\n")  # (fork, Q490)
 
     def _discard_http_bodies(self) -> None:
         for item in self._exchanges:

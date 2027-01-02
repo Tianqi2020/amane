@@ -282,6 +282,30 @@ def select_number_index(found: Sequence[str], query: str) -> int | None:
     return loose[0] if len(loose) == 1 else None
 
 
+_PADDING_ZEROS = re.compile(r"(?<=[A-Za-z])([-_ ]?)0+(?=\d+$)")
+
+
+def matching_number_indexes(found: Sequence[str], query: str) -> list[int]:
+    """(fork) 检索结果里与 ``query`` 同一番号的下标 (可能有同号的几条); 都对不上返回空, 调用方当没找到, 不退回首条.
+
+    依次放宽: ``is_same_number``; 只差数字段补零位数 (站内写 ``ABC-0001``, 入参 ``ABC-001``); ``select_number_index``
+    的「仅差开头数字段且唯一」.
+    """
+    if exact := [i for i, item in enumerate(found) if is_same_number(item, query)]:
+        return exact
+    unpadded = [_PADDING_ZEROS.sub(r"\1", item.strip()) for item in found]
+    wanted = _PADDING_ZEROS.sub(r"\1", query.strip())
+    if padded := [i for i, item in enumerate(unpadded) if is_same_number(item, wanted)]:
+        return padded
+    index = select_number_index(unpadded, wanted)
+    return [] if index is None else [index]
+
+
+def is_listed_number(found: str, query: str) -> bool:
+    """(fork) 页面自报的番号是不是要找的这一个, 口径同 ``matching_number_indexes``."""
+    return bool(matching_number_indexes([found], query))
+
+
 def normalize_name(value: str) -> str:
     """名字取值归一: NFKC 折叠 + 去首尾空白, 保留大小写. 供比对与展示取值.
 

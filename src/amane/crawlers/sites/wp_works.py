@@ -145,6 +145,10 @@ class WordPressWorksCrawler(Crawler):
         except ValidationError as exc:
             raise SourceError(FailureReason.PARSE_ERROR, detail=parse_detail(exc)) from exc
 
+    def _matches_number(self, result: MediaMetadata, query: SearchQuery) -> bool:
+        """(fork) 本站按 slug 认作品, 展示番号由 slug 还原."""
+        return slugify(result.number) == slugify(query.number)
+
     async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
         slug = slugify(query.number)
         if not slug:

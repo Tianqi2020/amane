@@ -12,10 +12,11 @@
 """
 
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from statistics import median
+from typing import TYPE_CHECKING
 
 from ..crawlers.editions import (
     EditionBasis,
@@ -54,6 +55,28 @@ UNDECIDED_NO_MATCH = "runtime_mismatch"
 
 PRODUCT_KINDS = frozenset(EditionKind)
 
+if TYPE_CHECKING:
+    from ..config import VideoInfoConfig
+
+
+@dataclass(frozen=True)
+class EditionTolerance:
+    """文件片长与商品片长的版次容差 (设置 ``video_info.edition_tolerance_*``): 分钟数与比例取较大者.
+    引擎判版次与「版次冲突待审」共用同一个."""
+
+    percent: float = LENGTH_TOLERANCE_RATIO * 100
+    minutes: float = LENGTH_TOLERANCE_MINUTES
+
+    @classmethod
+    def from_settings(cls, video_info: VideoInfoConfig) -> EditionTolerance:
+        return cls(video_info.edition_tolerance_percent, video_info.edition_tolerance_minutes)
+
+    def of(self, reference: float) -> float:
+        return max(self.minutes, reference * self.percent / 100)
+
+
+DEFAULT_TOLERANCE = EditionTolerance()
+
 
 @dataclass(frozen=True)
 class EditionFacts:
@@ -62,6 +85,7 @@ class EditionFacts:
     seconds: float | None = None
     height: int | None = None
     name: str | None = None
+    tolerance: EditionTolerance = DEFAULT_TOLERANCE
 
 
 @dataclass
@@ -88,7 +112,8 @@ def _runtime_gap(runtime: int, reference: float) -> float:
 
 
 def _tolerance(reference: float) -> float:
-    return max(LENGTH_TOLERANCE_MINUTES, reference * LENGTH_TOLERANCE_RATIO)
+    """来源之间互比片长的容差 (``snapshot_kinds``); 文件与来源比用设置里的 ``EditionFacts.tolerance``."""
+    return DEFAULT_TOLERANCE.of(reference)
 
 
 def evidence_snapshots(snapshots: Mapping[str, MediaMetadata]) -> dict[str, MediaMetadata]:
@@ -142,6 +167,13 @@ def _own_release_is_early(data: MediaMetadata, earliest: date) -> bool:
     return digital is not None and (digital - earliest).days < LATE_RELEASE_DAYS
 
 
+def _typical_runtime(runtimes: Sequence[int]) -> float:
+    """(fork, Q513) 片长中位数, 明显偏离的不算: 不到全部来源中位数一半的异常短片长去掉后再取中位数.
+    按全部值的中位数比, 几家一致的值不会因为一个很长的值被当成异常."""
+    floor = median(runtimes) / 2
+    return median([r for r in runtimes if r >= floor])
+
+
 def snapshot_kinds(snapshots: Mapping[str, MediaMetadata], *, deluxe_titles: bool = True) -> dict[str, EditionKind]:
     """各快照 (缓存键) 的版次. (fork) ``deluxe_titles=False``: 不看标题里的「豪華版」「完全版」."""
     kinds: dict[str, EditionKind] = {}
@@ -180,7 +212,7 @@ def snapshot_kinds(snapshots: Mapping[str, MediaMetadata], *, deluxe_titles: boo
             kinds[key] = kind
     # 没有标记的快照互相比: 片长、发售日.
     runtimes = [d.runtime for d in unmarked.values() if d.runtime]
-    reference = median(runtimes) if runtimes else None
+    reference = _typical_runtime(runtimes) if runtimes else None
     earliest = _earliest_physical(unmarked)
     for key, data in unmarked.items():
         kind = EditionKind.STANDARD
@@ -206,6 +238,7 @@ def snapshot_kinds(snapshots: Mapping[str, MediaMetadata], *, deluxe_titles: boo
 
 def special_by_deluxe_title_only(key: str, snapshots: Mapping[str, MediaMetadata]) -> bool:
     """(fork) 这个快照判成特典版只因为标题写了「豪華版」「完全版」: 不看这几个字就判不出. 这几个字只说明是另一件商品 (挑版次用), 不是特典版 (NHDTB-720)."""
+    snapshots = evidence_snapshots(snapshots)  # 旧 NFO 的片长不进片长中位数 (清单 A-16)
     data = snapshots.get(key)
     if data is None or not _DELUXE.search(data.title or ""):
         return False
@@ -216,7 +249,10 @@ SOLE_STANDARD_MAX_GAP = 2.0  # 分钟
 
 
 def _kind_by_runtime(
-    minutes: float, kinds: Mapping[str, EditionKind], snapshots: Mapping[str, MediaMetadata]
+    minutes: float,
+    kinds: Mapping[str, EditionKind],
+    snapshots: Mapping[str, MediaMetadata],
+    tolerance: EditionTolerance = DEFAULT_TOLERANCE,
 ) -> EditionKind | None:
     """文件片长与某个非普通版 (特典版 / 分段版) 快照的片长在容差内吻合, 且只有这一个版次吻合时返回它.
 
@@ -234,14 +270,17 @@ def _kind_by_runtime(
         runtimes = [d.runtime for k, d in snapshots.items() if kinds.get(k) is kind and d.runtime]
         if not runtimes:
             continue
-        gap = abs(minutes - (reference := median(runtimes)))
-        if gap <= (min(_tolerance(reference), SOLE_STANDARD_MAX_GAP) if sole else _tolerance(reference)):
+        gap = abs(minutes - (reference := _typical_runtime(runtimes)))
+        if gap <= (min(tolerance.of(reference), SOLE_STANDARD_MAX_GAP) if sole else tolerance.of(reference)):
             hits.add(kind)
     return next(iter(hits)) if len(hits) == 1 else None
 
 
 def _matches_no_snapshot(
-    minutes: float, kinds: Mapping[str, EditionKind], snapshots: Mapping[str, MediaMetadata]
+    minutes: float,
+    kinds: Mapping[str, EditionKind],
+    snapshots: Mapping[str, MediaMetadata],
+    tolerance: EditionTolerance = DEFAULT_TOLERANCE,
 ) -> bool:
     """存在非普通版 (特典版 / 分割版等) 的快照、而文件的片长与其中每一个都差出容差: 文件比普通版长出一截, 又不是那个特典版 -> 不像任何一个商品.
     没有非普通版快照时不算 (文件比普通版长就是特典版, 只是没收到那一版的快照); 只是普通版各站片长写法不同也不算."""
@@ -250,7 +289,7 @@ def _matches_no_snapshot(
         for k, d in evidence_snapshots(snapshots).items()
         if d.runtime and k in kinds and not _same_product(kinds[k], EditionKind.STANDARD)
     }
-    return bool(others) and all(abs(minutes - r) > _tolerance(r) for r in others)
+    return bool(others) and all(abs(minutes - r) > tolerance.of(r) for r in others)
 
 
 def file_kind(
@@ -263,21 +302,21 @@ def file_kind(
     available = set(kinds.values())
     if facts.seconds and standards:
         minutes = facts.seconds / 60
-        reference = median(standards)
+        reference = _typical_runtime(standards)
         gap = minutes - reference
-        if gap > max(_tolerance(reference), reference * 0.1):
-            if _matches_no_snapshot(minutes, kinds, snapshots):
+        if gap > max(facts.tolerance.of(reference), reference * 0.1):
+            if _matches_no_snapshot(minutes, kinds, snapshots, facts.tolerance):
                 return (
                     None,
                     "",
                 )  # 文件与任何一个快照的片长都对不上 (ABP-539: 236 分, 普通版 204、特典版 270): 不凭「比普通版长」断定特典版
             return EditionKind.SPECIAL, "file_duration"
-        if gap < -max(_tolerance(reference), reference * 0.1):
+        if gap < -max(facts.tolerance.of(reference), reference * 0.1):
             return EditionKind.SPLIT, "file_duration"
-        if abs(gap) > _tolerance(reference):
+        if abs(gap) > facts.tolerance.of(reference):
             # 与普通版差得不够 10% 又超出容差 (SDDE-733: 文件 164 分, 普通版 149 分): 看文件与哪一版快照的片长更吻合.
             # 只剩一个普通版快照时 (别的站这次没取到) 光比普通版判不出, 但特典版 / 分段版的快照常有各自的片长.
-            matched = _kind_by_runtime(minutes, kinds, snapshots)
+            matched = _kind_by_runtime(minutes, kinds, snapshots, facts.tolerance)
             if matched is not None:
                 return matched, "file_duration_kind"
     if EditionKind.REMASTER in available:
@@ -298,13 +337,15 @@ def decide(snapshots: Mapping[str, MediaMetadata], facts: EditionFacts | None = 
 
     没有文件事实 / 判不准 (有重制快照却分不出文件是原版还是重制) 时按普通版取并标 ``undecided``;
     没有重制快照、也没有别的版次可选时 (所有快照同一版次) 不降级任何快照.
+    旧 NFO 的快照不参与 (清单 A-16): 不给它版次, 它的片长也不能决定别的快照是什么版次.
     """
+    snapshots = evidence_snapshots(snapshots)
     decision = EditionDecision(kinds=snapshot_kinds(snapshots))
     present = set(decision.kinds.values())
     if len(present) <= 1:
         return decision
     kind, basis = file_kind(facts or EditionFacts(), decision.kinds, snapshots)
-    hits = _kinds_matching_file(facts, decision.kinds, snapshots) if kind is None else set()
+    hits = _kinds_matching_file(facts, decision.kinds, snapshots) if kind is None else {}
     if kind is None and (matched := _matched_kind(hits)) is not None:
         kind, basis = matched, "file_duration_match"  # (fork) 文件片长与某个来源对得上: 版次就是它, 不是待定
     if kind is None:
@@ -329,25 +370,58 @@ MATCH_RATIO = 0.02
 
 def _kinds_matching_file(
     facts: EditionFacts | None, kinds: Mapping[str, EditionKind], snapshots: Mapping[str, MediaMetadata]
-) -> set[EditionKind]:
-    """(fork) 片长与文件对得上 (相差 ≤ 2 分钟或 2%) 的快照都是什么版次."""
+) -> dict[EditionKind, float]:
+    """(fork) 片长与文件对得上 (相差 ≤ 2 分钟或 2%) 的快照都是什么版次 -> 这个版次里最接近的差几分钟."""
     if facts is None or not facts.seconds:
-        return set()
+        return {}
     minutes = facts.seconds / 60
-    return {
-        kinds[k]
-        for k, d in evidence_snapshots(snapshots).items()
-        if k in kinds and d.runtime and abs(minutes - d.runtime) <= max(MATCH_MINUTES, d.runtime * MATCH_RATIO)
-    }
+    found: dict[EditionKind, float] = {}
+    for k, d in evidence_snapshots(snapshots).items():
+        if k not in kinds or not d.runtime:
+            continue
+        gap = abs(minutes - d.runtime)
+        if gap <= max(MATCH_MINUTES, d.runtime * MATCH_RATIO):
+            found[kinds[k]] = min(gap, found.get(kinds[k], gap))
+    return found
 
 
-def _matched_kind(hits: set[EditionKind]) -> EditionKind | None:
-    """(fork) 对得上的版次里有普通版就是普通版, 否则只有一种时是那一种; 重制版与普通版片长相同分不出, 留给原来的判法."""
+def _matched_kind(hits: Mapping[EditionKind, float]) -> EditionKind | None:
+    """(fork) 对得上的版次里取片长最接近文件的 (用户 12-21「如果有多部在容差范围以内，最接近的最优先」, Q513); 一样近时普通版优先,
+    几个非普通版一样近分不出; 重制版与普通版片长相同分不出, 留给原来的判法."""
     if not hits or EditionKind.REMASTER in hits:
         return None
-    if any(_same_product(k, EditionKind.STANDARD) for k in hits):
+    best = min(hits.values())
+    nearest = [k for k, gap in hits.items() if gap == best]
+    if any(_same_product(k, EditionKind.STANDARD) for k in nearest):
         return EditionKind.STANDARD
-    return next(iter(hits)) if len(hits) == 1 else None
+    return nearest[0] if len(nearest) == 1 else None
+
+
+FILE_CONFLICT_TEXT = "文件与各来源片长冲突"
+"""版次待审理由里认这一类的文字."""
+
+
+_FILE_BASES = frozenset({"filename_marker", "file_duration", "file_duration_kind", "file_duration_match"})
+"""``decide`` 按文件 (名字标记 / 实测片长) 定出版次时的依据."""
+
+
+def conflicting_minutes(snapshots: Mapping[str, MediaMetadata | None], facts: EditionFacts | None) -> int | None:
+    """(fork) 引擎没能按文件定出版次、文件片长与网上每一个来源又都超出版次容差 (``EditionFacts.tolerance``) 时, 比最接近的那个
+    长 (正) / 短 (负) 多少分钟; 其余 (引擎已按文件定了版次、有一个在容差内、两边缺片长) 返回 ``None``. 这种片不自动下版本结论, 转待审."""
+    present = evidence_snapshots(
+        {
+            key: data for key, data in snapshots.items() if data is not None
+        }  # 引擎的 ``state.usable`` 里没取到的站是 None
+    )
+    runtimes = [d.runtime for d in present.values() if d.runtime]
+    if facts is None or not facts.seconds or not runtimes:
+        return None
+    minutes = facts.seconds / 60
+    if any(abs(minutes - runtime) <= facts.tolerance.of(runtime) for runtime in runtimes):
+        return None
+    if decide(present, facts).basis in _FILE_BASES:
+        return None
+    return round(min((minutes - runtime for runtime in runtimes), key=abs))
 
 
 def unmatched_minutes(snapshots: Mapping[str, MediaMetadata], facts: EditionFacts) -> int | None:
@@ -364,7 +438,9 @@ def _file_matches_no_product(
     facts: EditionFacts | None, kinds: Mapping[str, EditionKind], snapshots: Mapping[str, MediaMetadata]
 ) -> bool:
     seconds = facts.seconds if facts is not None else None
-    return bool(seconds) and _matches_no_snapshot((seconds or 0) / 60, kinds, snapshots)
+    if facts is None or not seconds:
+        return False
+    return _matches_no_snapshot(seconds / 60, kinds, snapshots, facts.tolerance)
 
 
 def _same_product(kind: EditionKind, target: EditionKind) -> bool:

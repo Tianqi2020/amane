@@ -8,28 +8,34 @@ import stat
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import structlog
 
+from ...concurrency.detached import Stalled  # (fork)
 from ...db.models import Library, TaskStatus
 from ...handlers.file import collect_live_resource_refs
 from ...library.rules import TRASH_DIRNAME, UNDO_DIRNAME
 from ...observability import shared_config  # (fork)
 from ...observability.log_retention import RECENT_GUARD_SECONDS, TASKS_DIRNAME
 from ...utils.threads import in_thread
-from .fs import disk_free, files_usage, walk_usage
+from .fs import child_usages, disk_free, files_usage, walk_usage
 from .models import (
     DATA_LOCATION,
     LOG_LOCATION,
     POLICIES,
+    SEEN_THROUGH_TYPES,
+    DataSnapshot,
     DataUsageItem,
     DataUsageLevel,
     DataUsageLocation,
     DataUsagePart,
     DataUsageResponse,
     DataUsageType,
+    TrashSeenEntry,
+    UndoWatermark,
     item_key,
     library_location,
 )
@@ -38,6 +44,7 @@ from .scope import DISPLAY_NAMES, RESOURCES_DIRNAME, data_dir_groups, log_files,
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
+    from ...concurrency.detached import SharedReads  # (fork)
     from ...media.resource_store import ResourceRef
     from ..data_usage_last import LastResources
     from ..runtime import AppRuntime
@@ -49,7 +56,6 @@ LIBRARY_SCAN_TIMEOUT = 30.0
 """单个媒体库的扫描时限 (秒); 库在 NAS 上且不可达时不拖住整个接口."""
 
 _ACTIVE_STATUSES = (TaskStatus.QUEUED, TaskStatus.RUNNING)
-_TASK_LIST_LIMIT = 1_000_000
 
 
 def make_item(
@@ -80,8 +86,7 @@ def make_item(
 
 async def active_task_ids(runtime: AppRuntime) -> set[int]:
     """排队中与执行中的任务 id: 它们的日志目录不动."""
-    tasks = await runtime.repo.list_tasks(statuses=_ACTIVE_STATUSES, limit=_TASK_LIST_LIMIT)
-    return {task.id for task in tasks if task.id is not None}
+    return await runtime.repo.list_task_ids(_ACTIVE_STATUSES)
 
 
 @in_thread
@@ -210,22 +215,34 @@ def _scan_task_logs_sync(
     ]
 
 
-@in_thread
-def _scan_library_sync(root: Path) -> tuple[list[tuple[DataUsageType, Path, int, int]], int | None]:
+def _scan_library_sync(
+    root: Path,
+) -> tuple[list[tuple[DataUsageType, Path, int, int, DataSnapshot | None]], int | None]:
     """库根下两个保留目录的占用与所在磁盘剩余空间; 库根读不开时抛 ``OSError``."""
     if not stat.S_ISDIR(root.stat().st_mode):
         raise NotADirectoryError(f"库路径不是目录: {root}")
-    found: list[tuple[DataUsageType, Path, int, int]] = []
+    found: list[tuple[DataUsageType, Path, int, int, DataSnapshot | None]] = []
     for name, kind in ((TRASH_DIRNAME, DataUsageType.LIBRARY_TRASH), (UNDO_DIRNAME, DataUsageType.LIBRARY_UNDO)):
         directory = root / name
         if not directory.is_dir():
             continue
-        size, files = walk_usage(directory, strict=True)
-        found.append((kind, directory, size, files))
+        if kind is DataUsageType.LIBRARY_TRASH:  # (fork) 逐项记下, 清除只清用户看到过的
+            entries = [
+                TrashSeenEntry(name=n, size_bytes=s, file_count=f, stamp=stamp)
+                for n, s, f, stamp in child_usages(directory)
+            ]
+            size = sum(entry.size_bytes for entry in entries)
+            files = sum(entry.file_count for entry in entries)
+            found.append((kind, directory, size, files, DataSnapshot(trash_entries=entries)))
+        else:
+            size, files = walk_usage(directory, strict=True)
+            found.append((kind, directory, size, files, None))
     return found, disk_free(root)
 
 
-async def _scan_library(lib: Library, timeout: float) -> tuple[list[DataUsageItem], DataUsageLocation]:
+async def _scan_library(
+    lib: Library, timeout: float, reads: SharedReads
+) -> tuple[list[DataUsageItem], DataUsageLocation]:
     assert lib.id is not None
     location = library_location(lib.id)
     root = Path(lib.path)
@@ -233,12 +250,15 @@ async def _scan_library(lib: Library, timeout: float) -> tuple[list[DataUsageIte
     items: list[DataUsageItem] = []
     free: int | None = None
     try:
-        found, free = await asyncio.wait_for(_scan_library_sync(root), timeout=timeout)
+        # (fork) 网络盘没有响应时线程停不下来: 单独的线程, 超时放下, 同一路径不重复起.
+        found, free = await reads.read(str(root), partial(_scan_library_sync, root), timeout=timeout)
         items = [
-            make_item(location=location, label=lib.name, kind=kind, path=str(path), size=size, files=files)
-            for kind, path, size, files in found
+            make_item(location=location, label=lib.name, kind=kind, path=str(path), size=size, files=files).model_copy(
+                update={"snapshot": snapshot}
+            )
+            for kind, path, size, files, snapshot in found
         ]
-    except TimeoutError:
+    except Stalled:
         error = f"扫描超时 ({timeout:g} 秒), 媒体库可能不可达"
     except OSError as exc:
         error = f"{type(exc).__name__}: {exc}"
@@ -361,14 +381,22 @@ async def scan_data_usage(
 ) -> DataUsageResponse:
     last = runtime.data_usage_last
     generation = last.generation
+    started = datetime.now(UTC)  # (fork, Q510) 扫描开始时记: 扫的途中新增的不在能清的范围里
+    resources_through = await runtime.resource_store.max_row_id()  # (fork, Q510)
     cold = runtime.config.cold
     data_dir = cold.data_dir
     log_dir = cold.log_dir
 
     async def scan_small() -> _PartScan:
+        # (fork) 先记最新的撤销记录再数文件: 数的途中新增的不在这次能清的范围里.
+        through_id, through_at = await runtime.repo.undo_watermark()
+        watermark = DataSnapshot(undo=UndoWatermark(through_id=through_id, through_at=through_at))
         (items, order), logs = await asyncio.gather(
             _scan_data_dir_sync(data_dir, series_catalog=False), _scan_app_logs_sync(log_dir)
         )
+        for item in items:
+            if item.type is DataUsageType.UNDO_RECORDS:  # (fork)
+                item.snapshot = watermark
         return _PartScan(data=items, logs=logs, order=order)
 
     async def scan_series_catalog() -> _PartScan:
@@ -425,10 +453,15 @@ async def scan_data_usage(
     ]
     if include_libraries:
         libraries = [lib for lib in await runtime.repo.list_libraries() if lib.id is not None]
-        scanned = await asyncio.gather(*(_scan_library(lib, library_timeout) for lib in libraries))
+        scanned = await asyncio.gather(
+            *(_scan_library(lib, library_timeout, runtime.library_reads) for lib in libraries)
+        )
         for lib_items, where in scanned:
             items.extend(lib_items)
             locations.append(where)
+    for item in items:  # (fork, Q510)
+        if item.type in SEEN_THROUGH_TYPES:
+            item.snapshot = DataSnapshot(through=started, resources_through_id=resources_through)
     response = DataUsageResponse(
         items=items,
         locations=locations,

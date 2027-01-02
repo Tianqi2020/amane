@@ -1035,3 +1035,37 @@ async def test_parent_unified_by_japanese_name_is_not_rewritten_to_another_engli
         assert await _names(repo, FacetKind.STUDIO) == {"Emmanuelle": 8}
     async with repo._session() as session:
         assert (await session.exec(select(FacetFilmRule))).all() == []
+
+
+async def test_dmm_page_brand_outranks_the_r18dev_brand_id(repo: Repository, tmp_path: Path) -> None:
+    """(A-08, AEG-003) DMM 页写的名字认得出是另一个牌子: 按片不改; 以前按 r18dev 编号写下的逐片结论改回 DMM 的牌子."""
+    await _film(repo, "KMP-001", "K.M.P")
+    await repo.upsert_metadata(
+        "AEG-003",
+        studio="K.M.P",
+        raw={"dmm": {"studio": "ワンズファクトリー"}},
+        field_sources={"studio": "dmm"},
+        release="2020-06-01",
+    )
+    videos = [video("KMP-001", maker=3), video("AEG-003", maker=4)]
+    r18 = FakeR18(MAKERS, LABELS, videos)
+    handler = _handler(repo, r18, tmp_path)
+
+    first = await _run(handler)
+
+    assert sorted(c.number for c in first.studio.film_change_items) == ["KMP-001"]
+    assert await _names(repo, FacetKind.STUDIO) == {"K M Produce": 1, "K.M.P": 1}
+
+    # 旧版本写下的错结论: 这部片归到了 r18dev 的牌子
+    meta = await repo.get_metadata_by_number("AEG-003", "")
+    assert meta is not None and meta.id is not None
+    await repo.upsert_film_rules(FacetKind.STUDIO, [(meta.id, "K.M.P", "Real Works")], task_id=None)
+    async with lineage_write("test"):
+        await repo.set_film_scalar_name(FacetKind.STUDIO, meta.id, "K.M.P", "Real Works")
+
+    await _run(handler)
+
+    meta = await repo.get_metadata_by_number("AEG-003", "")
+    assert meta is not None and meta.studio == "WANZ FACTORY"
+    again = await _run(handler)
+    assert again.studio.film_changes == 0  # 和 r18dev 的分歧只在冲突清单里列着

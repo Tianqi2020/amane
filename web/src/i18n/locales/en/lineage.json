@@ -51,7 +51,8 @@
     "released": "Released",
     "stale": "Stale",
     "failed": "Fetch failed",
-    "skipped": "Skipped (login circuit)"
+    "skipped": "Skipped (login circuit)",
+    "missing": "No snapshot"
   },
   "origin": {
     "site": "Site",
@@ -69,7 +70,8 @@
     "done_one": "rescrape.done",
     "done_other": "rescrape.done",
     "button_one": "rescrape.button",
-    "button_other": "rescrape.button"
+    "button_other": "rescrape.button",
+    "confirm": "Re-request the suspect sites for {{n}} films and update their data from the result (no organizing)"
   },
   "panel": {
     "title": "Field sources",
@@ -203,5 +205,132 @@
       "facet_dedup": "Facet dedup",
       "cli": "Local model"
     }
+  },
+  "cast": {
+    "movieTitle": "Cast list changes ({{n}})",
+    "actorTitle": "Filmography changes ({{n}})",
+    "supporters": "{{n}} sources",
+    "col": {
+      "time": "Time",
+      "film": "Film",
+      "change": "Change",
+      "person": "Performer",
+      "reason": "Reason",
+      "evidence": "Evidence",
+      "trigger": "Trigger",
+      "certainty": "Certainty"
+    },
+    "change": {
+      "added": "+ Added",
+      "removed": "− Removed",
+      "renamed": "Renamed",
+      "relinked": "Relinked",
+      "costar_status": "Co-star status"
+    },
+    "certainty": {
+      "recorded": "Recorded",
+      "reconstructed": "Reconstructed",
+      "unknown": "Not kept"
+    },
+    "trigger": {
+      "scrape": "Scrape",
+      "adopt": "Adopted recompute",
+      "rule_rerun": "Rule rerun",
+      "costar_decision": "Co-star review",
+      "rejudge": "Co-star rejudge",
+      "manual": "Manual",
+      "actor_rename": "Actor rename",
+      "actor_split": "Actor split",
+      "alias_reassign": "Alias move",
+      "relink": "Relink",
+      "other": "Other"
+    },
+    "reason": {
+      "multi_source": "Several independent sources",
+      "single_source": "Accepted on a single source",
+      "official_cast": "Official cast list",
+      "profile_backed": "Own profile page lists this film",
+      "agreed_cast": "Two complete lists agree",
+      "costar_adopted": "Adopted in co-star review",
+      "alias_mapped": "Matched by alias",
+      "manual": "Manual or API write",
+      "no_source_lists": "No source lists them anymore",
+      "male_removed": "Judged male",
+      "page_counter": "Counter-evidence",
+      "single_source_screened": "Failed single-source screening",
+      "short_name_held": "Short name not used",
+      "official_count_held": "Official count already filled",
+      "identity_excluded_source": "Source judged to be another film",
+      "merged_duplicate": "Merged duplicate",
+      "costar_withdrawn": "Co-star record withdrawn",
+      "costar_revoked": "Revoked in co-star review",
+      "facet_delete": "Actor category deleted",
+      "actor_rename": "Actor renamed",
+      "actor_split": "Actor split",
+      "alias_reassign": "Alias moved",
+      "relink": "Relinked to another actor",
+      "costar_decided": "Co-star status set by a person",
+      "costar_recomputed": "Co-star status recomputed",
+      "choose_source": "Source site changed",
+      "nfo_review": "Old NFO review",
+      "merge_entries": "Entries merged",
+      "unexplained": "Matches no signal",
+      "evidence_lost": "Evidence not kept"
+    },
+    "verdict": {
+      "change_ok": "change is right",
+      "change_wrong": "should not change",
+      "unsure": "unsure"
+    },
+    "review": "Review ({{reviewer}}): {{verdict}} · {{reason}}",
+    "costarStatus": {
+      "none": "—",
+      "pending": "Pending",
+      "adopted": "Added",
+      "source_gone": "Source gone",
+      "revoked": "Rejected",
+      "withdrawn": "Withdrawn"
+    },
+    "costar": {
+      "evidence": "Evidence",
+      "history": "History ({{n}})"
+    },
+    "evidence": {
+      "listings": "Sources {{n}}",
+      "pages": "Profiles {{n}}",
+      "counter": "Counter {{n}}",
+      "searched": "Searched {{n}}",
+      "coverage": "Filmography covers {{low}} – {{high}} ({{listed}} titles) without this film",
+      "neighbors": "Neighbouring numbers: {{list}}"
+    },
+    "task": "Task #{{id}}",
+    "rules": "Rules: {{list}}",
+    "approval": "Approval: {{text}}",
+    "close": "Close",
+    "superseded": "Superseded",
+    "total": "{{total}} records",
+    "allReasons": "All reasons",
+    "allCertainties": "All certainties",
+    "unexplainedOnly": "Unexplained only",
+    "empty": "No cast list changes yet"
+  },
+  "durationRelation": {
+    "match": "match",
+    "near": "near",
+    "far": "far",
+    "none": "not comparable"
+  },
+  "issueKind": {
+    "barred_source": "value from a barred source",
+    "cast_bulk_unrecorded": "bulk cast change not recorded",
+    "cast_change_missing": "cast does not match change record",
+    "missing_snapshot": "snapshot missing",
+    "no_judgment": "no identity judgment",
+    "no_source_record": "no source record",
+    "recorded_but_empty": "recorded but empty",
+    "stale_pointer": "stale judgment pointer",
+    "unexplained": "unexplained change",
+    "unsourced": "no source found",
+    "value_mismatch": "value differs from source record"
   }
 }

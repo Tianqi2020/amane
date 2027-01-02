@@ -85,7 +85,7 @@ async def run_uncancellable[T](awaitable: Awaitable[T]) -> T:
                 continue  # 再次被取消: 仍等操作结束
             if not task.done() and not warned and loop.time() - t0 >= CANCEL_GRACE_S:
                 warned = True
-                logger.error("database operation still running after cancellation, waiting", waited_s=CANCEL_GRACE_S)
+                logger.warning("database operation still running after cancellation, waiting", waited_s=CANCEL_GRACE_S)
         if task.done() and not task.cancelled():
             task.exception()  # 取走结果, 免得 "never retrieved" 警告; 取消优先送达
         raise
@@ -136,6 +136,10 @@ class _ShieldedConnection:
 PRE_COMMIT_KEY = "pre_commit_hook"
 
 
+#: (fork) 写会话 ``info`` 里的提交后回调键 (``() -> None``): 每次真提交成功后调, 写入代数用它.
+POST_COMMIT_KEY = "post_commit_hook"
+
+
 class ShieldedSession(AsyncSession):
     """语句与事务操作不被取消打断的会话, 取消改在操作之间生效 (见 ``run_uncancellable``)."""
 
@@ -149,6 +153,9 @@ class ShieldedSession(AsyncSession):
                 await AsyncSession.flush(self)
                 await hook(self)
             await AsyncSession.commit(self)
+            done = self.info.get(POST_COMMIT_KEY)
+            if done is not None:  # (fork)
+                done()
 
         await run_uncancellable(run())
 

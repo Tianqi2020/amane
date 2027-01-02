@@ -76,6 +76,13 @@ class TestAssessFilmOverlap:
         meta = ActorMetadata(name="X", film_numbers=["aaa001"])
         assert assess_film_overlap(meta, LIBRARY).evidence is Evidence.CONFIRMED
 
+    def test_title_hits_are_recorded(self):
+        """(fork, Q530④) 按片名对上的作品写进判定记录."""
+        title = "夫の目の前で…。NTR依存症夫婦の日常性活"
+        refs = _refs(["AAA-001"], titles={"AAA-001": title})
+        assessment = assess_film_overlap(ActorMetadata(name="X", film_titles=[title]), refs)
+        assert assessment.detail["matched_titles"]
+
     def test_titles_match_when_page_has_no_numbers(self):
         refs = _refs(["AAA-001"], titles={"AAA-001": "夫の目の前で…。NTR依存症夫婦の日常性活"})
         meta = ActorMetadata(name="X", film_titles=["夫の目の前で...。ＮＴＲ依存症夫婦の日常性活"])
@@ -1652,7 +1659,7 @@ def test_old_name_page_is_taken_to_fill_gaps_when_the_birthday_is_backed(
         LIBRARY,
         display_name="天月叶菜",
         order=["wikipedia", backer],
-        known_names={known: frozenset({"wikipedia"})},
+        known_names={known: frozenset({"javdb"})},
         placeholders=PlaceholderTable(month_days={"wikipedia": frozenset({"06-19"})}) if placeholder else None,
     )
 
@@ -1664,6 +1671,34 @@ def test_old_name_page_is_taken_to_fill_gaps_when_the_birthday_is_backed(
         assert _merge(results, res).overview == "简介"
         both = merge_actor_checked(results, res, profile_sites=["wikipedia", backer], image_sites=[])
         assert both.overview == "别站简介"  # 只填空的页排在前面也不挤掉别站的值
+
+
+@pytest.mark.parametrize(
+    ("origin", "ids", "filled"),
+    [
+        ({"wikipedia"}, {"fanza": "1"}, False),
+        ({"wikipedia", "javdb"}, {"fanza": "1"}, True),
+        ({"wikipedia"}, {}, True),  # 没有编号可认的页照旧只填空, 不能变成不采用
+    ],
+)
+def test_a_name_only_this_site_recorded_does_not_demote_its_own_page(
+    origin: set[str], ids: dict[str, str], filled: bool
+) -> None:
+    """(fork, Q327) 别名只由本站记过时, 带 DMM 编号的本站页不走只填空: 否则页面主名第一次被记成别名, 下一次这页就降级."""
+    results = {
+        "av_league": ActorMetadata(name="天月叶菜", birthday=_DAY, film_numbers=["AAA-001", "AAA-002"]),
+        "wikipedia": ActorMetadata(name="なごみ", aliases=["和美"], birthday=_DAY, overview="简介", provider_ids=ids),
+    }
+    res = resolve_site_results(
+        results,
+        LIBRARY,
+        display_name="天月叶菜",
+        order=["wikipedia", "av_league"],
+        known_names={"なごみ": frozenset(origin)},
+    )
+    assert res.fill_only_sites == (frozenset({"wikipedia"}) if filled else frozenset())
+    if filled:
+        assert res.status["wikipedia"] is SiteStatus.ACCEPTED  # 只填空的页照原样采用
 
 
 @pytest.mark.parametrize(
@@ -1949,3 +1984,44 @@ def test_lone_stash_box_cup_is_not_merged() -> None:
         res = resolve_site_results(results, FilmRefs(), display_name="甲", order=order)
         merged = merge_actor_checked(results, res, profile_sites=order, image_sites=[])
         assert "stashdb" in merged.raw and merged.cup == cup
+
+
+@pytest.mark.parametrize(("witness", "excused"), [("stashdb", False), ("avbase", True)])
+def test_the_same_stash_box_data_does_not_vouch_for_a_number(witness: str, excused: bool) -> None:
+    """(fork) javstash 与 stashdb 是同一套数据, 同一个编号不能互相作证."""
+    page = ActorMetadata(name="甲野花子", provider_ids={"minnano": "2"})
+    present = {"javstash": page, witness: page}
+    anchored = {"wikipedia": ActorMetadata(name="甲野花子", provider_ids={"minnano": "1"})}
+    res = actor_identity.Resolution(
+        assessments={s: actor_identity.Assessment(actor_identity.Evidence.NONE) for s in present}
+    )
+    assert actor_identity._id_gap_excused("javstash", page, res, present, anchored) is excused
+
+
+@pytest.mark.parametrize(
+    ("backer_day", "filled"),
+    [
+        pytest.param(_DAY, True, id="页面原值同一天"),
+        pytest.param("1994-06-18", False, id="它的原值早一天-挪后才对上不算"),
+    ],
+)
+@pytest.mark.parametrize("page_site", ["stashdb", "minnano"])
+def test_q538_identity_checks_compare_xslist_page_values_not_the_shifted_day(
+    backer_day: str, filled: bool, page_site: str
+) -> None:
+    """(fork, Q538 第四轮) xslist 先挪一天只用在生日计票: 拿生日认人 (「主名是已知别名, 生日与 xslist 一致」) 仍比页面原值, 不因挪了一天判成不一致."""
+    results = {
+        "xslist": ActorMetadata(name="天月叶菜", birthday=backer_day, film_numbers=["AAA-001", "AAA-002"]),
+        page_site: ActorMetadata(name="なごみ", aliases=["天月叶菜"], birthday=_DAY, height=170),
+    }
+    res = resolve_site_results(
+        results,
+        LIBRARY,
+        display_name="天月叶菜",
+        order=[page_site, "xslist"],
+        known_names={"なごみ": frozenset({"javdb"})},
+    )
+    assert res.status["xslist"] is SiteStatus.ACCEPTED
+    assert (res.status[page_site] is SiteStatus.ACCEPTED) is filled
+    if filled:
+        assert "生日与 xslist 一致" in res.reasons[page_site] and page_site in res.fill_only_sites

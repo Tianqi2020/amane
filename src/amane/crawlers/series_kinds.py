@@ -118,6 +118,10 @@ _AI_CID = re.compile(r"^(?P<base>[a-z0-9_]*\d)ai$")
 """配信 cid 末尾的 ``ai`` (``1sace00022ai`` 是 ``1sace00022`` 的 AI 重制版)."""
 _EXCLUDED = re.compile(r"リマスター|完全ノーカット|ノーカット版")
 _BRACKETS = re.compile(r"【[^】]*】|\[[^\]]*\]")
+_PART_MARK = re.compile(
+    r"(?:前|中|後|上|下)(?:編|篇|巻)|第?[0-9一二三四五六七八九十]+(?:巻|話|章|部|弾)|(?:PART|VOL)\.?\s*[0-9]+",
+    re.IGNORECASE,
+)
 _NOISE_WORDS = re.compile(r"(?:AI)?リマスター版?|完全ノーカット版?|ノーカット版?")
 _MARKER_PARENS = re.compile(r"[(（](?:BOD|DOD|ブルーレイディスク|数量限定)[)）]", re.IGNORECASE)
 _MASK_CHARS = re.compile(r"[●○◯〇◎◆◇■□▲△▼▽×✕＊*]")
@@ -174,7 +178,10 @@ def normalize_title(title: str | None, series_name: str = "") -> str:
     if not title:
         return ""
     text = unicodedata.normalize("NFKC", title)
-    text = _MARKER_PARENS.sub("", _BRACKETS.sub("", text)).strip()
+    # (fork, Q604) 【前編】【後編】这类分部标记留着: 去掉它两部上下篇就成了「同名」, 后一部被判成重发
+    text = _MARKER_PARENS.sub(
+        "", _BRACKETS.sub(lambda m: m[0] if _PART_MARK.fullmatch(m[0][1:-1].strip()) else "", text)
+    ).strip()
     series = unicodedata.normalize("NFKC", series_name).strip()
     if series and text.startswith(series):
         text = text[len(series) :]
@@ -250,7 +257,7 @@ def _has_keyword(title: str) -> bool:
 
 
 def has_compilation_keyword(title: str) -> bool:
-    """(fork) 标题带合集字样, 且不是重制版或无剪辑版 (供 ``compilation.infer`` 用)."""
+    """(fork) 标题带合集字样, 且不是重制版或无剪辑版 (供 ``compilation.infer`` 与聚合的合集标签用)."""
     return _EXCLUDED.search(unicodedata.normalize("NFKC", title)) is None and _has_keyword(title)
 
 
@@ -870,7 +877,7 @@ def classify_kinds(entries: Sequence[KindEntry], series_name: str = "") -> RuleO
         evidence = None if same_number else _same_content(entry, origin)
         if _REMASTER.search(unicodedata.normalize("NFKC", entry.title)):
             out.verdicts[entry.number] = KindVerdict(
-                SeriesWorkKind.REISSUE, f"AI リマスター, 与 {origin.number} 同标题", origin.number
+                SeriesWorkKind.REISSUE, f"リマスター, 与 {origin.number} 同标题", origin.number
             )
         elif evidence == "片长相同" and _same_label(entry, origin):
             # (fork) 固定标题的系列里, 同一字母段的另一部新片片长也相近

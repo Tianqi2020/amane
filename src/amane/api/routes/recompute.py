@@ -13,6 +13,7 @@ from ...db.review_sort import RecomputeResultSortField
 from ...handlers import RecomputePayload, ScrapePayload
 from ...handlers.rule_rerun import adopt_payload  # (fork) 与自动重跑的采用同一份载荷
 from ...lineage import recompute as store_api
+from ...lineage.store import LineageStore
 from ...reviews.rejudge.service import rescrape_payload_for
 from ...scheduler.interactive import interactive_priority
 from ..deps import ConfigDep, RepoDep, RuntimeDep
@@ -35,10 +36,10 @@ logger = structlog.get_logger()
 router = APIRouter(prefix="/recompute", tags=["recompute"])
 
 
-def _store(runtime: RuntimeDep):
+def _store(runtime: RuntimeDep) -> LineageStore:
     store = runtime.lineage_store
     if store is None:
-        raise HTTPException(status_code=503, detail="lineage store unavailable")
+        raise HTTPException(status_code=503, detail="来源记录库没有启动")
     return store
 
 
@@ -115,16 +116,18 @@ async def recompute_adopt(body: RecomputeAdoptRequest, repo: RepoDep, runtime: R
     payloads: list[ScrapePayload] = []
     skipped: list[int] = []
     stale: list[int] = []
-    for metadata_id in dict.fromkeys(body.metadata_ids):
+    wanted = list(dict.fromkeys(body.metadata_ids))
+    films = {m.id: m for m in await repo.get_metadata_by_ids(wanted)}  # (fork) 影片一次读完
+    for metadata_id in wanted:
         result = await store_api.get_result(store, metadata_id)
-        meta = await repo.get_metadata(metadata_id) if result is not None and result["status"] == "differs" else None
+        meta = films.get(metadata_id) if result is not None and result["status"] == "differs" else None
         if meta is None:  # (fork) 身份重判冲突的也采用: 结果是沿用站与站的旧标记算的, 没用到重判
             skipped.append(metadata_id)
             continue
         if body.digests is not None and body.digests.get(metadata_id) != (result or {}).get("digest"):
             stale.append(metadata_id)
             continue
-        payloads.append(adopt_payload(meta))
+        payloads.append(adopt_payload(meta, (result or {}).get("run_id")))
     group = (
         await repo.create_task_group(
             TaskGroupKind.BATCH_SUBMIT, "", {"source": "recompute_adopt", "submissions": len(payloads)}
@@ -132,7 +135,7 @@ async def recompute_adopt(body: RecomputeAdoptRequest, repo: RepoDep, runtime: R
         if payloads
         else None
     )
-    tasks = await repo.create_tasks(TaskType.SCRAPE, payloads, group_id=group.id if group else None) if payloads else []
+    tasks = await repo.submit_adopt_scrapes(payloads, group_id=group.id if group else None)  # (fork, Q337)
     task_ids = [t.id for t in tasks if t.id is not None]
     logger.info("recompute adopt submitted", submitted=len(task_ids), skipped=len(skipped), stale=len(stale))
     return RecomputeAdoptResponse(submitted=len(task_ids), skipped=skipped, stale=stale, task_ids=task_ids)

@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlmodel import col, select
 
+from amane.aggregate.actor_identity import FILL_ONLY
 from amane.config import ActorScrapingConfig, HotSettings
 from amane.crawlers.actor import ActorFetcher, ActorMetadata
 from amane.db.models import (
@@ -24,7 +25,9 @@ from amane.db.models import (
     TaskType,
 )
 from amane.db.repo_types import FacetGroupDraft
+from amane.db.repos.actor_field_reviews import ActorIdentityDraft
 from amane.enums import ActorGender, SiteName
+from amane.handlers import rule_targets
 from amane.handlers.actor_scrape import ActorScrapeHandler
 from amane.handlers.models import ActorScrapePayload
 
@@ -451,3 +454,70 @@ async def test_solo_credits_count_both_ways_and_suggest_the_same_name(repo: Repo
         rows = (await session.exec(select(FacetDedupReview))).all()
     [row] = [r for r in rows if r.status is FacetDedupStatus.PENDING and r.source is FacetDedupSource.CAST_NAME]
     assert row.suggested_canonical == "虚奈りく" and row.names == ["虚奈りく", "虚那りく"]
+
+
+async def test_gender_settled_in_the_same_scrape_rechecks_unchecked_sites(repo: Repository) -> None:
+    """(fork, Q595) 性别这次刮削里才定下: 当场离线重核没用上的站 (输入指纹记的已是新性别, 别的路径不会排)."""
+    actor_id = await _actor(repo, "甲乙", "UC-9", gender=ActorGender.UNKNOWN)
+    factory = _Factory(
+        {
+            "avbase": _Crawler(None),
+            "minnano": _Crawler(ActorMetadata(name="甲乙", film_numbers=["UC-9"], films_complete=True)),
+            "javdatabase": _Crawler(ActorMetadata(name="甲乙")),
+        }
+    )
+    await _run(
+        repo,
+        factory,
+        _hot(SiteName.AVBASE, SiteName.MINNANO, SiteName.JAVDATABASE),
+        ActorScrapePayload(actor_id=actor_id),
+    )
+    [actor] = await repo.get_actors([actor_id])
+    assert actor.gender is ActorGender.FEMALE
+    records = {r.site: r.status for r in await repo.list_actor_identity_records(actor_id)}
+    assert records.get("javdatabase") not in (None, "unchecked")
+
+
+async def test_registry_rerun_rechecks_unchecked_sites_of_an_actor_whose_gender_is_already_known(
+    repo: Repository,
+) -> None:
+    """(fork, Q595) 已有数据: 性别早已是 female、还有 ``unchecked`` 记录的演员, 按登记挑中后离线重刮一次就重核掉."""
+    actor_id = await _actor(repo, "甲乙", "UC-8", gender=ActorGender.UNKNOWN)
+    factory = _Factory(
+        {
+            "avbase": _Crawler(None),
+            "minnano": _Crawler(ActorMetadata(name="甲乙", film_numbers=["UC-8"], films_complete=True)),
+            "javdatabase": _Crawler(ActorMetadata(name="甲乙")),
+        }
+    )
+    hot = _hot(SiteName.AVBASE, SiteName.MINNANO, SiteName.JAVDATABASE)
+    await _run(repo, factory, hot, ActorScrapePayload(actor_id=actor_id))
+    draft = ActorIdentityDraft("javdatabase", "none", "unchecked", 0, 0, "性别未知, 没有作品佐证", {}, None)
+    await repo.replace_actor_identity_records(actor_id, [draft])
+    await repo.update_actor(actor_id, gender=ActorGender.FEMALE)
+    assert actor_id in await rule_targets.actor_targets(["actor-q595-gender-settled"], repo, [actor_id])
+    await _run(repo, factory, hot, ActorScrapePayload(actor_id=actor_id, offline=True, no_organize=True))
+    records = {r.site: r.status for r in await repo.list_actor_identity_records(actor_id)}
+    assert records["javdatabase"] != "unchecked"
+
+
+async def test_new_old_name_credit_rechecks_a_fill_only_actor(repo: Repository) -> None:
+    """(fork, Q601) 影片补问到署她旧名的站时, 有只填空站的演员排一次离线复核; 名单没有新名字就不排."""
+    actor_id = await _actor(repo, "甲乙", "UC-601", gender=ActorGender.FEMALE)
+    draft = ActorIdentityDraft("stashdb", "name_only", "adopted", 0, 0, "", {FILL_ONLY: True}, None)
+    await repo.replace_actor_identity_records(actor_id, [draft])
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None
+    actor.raw = {"stashdb": {"name": "甲乙", "aliases": ["旧名花子"]}}
+    await repo.save_actor(actor)
+    repo.set_actor_scrape_gate(lambda: True)
+
+    async def queued() -> list[object]:
+        async with repo._session() as session:
+            tasks = (await session.exec(select(Task).where(col(Task.type) == TaskType.ACTOR_SCRAPE))).all()
+        return [t.payload.get("offline") for t in tasks if t.payload.get("actor_id") == actor_id]
+
+    await repo.upsert_metadata(number="UC-601", actors=["甲乙"], raw={"javbus": {"actors": [{"name": "甲乙"}]}})
+    assert await queued() == []
+    await repo.upsert_metadata(number="UC-601", actors=["甲乙"], raw={"javlibrary": {"actors": [{"name": "旧名花子"}]}})
+    assert await queued() == [True]

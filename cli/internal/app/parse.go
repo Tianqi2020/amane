@@ -348,7 +348,7 @@ const usageText = `amane — Amane 实例的外部智能体接口客户端
   api <path> [--method <方法>] [--file <路径>|-]
                                   直通 REST 请求, 自动补 /api 前缀; 方法缺省 GET
   doctor                          自检: CLI、实例可达性、token、版本
-  upgrade [--dry-run]             比对最新版本, 较新时下载并替换自身
+  upgrade [--dry-run]             已关闭: 这是改过的版本, 请合并上游后自己打包
   login --server <url> --profile <名字> [--force]
                                   写入一份 profile; 终端下 token 不回显
   config [list|delete <名字>]     列出或删除 profile
@@ -383,7 +383,7 @@ api 选项:
   --file, -f <路径>    请求体来源; 传 - 从标准输入读取, 省略则不带请求体
 
 upgrade 选项:
-  --dry-run           只打印将要执行的操作
+  --dry-run           同上, upgrade 已关闭时只打印提示
 
 skill install 选项:
   --dir <path>        安装到的父目录, 省略时写入 ~/.agents/skills/amane

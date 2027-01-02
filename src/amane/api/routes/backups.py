@@ -7,8 +7,10 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from ...app.alerts import AlertBoard
 from ...app.backup_janitor import backup_policy
 from ...db import backup_sealed, backup_trash
+from ...db.backup_daily import backups_dir_problem, last_daily_backup
 from ...db.backup_judge import Pin, Verdict
 from ...db.backup_retention import (
     BACKUP_DIRNAME,
@@ -26,6 +28,7 @@ from ...db.backup_retention import (
     plan_retention,
     read_cleanup_log,
 )
+from ...failures import CODE_BACKGROUND_FAILURE
 from ..deps import RuntimeDep
 
 router = APIRouter(prefix="/data-usage/backups", tags=["data-usage"])
@@ -209,6 +212,10 @@ class BackupCleanupStatus(BaseModel):
     cleanup_enabled: bool
     last_run: BackupRunResult | None = None
     """最近一次清理 (自动或手动) 的结果; 手动清理进行中时为空."""
+    daily_problem: str | None = None
+    """(Q619) 每天备份最近一次没做成的原因; 做成后清掉. 与自动清理开不开无关."""
+    daily_last_at: datetime | None = None
+    """(Q619) 最近一份主库每日备份的时刻."""
 
 
 def _warning(warning: RetentionWarning) -> BackupWarning:
@@ -233,18 +240,38 @@ def _pin(pin: Pin | None) -> BackupPin | None:
     )
 
 
+def _daily_problem(alerts: AlertBoard) -> str | None:
+    """(Q619) 告警栏里那条每天备份的问题: 备份页和横幅说的是同一件事."""
+    found = {alert.key: alert.params for alert in alerts.items()}
+    if failed := found.get("daily_backup"):
+        return failed.get("detail")
+    if skipped := found.get(f"{CODE_BACKGROUND_FAILURE}:daily_backup_space"):
+        return skipped.get("reason")
+    return None
+
+
 @router.get("/status")
 async def database_backup_cleanup_status(runtime: RuntimeDep) -> BackupCleanupStatus:
     enabled = runtime.config.hot.backup.enabled
     runner = get_cleanup_runner()
     cleanup = runtime.config.hot.backup.auto_cleanup
+    problem = _daily_problem(runtime.alerts)
+    last_daily = await asyncio.to_thread(last_daily_backup, runtime.config.cold.data_dir)
     if runner is None or not cleanup:  # 关着时不带出以前的结果
-        return BackupCleanupStatus(running=False, auto_enabled=enabled, cleanup_enabled=cleanup)
+        return BackupCleanupStatus(
+            running=False,
+            auto_enabled=enabled,
+            cleanup_enabled=cleanup,
+            daily_problem=problem,
+            daily_last_at=last_daily,
+        )
     last = runner.last_run
     return BackupCleanupStatus(
         running=runner.running,
         auto_enabled=enabled,
         cleanup_enabled=cleanup,
+        daily_problem=problem,
+        daily_last_at=last_daily,
         last_run=None
         if last is None
         else BackupRunResult(
@@ -281,7 +308,11 @@ async def list_database_backups(runtime: RuntimeDep) -> BackupListResponse:
                 )
                 for b in await asyncio.to_thread(list_backups, data_dir)
             ],
-            warnings=[],
+            warnings=[
+                BackupWarning(code=WarningCode.DIR_UNREADABLE, target=str(broken))
+                for broken in [await asyncio.to_thread(backups_dir_problem, data_dir)]
+                if broken is not None
+            ],
             recent=[],
             trash=[],
             sealed=[],

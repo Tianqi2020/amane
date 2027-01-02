@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -156,3 +157,69 @@ def test_files_that_decide_actor_values_are_actor_rule_files(path: str) -> None:
     root = Path(check.__file__).resolve().parent.parent
     assert (root / path).is_file()
     assert check.rule_files([path], *check.load_actor_paths(root)) == [path]
+
+
+def test_table_registry_counts_only_when_an_entry_is_added() -> None:
+    before = 'MOVIE_RULES = (("a", "2026-01-01T00:00:00Z", "", "旧说明"),)\nMOVIE_RULES_REFETCH = {"a": ("dmm",)}\n'
+    for unchanged in (
+        before,
+        before + "# 只加了注释\n",
+        before.replace("旧说明", "新说明"),
+        before + 'MOVIE_RULE_PATHS = ("src/x/",)\n',
+        before.replace('{"a": ("dmm",)}', "{}"),
+        before.replace("2026-01-01", "2026-03-01"),  # 改旧编号的生效时刻
+        before.replace('("dmm",)', '("dmm", "javdb")'),  # 给旧编号加站
+        before + 'MOVIE_RULES_REPARSE = {"a": ("dmm",)}\n',
+        before + 'MOVIE_RULES_REPARSE = {"b": ("dmm",)}\n',  # 没有对应登记行的编号
+        before.replace('{"a": ("dmm",)}', '{"a": ("dmm",), "b": ("dmm",)}'),
+    ):
+        assert not check.registers_table_rule(before, unchanged)
+    added = before.replace("),)", '), ("b", "2026-02-01T00:00:00Z", "", "新规则"))', 1)
+    assert check.registers_table_rule(before, added)
+    assert check.registers_table_rule("", 'FACET_RULES = (("f", "2026-01-01T00:00:00Z", "", "x", ()),)\n')
+    assert not check.registers_table_rule("", "")
+
+
+def test_main_compares_the_registry_with_the_merge_base(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def run(*args: str) -> None:
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=tmp_path, check=True)
+
+    def write(path: str, text: str) -> None:
+        target = tmp_path / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+
+    def rules(*ids: str, since: str = "2026-01-01") -> str:
+        rows = "".join(f'("{i}", "{since}T00:00:00Z", "", "x"), ' for i in ids)
+        return f'MOVIE_RULE_PATHS = ("src/rules/",)\nMOVIE_RULE_EXCLUDES = ()\nMOVIE_RULES = ({rows})\n'
+
+    write(check.REGISTRY, rules("a"))
+    write(check.FACET_REGISTRY, "FACET_RULE_PATHS = ()\nFACET_RULE_EXCLUDES = ()\n")
+    write(check.ACTOR_PATHS, "ACTOR_RULE_PATHS = ()\nACTOR_RULE_EXCLUDES = ()\n")
+    write(check.ACTOR_REGISTRY, "")
+    write(check.REPARSE, "_ENTRIES: dict = {}\n")
+    write("src/rules/a.py", "A = 1\n")
+    run("init", "-q", "-b", "main")
+    run("add", "-A")
+    run("commit", "-qm", "base")
+    run("checkout", "-qb", "feature")
+    write("src/rules/a.py", "A = 2\n")
+    write(check.REGISTRY, rules("a", since="2026-03-01"))
+    run("commit", "-qam", "change")
+    monkeypatch.setattr(check, "__file__", str(tmp_path / "scripts" / "check_rule_registration.py"))
+    monkeypatch.delenv("PR_BODY", raising=False)
+    assert check.main(["x", "main"]) == 1
+    write(check.REGISTRY, rules("a", "b"))
+    run("commit", "-qam", "register")
+    assert check.main(["x", "main"]) == 0
+    # 基线分支分叉后自己登记了同名编号: 仍按分叉点比
+    run("checkout", "-q", "main")
+    write(check.REGISTRY, rules("a", "b"))
+    run("commit", "-qam", "main registers")
+    run("checkout", "-q", "feature")
+    assert check.main(["x", "main"]) == 0
+
+
+def test_a_newly_added_site_has_no_old_values_to_miss() -> None:
+    new, old = "src/amane/crawlers/sites/javten.py", "src/amane/crawlers/sites/nagae.py"
+    assert check.unreachable_sites([new, old], "", reparsable=set(), refetched=set(), added=[new]) == ["nagae"]

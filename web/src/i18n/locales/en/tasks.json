@@ -9,8 +9,11 @@
     "previewExpired": "Scan or build the preview again"
   },
   "batch": {
+    "nothing": "No matching tasks",
     "retrySkippedPermanent_one": "Retried {{count}}, skipped {{skipped}} (target deleted, a retry would fail again)",
     "retrySkippedPermanent_other": "Retried {{count}}, skipped {{skipped}} (target deleted, a retry would fail again)",
+    "skippedUnreviewed_one": "{{count}} 115 organize task not retried: the list you reviewed was not recorded. Open 115 drive › To organize, review the current list, then run it again.",
+    "skippedUnreviewed_other": "{{count}} 115 organize tasks not retried: the list you reviewed was not recorded. Open 115 drive › To organize, review the current list, then run it again.",
     "cancel": "Cancelled {{count}}",
     "cancel_one": "Cancelled {{count}}",
     "cancel_other": "Cancelled {{count}}",
@@ -28,7 +31,8 @@
     "deleteSkippedOther_other": "Cleared {{count}}, skipped {{skipped}} (follow-ups are outside this clear, e.g. kept scrape tasks)",
     "deleteSkipped": "Cleared {{count}}, skipped {{skipped}} (follow-up tasks not finished yet)",
     "deleteSkipped_one": "Cleared {{count}}, skipped {{skipped}} (follow-up tasks not finished yet)",
-    "deleteSkipped_other": "Cleared {{count}}, skipped {{skipped}} (follow-up tasks not finished yet)"
+    "deleteSkipped_other": "Cleared {{count}}, skipped {{skipped}} (follow-up tasks not finished yet)",
+    "separator": "; "
   },
   "batchScrape": {
     "toggle": "Batch Scrape",
@@ -38,7 +42,8 @@
     "submit": "Submit {{count}} task(s)",
     "submit_one": "Submit {{count}} task",
     "submit_other": "Submit {{count}} tasks",
-    "templateDescription": "Write numbers in Liquid syntax; loops and filters are supported"
+    "templateDescription": "Write numbers in Liquid syntax; loops and filters are supported",
+    "previewFailed": "Template error: {{reason}}"
   },
   "childrenCount": "{{count}} subtasks",
   "childrenCount_one": "{{count}} subtask",
@@ -47,13 +52,17 @@
     "deleteTitle": "Delete task",
     "deleteMessage": "Delete this task record?",
     "cancelTitle": "Cancel tasks",
-    "cancelFilterMessage": "Cancel queued and running tasks in the current filter?",
+    "cancelFilterMessage_one": "Cancel {{count}} queued or running task in the current filter?",
+    "cancelFilterMessage_other": "Cancel {{count}} queued and running tasks in the current filter?",
     "retryFilterTitle": "Retry failed",
-    "retryFilterMessage": "Retry failed tasks in the current filter?",
+    "retryFilterMessage_one": "Retry {{count}} failed task in the current filter?",
+    "retryFilterMessage_other": "Retry {{count}} failed tasks in the current filter?",
     "clearDoneTitle": "Clear completed",
-    "clearDoneMessage": "Delete completed tasks in the current filter?",
+    "clearDoneMessage_one": "Delete {{count}} completed task in the current filter?",
+    "clearDoneMessage_other": "Delete {{count}} completed tasks in the current filter?",
     "clearFailedTitle": "Clear failed",
-    "clearFailedMessage": "Delete failed tasks in the current filter?"
+    "clearFailedMessage_one": "Delete {{count}} failed task in the current filter?",
+    "clearFailedMessage_other": "Delete {{count}} failed tasks in the current filter?"
   },
   "detail": {
     "status": "Status",
@@ -80,6 +89,14 @@
     "itemNoSubject": "{{step}}: {{reason}} × {{times}}",
     "redoFailed": "Retry failed items",
     "redoSubmitted": "Retry submitted",
+    "cancelTooLate": {
+      "step": "Cancelled too late",
+      "reason": "The cancellation arrived during the final step, which has been completed"
+    },
+    "emptyRoot": {
+      "step": "Not deleted",
+      "reason": "The library folder is empty (the drive may not be mounted). First make sure the drive is mounted; only if the folder really was emptied, put any file in it, then use “Remove dead entries”"
+    },
     "imageStep": {
       "cover": "Cover not downloaded",
       "poster": "Poster not downloaded",
@@ -116,6 +133,7 @@
     "upscale": "Upscale",
     "refresh": "Refresh",
     "r18_import": "R18 Import",
+    "r18_rollback": "R18 roll back",
     "actor_scrape": "Actor Scrape",
     "rescrape": "Rescrape",
     "scan_invalid": "Scan unwanted",
@@ -420,7 +438,16 @@
       "undo": "Undo this rejudge ({{num}})",
       "undoHint": "Restore every review row this rejudge changed, newest first",
       "stale": "Estimate out of date, nothing done",
-      "staleWritten": "Estimate out of date; {{value}} rows were done before it stopped"
+      "staleWritten": "Estimate out of date; {{value}} rows were done before it stopped",
+      "outcome": {
+        "auto": "resolve automatically",
+        "withdraw": "withdraw",
+        "retag": "rewrite reason",
+        "keep": "keep",
+        "needs_rescrape": "needs rescrape",
+        "needs_model": "needs model",
+        "skipped": "skipped"
+      }
     },
     "posterUpscale": {
       "stopped": "Stopped, {{value}} left",
@@ -430,6 +457,7 @@
       "outsideWindow": "Outside the run window, not run",
       "repairAborted": "Repeated download failures, legacy repair aborted",
       "gpuBusy": "GPU busy with translation, stopped",
+      "switchedOff": "Stopped: super resolution was turned off",
       "disabled": "Upscaling is off; not run",
       "upscaled": "Upscaled {{value}}",
       "placed": "Library posters updated {{value}}",
@@ -604,6 +632,7 @@
     "tagRepair": {
       "translationsDeleted": "Translations removed {{value}}",
       "rulesDeleted": "Alias rules removed {{value}}",
+      "manualRulesKept": "Alias rules kept (manual origin) {{value}}",
       "tagsChanged": "Tags renamed or merged {{value}}",
       "metadataAffected": "Films {{value}}",
       "nfoSyncTasks": "NFO sync tasks {{value}}",
@@ -845,7 +874,19 @@
       "failed": "Failed {{value}}",
       "duration": "{{value}}s",
       "incomplete": "Not finished; resume with the same run id",
-      "blocked": "Writes skipped in sandbox: {{list}}"
+      "blocked": "Writes skipped in sandbox: {{list}}",
+      "blockedName": {
+        "record_sources": "record sources",
+        "mark_raw_stale": "mark snapshots stale",
+        "note_translation_health": "record translation health",
+        "release_stale_locks": "release stale locks",
+        "materialize_images": "download images",
+        "upsert_metadata": "write film data",
+        "lineage_record": "record lineage",
+        "followups": "follow-up tasks",
+        "identity_review": "open identity review",
+        "genre_canon_record": "record genre mapping"
+      }
     },
     "outputsCheck": {
       "scanned": "{{value}} files checked",
@@ -929,7 +970,29 @@
       "truncated": "Only the first 500 are listed; the rest are counted.",
       "internalWritten": "Cache packs {{value}}"
     },
-    "lockedSkipped": "Skipped (locked) {{value}}"
+    "lockedSkipped": "Skipped (locked) {{value}}",
+    "forumFailure": {
+      "navigation_failed": "page did not open",
+      "page_content_failed": "page content unreadable",
+      "member_check_failed": "membership check failed",
+      "wallet_unparsed": "member page not recognised",
+      "search_timeout": "search timed out",
+      "search_cooldown": "search cooling down",
+      "no_attachment": "post has no attachment",
+      "quota_unknown": "download quota unknown, not clicked",
+      "bad_attachment_id": "attachment id not recognised",
+      "download_failed": "download failed",
+      "unexpected_error": "unexpected error, see logs",
+      "rejected": "attachment rejected",
+      "attachment_too_large": "attachment too large",
+      "archive_too_large": "archive too large",
+      "archive_bad_archive": "corrupt archive",
+      "archive_too_many_entries": "too many files in archive",
+      "archive_unsupported": "unsupported attachment type",
+      "torrent_unparsable": "torrent not parsable",
+      "read_failed": "could not read the downloaded file",
+      "archive_error": "extraction error"
+    }
   },
   "status": {
     "queued": "Queued",
@@ -954,6 +1017,7 @@
       "upscale": "Upscale",
       "refresh": "Refresh",
       "r18_import": "R18 Import",
+      "r18_rollback": "R18 roll back",
       "actor_scrape": "Actor Scrape",
       "rescrape": "Rescrape",
       "scan_invalid": "Scan unwanted",
@@ -1179,7 +1243,15 @@
     "r18_import": {
       "force": {
         "label": "Force Reimport",
-        "description": "Ignore the stored data package version and force re-download and import"
+        "description": "Ignore the recorded dump version and download and import again (also re-imports a rolled-back dump)"
+      },
+      "import_now": {
+        "label": "Import now",
+        "description": "Import a new dump even when automatic import is off"
+      },
+      "allow_lost_hits": {
+        "label": "Allow lost films",
+        "description": "Swap even when more library films than the limit are missing from the new dump"
       }
     },
     "actor_scrape": {
@@ -1394,6 +1466,10 @@
       "confirm_all": {
         "label": "Confirm whole-library run",
         "description": "An empty scope changes the whole library: required for a real run, not for a preview"
+      },
+      "sync_nfo": {
+        "label": "Sync NFO after converging",
+        "description": "Rewrite the NFO files of films whose tags changed (also needs the \"Rewrite NFO after merging, renaming or deleting\" setting). When off, only the database changes and those NFO files are marked as needing a rewrite"
       }
     },
     "video_info_backfill": {
@@ -1551,12 +1627,16 @@
     "title": "Unfinished tasks from last time",
     "summary": "Last time left {{scrape}} scrape, {{organize}} organize and {{actor}} actor scrape tasks unfinished",
     "refreshExtra": " (plus {{n}} refresh)",
+    "othersExtra": " (also held: {{list}})",
+    "listSeparator": ", ",
     "sentenceEnd": ". ",
     "paused": "The task queue is paused until you decide.",
     "continue": "Continue",
     "continueHint": "Keep running the remaining queued tasks",
     "restart": "Start over",
     "restartHint": "Cancel these tasks and re-scrape every film that has not been organized, without the old web cache (translation cache is kept). Films already organized are left alone",
+    "restartTitle": "Start over the unfinished tasks?",
+    "restartMessage": "Cancels the unfinished tasks from last time (scrape: {{scrape}}, organize: {{organize}}, refresh: {{refresh}}) and submits them again (actor scrapes are left alone). Films are re-scraped without the old web cache (translation cache is kept), field reviews from the last run are cleared and locks without user evidence are unlocked. Organize tasks are resubmitted and will move/rename library files unless the organize type is held. This cannot be undone.",
     "discard": "Discard all",
     "discardTitle": "Discard all unfinished tasks?",
     "discardMessage": "All unfinished scrape, organize, actor scrape and refresh tasks will be cancelled and will not run automatically (other task types are left alone). Files already organized are not affected.",
@@ -1572,6 +1652,7 @@
     "pausedBySystem": "The app paused the task queue at {{time}} (it stays paused after a restart)"
   },
   "groups": {
+    "clearNothing": "No requests to clear",
     "kind": {
       "scan": "Scan",
       "batch_submit": "Batch submit",
@@ -1636,7 +1717,10 @@
     "organizeWaiting": "Organize waiting to be released",
     "taskTotal": "{{count}} items",
     "clearTitle": "Clear finished",
-    "clearMessage": "Remove completed and cancelled task records from every request? Failed, queued and running tasks stay; a request is removed once empty.",
+    "clearMessage_one": "Remove completed and cancelled task records from {{count}} request (including failed records whose retry succeeded)? Other failed, queued and running tasks stay; a request is removed once empty.",
+    "clearMessage_other": "Remove completed and cancelled task records from {{count}} requests (including failed records whose retry succeeded)? Other failed, queued and running tasks stay; a request is removed once empty.",
+    "clearMessageIncludeFailed_one": "Remove completed, cancelled and failed task records from {{count}} request? Failed records are deleted together with their logs and cannot be restored; tasks with a failed translation are kept by the usual rules, and queued and running tasks stay; a request is removed once empty.",
+    "clearMessageIncludeFailed_other": "Remove completed, cancelled and failed task records from {{count}} requests? Failed records are deleted together with their logs and cannot be restored; tasks with a failed translation are kept by the usual rules, and queued and running tasks stay; a request is removed once empty.",
     "clearDone": "Removed {{deleted}} tasks; {{cleared}} requests emptied, {{skipped}} kept",
     "viewGroups": "By request",
     "viewTasks": "All tasks",
@@ -1674,9 +1758,14 @@
     "message": "Held: {{types}} (queued tasks of these types are not picked up; running ones are unaffected)",
     "release": "Release",
     "confirmTitle": "Release held tasks?",
-    "confirmCounts": "Queued tasks: {{lines}}.",
-    "confirmOrganize_one": "This will start organizing {{count}} queued task, which moves/renames files in your libraries.",
-    "confirmOrganize_other": "This will start organizing {{count}} queued tasks, which moves/renames files in your libraries."
+    "confirmOrganize_one": "This will start organizing {{count}} queued task, and newly submitted organize tasks will also start right away. Organizing moves/renames files in your libraries (on a NAS, that changes files on the NAS).",
+    "confirmOrganize_other": "This will start organizing {{count}} queued tasks, and newly submitted organize tasks will also start right away. Organizing moves/renames files in your libraries (on a NAS, that changes files on the NAS).",
+    "releaseOrganize": "Release organize",
+    "pick": "Tick the types to release; unticked ones stay held.",
+    "organizeHint": "Organizing moves/renames files in your libraries (on a NAS, that changes files on the NAS), so it can only be released on its own.",
+    "released": "Released: {{types}}",
+    "typeRow_one": "{{type}} ({{count}} queued)",
+    "typeRow_other": "{{type}} ({{count}} queued)"
   },
   "rescueFailed": {
     "badge": "Fallback site failed",
@@ -1722,5 +1811,20 @@
     "selectedMessage_other": "Cancel the unfinished work of {{count}} selected items? Each one is cancelled together with its queued or running follow-ups (organize, actor info, ...); running tasks are interrupted right away. Finished tasks are kept.",
     "selectedConfirm": "Cancel these tasks"
   },
-  "retryWaiting": "Automatic retry {{attempt}}, starts at {{time}}"
+  "retryWaiting": "Automatic retry {{attempt}}, starts at {{time}}",
+  "r18Result": {
+    "no_url": "Skipped: no dump URL configured",
+    "unchanged": "Remote dump unchanged",
+    "remote_late": "Remote not updated yet (latest is {{date}})",
+    "update_available": "New dump {{date}} waiting to be imported",
+    "skipped_version": "Remote dump is the rolled-back version; not imported",
+    "imported": "Imported {{date}}",
+    "external_unchanged": "Skipped: the externally imported dump has not changed and was already checked",
+    "external_first": "Skipped: the externally imported database has no previous version; version recorded, nothing compared",
+    "external_checked": "Checked the externally imported dump {{date}}",
+    "restored": "Rolled back to {{date}}",
+    "compare": "Checked {{checked}} films: still found {{found}} ({{changed}} changed), newly found {{newly}}, missing {{lost}}, in neither version {{bothMissing}}",
+    "lostList": "Missing: {{value}}",
+    "file": "Affected list: {{value}}"
+  }
 }

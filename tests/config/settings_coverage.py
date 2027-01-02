@@ -89,6 +89,78 @@ _VIDEO_DURATION = "tests/handlers/test_video_duration.py"
 
 
 BEHAVIOR: dict[str, tuple[str, ...]] = {
+    "llm.retry_hold_streak": (
+        "tests/config/test_tunable_numbers.py::test_translation_hold_follows_the_settings",
+    ),  # (fork, Q576)
+    "llm.retry_hold_base_seconds": (
+        "tests/config/test_tunable_numbers.py::test_translation_hold_follows_the_settings",
+    ),  # (fork, Q576)
+    "llm.retry_hold_max_seconds": (
+        "tests/config/test_tunable_numbers.py::test_translation_hold_follows_the_settings",
+    ),  # (fork, Q576)
+    "scraping.rescue_timeout_seconds": (
+        "tests/aggregate/test_on_demand_gate.py::test_rescue_limits_follow_the_settings",
+    ),  # (fork, Q576)
+    "scraping.rescue_queue_max_seconds": (
+        "tests/aggregate/test_on_demand_gate.py::test_rescue_limits_follow_the_settings",
+    ),  # (fork, Q576)
+    "network.minnano_interval_seconds": (
+        "tests/config/test_tunable_numbers.py::test_host_limits_follow_the_settings",
+    ),  # (fork, Q576)
+    "network.minnano_total_multiple": (
+        "tests/config/test_tunable_numbers.py::test_host_limits_follow_the_settings",
+    ),  # (fork, Q576)
+    "network.seesaawiki_interval_seconds": (
+        "tests/config/test_tunable_numbers.py::test_host_limits_follow_the_settings",
+    ),  # (fork, Q576)
+    "network.archive_min_interval_seconds": (
+        "tests/config/test_tunable_numbers.py::test_archive_gate_interval_and_queue_limits_follow_the_settings",
+    ),  # (fork, Q576)
+    "network.archive_queue_limit_seconds": (
+        "tests/config/test_tunable_numbers.py::test_archive_gate_interval_and_queue_limits_follow_the_settings",
+    ),  # (fork, Q576)
+    "network.archive_queue_total_seconds": (
+        "tests/config/test_tunable_numbers.py::test_archive_gate_interval_and_queue_limits_follow_the_settings",
+    ),  # (fork, Q576)
+    "network.archive_429_wait_seconds": (
+        "tests/config/test_tunable_numbers.py::test_archive_429_wait_follows_the_settings",
+    ),  # (fork, Q576)
+    "network.archive_429_wait_max_seconds": (
+        "tests/config/test_tunable_numbers.py::test_archive_429_wait_follows_the_settings",
+    ),  # (fork, Q576)
+    "network.archive_cooldown_seconds": (
+        "tests/config/test_tunable_numbers.py::test_archive_cooldown_follows_the_settings",
+    ),  # (fork, Q576)
+    "network.archive_cooldown_max_seconds": (
+        "tests/config/test_tunable_numbers.py::test_archive_cooldown_follows_the_settings",
+    ),  # (fork, Q576)
+    "network.archive_exit_cooldown_seconds": (
+        "tests/config/test_tunable_numbers.py::test_archive_exit_cooldown_follows_the_settings",
+    ),  # (fork, Q576)
+    "network.archive_exit_cooldown_max_seconds": (
+        "tests/config/test_tunable_numbers.py::test_archive_exit_cooldown_follows_the_settings",
+    ),  # (fork, Q576)
+    "network.archive_max_exit_tries": (
+        "tests/config/test_tunable_numbers.py::test_archive_max_exit_tries_follows_the_settings",
+    ),  # (fork, Q576)
+    "network.archive_all_cooling_wait_seconds": (
+        "tests/config/test_tunable_numbers.py::test_archive_wait_for_resting_exits_follows_the_settings",
+    ),  # (fork, Q576)
+    "cloud115.read_retry_waits": (
+        "tests/cloud115/test_rules.py::test_web_api_retry_waits_follow_the_settings",
+    ),  # (fork, Q576)
+    "cloud115.repack_parallel": (
+        "tests/config/test_tunable_numbers.py::test_repack_parallel_follows_the_settings",
+    ),  # (fork, Q576)
+    "forum.window_check_seconds": (
+        "tests/config/test_tunable_numbers.py::test_offscreen_slow_interval_follows_the_settings",
+    ),  # (fork, Q576)
+    "actor_scraping.xslist_concurrent_actors": (
+        "tests/config/test_tunable_numbers.py::test_xslist_actor_limit_follows_the_settings",
+    ),  # (fork, Q576)
+    "series_shelf.min_films": (
+        "tests/db/test_series_activation.py::test_series_threshold_follows_the_settings",
+    ),  # (fork, Q576)
     "network.browser.challenge_reprobe_minutes": (
         "tests/net/test_challenge_reprobe.py::test_probe_clears_memory_when_direct_works",
         "tests/net/test_challenge_reprobe.py::test_reprobe_zero_disables",
@@ -428,6 +500,19 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     ),
     "nfo_import.llm_enabled": ("tests/llm/test_claude_cli.py::test_build_adjudicator_provider_switch",),
     "nfo_import.provider": ("tests/llm/test_claude_cli.py::test_build_adjudicator_provider_switch",),
+    "nfo_import.fallback_model": ("tests/llm/test_router.py::test_unmask_incomplete_asks_backup_for_the_whole_batch",),
+    "nfo_import.task_models.*.provider": (
+        "tests/llm/test_router.py::test_task_override_falls_back_to_the_shared_settings",
+    ),
+    "nfo_import.task_models.*.model": (
+        "tests/llm/test_router.py::test_task_override_falls_back_to_the_shared_settings",
+    ),
+    "nfo_import.task_models.*.fallback_model": (
+        "tests/llm/test_router.py::test_task_override_falls_back_to_the_shared_settings",
+    ),
+    "nfo_import.fallback_skip_minutes": (
+        "tests/llm/test_router.py::test_missing_model_is_skipped_for_the_configured_minutes",
+    ),
     # --- 分类查重 ---
     "facet_dedup.min_confidence": (f"{_FACET_DEDUP}::test_llm_group_follows_confidence_and_switch",),
     "facet_dedup.auto_merge": (f"{_FACET_DEDUP}::test_llm_group_follows_confidence_and_switch",),
@@ -505,6 +590,7 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/javlibrary_sync/test_auto_handler.py::test_tick_disabled_never_queues_and_cron_change_recomputes",
     ),
     # --- 论坛下载 (fork) ---
+    "forum.cron_local": ("tests/forum/test_handler_auto.py::test_local_cron_fires_at_local_time",),
     "forum.enabled": (
         "tests/forum/test_handler_auto.py::test_disabled_never_touches_the_site",
         "tests/forum/test_handler_auto.py::test_auto_disabled_never_queues_and_skips_active",
@@ -529,6 +615,14 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "forum.source_priority": ("tests/api/test_forum.py::test_first_only_follows_the_priority_setting",),
     "forum.window_mode": ("tests/forum/test_browser.py::test_launch_options_follow_proxy_and_window_mode",),
     "forum.idle_minutes": ("tests/forum/test_browser.py::test_user_active_defers_without_launching_browser",),
+    "performer_flag.recompute_max_wait_hours": (
+        "tests/performer_flag/test_sync_and_handler.py::test_recompute_stops_waiting_for_scrapes_after_the_limit",
+    ),
+    "forum.keepalive_hours": ("tests/forum/test_handler_auto.py::test_auto_keeps_the_session_alive",),
+    "forum.keepalive_idle_minutes": ("tests/forum/test_handler_auto.py::test_keepalive_waits_until_the_user_has_left",),
+    "forum.keepalive_retry_minutes": (
+        "tests/forum/test_handler_auto.py::test_keepalive_waits_until_the_user_has_left",
+    ),
     "forum.post_order": ("tests/api/test_forum.py::test_quality_example_quality_first",),
     "forum.quality_priority": ("tests/api/test_forum.py::test_quality_priority_setting_reorders_and_is_validated",),
     "forum.proxy": ("tests/forum/test_browser.py::test_launch_options_follow_proxy_and_window_mode",),
@@ -576,6 +670,9 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/cloud115/jobs/test_service.py::test_discards_are_queued_once_when_the_setting_is_on",
     ),
     "cloud115.fetch_folder": ("tests/cloud115/jobs/test_relocate.py::test_fetched_films_follow_the_folder",),
+    "cloud115.replace_blocking_tasks": (
+        "tests/cloud115/jobs/test_cloud.py::test_a_blocking_old_task_is_replaced_only_when_allowed",
+    ),
     "cloud115.cloud_folder": ("tests/cloud115/jobs/test_cloud.py::test_downloaded_films_follow_the_cloud_folder",),
     "cloud115.repack_line_city": (
         "tests/cloud115/repack/test_service.py::test_transfers_go_through_the_dedicated_line",
@@ -636,6 +733,9 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "transcode.replaced_folder": ("tests/transcode/test_replace.py::test_needs_a_folder_outside_the_library",),
     "transcode.upload_replaced": (
         "tests/cloud115/jobs/test_transcoded_upload.py::test_queues_itself_once_for_each_replacement",
+    ),
+    "performer_flag.av_somurie_min_kept_ratio": (
+        "tests/performer_flag/test_sync_and_handler.py::test_min_kept_ratio_setting_moves_both_guards",
     ),
     "performer_flag.auto_sync": (
         "tests/performer_flag/test_sync_and_handler.py::test_auto_tick_respects_switches_and_does_not_double_queue",
@@ -809,8 +909,18 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/net/test_http.py::TestTlsVerify::test_request_passes_verify_per_host",
     ),
     "access.allowed_hosts": (
+        "tests/api/test_access_settings.py::test_allowed_hosts",
         "tests/api/test_client_access.py::TestMiddleware::test_api_refuses_unknown_host_name",
     ),  # (fork)
+    "access.ui_session_days": ("tests/api/test_access_settings.py::test_session_lifetime",),  # (fork)
+    "access.ui_session_max": ("tests/api/test_access_settings.py::test_session_count",),  # (fork)
+    "access.ui_launch_nonce_seconds": ("tests/api/test_access_settings.py::test_launch_nonce_lifetime",),  # (fork)
+    "access.ui_launch_interval_seconds": ("tests/api/test_access_settings.py::test_launch_interval",),  # (fork)
+    "access.ui_pair_request_minutes": ("tests/api/test_access_settings.py::test_pair_request_lifetime",),  # (fork)
+    "access.ui_pending_limit": ("tests/api/test_access_settings.py::test_pending_limit",),  # (fork)
+    "access.ui_approve_max_failures": ("tests/api/test_access_settings.py::test_approve_failure_limit",),  # (fork)
+    "access.ui_approve_lock_minutes": ("tests/api/test_access_settings.py::test_approve_lock_time",),  # (fork)
+    "access.unattended_default_hours": ("tests/api/test_access_settings.py::test_unattended_default_hours",),  # (fork)
     "access.allowed_networks": (  # (fork)
         "tests/api/test_client_access.py::TestCreateApp::test_allowed_networks_setting_decides_access",
         "tests/api/test_client_access.py::TestMiddleware::test_setting_applies_without_restart",
@@ -860,6 +970,15 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/api/test_file_marks.py::test_targets_remove_thumb_watermark",
     ),
     # --- 大模型翻译 ---
+    "llm.check_min_lost_number": (
+        "tests/handlers/test_translation_names_numbers.py::test_check_thresholds_follow_settings",
+    ),
+    "llm.check_min_invented_number": (
+        "tests/handlers/test_translation_names_numbers.py::test_check_thresholds_follow_settings",
+    ),
+    "llm.check_min_hiragana_alias": (
+        "tests/handlers/test_translation_names_numbers.py::test_check_thresholds_follow_settings",
+    ),
     "llm.enabled": (f"{_TRANSLATOR}::test_build_translator_gating",),
     "llm.api_key": (f"{_TRANSLATOR}::test_build_translator_gating",),
     "llm.translate_fields": (f"{_BEHAVIOR_NEW}::test_translate_fields_selects_translated_fields",),
@@ -869,8 +988,14 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         f"{_TRANSLATOR}::test_max_concurrency_caps_in_flight_requests",
         f"{_TRANSLATOR}::test_build_translator_uses_configured_timeout_and_concurrency",
     ),
+    "llm.refusal_english_max_chars": (
+        f"{_BEHAVIOR_NEW}::test_refusal_english_max_chars_decides_what_counts_as_refusal",
+    ),
     "llm.timeout": (f"{_TRANSLATOR}::test_build_translator_uses_configured_timeout_and_concurrency",),
     "llm.english_model": (f"{_TRANSLATOR}::test_build_translator_english_model_routes_romanized_text",),
+    "llm.fallback_model": (
+        "tests/llm/test_translator_fallback.py::test_hot_translator_gets_the_backup_and_logs_calls",
+    ),
     "llm.local_service.enabled": ("tests/llm/test_local_service.py::test_disabled_and_remote_are_rejected",),
     "llm.local_service.command": (
         "tests/llm/test_local_service.py::test_start_missing_command_is_config_error",
@@ -883,10 +1008,55 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/llm/test_local_service.py::test_start_timeout_reports_log_and_leaves_process",
     ),
     # --- r18 ---
+    "r18.auto_import": (
+        "tests/handlers/test_r18_import.py::TestR18ImportHandler::test_new_dump_is_only_reported_when_auto_import_is_off",
+        "tests/handlers/test_r18_import.py::TestR18ImportHandler::test_successful_import_persists_state",
+    ),
+    "r18.bucket_list_url": (
+        "tests/crawlers/test_r18dev_weekly.py::test_challenged_entry_falls_back_to_the_newest_dump_in_the_bucket",
+        "tests/crawlers/test_r18dev_weekly.py::test_empty_bucket_setting_disables_the_fallback",
+    ),
+    "r18.keep_previous": (
+        "tests/crawlers/test_r18dev_weekly.py::test_the_previous_version_is_kept_and_older_ones_dropped",
+        "tests/crawlers/test_r18dev_weekly.py::test_without_keep_previous_only_the_live_database_remains",
+    ),
+    "r18.connect_timeout": ("tests/crawlers/test_r18_unavailable.py::test_connect_timeout_reaches_the_engine",),
+    "r18.swap_retries": ("tests/crawlers/test_r18_unavailable.py::test_connect_retries_with_growing_wait",),
+    "r18.breaker_failures": (
+        "tests/crawlers/test_r18_unavailable.py::test_pause_after_consecutive_failures_and_resume",
+    ),
+    "r18.breaker_pause_minutes": (
+        "tests/crawlers/test_r18_unavailable.py::test_pause_after_consecutive_failures_and_resume",
+    ),
+    "r18.max_row_drop_pct": ("tests/crawlers/test_r18dev_weekly.py::test_row_drop_threshold",),
+    "r18.max_lost_hits": ("tests/crawlers/test_r18dev_weekly.py::test_lost_films_threshold",),
+    "r18.late_retry_hours": (
+        "tests/handlers/test_r18_import.py::TestR18ImportHandler::test_overdue_dump_is_reported_and_rechecks_are_counted",
+        "tests/scheduler/test_cron.py::test_late_retry_is_queued_once_when_due",
+    ),
+    "r18.late_retry_max": (
+        "tests/handlers/test_r18_import.py::TestR18ImportHandler::test_overdue_dump_is_reported_and_rechecks_are_counted",
+    ),
+    "r18.external_check_hours": (
+        "tests/scheduler/test_cron.py::test_external_import_check_waits_for_the_interval",
+        "tests/scheduler/test_cron.py::test_external_import_check_does_nothing_unless_it_applies",
+    ),
+    "r18.stale_days": ("tests/connections/test_rules.py::test_r18_weekly_notices_in_priority_order",),
+    "r18.late_after_hours": (
+        "tests/handlers/test_r18_import.py::TestR18ImportHandler::test_late_threshold_follows_the_setting",
+    ),
+    "r18.compare_concurrency": (
+        "tests/handlers/test_r18_import.py::TestR18VersionRecords::test_comparison_concurrency_follows_the_setting",
+    ),
+    "r18.other_instance_days": (
+        "tests/connections/test_rules.py::test_r18_notices_are_assembled_from_state_and_database",
+    ),
+    "r18.stale_temp_hours": ("tests/crawlers/test_r18dev_weekly.py::test_leftovers_of_killed_runs_are_removed",),
+    "r18.affected_keep": ("tests/crawlers/test_r18dev_weekly.py::test_only_the_newest_film_lists_are_kept",),
     "r18.dsn": ("tests/handlers/test_r18_import.py::TestR18ImportHandler::test_disabled_when_no_dsn",),
     "r18.download_url": (
-        "tests/handlers/test_r18_import.py::TestR18ImportHandler::test_empty_download_url_skips_with_success",
-        "tests/handlers/test_r18_import.py::TestR18ImportHandler::test_successful_import_persists_etag",
+        "tests/handlers/test_r18_import.py::TestR18ImportHandler::test_empty_download_url_is_skipped_not_updated",
+        "tests/handlers/test_r18_import.py::TestR18ImportHandler::test_successful_import_persists_state",
     ),
     # --- 监视与任务引擎 ---
     "watcher.use_polling": ("tests/scheduler/test_watcher.py::TestFileWatcher::test_watch_polling_mode",),
@@ -915,6 +1085,9 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "worker.type_concurrency": (
         "tests/scheduler/test_start_interval_exempt.py::test_type_concurrency_caps_one_type_but_not_others",
         "tests/scheduler/test_start_interval_exempt.py::test_type_concurrency_hot_change_applies_on_next_claim",
+    ),
+    "worker.library_io_timeout_seconds": (
+        "tests/api/test_stall_wiring.py::test_startup_takes_the_library_io_timeout_from_settings",
     ),
     "worker.offline_scrape_concurrency": (
         "tests/scheduler/test_offline_lane.py::test_offline_cap_skips_offline_and_claims_others",
@@ -945,6 +1118,8 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "test_mode.enabled": ("tests/api/test_test_mode.py::test_config_switch_toggles_journal_and_status",),
     "trash.retention_days": ("tests/library/test_trash_janitor.py::test_janitor_retention_days_setting",),
     "trash.max_gb": ("tests/library/test_trash_janitor.py::test_janitor_max_gb_setting",),
+    "trash.clear_list_timeout_seconds": ("tests/api/test_data_usage.py::test_trash_clear_list_timeout_setting",),
+    "trash.clear_entry_timeout_seconds": ("tests/api/test_data_usage.py::test_trash_clear_entry_timeout_setting",),
     "undo.retention_days": (f"{_UNDO}_drives_cleanup",),
     "undo.max_gb": ("tests/undo/test_core.py::test_cleanup_drops_old_records_and_their_files",),
     "backup.auto_cleanup": ("tests/db/test_backup_off.py::test_forty_days_with_cleanup_off_keep_every_backup",),
@@ -953,6 +1128,10 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "backup.keep_days": ("tests/db/test_backup_retention.py::test_settings_change_what_is_deleted",),
     "backup.keep_weeks": ("tests/db/test_backup_retention.py::test_settings_change_what_is_deleted",),
     "backup.max_total_gb": ("tests/db/test_backup_retention.py::test_settings_change_what_is_deleted",),
+    "backup.over_keep_days": ("tests/db/test_backup_retention.py::test_settings_change_what_is_deleted",),
+    "backup.over_keep_weeks": ("tests/db/test_backup_retention.py::test_settings_change_what_is_deleted",),
+    "backup.daily_other_max_gb": ("tests/db/test_store_upgrade_backup.py::test_daily_other_settings",),
+    "backup.daily_other_keep": ("tests/db/test_store_upgrade_backup.py::test_daily_other_settings",),
     "sources.retention_days": ("tests/sources/test_purge.py::test_retention_days_setting_moves_the_cutoff",),
     "sources.purge_scope": (
         "tests/sources/test_purge.py::test_all_scope_can_purge_current_rows_but_layer_two_still_protects",
@@ -981,7 +1160,12 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     ),
     "logging.debug_capture_images": (f"{_RECORDER}::test_capture_binary_switches",),
     "logging.debug_capture_videos": (f"{_RECORDER}::test_capture_binary_switches",),
+    "logging.capture_body_max_mb": (f"{_RECORDER}::test_record_http_body_cap_drops_oldest",),
     "logging.retention_days": ("tests/observability/test_log_retention.py::test_apply_follows_settings",),
+    "logging.app_log_keep_days": (
+        "tests/observability/test_rotation.py::test_keeping_days_holds_more_files_than_the_count",
+        "tests/observability/test_log_retention.py::test_rotated_logs_within_the_keep_days_are_not_expired",
+    ),
     "logging.keep_below_value": ("tests/observability/test_log_retention.py::test_apply_follows_settings",),
     "logging.keep_below_unit": ("tests/observability/test_log_retention.py::test_size_bytes",),
     "logging.max_total_value": ("tests/observability/test_log_retention.py::test_apply_follows_settings",),
@@ -1074,6 +1258,12 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         f"{_VIDEO_DURATION}::test_judge_reason_and_settings",
         f"{_VIDEO_DURATION}::test_settings_change_recheck_withdraws_and_adds",
     ),
+    "video_info.edition_tolerance_percent": (
+        "tests/aggregate/test_edition_decision.py::test_edition_tolerance_percent_decides",
+    ),
+    "video_info.edition_tolerance_minutes": (
+        "tests/aggregate/test_edition_decision.py::test_edition_tolerance_minutes_decides",
+    ),
     "schedule.payload.poster_upscale": (f"{_BEHAVIOR_NEW}::test_schedule_payload_reaches_enqueued_task",),
     "sr.min_short_side": ("tests/handlers/test_poster_upscale.py::test_selection_missed_failed_done_and_force",),
     "sr.outscale": ("tests/handlers/test_poster_upscale.py::test_selection_missed_failed_done_and_force",),
@@ -1090,10 +1280,13 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/handlers/test_actor_refresh.py::test_queue_actor_refresh_picks_actors_with_works_and_skips_queued",
     ),
     "unmask.min_confidence": ("tests/aggregate/test_unmask_llm.py::test_pick",),
+    "unmask.min_fill_confidence": ("tests/aggregate/test_unmask_llm.py::test_pick_has_a_floor",),
     "unmask.enabled": (f"{_SCRAPER}::TestScrapeUnmask::test_restores_and_records",),
+    "unmask.fallback_model": (
+        "tests/llm/test_router.py::test_unmask_refusal_asks_the_unmask_backup_once_and_records_it",
+    ),
     "unmask.lexicon_auto": (f"{_UNMASK}::test_options",),
     "unmask.maker_masks": (f"{_UNMASK}::test_options",),
-    "unmask.minor_words": (f"{_UNMASK}::test_minor_words",),
     "actor_scraping.birthday_source_tiers": (
         "tests/aggregate/test_birthday_tiers.py::test_same_tier_uses_majority_and_tiers_are_configurable",
     ),

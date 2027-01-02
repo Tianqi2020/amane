@@ -60,12 +60,20 @@ type Decide = (
   fill?: string,
 ) => void;
 
+/** 模型打分里「保留原样」的键 (后端 ``unmask_llm.KEEP_OPTION``). */
+const KEEP_SCORE = "保留原样";
+
 const STATUS_COLOR: Record<string, string> = {
   applied: toneColor("success"),
   review: toneColor("warning"),
   kept: toneColor("neutral"),
   legacy: toneColor("neutral"),
 };
+
+/** 这一处在还原值里的结束下标: 系列名取官方写法的处 (值里唯一一处打码), 填的字数与打码不同. */
+function restoredEnd(span: UnmaskSpan): number {
+  return span.status === "applied" && span.fill != null ? span.start + span.fill.length : span.end;
+}
 
 /** 原文里把打码处标出来: 已还原的显示填的字, 其余显示打码字. */
 function MarkedText({ record }: { record: UnmaskRecordItem }) {
@@ -83,10 +91,10 @@ function MarkedText({ record }: { record: UnmaskRecordItem }) {
         c={STATUS_COLOR[span.status] ?? "dimmed"}
         style={{ textDecoration: span.status === "review" ? "underline wavy" : undefined }}
       >
-        {record.restored.slice(span.start, span.end)}
+        {record.restored.slice(span.start, restoredEnd(span))}
       </Text>,
     );
-    at = span.end;
+    at = restoredEnd(span);
   }
   parts.push(record.restored.slice(at));
   return (
@@ -104,7 +112,7 @@ function decisionOf(
   return (decisions ?? []).find((d) => d.start === start && d.masked === masked);
 }
 
-function SpanRow({
+export function SpanRow({
   record,
   span,
   decide,
@@ -119,6 +127,7 @@ function SpanRow({
   const [custom, setCustom] = useState("");
   const decided = decisionOf(record.decisions, span.start, span.masked);
   const width = span.masked.length;
+  const current = record.restored.slice(span.start, span.end);
   const options = span.options ?? [];
   const sources = Object.entries(span.sources ?? {});
   // 旧记录只有填上的那个字有分
@@ -148,6 +157,11 @@ function SpanRow({
         <Text size="sm" ff="monospace">
           {span.context}
         </Text>
+        {span.status === "review" && current !== span.masked && (
+          <Text size="xs" c="dimmed">
+            {t("unmask.currentValue", { value: current })}
+          </Text>
+        )}
       </Group>
       {(sources.length > 0 || span.word != null || span.seen != null || span.reason) && (
         <Text size="xs" c="dimmed">
@@ -167,9 +181,18 @@ function SpanRow({
           {t("unmask.modelReason", { reason: span.model_reason })}
         </Text>
       )}
+      {span.model && (
+        <Text size="xs" c="dimmed">
+          {t("unmask.scoredBy", { model: span.model })}
+        </Text>
+      )}
       {known != null && (
         <UnmaskScores
-          scores={Object.fromEntries(options.map((option) => [option, known[option] ?? null]))}
+          scores={Object.fromEntries([
+            ...options.map((option) => [option, known[option] ?? null]),
+            // 问过「保留原样」(模型判是不是审查打码) 的处, 分数一并列出
+            ...(known[KEEP_SCORE] == null ? [] : [[t("unmask.keepOption"), known[KEEP_SCORE]]]),
+          ])}
         />
       )}
       <Group gap={4} wrap="wrap">
@@ -261,14 +284,26 @@ function TagRow({
         })}
       </Text>
       {decided == null ? (
-        <Button
-          size="compact-xs"
-          variant="default"
-          disabled={busy}
-          onClick={() => decide(record, -1, item.code, "skip_category")}
-        >
-          {t("unmask.actions.skipCategory")}
-        </Button>
+        <>
+          {item.status === "review" && (
+            <Button
+              size="compact-xs"
+              variant="light"
+              disabled={busy}
+              onClick={() => decide(record, -1, item.code, "apply_category")}
+            >
+              {t("unmask.actions.applyCategory")}
+            </Button>
+          )}
+          <Button
+            size="compact-xs"
+            variant="default"
+            disabled={busy}
+            onClick={() => decide(record, -1, item.code, "skip_category")}
+          >
+            {t("unmask.actions.skipCategory")}
+          </Button>
+        </>
       ) : (
         <Button
           size="compact-xs"
@@ -364,7 +399,9 @@ export function UnmaskGroupRow({
       ? picked
       : states.includes("pending")
         ? "pending"
-        : "films";
+        : byWord
+          ? "films"
+          : (states[0] ?? "pending");
   const disabled = scope === "films" && chosen.length === 0;
   const submit = (action: UnmaskDecisionAction | null, fill?: string) =>
     onResolve(
@@ -375,6 +412,14 @@ export function UnmaskGroupRow({
         scope: scope === "all" || scope === "films" ? scope : "state",
         state: scope === "all" || scope === "films" ? null : scope,
         metadata_ids: scope === "films" ? chosen : [],
+        // 只带此刻列出的处: 之后新进的不会被这一下带上.
+        spans: group.films
+          .filter((film) =>
+            scope === "films"
+              ? chosen.includes(film.metadata_id)
+              : scope === "all" || (film.state ?? "pending") === scope,
+          )
+          .flatMap((film) => film.spans ?? []),
       },
       // 勾选只管这一次: 留着的话, 再勾别的片时会把刚定的一起改掉.
       () => setChosen([]),
@@ -399,7 +444,7 @@ export function UnmaskGroupRow({
           </Badge>
         )}
       </Group>
-      {byWord && (
+      {(byWord || scopes.length > 1) && (
         <EnumToggle
           options={scopes}
           value={scope}
@@ -471,11 +516,18 @@ function UnmaskGroups() {
   );
   const resolve = useMutation({
     ...resolveUnmaskGroupMutation(),
-    onSuccess: (res) =>
+    onSuccess: (res) => {
+      const skipped = res.skipped ?? 0;
       notifications.show({
-        message: t("unmask.groups.done", { spans: res.spans, records: res.records }),
-        color: Object.keys(res.failed).length > 0 ? "yellow" : "teal",
-      }),
+        message: [
+          t("unmask.groups.done", { spans: res.spans, records: res.records }),
+          skipped > 0 ? t("unmask.groups.doneSkipped", { skipped }) : null,
+        ]
+          .filter(Boolean)
+          .join(" "),
+        color: skipped > 0 || Object.keys(res.failed).length > 0 ? "yellow" : "teal",
+      });
+    },
     onError: (err) =>
       notifications.show({
         message: extractErrorMessage(err, t("common:toast.operationFailed")),
@@ -654,6 +706,11 @@ export function UnmaskReviews({ metadataId }: { metadataId?: number }) {
       totalPages={single ? 1 : totalPages}
       onPageChange={setPage}
     >
+      {single && (data?.total ?? 0) > items.length && (
+        <Text size="xs" c="dimmed">
+          {t("unmask.moreRecords", { count: (data?.total ?? 0) - items.length })}
+        </Text>
+      )}
       <Table.ScrollContainer minWidth={900} type="native">
         <Table verticalSpacing="sm">
           <Table.Thead>

@@ -18,6 +18,7 @@ from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 from pathlib import Path
 
+from ..sources.safeopen import sqlite_uri
 from .backup_files import write_atomic
 from .backup_judge import Pin, merge_pin
 
@@ -84,8 +85,8 @@ def sidecar(backup: Path) -> Path:
 
 def _open(database: Path) -> sqlite3.Connection:
     wal = database.with_name(database.name + "-wal")
-    mode = "mode=ro" if wal.is_file() and wal.stat().st_size else "mode=ro&immutable=1"  # 不在备份旁留文件
-    return sqlite3.connect(f"{database.resolve().as_uri()}?{mode}", uri=True)
+    extra = "" if wal.is_file() and wal.stat().st_size else "&immutable=1"  # 不在备份旁留文件
+    return sqlite3.connect(sqlite_uri(database, "ro") + extra, uri=True)
 
 
 def _rows(conn: sqlite3.Connection, query: str) -> list[tuple]:

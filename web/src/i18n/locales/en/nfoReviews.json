@@ -30,7 +30,9 @@
     "thumb_urls": "Thumb URLs",
     "trailer_urls": "Trailer URLs",
     "extrafanart": "Extrafanart",
-    "score": "Score"
+    "score": "Score",
+    "fallback_route": "Fallback source allowed",
+    "rescue_unverified": "Unverified fallback result"
   },
   "choice": {
     "nfo": "NFO",
@@ -332,7 +334,8 @@
       "variant": "The names have variant-spelling evidence and may be different writings",
       "studio": "The two series have disjoint studios; likely same-name series from two companies",
       "id": "The two series have no DMM series id in common; they are two series",
-      "declined": "Overlaps a group you judged not the same"
+      "declined": "Overlaps a group you judged not the same",
+      "readings": "Readings were unavailable, so names in kanji missed a check"
     },
     "unverified": {
       "badge": "Suggested from a {{site}} alias; not verified by any other source",
@@ -354,9 +357,11 @@
     "batch": {
       "button": "Confirm suggested ({{total}})",
       "confirmTitle": "Confirm suggested merges",
-      "confirmMessage": "Merge {{total}} groups the model is at least {{threshold}}% sure about, each under its suggested name. Every merge is recorded and can be undone one by one from Processed.",
+      "confirmMessage": "Merge {{total}} groups the model is at least {{threshold}}% sure about, each under its suggested name. You can undo the whole batch from the notice, or later restore it (or single groups) under Logs & data › Change history; each group can also be undone from Processed.",
       "confirm": "Merge all",
-      "done": "Merged {{merged}} groups, {{failed}} could not be merged (left pending)"
+      "done": "Merged {{merged}} groups, {{failed}} could not be merged (left pending)",
+      "skipped": "{{skipped}} groups were no longer suggested and were left alone.",
+      "confirmRest": "{{rest}} more groups are not included; click again afterwards."
     }
   },
   "retry": {
@@ -411,7 +416,7 @@
       "superseded": "Replaced by a newer record",
       "unrevoked": "Revocation undone",
       "male_protected": "Marked male elsewhere, but flagged trans or in a trans-themed film: please confirm",
-      "reference_only": "Listed only by JavLibrary, whose cast column is reference only; another site must list her too",
+      "reference_only": "Listed only by JavLibrary or HMV, whose cast lists are reference / corroboration only; another site must list her too",
       "ts_signal": "Trans (TS) signal: not added automatically, please confirm",
       "possible_rename": "Listed by a fallback site, but the head count matches the list: possibly another name of someone already listed, please confirm",
       "same_seat": "Two sources each name a different person for what looks like the same place in the cast; please confirm",
@@ -419,12 +424,12 @@
       "official_count_matched": "Not in the official cast, whose size equals the headcount in the title, so she was not added; please confirm",
       "short_name": "Very short name (common among amateurs), one source only: please confirm",
       "official_complete": "The official cast is complete (headcount in the title) and does not list her: not added; adopt to override",
-      "mirror_only": "Besides the official cast only javbus lists her, while the wiki and avwiki / avbase have this film without her: not added; adopt to override",
+      "mirror_only": "Besides the official cast only javbus lists her, and either the wiki and avwiki / avbase have this film without her, or the other sources agree that someone else holds that place: not added; adopt to override",
       "mirror_unchecked": "Only javbus lists her besides the official cast, and the wiki entry was not fetched or this is a compilation: please confirm",
       "page_unverified": "An actor page lists this film, but that page was never verified as hers: please confirm",
       "page_counter": "An actor page lists this film, but there is evidence against adding her (another film under the same number, too many additions, co-stars that do not match, the release year does not fit her other films, or possibly someone already listed): please confirm",
       "page_unmatched": "An actor page lists this film, but its entry cannot be confirmed as this film (see the details), so she was not added: please confirm",
-      "page_unmatched_listed": "An actor page lists this film, but its entry cannot be confirmed as this film (see the details); she is still in the cast: confirm to keep her, reject to remove her",
+      "page_unmatched_listed": "An actor page lists this film and she was added to the cast from it earlier; this time the entry cannot be confirmed as this film, there is evidence against it, or the film predates her earliest work (see the details), so she was taken off: confirm to put her back, reject to leave her out",
       "other_film": "An actor page listed this film, but it is another film under the same number",
       "before_debut": "An actor page lists this film, but it was released before her earliest work: please confirm",
       "same_person": "Another spelling or former name of someone already listed",
@@ -441,11 +446,12 @@
     },
     "groups": {
       "title": "Same name across films ({{num}})",
-      "hint": "Names pending in several films are grouped; adopt or revoke the whole group at once (like single actions, the cast only changes on the next rescrape)",
+      "hint": "When one name is pending in several films they are grouped and adopted or rejected together. Adopting recomputes those films' cast from cache automatically (no network, no organizing); rejecting leaves the cast until the next scrape",
       "count": "{{num}} films",
       "adoptAll": "Adopt all",
       "revokeAll": "Revoke all",
-      "done": "Handled {{num}} records"
+      "done": "Handled {{num}} records",
+      "doneSkipped": "Handled {{num}} records; {{skipped}} were no longer pending and were left alone"
     }
   },
   "unmask": {
@@ -484,6 +490,9 @@
     "scores": "Model scores: {{list}}",
     "scoreItem": "{{option}} {{percent}}%",
     "modelReason": "Model's reason: {{reason}}",
+    "scoredBy": "Scored by: {{model}}",
+    "keepOption": "Keep as is",
+    "currentValue": "Current value: earlier fill {{value}}",
     "noScore": "{{option}} no score",
     "seen": "This mask pattern appears in {{num}} r18dev titles",
     "actions": {
@@ -491,12 +500,13 @@
       "customPlaceholder": "Type {{num}} chars",
       "fillCustom": "Fill",
       "keep": "Keep masked",
+      "applyCategory": "Add this genre",
       "skipCategory": "Do not add",
       "undo": "Undo decision"
     },
     "tagSources": {
-      "title": "Restored genres given by a single archive site",
-      "hint": "Counted by source. If a source's genres prove unreliable, add it under Settings › Names › Unmasking › Sources not trusted for restored genres; after a rescrape, genres only it gave are no longer added.",
+      "title": "Genres given by a single archive site and not added",
+      "hint": "Counted by source (pending, not added). If a source's genres prove unreliable, add it under Settings › Names › Unmasking › Sources not trusted for restored genres; after a rescrape, genres only it gave are no longer listed. These genres were not added to the tags; use “Add this genre” per item.",
       "item": "{{source}}: {{titles}} titles / {{categories}} genres",
       "excluded": "Not trusted"
     },
@@ -513,6 +523,7 @@
       "keepAll": "Keep masked",
       "filmState": "{{fill}} ({{state}})",
       "done": "Handled {{spans}} spots ({{records}} records)",
+      "doneSkipped": "{{skipped}} changed after you looked and were left alone.",
       "title_one": "Grouped by word ({{count}})",
       "title_other": "Grouped by word ({{count}})",
       "count_one": "{{count}} spot",
@@ -552,7 +563,9 @@
         "film_manual": "own"
       }
     },
-    "sourceItem": "{{source}} \"{{value}}\""
+    "sourceItem": "{{source}} \"{{value}}\"",
+    "moreRecords_one": "{{count}} more record is not listed",
+    "moreRecords_other": "{{count}} more records are not listed"
   },
   "unresolved": {
     "hint": "Before organizing, these films still have unresolved reviews (field conflicts, actor / studio spellings, unmasking, co-stars, cover images). Organize leaves them in place: the video is not moved and no NFO or images are written. Handle the items and the next organize lets them through; to stop one category from blocking, remove it in Settings › Organize rules › Pre-organize checks.",
@@ -700,7 +713,7 @@
     "samples": "{{outcome}} samples ({{num}} total, up to 20 shown)",
     "reducesBlockers": "Fewer organize-blocking conditions will remain for these films",
     "rescrape": "{{films}} films need a re-scrape ({{num}} pending rows): queue cached re-scrapes (missing sites go online, the re-scrape may call the LLM for translation, no organizing)",
-    "syncNfo": "Sync NFO after merging (writes to the library folder)",
+    "syncNfo": "Sync NFO after merging (writes to the library folder; no effect when NFO sync is off in settings)",
     "submitted": "Submitted, processing in the background",
     "stale": "The estimate was out of date and has been refreshed",
     "done": "Re-judge done: auto-handled {{auto}}, withdrawn {{withdraw}}, reason rewritten {{retag}}, skipped {{skipped}}",
@@ -740,11 +753,13 @@
     "unavailable": "No LLM configured, cannot make suggestions",
     "asked": "Asked {{asked}}, {{suggested}} suggestions, {{failed}} failed requests",
     "done": "{{done}} done, {{failed}} could not be done (left pending)",
+    "skipped": "{{skipped}} were no longer suggested and were left alone.",
+    "confirmRest": "{{rest}} more are not included; click again afterwards.",
     "confirmTitle": "Confirm suggestions in batch",
     "confirm": "Confirm all",
     "confirmMessage": {
-      "costar": "Apply the {{total}} suggestions the LLM is at least {{threshold}}% sure of: adopt the ones it judged to be real co-stars and revoke the rest. Each basis is kept and every row can be undone one by one; the cast list changes at the next re-scrape.",
-      "actor_source": "Keep the library value for the {{total}} pages the LLM is at least {{threshold}}% sure belong to another person. Pages judged to be the same person are not included and are still reviewed one by one."
+      "costar": "Apply the {{total}} suggestions the LLM is at least {{threshold}}% sure of: adopt the ones it judged to be real co-stars and revoke the rest. The cast list changes at the next re-scrape. You can undo the whole batch from the notice, or later restore it (or single rows) under Logs & data › Change history; the rows go back to pending.",
+      "actor_source": "Process the {{total}} pages the LLM is at least {{threshold}}% sure about: pages judged to belong to another person keep the library value, pages judged to be the same person are confirmed and merged from cache. You can undo the whole batch from the notice, or later restore it under Logs & data › Change history; the rows go back to pending."
     }
   },
   "description": "Things that need your decision, grouped by what is being decided",
@@ -757,5 +772,9 @@
   "emptyLlm": "No conflicts decided by the LLM",
   "emptyManual": "No processed conflicts yet",
   "emptySuperseded": "No history",
-  "totalCount": "{{num}} total"
+  "totalCount": "{{num}} total",
+  "resolveConfirm": {
+    "title": "Resolve this conflict for {{number}}?",
+    "message": "The chosen value is written to the library and the field is locked. If the library has auto-organize on, an organize task is queued next and files may be renamed or moved."
+  }
 }

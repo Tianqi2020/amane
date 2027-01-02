@@ -9,6 +9,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 from pydantic import ValidationError
+from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
+from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from amane import task_outcome
 from amane.config import ActorScrapingConfig, HotSettings, MediaServerConfig
@@ -26,7 +28,11 @@ from amane.handlers.actor_overview_translate import (
 )
 from amane.handlers.models import ActorScrapePayload
 from amane.llm.failures import TranslationFailureKind, record_failure
+from amane.llm.retry_backoff import actor_overview_backoff
+from amane.llm.translator import Backup, LLMTranslator
+from amane.scheduler.translation_hold import TranslationHold
 from amane.scheduler.worker import DEFAULT_TYPE_CONCURRENCY
+from amane.utils.language import is_romanized
 
 if TYPE_CHECKING:
     from amane.db.models import Task
@@ -732,6 +738,8 @@ def test_default_type_concurrency_limits_overview_translation() -> None:
         TaskType.CLOUD115_SCAN: 1,
         TaskType.CLOUD115_APPLY: 1,
         TaskType.SOURCE_GAP_SCAN: 1,  # (fork)
+        TaskType.R18_IMPORT: 1,  # (fork)
+        TaskType.R18_ROLLBACK: 1,  # (fork)
         TaskType.TRANSCODE_REPLACE: 1,
         TaskType.REVIEW_REJUDGE: 1,
         TaskType.RECOMPUTE: 1,
@@ -1085,3 +1093,246 @@ async def test_own_kana_name_in_chinese_bio_is_not_translated(repo: Repository) 
     row = await _row(repo, actor_id)
     assert row is not None and row.source_lang == "zh" and row.status is not OverviewTranslationStatus.FAILED
     assert translator.calls == []
+
+
+@pytest.mark.asyncio
+async def test_mending_japanese_sentence_failure_only_fails_that_actor(repo: Repository) -> None:
+    """(fork, Q361) 补译中文简介里整句日文时翻译抛错: 只记这一位失败, 同批其它演员照常完成."""
+    bad_sentence = "彼女はとてもかわいいです。"
+    bad_text = f"她是一名演员。{bad_sentence}"
+    bad = await _actor(repo, "Bad", bad_text, url=WIKI_ZH)
+    good = await _actor(repo, "Good", JA)
+
+    class Raising(FakeTranslator):
+        async def translate_overview(
+            self, text: str, target: Language, *, use_cache: bool = True, glossary: Sequence[str] = ()
+        ) -> str | None:
+            if text == bad_sentence:
+                raise RuntimeError("boom")
+            return await super().translate_overview(text, target, use_cache=use_cache, glossary=glossary)
+
+    res = await _run(repo, Raising(), ActorOverviewTranslatePayload(actor_ids=[bad, good]))
+
+    assert res.success and res.result is not None
+    assert (res.result.translated, res.result.failed) == (1, 1)
+    assert any(line.startswith("Bad:") for line in res.result.failures)
+    assert await _shown(repo, good) == ZH
+    row = await _row(repo, bad)
+    assert row is not None and row.status is OverviewTranslationStatus.FAILED and row.error_kind
+    assert await _stored(repo, bad) == bad_text  # 原文不动
+
+
+@pytest.mark.asyncio
+async def test_names_still_altered_after_retry_are_asked_of_the_backup(repo: Repository) -> None:
+    """(fork) 主用两次都没保住名字: 备用型号再译一次, 记实际作答的型号, 任务结果写明换过."""
+    actor_id = await _names_setup(repo)
+    calls: list[str] = []
+
+    def model(name: str, output: str) -> FunctionModel:
+        def respond(_messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+            calls.append(name)
+            return ModelResponse(parts=[TextPart(output)])
+
+        return FunctionModel(respond, model_name=name)
+
+    translator = LLMTranslator(
+        model("main", "水谷蔚是玛当劳专属女优。曾与斋藤麻里奈合作。千叶县出身。"),
+        rate_limit=1000,
+        backup=Backup(model("spare", "⟦T1⟧是Madonna的专属女优。曾与⟦T2⟧合作。千叶县出身。"), "spare"),
+    )
+
+    handler = ActorOverviewTranslateHandler(repo, _hot(), translator)
+    res = await handler.handle(ActorOverviewTranslatePayload(actor_ids=[actor_id]))
+
+    assert res.result is not None and (res.result.translated, res.result.failed) == (1, 0)
+    assert calls == ["main", "main", "spare"]
+    row = await _row(repo, actor_id)
+    assert row is not None and row.model == "spare"
+    assert res.result.note == "改用备用型号 1 次（备用答出 1 次）"
+
+
+class EchoTranslator(FakeTranslator):
+    """送什么回什么."""
+
+    async def translate_overview(
+        self, text: str, target: Language, *, use_cache: bool = True, glossary: list[str] | None = None
+    ) -> str | None:
+        self.calls.append((text, use_cache))
+        return text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("overview", "accepted"),
+    [
+        ("広瀬えりか(L-Promotion)、広瀬えりか(GIRFY)", True),
+        ("広瀬えりか(L-Promotion)、さくらもも(GIRFY)", False),
+    ],
+)
+async def test_unchanged_text_with_only_own_names_in_kana_is_not_a_failure(
+    repo: Repository, overview: str, accepted: bool
+) -> None:
+    """Q480 例外: 经历之类去掉本人名字后没有假名的原文, 原样返回不记失败."""
+    actor_id = await _actor(repo, "広瀬えりか", overview)
+    translator = EchoTranslator()
+
+    res = await _run(repo, translator, ActorOverviewTranslatePayload(actor_ids=[actor_id], force_lang="ja"))
+
+    assert translator.calls
+    assert res.result is not None and (res.result.translated, res.result.failed) == (int(accepted), int(not accepted))
+
+
+@pytest.mark.asyncio
+async def test_rename_chain_is_left_as_is_without_asking(repo: Repository) -> None:
+    """(fork, Q330) 只有改名记录的简介不问模型、不记失败."""
+    actor_id = await _actor(repo, "志摩ことり", "新垣ことり(Prime Agency)→志摩ことり(フリー)")
+    translator = EchoTranslator()
+
+    res = await _run(repo, translator, ActorOverviewTranslatePayload(actor_ids=[actor_id], force_lang="ja"))
+
+    assert not translator.calls
+    assert res.result is not None and (res.result.failed, res.result.skipped) == (0, 1)
+
+
+@pytest.mark.asyncio
+async def test_rejected_backup_answer_does_not_name_the_record(repo: Repository) -> None:
+    """(fork) 备用先答了一份被拒 (丢人名) 的, 主用第二次答对: 记录写主用; 备用只问一次."""
+    actor_id = await _names_setup(repo)
+    calls: list[str] = []
+    good = "⟦T1⟧是Madonna的专属女优。曾与⟦T2⟧合作。千叶县出身。"
+    replies = {"main": ["抱歉，我无法翻译这段内容。", good], "spare": ["水谷蔚是玛当劳专属女优。千叶县出身。"]}
+
+    def model(name: str) -> FunctionModel:
+        def respond(_messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+            calls.append(name)
+            return ModelResponse(parts=[TextPart(replies[name].pop(0) if len(replies[name]) > 1 else replies[name][0])])
+
+        return FunctionModel(respond, model_name=name)
+
+    translator = LLMTranslator(model("main"), rate_limit=1000, backup=Backup(model("spare"), "spare"))
+    handler = ActorOverviewTranslateHandler(repo, _hot(), translator)
+    res = await handler.handle(ActorOverviewTranslatePayload(actor_ids=[actor_id]))
+
+    assert res.result is not None and (res.result.translated, res.result.failed) == (1, 0)
+    assert calls == ["main", "spare", "main"]
+    row = await _row(repo, actor_id)
+    assert row is not None and row.model == "main"
+
+
+@pytest.mark.parametrize("limit", [2, 4])
+@pytest.mark.asyncio
+async def test_japanese_finishes_before_romanized_starts(repo: Repository, limit: int) -> None:
+    """(Q597) 日英混排的一批: 日文的简介与介绍全做完才开始英文的, 主模型 / 英译模型只换一次."""
+    events: list[tuple[str, str]] = []
+
+    class Recording(FakeTranslator):
+        async def translate_overview(
+            self, text: str, target: Language, *, use_cache: bool = True, glossary: Sequence[str] = ()
+        ) -> str | None:
+            lang = "en" if is_romanized(text) else "ja"
+            events.append(("start", lang))
+            await asyncio.sleep(0.05 if lang == "ja" else 0)
+            events.append(("end", lang))
+            return ZH
+
+    ids = []
+    for i in range(6):
+        english = i % 2 == 1
+        text = (
+            f"She is a Japanese actress number {i} from Tokyo."
+            if english
+            else f"女優{i}は東京都出身。多くの作品に出演した。"
+        )
+        ids.append(await _actor(repo, f"Mix{i}", text, url=None))
+        actor = await repo.get_actor(ids[-1])
+        assert actor is not None
+        actor.tagline = f"Popular idol number {i}" if english else f"人気の清楚系女優その{i}です。"
+        await repo.save_actor(actor)
+
+    hot = _hot()
+    hot.llm.max_concurrency = limit
+    await ActorOverviewTranslateHandler(repo, hot, Recording()).handle(ActorOverviewTranslatePayload())
+
+    first_english = events.index(("start", "en"))
+    assert {lang for _, lang in events[:first_english]} == {"ja"}
+    assert {lang for _, lang in events[first_english:]} == {"en"}
+    assert len(events) == 24
+
+
+@pytest.mark.asyncio
+async def test_english_bio_with_kanji_name_joins_the_romanized_pass(repo: Repository) -> None:
+    """(Q597) 分遍看送翻译的文字: 英文正文夹汉字名的, 换完占位符是罗马字, 归英文那一遍, 模型只换一次."""
+    sent: list[str] = []
+
+    class Recording(FakeTranslator):
+        async def translate_overview(
+            self, text: str, target: Language, *, use_cache: bool = True, glossary: Sequence[str] = ()
+        ) -> str | None:
+            lang = "en" if is_romanized(text) else "ja"
+            sent.append(lang)
+            await asyncio.sleep(0.05 if lang == "ja" else 0)
+            return ZH
+
+    mixed = "Yume Mion (美音ゆめ, born in Tokyo) is a Japanese actress."
+    assert not is_romanized(mixed)
+    await _actor(repo, "美音ゆめ", mixed, url=None)
+    for i in range(4):
+        await _actor(repo, f"Ja{i}", f"女優{i}は東京都出身。多くの作品に出演した。", url=None)
+    hot = _hot()
+    hot.llm.max_concurrency = 2
+    await ActorOverviewTranslateHandler(repo, hot, Recording()).handle(ActorOverviewTranslatePayload())
+
+    first_english = sent.index("en")
+    assert set(sent[:first_english]) == {"ja"}
+    assert set(sent[first_english:]) == {"en"}
+
+
+@pytest.mark.asyncio
+async def test_single_actor_retry_chain_waits_between_retries(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(Q599, R-25) 一位演员一直不合格: 相邻两次重试隔 30-300 秒, 试满后不再排."""
+    now = [1000.0]
+    monkeypatch.setattr(actor_overview_backoff, "_clock", lambda: now[0])
+    text = "女優は東京都出身。多くの作品に出演した。"
+    actor_id = await _actor(repo, "Bad", text, url=None)
+    translator = FakeTranslator({text: text})  # 原样抄回: 不合格
+    payload = ActorOverviewTranslatePayload(actor_ids=[actor_id])
+    hold = TranslationHold()
+    waits: list[float] = []
+    while True:
+        res = await _run(repo, translator, payload)
+        retry = next((f for f in res.followups or [] if f.key.startswith("actor-overview-retry")), None)
+        if retry is None:
+            break
+        waited = 0.0
+        while hold.active():
+            now[0] += 0.5
+            waited += 0.5
+            assert waited <= 300
+        waits.append(waited)
+        payload = ActorOverviewTranslatePayload.model_validate(retry.payload)
+
+    # 首次到第 1 次重试之间只失败过一次, 不算连续
+    assert waits == [0, 30, 60]
+
+
+@pytest.mark.asyncio
+async def test_flawed_retries_wait_before_running_again(repo: Repository) -> None:
+    """(Q599, R-25) 连续不合格起, 排队的重译任务暂缓认领; 有一个合格就清零."""
+    ids = [await _actor(repo, f"Bad{i}", f"女優{i}は東京都出身。多くの作品に出演した。", url=None) for i in range(3)]
+    translator = FakeTranslator(
+        {
+            f"女優{i}は東京都出身。多くの作品に出演した。": f"女優{i}は東京都出身。多くの作品に出演した。"
+            for i in range(3)
+        }
+    )  # 原样抄回: 不合格
+    res = await _run(repo, translator, ActorOverviewTranslatePayload(actor_ids=ids))
+    [retry] = [f for f in res.followups or [] if f.key.startswith("actor-overview-retry")]
+    await repo.create_task(retry.task_type, retry.payload, priority=retry.priority)
+    hold = TranslationHold()
+    assert hold.active()
+    assert await repo.claim_next_task(skip_translation_retries=hold.active()) is None
+    actor_overview_backoff.record(True)
+    assert not hold.active()
+    assert await repo.claim_next_task(skip_translation_retries=hold.active()) is not None

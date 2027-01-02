@@ -17,10 +17,10 @@ from amane.aggregate.unmask import (
     UnmaskSpan,
     UnmaskStatus,
     mask_runs,
-    unmask_text,
 )
 from amane.aggregate.unmask_llm import askable, build_questions
 from amane.enums import MetadataField
+from tests.aggregate.unmask_picks import unmask_text
 
 S = UnmaskStatus
 DEFAULT = UnmaskOptions()
@@ -77,7 +77,7 @@ def test_long_kanji_word_may_cover_two_masks() -> None:
     [("女子大の恥●", S.REVIEW, None), ("生中出し凌●×", S.APPLIED, "辱")],
 )
 def test_new_paths_near_school_words_are_judged_as_usual(value: str, status: UnmaskStatus, fill: str | None) -> None:
-    """涉及学段、年龄的字附近与别处一样按依据判 (清单 A-33): 词表唯一的填, 新词问模型."""
+    """各词附近与别处一样按依据判 (清单 A-33): 词表唯一的填, 新词问模型."""
     _, spans = _spans(value)
     assert (spans[0].status, spans[0].fill) == (status, fill)
 
@@ -156,7 +156,7 @@ def test_single_candidate_near_school_words_is_asked() -> None:
     [("ロ●×", "リ"), ("中●×", "学"), ("ショ●×", "タ"), ("子●×", "供"), ("少●×", "女"), ("J●×", None), ("小●×", None)],
 )
 def test_split_off_mask_of_a_young_word_is_judged_as_usual(value: str, fill: str | None) -> None:
-    """切开的打码段涉及学段、年龄的词也照常判: 词表唯一的填, 几个词都能填的进审核问模型."""
+    """切开的打码段里的词也照常判: 词表唯一的填, 几个词都能填的进审核问模型."""
     _, spans = _spans(value)
     assert spans[0].fill == fill
     assert spans[0].status is (S.APPLIED if fill else S.REVIEW)

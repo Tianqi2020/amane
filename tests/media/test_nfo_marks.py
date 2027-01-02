@@ -890,10 +890,11 @@ async def test_patch_nfo_file_marks_readonly_nfo_leaves_no_temp_file(tmp_path: P
     try:
         result = await _patch_file(video, _cfg(backup_existing=backup_existing), subtitle=True)
         assert _leftovers(tmp_path) == []
-        if result.outcome is FileMarksNfoOutcome.FAILED:
-            assert nfo.read_bytes() == MDCX.encode()
-        else:
-            assert result.outcome is FileMarksNfoOutcome.CHANGED
+        # (Q607) 开着备份也一样: 不改名、不顶替
+        assert result.outcome is FileMarksNfoOutcome.FAILED
+        assert result.reason is not None and "只读" in result.reason
+        assert nfo.read_bytes() == MDCX.encode()
+        assert [p.name for p in tmp_path.glob("*.bak")] == []
     finally:
         for path in tmp_path.iterdir():
             path.chmod(stat.S_IWRITE | stat.S_IREAD)

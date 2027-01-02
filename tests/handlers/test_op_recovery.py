@@ -15,7 +15,7 @@ import pytest
 
 from amane.app.alerts import AlertBoard, raise_recovery_alert
 from amane.db.models import MediaFileStatus
-from amane.handlers import DiscardRestorePayload
+from amane.handlers import DiscardRestorePayload, op_recovery
 from amane.handlers.duplicates import finish_trash, trash_media_file
 from amane.handlers.op_recovery import RecoveryReport, recover_interrupted_ops
 from amane.library import MEDIA_EXTENSIONS, TrashBatch, TrashBatchKind, fsops, op_intents
@@ -460,3 +460,50 @@ async def test_cancel_waits_however_often_it_is_repeated() -> None:
     with pytest.raises(asyncio.CancelledError):
         await task
     assert finished.is_set()
+
+
+def _record_loop_calls(monkeypatch: pytest.MonkeyPatch, targets: list[str]) -> list[tuple[str, bool]]:
+    """包住这些同步读写盘的函数, 记下每次调用是不是发生在事件循环线程上."""
+    calls: list[tuple[str, bool]] = []
+
+    def wrap(name: str, real: Callable[..., Any]) -> Callable[..., Any]:
+        def run(*args: Any, **kwargs: Any) -> Any:
+            try:
+                asyncio.get_running_loop()
+                calls.append((name, True))
+            except RuntimeError:
+                calls.append((name, False))
+            return real(*args, **kwargs)
+
+        return run
+
+    for target in targets:
+        module, _, name = target.rpartition(".")
+        owner = fsops if module == "fsops" else op_recovery
+        monkeypatch.setattr(owner, name, wrap(target, getattr(owner, name)))
+    return calls
+
+
+@pytest.mark.parametrize(
+    "point",
+    [
+        "amane.library.discard.delete_staged",  # 库里已记弃置
+        "amane.db.repository.Repository.apply_metadata_discard",  # 库没写, 退回
+    ],
+)
+async def test_recovery_reads_and_writes_the_share_off_the_event_loop(
+    repo: Repository, tmp_path: Path, fake_rar: str, monkeypatch: pytest.MonkeyPatch, point: str
+) -> None:
+    case = await _make(repo, tmp_path, fake_rar)
+    with monkeypatch.context() as m:
+        _dead(m)
+        m.setattr(point, _akill if point.endswith("apply_metadata_discard") else _kill)
+        with pytest.raises(_Killed):
+            await case.discard().handle(case.payload())
+    calls = _record_loop_calls(
+        monkeypatch, ["op_recovery._exists", "op_recovery._size_is", "fsops.remove", "fsops.move"]
+    )
+
+    await recover_interrupted_ops(repo)
+
+    assert calls and not [name for name, on_loop in calls if on_loop]

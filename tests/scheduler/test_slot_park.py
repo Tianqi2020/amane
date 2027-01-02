@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -84,8 +85,36 @@ def test_lease_adds_up_the_time_it_was_parked() -> None:
 # ---------------------------------------------------------------- NetActivity
 
 
-async def _settle(seconds: float = FAST * 3) -> None:
-    await asyncio.sleep(seconds)
+class _Timers:
+    """替身事件循环的定时器: 时间只在 ``advance`` 里走. 用真实时间时机器一卡 (Windows CI), 「还没满 park_after」就会判错."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.pending: list[tuple[float, Any, SimpleNamespace]] = []
+
+    def call_later(self, delay: float, callback: Any) -> SimpleNamespace:
+        handle = SimpleNamespace(cancelled=False)
+        handle.cancel = lambda: setattr(handle, "cancelled", True)
+        self.pending.append((self.now + delay, callback, handle))
+        return handle
+
+    def advance(self, seconds: float = FAST * 3) -> None:
+        """按到期先后执行这段时间里的定时回调 (含回调里新排的)."""
+        end = self.now + seconds
+        while due := [t for t in self.pending if t[0] <= end and not t[2].cancelled]:
+            first = min(due, key=lambda t: t[0])
+            self.pending.remove(first)
+            self.now = first[0]
+            first[1]()
+        self.now = end
+
+
+@pytest.fixture
+def timers(monkeypatch: pytest.MonkeyPatch) -> _Timers:
+    """只换掉 ``net_activity`` 模块看到的 ``asyncio`` (它只用来取事件循环排定时器)."""
+    fake = _Timers()
+    monkeypatch.setattr(net_activity, "asyncio", SimpleNamespace(get_running_loop=lambda: fake))
+    return fake
 
 
 def _tracked(cap: int = 1) -> tuple[SlotLease, NetActivity, ParkRegistry]:
@@ -94,22 +123,21 @@ def _tracked(cap: int = 1) -> tuple[SlotLease, NetActivity, ParkRegistry]:
     return lease, NetActivity(lease.park, lease.unpark, park_after=FAST), reg
 
 
-@pytest.mark.asyncio
-async def test_parks_only_after_all_requests_queued_for_park_after() -> None:
+def test_parks_only_after_all_requests_queued_for_park_after(timers: _Timers) -> None:
     lease, act, _ = _tracked()
     act.enter_wait()
     act.enter_send()  # 另一个请求在途: 不让位
-    await _settle()
+    timers.advance()
     assert not lease.parked
     act.exit_send()
-    await asyncio.sleep(FAST / 5)
+    timers.advance(FAST * 0.9)
     assert not lease.parked  # 全在排队但还没满 park_after
-    await _settle()
+    timers.advance(FAST * 0.2)
     assert lease.parked
     act.enter_send()  # 一有请求开始发送: 立即收回
     assert not lease.parked
     act.exit_send()
-    await _settle()
+    timers.advance()
     assert lease.parked
     act.exit_wait()  # 不再排队 (做本地的事): 收回
     assert not lease.parked
@@ -124,8 +152,7 @@ async def test_parks_only_after_all_requests_queued_for_park_after() -> None:
         pytest.param(["sleep"], id="idle_without_requests"),
     ],
 )
-@pytest.mark.asyncio
-async def test_never_parks_when_not_stalled_long_enough(steps: list[str]) -> None:
+def test_never_parks_when_not_stalled_long_enough(timers: _Timers, steps: list[str]) -> None:
     lease, act, _ = _tracked()
     for step in steps:
         match step:
@@ -136,54 +163,51 @@ async def test_never_parks_when_not_stalled_long_enough(steps: list[str]) -> Non
             case "send":
                 act.enter_send()
             case "sleep_short":
-                await asyncio.sleep(FAST / 3)
+                timers.advance(FAST / 3)
             case "sleep":
-                await _settle()
-    await _settle()
+                timers.advance()
+    timers.advance()
     assert not lease.parked
     act.close()
 
 
-@pytest.mark.asyncio
-async def test_nested_waits_count_and_close_stops_everything() -> None:
+def test_nested_waits_count_and_close_stops_everything(timers: _Timers) -> None:
     lease, act, _ = _tracked()
     act.enter_wait()
     act.enter_wait()  # 出口冷却等待套在 WebClient 的排队段里
     act.exit_wait()
-    await _settle()
+    timers.advance()
     assert lease.parked and act.waiting == 1
     act.close()
     assert not lease.parked
     act.exit_wait()
     act.enter_wait()
-    await _settle()
+    timers.advance()
     assert not lease.parked  # 关闭后不再让位
 
 
-@pytest.mark.asyncio
-async def test_cap_reached_retries_without_blocking() -> None:
+def test_cap_reached_retries_without_blocking(timers: _Timers) -> None:
     reg = ParkRegistry(1)
     taken = SlotLease(9, reg)
     assert taken.park()
     lease = SlotLease(1, reg)
     act = NetActivity(lease.park, lease.unpark, park_after=FAST)
     act.enter_wait()
-    await _settle()
+    timers.advance()
     assert not lease.parked and reg.count == 1
     taken.unpark()  # 名额空出: 下一次重试就让位
-    await _settle()
+    timers.advance()
     assert lease.parked
     act.close()
 
 
-@pytest.mark.asyncio
-async def test_failing_park_callback_does_not_break_requests() -> None:
+def test_failing_park_callback_does_not_break_requests(timers: _Timers) -> None:
     def boom() -> bool:
         raise RuntimeError("x")
 
     act = NetActivity(boom, lambda: None, park_after=FAST)
     act.enter_wait()
-    await _settle()
+    timers.advance()
     act.exit_wait()
     act.close()
 
@@ -194,14 +218,13 @@ def test_context_managers_are_noops_without_binding() -> None:
         pass
 
 
-@pytest.mark.asyncio
-async def test_bound_activity_counts_through_queue_wait() -> None:
+def test_bound_activity_counts_through_queue_wait(timers: _Timers) -> None:
     lease, act, _ = _tracked()
     with bind_activity(act):
         assert current_activity() is act
         with queue_wait():  # 没有时间钟也计入任务的排队数
             assert act.waiting == 1
-            await _settle()
+            timers.advance()
             assert lease.parked
         assert not lease.parked
     assert current_activity() is None
@@ -523,7 +546,7 @@ class _SlotWeb:
 
 
 @pytest.mark.asyncio
-async def test_tasks_queued_for_the_site_slot_all_park_not_only_the_holder() -> None:
+async def test_tasks_queued_for_the_site_slot_all_park_not_only_the_holder(timers: _Timers) -> None:
     """N 个任务挤在同一个站点并发名额前: 占着名额的 (在等限速许可) 让位, 排在名额后面的也要让位 —— 之前只有前者算排队, 其余 N-1 个占着工作位."""
     from amane.crawlers.http import HttpClient
 
@@ -540,7 +563,9 @@ async def test_tasks_queued_for_the_site_slot_all_park_not_only_the_holder() -> 
                     await release.wait()
 
     tasks = [asyncio.create_task(run(lease)) for lease in leases]
-    await _settle(FAST * 4)
+    for _ in range(20):  # 让各任务跑到各自的等待点 (只让出事件循环, 不等真实时间)
+        await asyncio.sleep(0)
+    timers.advance()
     assert reg.count == 6  # 全部让位 (名额后面排队的 5 个也算)
     release.set()
     await asyncio.gather(*tasks)

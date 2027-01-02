@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 from ..enums import ActorField
-from ..parsing.bio_text import drop_conflicting_date, drop_other_birthday
+from ..parsing.bio_text import drop_conflicting_date, drop_other_birth_year, drop_other_birthday
 from ..utils.language import has_han, has_kana, has_letter, is_cp932_encodable
 from ..utils.refusal import is_translation_refusal
 from ..utils.text import normalize_long_text, overview_source_hash
@@ -164,14 +164,6 @@ def overview_source(actor: Actor) -> OverviewSource | None:
     return OverviewSource(text=text, kind="manual" if locked else "unknown", lang=text_language(text, names))
 
 
-def live_translation(actor: Actor, rows: Iterable[ActorOverviewTranslation]) -> ActorOverviewTranslation | None:
-    """对应当前原文的译文记录 (哈希一致); 没有为 ``None``."""
-    if not normalize_source(actor.overview):
-        return None
-    current = source_hash(actor.overview)
-    return next((row for row in rows if row.source_hash == current), None)
-
-
 def _overview_snapshot_birthday(actor: Actor) -> str | None:
     """(fork) 简介所在来源快照自己写的生日."""
     site = (actor.field_sources or {}).get(str(ActorField.OVERVIEW))
@@ -193,7 +185,8 @@ def display_tagline(actor: Actor, row: ActorTaglineTranslation | None) -> str | 
     site = (actor.field_sources or {}).get(str(ActorField.TAGLINE))
     snapshot = (actor.raw or {}).get(site) if isinstance(site, str) else None
     written = snapshot.get("birthday") if isinstance(snapshot, dict) else None
-    return drop_conflicting_date(shown, written if isinstance(written, str) else None, actor.birthday)
+    shown = drop_conflicting_date(shown, written if isinstance(written, str) else None, actor.birthday)
+    return drop_other_birth_year(shown, actor.birthday)  # (fork, Q527)
 
 
 def display_overview(actor: Actor, row: ActorOverviewTranslation | None) -> str | None:

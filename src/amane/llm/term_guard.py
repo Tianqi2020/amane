@@ -17,9 +17,10 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
+from itertools import combinations
 
 from .kana_words import FUNCTION_WORDS, NAME_TAIL, ordinary_word_guard
 from .plot_words import maker_names
@@ -118,15 +119,19 @@ def _guard(char: str) -> str | None:
 
 
 @lru_cache(maxsize=8192)
-def term_pattern(term: str) -> str:
-    """名字的匹配式 (不带命名组): 字间允许一个空格, 两端按文字种类加词边界."""
+def term_pattern(term: str, after_kanji: bool = True) -> str:
+    """名字的匹配式 (不带命名组): 字间允许一个空格, 两端按文字种类加词边界.
+
+    ``after_kanji=False``: (fork, A-04) 以前的换法 (只给认旧记录用): 短平假名名字不认汉字加单字助词后的位置, 也不套这次新加的普通词."""
     body = "[ 　]?".join(re.escape(ch) for ch in squash(term))  # (fork) 名字表里带空格的, 正文连写也认
     head, tail = _guard(term[0]), _guard(term[-1])
     if head is None and re.fullmatch(f"[{_HIRA}ー]+", term):
-        # 短的纯平假名名字前面不能紧挨平假名 (うっか「りさ」ん), 紧挨助词类的字、或后面就是称呼的除外 (「小さい|つな|ちゃん」); 长的只排除落在普通词里的.
+        # 短的纯平假名名字前面不能紧挨平假名 (うっか「りさ」ん), 紧挨助词类的字、汉字后的单字助词 (「名前はゆり」)、或后面就是称呼的除外 (「小さい|つな|ちゃん」); 长的只排除落在普通词里的.
         short = len(term) <= _SHORT_HIRAGANA or term in FUNCTION_WORDS
-        starts = f"(?:(?<![{_HIRA}])|(?<=[{_PARTICLE_BEFORE}])|(?={body}(?:{HONORIFICS})))"
-        prefix = (starts if short else "") + ordinary_word_guard(term)
+        # 「や」「へ」不在内: 那两个位置上全是「艶やかな」「へようこそ」之类; 与虚词同形的名 (「接客はかなり」) 也不认这个位置
+        glued = "(?<=[一-鿿々][をはがでも])|" if after_kanji and term not in FUNCTION_WORDS else ""
+        starts = f"(?:(?<![{_HIRA}])|(?<=[{_PARTICLE_BEFORE}])|{glued}(?={body}(?:{HONORIFICS})))"
+        prefix = (starts if short else "") + ordinary_word_guard(term, added=after_kanji)
         if len(term) <= _SHORT_HIRAGANA:
             return f"{prefix}{body}(?={NAME_TAIL})"  # (fork)
     else:
@@ -148,6 +153,20 @@ def starts_a_word(term: str, text: str) -> bool:
 def squash(text: str) -> str:
     """去掉空格, 用来做名字的子串预筛 (名字字间可能带一个空格)."""
     return re.sub(r"[ 　]", "", text)
+
+
+class SentText(str):
+    """(fork, Q570) 换过占位符、送翻译的文本. 带着原文: 译文缓存按原文做键, 术语表加减名字不让旧译文失效."""
+
+    __slots__ = ("guard", "original")
+
+    original: str
+    guard: GuardedText
+
+    def strip(self, chars: str | None = None) -> SentText:
+        out = SentText(super().strip(chars))
+        out.original, out.guard = self.original.strip(chars), self.guard
+        return out
 
 
 @dataclass(frozen=True)
@@ -181,6 +200,11 @@ class GuardedText:
             if m.group(1) is None
             or (1 <= int(unicodedata.normalize("NFKC", m.group(1))) <= len(self.terms) and m.group(0) not in source)
         ]
+
+    def restore_whole(self, translated: str) -> str | None:
+        """(fork, Q570) ``restore``, 还原后还夹着占位符残片的也算还原不了: 这种译文不能按原文存."""
+        plain = self.restore(translated)
+        return None if plain is None or self._fragments(plain) else plain
 
     def placeholderize(self, text: str) -> str:
         """``restore`` 的逆操作: 把已还原人名的译文里的名字换回占位符 (长名优先, 同一写法同号), 供按送翻译的写法存译文.
@@ -228,6 +252,7 @@ def protect(
     *,
     substitute: bool = True,
     droppable: Iterable[str] = (),
+    after_kanji: bool = True,
 ) -> GuardedText:
     """把 ``terms`` (必需保留) 与 ``optional`` (别名, 可被译文省略) 里出现在 ``text`` 的名字换成占位符.
 
@@ -240,7 +265,7 @@ def protect(
     names = sorted(required_set | optional_set, key=lambda t: (-len(t), t))
     if not names:
         return GuardedText(text)
-    pattern = re.compile("|".join(f"(?P<g{i}>{term_pattern(t)})" for i, t in enumerate(names)))
+    pattern = re.compile("|".join(f"(?P<g{i}>{term_pattern(t, after_kanji)})" for i, t in enumerate(names)))
     if not substitute or _OPEN in text or _CLOSE in text:
         found = {
             m.group(0)
@@ -277,4 +302,27 @@ def protect(
             is_optional[surface] = False
         if surface not in in_story:
             is_optional[surface] = True
-    return GuardedText(guarded, surfaces, frozenset(i for i, n in enumerate(surfaces) if is_optional[n]))
+    sent = SentText(guarded)
+    sent.original = text
+    sent.guard = GuardedText(sent, surfaces, frozenset(i for i, n in enumerate(surfaces) if is_optional[n]))
+    return sent.guard
+
+
+_MAX_TERM_SUBSETS = 10
+"""(fork) 原文里出现的术语多于这么多个时不再逐个组合 (组合数翻倍增长; 简介里通常 1～5 个)."""
+
+
+def fewer_term_guards(text: str, required: Sequence[str], aliases: Sequence[str]) -> Iterator[GuardedText]:
+    """(fork, A-04) 这份原文按更少的术语换占位符的各种写法 (术语表后来才加了名字时, 旧记录、旧缓存的键);
+    每种另给一份以前的匹配法 (``term_pattern`` 的 ``after_kanji=False``) 换出来的."""
+    squashed = squash(text)  # 原文写「姓 名」、名单里不带空格的也算写到了
+    names = [n for n in dict.fromkeys([*required, *aliases]) if squash(n) in squashed]
+    if len(names) > _MAX_TERM_SUBSETS:
+        names = []
+    for size in range(len(names), -1, -1):
+        for subset in map(set, combinations(names, size)):
+            wanted, optional = [n for n in required if n in subset], [n for n in aliases if n in subset]
+            guarded = protect(text, wanted, optional)
+            yield guarded
+            if (old := protect(text, wanted, optional, after_kanji=False)).text != guarded.text:
+                yield old

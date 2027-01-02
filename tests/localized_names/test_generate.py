@@ -194,6 +194,110 @@ async def test_stale_rule_row_dropped(repo: Repository, lineage: LineageStore, d
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("table", [{"涼森れむ": "凉森铃梦"}, {}], ids=["machine_ok", "machine_failed"])
+async def test_recognized_survives_missing_source(
+    repo: Repository, lineage: LineageStore, data_dir: Path, table: dict[str, str]
+) -> None:
+    """公认来源这一轮缺席 (维基快照没有): 公认中文名不变, 不送机翻, 不被机翻结果覆盖或清空."""
+    await _seed(repo)
+    kept = LocalizedName(
+        kind=NameKind.ACTOR,
+        source_key="",
+        source_text="涼森れむ",
+        target=ZH,
+        value="凉森玲梦",
+        origin=NameOrigin.RECOGNIZED,
+        status=LocalizedNameStatus.OK,
+        evidence={"sources": {"mdcx": ["凉森玲梦"], "wiki": ["凉森玲梦"]}},
+    )
+    await repo.save_localized_names([kept])
+    translator = FakeTranslator(table)
+    result = await _handler(repo, _hot(), translator, data_dir).handle(
+        NameLocalizePayload(kinds=[NameKind.ACTOR], machine=True)
+    )
+    assert result.success
+    assert "涼森れむ" not in [text for text, _, _ in translator.calls]
+    actors = await _values(repo, NameKind.ACTOR)
+    assert actors["涼森れむ"] == ("凉森玲梦", NameOrigin.RECOGNIZED, LocalizedNameStatus.OK)
+    conn = await lineage.connection()
+    assert await ao.history_rows(conn, LOCALIZED_NAMES, {"kind": "actor", "source_text": "涼森れむ"}) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("output", ["凉森铃梦", None], ids=["machine_ok", "machine_failed"])
+async def test_manual_filled_during_machine_translation_stays(
+    repo: Repository, lineage: LineageStore, data_dir: Path, output: str | None
+) -> None:
+    """机翻进行中用户手动填了中文名: 机翻落库时手动值保留, 也不记机翻的留痕."""
+    await _seed(repo)
+
+    class ManualMeanwhile(FakeTranslator):
+        async def translate_name(
+            self, text: str, target: Language, field: MetadataField, *, use_cache: bool = True
+        ) -> str | None:
+            await repo.save_localized_names([_named("涼森れむ", "手填名", NameOrigin.MANUAL)])
+            return output
+
+    await _handler(repo, _hot(), ManualMeanwhile({}), data_dir).handle(
+        NameLocalizePayload(kinds=[NameKind.ACTOR], names=["涼森れむ"], machine=True)
+    )
+    actors = await _values(repo, NameKind.ACTOR)
+    assert actors["涼森れむ"] == ("手填名", NameOrigin.MANUAL, LocalizedNameStatus.OK)
+    conn = await lineage.connection()
+    assert await ao.history_rows(conn, LOCALIZED_NAMES, {"kind": "actor", "source_text": "涼森れむ"}) == []
+
+
+def _named(name: str, value: str, origin: NameOrigin) -> LocalizedName:
+    return LocalizedName(kind=NameKind.ACTOR, source_key="", source_text=name, target=ZH, value=value, origin=origin)
+
+
+@pytest.mark.asyncio
+async def test_save_never_lets_a_lower_origin_overwrite(repo: Repository) -> None:
+    """写入按来历等级比现值: 低的不盖高的, 同级与更高的照旧更新."""
+    order = [NameOrigin.MACHINE, NameOrigin.RULE, NameOrigin.RECOGNIZED, NameOrigin.MANUAL]
+    for i, held in enumerate(order):
+        for j, incoming in enumerate(order):
+            name = f"{held}-{incoming}"
+            await repo.save_localized_names([_named(name, "旧", held)])
+            changed = await repo.save_localized_names([_named(name, "新", incoming)])
+            row = (await repo.localized_names(NameKind.ACTOR, ZH, [name]))[name]
+            expected = ("新", incoming) if j >= i else ("旧", held)
+            assert (row.value, row.origin) == expected, name
+            assert len(changed) == (1 if j >= i else 0), name
+
+
+@pytest.mark.asyncio
+async def test_manual_filled_before_stale_row_cleanup_stays(
+    repo: Repository, lineage: LineageStore, data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """规则段读过现值、还没删过期字形行时用户手动填了名字: 手动值保留, 也不记删除留痕."""
+    await _seed(repo)
+    name = "BAZOOKA（バズーカ）"
+
+    def row(value: str, origin: NameOrigin) -> LocalizedName:
+        return LocalizedName(
+            kind=NameKind.PUBLISHER, source_key="", source_text=name, target=ZH, value=value, origin=origin
+        )
+
+    await repo.save_localized_names([row("BAZOOKA", NameOrigin.RULE)])
+    original = repo.delete_localized_name
+
+    async def manual_first(
+        kind: NameKind, text: str, target: str, *, record: bool = True, up_to: NameOrigin | None = None
+    ) -> LocalizedName | None:
+        await repo.save_localized_names([row("手填名", NameOrigin.MANUAL)])
+        return await original(kind, text, target, record=record, up_to=up_to)
+
+    monkeypatch.setattr(repo, "delete_localized_name", manual_first)
+    result = await _handler(repo, _hot(), None, data_dir).handle(NameLocalizePayload(kinds=[NameKind.PUBLISHER]))
+    assert result.result is not None and result.result.kinds[NameKind.PUBLISHER].changed == 0
+    values = await _values(repo, NameKind.PUBLISHER)
+    assert values[name] == ("手填名", NameOrigin.MANUAL, LocalizedNameStatus.OK)
+    conn = await lineage.connection()
+    assert await ao.history_rows(conn, LOCALIZED_NAMES, {"kind": "publisher", "source_text": name}) == []
+
+
+@pytest.mark.asyncio
 async def test_manual_wins_and_survives_target_switch(repo: Repository, lineage: LineageStore, data_dir: Path) -> None:
     await _seed(repo)
     manual = LocalizedName(

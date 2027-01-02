@@ -21,7 +21,7 @@ from ..cloud115.classify import Classifier, derive
 from ..cloud115.guard import GuardedApi, read_only
 from ..cloud115.layout import ArchiveLayout, film_facts
 from ..cloud115.password_login import has_credentials, relogin
-from ..cloud115.plan import FILM_CATEGORIES, LocatedFile, MovedAway, Plan, build_plan, locate
+from ..cloud115.plan import FILM_CATEGORIES, LocatedFile, MovedAway, Plan, build_plan, locate, step_key, unseen_steps
 from ..cloud115.restore import moved_away
 from ..cloud115.rules import ensure_rules
 from ..cloud115.scan import Scanner, ScanReport
@@ -41,6 +41,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from ..cloud115.api import Cloud115Api, Session
+    from ..cloud115.plan import MoveStep
     from ..config import HotSettings
     from ..config.manager import Cloud115Config
     from ..db.repos.cloud115 import FileRow, LibraryFilm
@@ -76,7 +77,12 @@ NO_SCOPE_TEXT = "还没选要整理的文件夹: 先在「115 网盘」页选好
 
 
 def build_web_api(
-    session: Session, cfg: Cloud115Config, data_dir: Path, *, retry_waits: tuple[float, ...] = RETRY_WAITS
+    session: Session,
+    cfg: Cloud115Config,
+    data_dir: Path,
+    *,
+    retry_waits: tuple[float, ...] = RETRY_WAITS,
+    auto_relogin: bool = True,  # (fork, Q606) 读请求里不自动重新登录: 那会写 session.json
 ) -> Cloud115Api:
     async def again() -> Session:
         return await relogin(cfg, data_dir, session)
@@ -86,7 +92,7 @@ def build_web_api(
         list_api=cfg.list_api,
         gap=(cfg.request_gap_min_s, cfg.request_gap_max_s),
         proxy=cfg.proxy,
-        relogin=again if has_credentials(cfg) else None,
+        relogin=again if auto_relogin and has_credentials(cfg) else None,
         retry_waits=retry_waits,
     )
 
@@ -121,6 +127,8 @@ def _apply_result(report: ApplyReport, undo_batch: int | None) -> Cloud115ApplyR
         remaining=report.remaining,
         stopped=report.stopped.value if report.stopped is not None else None,
         problems=list(report.problems),
+        unseen=report.unseen,
+        unseen_paths=list(report.unseen_paths),
     )
 
 
@@ -250,6 +258,8 @@ class Cloud115ApplyHandler(TaskHandler[Cloud115ApplyPayload, Cloud115ApplyResult
         cfg = self._ctx.cfg()
         if payload.undo_batch is None and payload.archive_mode != cfg.archive_mode:
             return TaskResult(False, error="提交这个任务以后归档方式改过 (或任务里没记), 没有执行: 请看过清单重新提交")
+        if payload.undo_batch is None and payload.seen is None:
+            return TaskResult(False, error="任务里没记提交时看到的清单, 没有执行: 请看过清单重新提交")
         classifier = Classifier.from_config(cfg)
         scope = Scope.from_config(cfg)
         inner = self._ctx.api_factory(session, cfg, self._ctx.data_dir)
@@ -282,6 +292,14 @@ class Cloud115ApplyHandler(TaskHandler[Cloud115ApplyPayload, Cloud115ApplyResult
                     self._ctx.hot().compilation.folder_kinds,
                 )
                 deletes, moves = plan.selected(set(payload.kinds))
+                seen = set(payload.seen or ())
+                deletes, new_deletes = unseen_steps(deletes, seen)
+                _, new_moves = unseen_steps(moves, seen)
+                unfinished = {id(step) for step in await _seen_copies(self._ctx.repo, new_moves, seen)}
+                new_moves = [step for step in new_moves if id(step) not in unfinished]
+                extra = {id(step) for step in new_moves}
+                moves = [step for step in moves if id(step) not in extra]
+                applier.report.left_unseen([step.file.path for step in [*new_deletes, *new_moves]])
                 report = await applier.run(deletes, moves)
         finally:
             await api.close()
@@ -295,6 +313,34 @@ class Cloud115ApplyHandler(TaskHandler[Cloud115ApplyPayload, Cloud115ApplyResult
     def failure_result(self, payload: Cloud115ApplyPayload) -> Cloud115ApplyResult | None:
         """取消或崩溃时留下已做的部分 (每一步都已记进操作记录, 可撤销)."""
         return _apply_result(self._report, self._undo_batch) if self._report is not None else None
+
+
+async def _seen_copies(repo: Repository, steps: Sequence[MoveStep], seen: Collection[str]) -> list[MoveStep]:
+    """看过的复制做完了、还没改名就被打断的: 给那一份复制品改名是把看过的那一项做完, 不算多出来的.
+
+    要有做成的复制记录指向这个文件和同一个目标, 而且按记录拼回的原来那一步在 ``seen`` 里.
+    """
+    if not steps:
+        return []
+    files = {(row.parent_id, row.name): row for row in await repo.cloud115_files()}
+    found: list[MoveStep] = []
+    for step in steps:
+        for op in await repo.cloud115_done_copies(step.file.id):
+            if (op.reason, op.path_after, op.size, op.sha1) != (
+                step.kind.value,
+                step.target_path,
+                step.file.size,
+                step.file.sha1,
+            ):
+                continue
+            source = files.get((op.parent_before or "", op.name_before or ""))
+            if source is None:
+                continue
+            original = replace(step, file=source, copy=True)
+            if step_key(original) in seen:
+                found.append(step)
+                break
+    return found
 
 
 async def current_plan(

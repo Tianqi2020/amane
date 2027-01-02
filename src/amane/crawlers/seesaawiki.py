@@ -45,6 +45,11 @@ def encode_page_name(name: str) -> str | None:
     return quote(encoded, safe="")
 
 
+def is_wiki_page(text: str) -> bool:
+    """(fork) 是站点的 wiki 页面 (正文区 ``div.user-area``, 页名不存在的页面也有). 认不出的 200 页不能当「站内没有」."""
+    return "user-area" in text
+
+
 async def get_wiki_html(client: HttpClient, url: str, *, cookies: dict[str, str] | None = None) -> str:
     """取一页 (按 EUC-JP 解码), 经 seesaawiki.jp 主机门限速; 失败冒泡 ``RequestError``."""
     return await paced(

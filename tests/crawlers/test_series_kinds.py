@@ -826,3 +826,25 @@ def test_same_label_with_only_runtime_evidence_is_not_a_rule_reissue() -> None:
     assert out.verdicts == {}
     assert out.cases["PRED-127"].origin == "PRED-059"
     assert "PRED-148" not in out.cases
+
+
+def test_remaster_without_ai_is_not_called_ai() -> None:
+    """(fork) 标题只写リマスター、没写 AI 的重发, 理由里不写成 AI 重制."""
+    rows = [
+        _e("AAA-001", "作品名の例です。長めの題名の作品", "2015-01-01"),
+        _e("BBB-002", "作品名の例です。長めの題名の作品 リマスター版", "2024-01-01"),
+    ]
+
+    verdict = classify_kinds(rows, "").verdicts["BBB-002"]
+
+    assert (verdict.kind, verdict.of) == (SeriesWorkKind.REISSUE, "AAA-001")
+    assert verdict.reason == "リマスター, 与 AAA-001 同标题"
+
+
+@pytest.mark.parametrize(
+    ("first", "second"), [("【前編】", "【後編】"), ("[上巻]", "[下巻]"), ("【第1話】", "【第2話】")]
+)
+def test_part_markers_keep_two_halves_apart(first: str, second: str) -> None:
+    """(fork, Q604) 上下篇只差分部标记: 规范化后不能变成同一个标题."""
+    assert normalize_title(f"{first}架空の物語") != normalize_title(f"{second}架空の物語")
+    assert normalize_title("【数量限定】架空の物語") == normalize_title("架空の物語")

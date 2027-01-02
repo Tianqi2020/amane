@@ -8,13 +8,14 @@ import structlog
 from fastapi import APIRouter, HTTPException, Query
 
 from ...aggregate.disagreement import edition_group, stored_row_in_scope  # (fork) 比对记录按版次复核
-from ...aggregate.edition_decision import EditionFacts, decide
+from ...aggregate.edition_decision import EditionFacts, EditionTolerance, decide
 from ...db.models import TaskType
 from ...db.repository import Repository
 from ...enum_text import site_state_text  # (fork)
 from ...enums import MetadataField
 from ...handlers import LineageBackfillPayload, ScrapePayload
 from ...lineage import append_only as ao
+from ...lineage import cast_changes as cc
 from ...lineage.first_layer import snapshot_sha  # (fork)
 from ...lineage.recorder import BARRED_STATES, site_state
 from ...lineage.rule_changes import rule_change_statuses
@@ -28,6 +29,8 @@ from ...scheduler.interactive import interactive_priority
 from ...sources import runtime as sources_runtime  # (fork)
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models.lineage import (
+    CastChangesQuery,
+    CastChangesResponse,
     GapState,
     LineageBackfillResponse,
     LineageChooseSourceRequest,
@@ -48,6 +51,7 @@ from ..models.lineage import (
     SiteGapsRescrapeRequest,
     SiteGapsResponse,
 )
+from ..support.cast_changes import cast_change_items
 
 logger = structlog.get_logger()
 
@@ -60,7 +64,7 @@ _PAGE = 500
 async def lineage_trace(req: LineageTraceRequest, repo: RepoDep, runtime: RuntimeDep) -> LineageTraceResponse:
     store = runtime.lineage_store
     if store is None:
-        raise HTTPException(status_code=503, detail="lineage store unavailable")
+        raise HTTPException(status_code=503, detail="来源记录库没有启动")
     if req.selfcheck:
         current: list[dict] = []
         offset = 0
@@ -115,8 +119,9 @@ async def lineage_rescrape(req: LineageRescrapeRequest, repo: RepoDep) -> Lineag
     """对选中的片重刮: 点名的站不复用库里快照, 其余站照常用缓存. 只刮削, 不落盘、不整理 (整理只由用户本人发起)."""
     payloads: list[ScrapePayload] = []
     missing = 0
+    found = await repo.list_metadata_by_numbers(list(req.suspects))  # (fork) 一次查完
     for number, sites in req.suspects.items():
-        entries = await repo.list_metadata_by_number(number)
+        entries = found.get(number)
         if not entries:
             missing += 1
             continue
@@ -170,7 +175,7 @@ async def lineage_site_gaps(
     runtime: RuntimeDep,
     config: ConfigDep,
     states: Annotated[list[GapState] | None, Query()] = None,
-    limit: int = 5000,
+    limit: Annotated[int, Query(ge=1, le=100_000)] = 5000,
 ) -> SiteGapsResponse:
     """列出「这个站这次没拿到新数据」的影片 (请求失败过 / 没有快照); 只读. 依据见 ``lineage.site_gaps``.
 
@@ -262,14 +267,16 @@ async def lineage_backfill(repo: RepoDep, config: ConfigDep) -> LineageBackfillR
 
 
 @router.get("/movie/{metadata_id}")
-async def lineage_movie(metadata_id: int, repo: RepoDep, runtime: RuntimeDep) -> LineageMovieResponse:
+async def lineage_movie(
+    metadata_id: int, repo: RepoDep, runtime: RuntimeDep, config: ConfigDep
+) -> LineageMovieResponse:
     """影片详情「字段来源」: 当前判定、逐站结论和每个字段 (每张图) 的来源."""
     store = runtime.lineage_store
     meta = await repo.get_metadata(metadata_id)
     if meta is None:
         raise HTTPException(status_code=404, detail="metadata not found")
     if store is None:
-        raise HTTPException(status_code=503, detail="lineage store unavailable")
+        raise HTTPException(status_code=503, detail="来源记录库没有启动")
     conn = await store.connection()
     key = {"number": meta.number, "variant": meta.variant or ""}
     judgments = await ao.current_rows(conn, JUDGMENTS, key)
@@ -297,6 +304,7 @@ async def lineage_movie(metadata_id: int, repo: RepoDep, runtime: RuntimeDep) ->
                 basis=verdict["basis"] if verdict else None,
                 locked=bool(row["locked"]),
                 judged_at=judgment["created_at"] if judgment else row["created_at"],
+                supporters=_supporters(row) if row["field"] == "actors" else [],
             )
         )
     raw = meta.raw or {}
@@ -318,7 +326,8 @@ async def lineage_movie(metadata_id: int, repo: RepoDep, runtime: RuntimeDep) ->
                 )
             )
     disagreements = []
-    scope = await _disagreement_scope(repo, metadata_id, raw)
+    tolerance = EditionTolerance.from_settings(config.hot.video_info)
+    scope = await _disagreement_scope(repo, metadata_id, raw, tolerance)
     for row in await ao.current_rows(conn, DISAGREEMENTS, key):
         majority = _loads(row["majority"])
         sites = majority.get("sites", []) if isinstance(majority, dict) else []
@@ -349,7 +358,64 @@ async def lineage_movie(metadata_id: int, repo: RepoDep, runtime: RuntimeDep) ->
         fields=fields,
         issues=issues,
         disagreements=disagreements,
+        cast_changes=await cast_change_items(conn, await cc.list_for_movie(conn, metadata_id)),
     )
+
+
+def _supporters(row: dict[str, Any]) -> list[str]:
+    value = _loads(row.get("derived_from"))
+    return [str(v) for v in value] if isinstance(value, list) else []
+
+
+async def _titles(repo: Repository, rows: list[cc.CastChangeRow]) -> dict[int, str | None]:
+    ids = [r.change.metadata_id for r in rows if r.change.metadata_id is not None]
+    return {m.id: m.title for m in await repo.get_metadata_by_ids(ids) if m.id is not None}
+
+
+async def _cast_page(
+    repo: Repository, runtime: RuntimeDep, flt: cc.CastChangeFilter, page: int, page_size: int
+) -> CastChangesResponse:
+    store = runtime.lineage_store
+    if store is None:
+        raise HTTPException(status_code=503, detail="来源记录库没有启动")
+    conn = await store.connection()
+    rows, total = await cc.list_all(conn, flt, page=page, page_size=page_size)
+    items = await cast_change_items(conn, rows, titles=await _titles(repo, rows))
+    return CastChangesResponse(items=items, total=total, page=page, page_size=page_size)
+
+
+@router.get("/actor/{actor_id}/cast-changes")
+async def lineage_actor_cast_changes(
+    actor_id: int,
+    repo: RepoDep,
+    runtime: RuntimeDep,
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=500)] = 50,
+) -> CastChangesResponse:
+    """演员详情「作品表改动」: 她被加进 / 删出 / 改名 / 改连接的片 (含改连接走掉的), 按发生时间降序; 只读."""
+    return await _cast_page(repo, runtime, cc.CastChangeFilter(actor_id=actor_id), page, page_size)
+
+
+@router.get("/cast-changes")
+async def lineage_cast_changes(
+    query: Annotated[CastChangesQuery, Query()], repo: RepoDep, runtime: RuntimeDep
+) -> CastChangesResponse:
+    """全库的演员表改动 (修改记录页「演员表改动」), 按发生时间降序分页; 各项筛选取交集; 只读."""
+    reasons = [str(r) for r in query.reasons]
+    if query.unexplained_only:
+        unexplained = str(cc.Reason.UNEXPLAINED)
+        if reasons and unexplained not in reasons:  # 交集为空
+            return CastChangesResponse(items=[], total=0, page=query.page, page_size=query.page_size)
+        reasons = [unexplained]
+    flt = cc.CastChangeFilter(
+        reasons=tuple(reasons),
+        certainties=tuple(str(c) for c in query.certainties),
+        changes=tuple(str(c) for c in query.changes),
+        since=query.since,
+        until=query.until,
+        current_only=query.current_only,
+    )
+    return await _cast_page(repo, runtime, flt, query.page, query.page_size)
 
 
 @dataclass(frozen=True)
@@ -359,11 +425,14 @@ class _DisagreementScope:
     file_minutes: float | None
 
 
-async def _disagreement_scope(repo: Repository, metadata_id: int, raw: dict[str, Any]) -> _DisagreementScope:
+async def _disagreement_scope(
+    repo: Repository, metadata_id: int, raw: dict[str, Any], tolerance: EditionTolerance
+) -> _DisagreementScope:
     """按现行快照与用户文件重算各站版次分组与降级的站 (``edition_decision.decide``), 供旧比对记录复核."""
     facts = await load_file_facts(repo, metadata_id)
     snapshots = usable_snapshots(raw)
-    decision = decide(snapshots, EditionFacts(seconds=facts.seconds, height=facts.height, name=facts.name))
+    edition = EditionFacts(seconds=facts.seconds, height=facts.height, name=facts.name, tolerance=tolerance)
+    decision = decide(snapshots, edition)
     group_of_site: dict[str, str] = {}
     demoted_sites: set[str] = set()
     for snapshot_key in snapshots:

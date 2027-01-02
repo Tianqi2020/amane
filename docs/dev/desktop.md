@@ -30,7 +30,7 @@ Windows 壳是 Per-Monitor V2 (`winapp/app.manifest`): 未声明时系统把 `Tr
 | 方向 | 方式 |
 |------|------|
 | 状态展示 | 每 3s 轮询 `GET /api/system/desktop`, 菜单里显示 "运行中 · v{version}" / "未连接" |
-| 打开 Web UI | 系统默认浏览器打开启动时的 base URL |
+| 打开 Web UI | 本机地址先请后端拉起浏览器并配对 (`/api/ui-session/launch`), 失败则直接打开启动时的 base URL |
 | 打开数据目录 | `/api/system/desktop` 的 `data_dir`; 未连接时置灰 |
 | 检查更新 | `GET /api/system/release`; 有新版本则打开 `html_url` |
 | 重启服务器 | `POST /api/system/restart` (仅 `supervised`), 菜单直接请求不确认 |
@@ -68,7 +68,7 @@ macOS UI argv (`AmaneUI --base-url http://127.0.0.1:PORT [--token <token>] [--wa
 
 ## 打包
 
-macOS: `scripts/build_macos_app.sh` (`just macos-app`), 需要 Swift 工具链 — PyInstaller 打成 onedir 后再组装 `.app`, `AmaneUI` 包成 `Contents/Resources/AmaneUI.app`, Info.plist 补 `LSUIElement` / `LSMultipleInstancesProhibited` / `CFBundleIconFile`. 打包对解释器与依赖的来源有硬要求: 系统 Python 及其 wheel 变体、源码构建都以打包机的 macOS 为部署目标, 产物只能在同版本及以上的系统启动. 本仓库所有 uv 入口 (本地、CI 与 Docker 镜像) 只用 uv 托管解释器, 由 `pyproject.toml` 的 `[tool.uv]` 统一决定, 打包脚本不另设解释器开关; 依赖由 `scripts/build_macos_app.sh` 按 `MACOSX_DEPLOYMENT_TARGET` 与 `--python-platform` 重装, 系统解释器建过的 `.venv` 由 `uv sync` 自动删除重建, 无需手工删除. 两个打包脚本在打包前打印解释器来源与 `sqlite3.sqlite_version`, 低于 3.46 即失败: 发布产物必须使用 uv 托管解释器 (当前随 3.14 提供 SQLite 3.5x), 低于该值基本说明解释器来自系统安装或构建异常. Windows: `scripts/build_windows_app.ps1` (`just windows-app`), **必须在 Windows 上运行** (PyInstaller 与 Native AOT 都不能从 macOS 交叉), 需要 .NET 8 SDK + 能链 Native AOT 的 MSVC.
+macOS: `scripts/build_macos_app.sh` (`just macos-app`), 需要 Swift 工具链 — PyInstaller 打成 onedir 后再组装 `.app`, `AmaneUI` 包成 `Contents/Resources/AmaneUI.app`, Info.plist 补 `LSUIElement` / `LSMultipleInstancesProhibited` / `CFBundleIconFile`. 打包对解释器与依赖的来源有硬要求: 系统 Python 及其 wheel 变体、源码构建都以打包机的 macOS 为部署目标, 产物只能在同版本及以上的系统启动. 本仓库所有 uv 入口 (本地、CI 与 Docker 镜像) 只用 uv 托管解释器, 由 `pyproject.toml` 的 `[tool.uv]` 统一决定, 打包脚本不另设解释器开关; 依赖由 `scripts/build_macos_app.sh` 按 `MACOSX_DEPLOYMENT_TARGET` 与 `--python-platform` 重装, 系统解释器建过的 `.venv` 由 `uv sync` 自动删除重建, 无需手工删除. 两个打包脚本在打包前打印解释器来源与 `sqlite3.sqlite_version`, 低于 3.46 即失败: 发布产物必须使用 uv 托管解释器 (当前随 3.14 提供 SQLite 3.5x), 低于该值基本说明解释器来自系统安装或构建异常. Windows: `scripts/build_windows_app.ps1` (`just windows-app`), **必须在 Windows 上运行** (PyInstaller 与 Native AOT 都不能从 macOS 交叉), 需要 .NET 10 SDK + 能链 Native AOT 的 MSVC.
 
 两个打包脚本都必须在 PyInstaller 之前运行 `scripts/write_build_info.py` (写出 `amane/_build_commit.py`, 打包后以 `--remove` 删除), 打包版的代码版本 (`build_info.py::code_version`) 才是提交号. 两边 PyInstaller 都要打进 `amane/db/migrations` 与 `amane/media/watermarks`, 并按平台收集整个标准库 (见 `scripts/stdlib_modules.py`). **插件是运行时从数据目录动态加载的**, PyInstaller 的静态导入图看不见它们引用什么; 只收标准库之外的部分会让插件在桌面版报 `ModuleNotFoundError`. 简繁转换的内置词表 `amane/utils/zhcdict.json` 同样不在静态导入图内, 两个打包脚本都必须用 `--add-data` 收集; 桌面包缺失该文件时简繁转换失败. `pymediainfo` 自带的 `libmediainfo` 是动态库, 同样不在静态导入图内, 两个打包脚本都必须 `--collect-binaries pymediainfo`; 缺失时读取视频画面大小恒返回空.
 

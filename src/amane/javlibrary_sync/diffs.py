@@ -39,7 +39,8 @@ class DiffAction(StrEnum):
 ALLOWED: Mapping[DiffCategory, frozenset[DiffAction]] = {
     DiffCategory.OWNED_LOCAL_ONLY: frozenset({DiffAction.TO_CLOUD, DiffAction.IGNORE}),
     DiffCategory.OWNED_CLOUD_ONLY: frozenset({DiffAction.TO_CLOUD, DiffAction.WANT, DiffAction.IGNORE}),
-    DiffCategory.WATCHED_LOCAL_ONLY: frozenset({DiffAction.TO_CLOUD, DiffAction.IGNORE}),
+    # (fork, Q542) 「云端→本地」只清 JavLibrary 来源的看过; 有 Emby 来源的行不给 (见 ``review.actions_for``)
+    DiffCategory.WATCHED_LOCAL_ONLY: frozenset({DiffAction.TO_CLOUD, DiffAction.TO_LOCAL, DiffAction.IGNORE}),
     DiffCategory.WATCHED_CLOUD_ONLY: frozenset({DiffAction.TO_LOCAL, DiffAction.TO_CLOUD, DiffAction.IGNORE}),
     DiffCategory.WANTED_CLOUD_ONLY: frozenset({DiffAction.TO_LOCAL, DiffAction.TO_CLOUD, DiffAction.IGNORE}),
     DiffCategory.WANTED_LOCAL_ONLY: frozenset({DiffAction.TO_CLOUD, DiffAction.TO_LOCAL, DiffAction.IGNORE}),

@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from ..concurrency import stall  # (fork, Q425)
 from ..config import HotSettings
 from ..db.models import MediaFile, Metadata
 from ..enums import WatermarkTarget
@@ -379,11 +380,13 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
         for i, cand in enumerate(candidates, start=1):
             if payload.limit is not None and attempted >= payload.limit:
                 break
-            # 每张海报开始前重取热配置 (sr 判定与参数、JPEG 质量、水印、保留已有图片); 超分开关与候选清单仍是开跑时的.
+            # 每张海报开始前重取热配置 (sr 开关、判定与参数、JPEG 质量、水印、保留已有图片); 候选清单仍是开跑时的.
             cfg = self._hot()
             if log_hot_change("poster", baseline, cfg, _POSTER_SCOPES, url=cand.resource.url):
                 baseline = cfg
             reason = self._stop_reason(payload, deadline)
+            if reason is None and not cfg.sr.enabled:  # (fork, Q556) 运行中关掉开关就停
+                reason = "sr_disabled"
             if reason is None and not cand.place_only:
                 # 先判断是否确实要做 (判定到现在可能已变), 要做才过显存守卫.
                 if not await self._still_needed(cand, payload.force, cfg):
@@ -633,6 +636,11 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
                 continue
             if normalize_link_template(library.link_template) is not None:
                 self._note(result, f"{media.path}: 库设置了链接模板, 海报位置不确定, 只更新资源")
+                continue
+            if stall.held_up(library.roots):  # (fork, Q425)
+                self._note(result, f"{media.path}: 片库读写卡住, 这次没换海报")
+                result.place_failed += 1
+                ok = False
                 continue
             try:
                 async with await self._locks.get(media.library_id):

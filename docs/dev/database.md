@@ -12,9 +12,10 @@
 | `amane.db` | SQLite | 主业务库 (metadata / tasks / resources ...) | ✅ 启动期 `upgrade head` |
 | `translations.db` | SQLite | LLM 译文缓存 (`user_version` 2: 键含模型名, 同模型才命中; 升级时旧行搬到 `model=''` 并留下 `translations_v1_<时间>` 备份表; 删文件即清空) | ❌ 自建表, 见 [llm.md](llm.md) |
 | `embeddings.db` | SQLite | 语义向量 sidecar (删文件即清空) | ❌ 自建表, 见 [data-model.md](data-model.md) |
-| `llm_rulings.db` | SQLite | 旧 NFO 冲突裁决的大模型答复留存 (只追加, 不可清) | ❌ 自建表, 见 [llm.md](llm.md) |
+| `llm_rulings.db` | SQLite | 旧 NFO 冲突裁决的大模型答复留存 (只追加, 不可清; 拒答等不能用的会删) | ❌ 自建表, 见 [llm.md](llm.md) |
 | `raw-pages.db` | SQLite | 影片详情页原文 (按 sha256 去重, zstd; `sources/pages.py`), `PRAGMA user_version` 自管 | ❌ 「数据」页「受保护」, 导出 / 备份 / 诊断包一律不带 |
-| `sources.db` | SQLite | 第一层来源库: 站点快照观测 `snapshots` / 内容没变的 `snapshot_seen` / 页面应答 `page_fetches` / 失败尝试 `fetch_attempts` (`miss` 的尝试带搜索阶段最后 4 份页面, 其余尝试只带详情页; 搜索页正文照常存, 靠原文库按 sha 去重 (同网址同正文只存一份, 正文变了就多存一份); 尝试行永不清; (fork) 被更新结果顶掉的旧「搜不到」搜索页按 `sources.miss_page_retention_days` 清页面记录与原文) / 图片与预告逐网址的外部观测 `resource_fetches` (下载结果、被拒原因、HEAD 核对; 逻辑键 `(url, method)`, 每个网址最新的一条 GET 和一条 HEAD 各是当前行, 由 `ResourceStore` 经 `sources/resource_context.py` 写; 写入锁被占着时先进内存队列、之后每 200 条一批补写) / 保留期清理记录 `purge_log`、`purged_snapshots` (只追加, `sources/store.py`, 公共列同 lineage), `PRAGMA user_version` 自管 (v8 `page_fetches` 补列 `origin_kind` / `origin_detail` / `body_stored` (`body_stored` 1 = 这次存了正文, 0 = seen 行、只算哈希或原文库不可用, 所以 seen 行只有哈希是设计如此, 不是丢失); v7 `purge_log` 补 `retention_days`; v6 补列 `restored_at` 与 `page_fetches.size`; v5 `resource_fetches` 键改为 `(url, method)`; v4 新增 `resource_fetches`; v3: 快照逻辑键含规范化后的 `detail_url` (`net/urls.py::normalize_detail_url`, 实时与回填共用; 引擎 `_fetch()` 也用它规范化快照里的 `source_url`, 去掉 dmm 的 `i3_ord` 等搜索名次, 同一部片内容不变时哈希才稳定); **`snapshot_seen` 行可能没有原文**: 内容没变时只记页面元信息 (`page_fetches` 的网址、状态码、大小、正文哈希), 正文不再存; 当前行及其 seen 行都没存过正文时 (回填出来的行、原文库当时不可用) 这次照样存一份. **网址入库前打码** (userinfo、查询串与 fragment 里名字像密钥的参数值换成 `***`, 其余字节原样; 原始网址只在 `page_fetches.url` 里, 已是打码后的); 旧 NFO `local_nfo` 例外: 快照里的 `source_url` 是原网址, 不规范化, 页面是 NFO 文件本身 (`origin_kind=file`); r18dev 的页面是镜像库行 (`origin_kind=db`, `origin_detail` 只含库版本与导入时间, 不含连接串); 内容没变 (只写 `snapshot_seen`) 且这份快照已有逐项相同的页面记录时 (网址、库指纹、导入时间、大小、正文哈希) 不再追加 `page_fetches` (`REPEATABLE_PAGE_ORIGINS`), 重查多少次页面记录都不涨, 「又看到一次」只记在 seen 行; 进程缓存 / 留存页命中时页面以 `origin_kind=reuse` 放回; `raw-pages.db` 不可用时快照照写, 页面只记元信息、正文哈希为空; 清理见 `sources/purge.py`, 回收包 `archive/purged-*.tar.zst`) | ❌ 「数据」页「受保护」, 只提供保留期清理; `purge_log` 记每次保留期清理 (`purge`) / 重复页面记录清理 (`dedupe`) / 还原 / 到期 |
+| `.amane.lock` | 空文件 | (fork) 单实例锁 (`app/instance_lock.py`): 启动时用系统文件锁占住, 别的进程同一数据目录启动会在起 worker 与启动补做之前退出; 进程结束或崩溃时系统自动放锁, 文件留着无含义 | 不用清 |
+| `sources.db` | SQLite | 第一层来源库: 站点快照观测 `snapshots` / 内容没变的 `snapshot_seen` / 页面应答 `page_fetches` / 失败尝试 `fetch_attempts` (`miss` 的尝试带搜索阶段最后 4 份页面, 其余尝试只带详情页; 搜索页正文照常存, 靠原文库按 sha 去重 (同网址同正文只存一份, 正文变了就多存一份); 尝试行永不清; (fork) 被更新结果顶掉的旧「搜不到」搜索页按 `sources.miss_page_retention_days` 清页面记录与原文) / 图片与预告逐网址的外部观测 `resource_fetches` (下载结果、被拒原因、HEAD 核对; 逻辑键 `(url, method)`, 每个网址最新的一条 GET 和一条 HEAD 各是当前行, 由 `ResourceStore` 经 `sources/resource_context.py` 写; 写入锁被占着时先进内存队列、之后每 200 条一批补写) / 保留期清理记录 `purge_log`、`purged_snapshots` (只追加, `sources/store.py`, 公共列同 lineage), `PRAGMA user_version` 自管 (v8 `page_fetches` 补列 `origin_kind` / `origin_detail` / `body_stored` (`body_stored` 1 = 这次存了正文, 0 = seen 行、只算哈希或原文库不可用, 所以 seen 行只有哈希是设计如此, 不是丢失); v7 `purge_log` 补 `retention_days`; v6 补列 `restored_at` 与 `page_fetches.size`; v5 `resource_fetches` 键改为 `(url, method)`; v4 新增 `resource_fetches`; v3: 快照逻辑键含规范化后的 `detail_url` (`net/urls.py::normalize_detail_url`, 实时与回填共用; (fork) 影片快照的键另按归属 `metadata_id` 分开, 别的片名下的行不比也不取代; 番号还没有条目时首刮写的行没归属, 建好条目后补上, 有同号片时只补这次新写下的行 (带归属的写入也不动没归属的行; 只有这一部片时照常比与取代); `metadata_id` 是第一层只追加的例外: 只填一次、原地写, 只填空值, 每行记一条 info 日志; 存量没归属的当前行启动时按番号补一次 (`sources/owner_fill.py`, 只在番号对应唯一条目时填, 提交前先把 (行 id, 影片 id) 清单写进归档 (写不成不补), 记在第二层 `lineage_repairs` 的 `snapshot_owner_v1`, 要退回时停掉程序跑 `scripts/revert_snapshot_owners.py`, 只清现值仍等于最后一条清单的行); 删片时接好指向被删快照的取代链, 记 `superseded_by = 0` 的行和回填链尾一样不被保留期清理, 撤销删片会把改过的指针改回; 引擎 `_fetch()` 也用它规范化快照里的 `source_url`, 去掉 dmm 的 `i3_ord` 等搜索名次, 同一部片内容不变时哈希才稳定); **`snapshot_seen` 行可能没有原文**: 内容没变时只记页面元信息 (`page_fetches` 的网址、状态码、大小、正文哈希), 正文不再存; 当前行及其 seen 行都没存过正文时 (回填出来的行、原文库当时不可用) 这次照样存一份. **网址入库前打码** (userinfo、查询串与 fragment 里名字像密钥的参数值换成 `***`, 其余字节原样; 原始网址只在 `page_fetches.url` 里, 已是打码后的); 旧 NFO `local_nfo` 例外: 快照里的 `source_url` 是原网址, 不规范化, 页面是 NFO 文件本身 (`origin_kind=file`); r18dev 的页面是镜像库行 (`origin_kind=db`, `origin_detail` 只含库版本与导入时间, 不含连接串); 内容没变 (只写 `snapshot_seen`) 且这份快照已有逐项相同的页面记录时 (网址、库指纹、导入时间、大小、正文哈希) 不再追加 `page_fetches` (`REPEATABLE_PAGE_ORIGINS`), 重查多少次页面记录都不涨, 「又看到一次」只记在 seen 行; 进程缓存 / 留存页命中时页面以 `origin_kind=reuse` 放回; `raw-pages.db` 不可用时快照照写, 页面只记元信息、正文哈希为空; 清理见 `sources/purge.py`, 回收包 `archive/purged-*.tar.zst`) | ❌ 「数据」页「受保护」, 只提供保留期清理; `purge_log` 记每次保留期清理 (`purge`) / 重复页面记录清理 (`dedupe`) / 还原 / 到期 |
 | `compilations.db` / `sound_prints.db` | SQLite | (fork) 合集识别的 avbase 名单 / 声纹与比对结果, 见 [compilation.md](compilation.md) |
 | `performer-lists.db` | SQLite | (fork) 变性/伪娘类演员名单来源的第一层原始数据: 演员条目 / 作品 (来源不再给出的标 `removed_at`) / NHpedia 页面队列 / 同步游标与运行记录 (`performer_flag/store.py`; 判定结果在主库 `movie_performer_flags` / `actor_performer_flags`, 见 [performer-flag.md](performer-flag.md)) | ❌ 自管表 (`CREATE TABLE IF NOT EXISTS`) |
 | `community-cast.db` | SQLite | (fork) FC2 社区记载出演者与站内演员作品列表的第一层原始数据: 当前记录与内容变化前的历史 (`community_cast/store.py`, 见 [community-cast.md](community-cast.md)) | ❌ 自管表 (`CREATE TABLE IF NOT EXISTS`) |
@@ -29,6 +30,8 @@ r18 库由项目导入 / 管理但 schema 不受我们控制, **不能纳入 Ale
 ## 索引
 
 列表降序索引自带 rowid 升序, 可满足 `ORDER BY x DESC, id ASC`; 反向扫描仅需对并列行排序.
+
+(fork) `ix_tasks_scrape_done_number` 只收已完成的刮削任务, 键是大写番号与完成时间; 用它的查询 (`list_site_ok_numbers`) 须把 type / status 写成字面量、番号表达式写成同样的式子.
 
 `MediaFile.metadata_id` 的部分索引排除 `NULL`: 未关联文件不参与启动期统计, 避免片库筛选按每条元数据重复扫描媒体文件表.
 
@@ -57,10 +60,29 @@ r18 库由项目导入 / 管理但 schema 不受我们控制, **不能纳入 Ale
 1. **当前 revision 已是 head**: 什么都不做 (不备份、不升级).
 2. **库中 revision 不在脚本树内** (程序被回退): 不备份、不升级, 直接报错, 保留现有备份待手工恢复.
 3. **落后 head**: 先用 sqlite3 **online backup API** 写 `{db}.pre-migrate-{oldrev}-{utc}.bak` (含 WAL 一致快照; 保留规则见下文「备份保留」), 再升级.
-4. **迁移连接**单独 `autocommit=False` + Alembic `transactional_ddl=True`: 单次 revision 内 DDL 与 `alembic_version` 同事务, 失败则回滚, 避免「表已创建但版本未升」的半成品. 业务连接不修改事务模式, 仍只开 WAL + FK.
+4. **迁移连接**单独 `autocommit=False` + Alembic `transactional_ddl=True`: 整次升级 (链上全部 revision) 的 DDL 与 `alembic_version` 同一个事务 (没设 `transaction_per_migration`), 任一步失败全部回滚, 避免「表已创建但版本未升」的半成品. 业务连接不修改事务模式, 仍只开 WAL + FK.
 5. **统计刷新**: 迁移完成后在业务引擎的短连接上执行 `PRAGMA analysis_limit=2000` + `ANALYZE`, 补齐 `sqlite_stat1`; 不用 `PRAGMA optimize`: 它依据 btree 路径的粗糙行数估计判断是否重新分析, 阈值边缘的结论跨平台不一致. 否则规划器对等值谓词一律估 10 行, 多个谓词并存的查询会选错索引. 该连接把 `busy_timeout` 降到 1s, 写锁被占用时放弃刷新并记 warning, 不阻断启动.
 
 迁移内不允许文件系统 I/O 与其它无界等待: 整条链共用一个事务, 中止即整体回滚、重试仍从零开始, 而网盘挂载点上逐目录列举会把启动阻塞数分钟以上且没有可见进度. 需要遍历磁盘的回填由运行期承担 (如 `REFRESH` 库扫描). 迁移内也不允许中途 `commit()`: DDL 会随之提前落盘, 而 `alembic_version` 在 revision 返回后才推进, 失败后重跑报 `duplicate column name`.
+
+迁移不引用会变的应用代码 (`amane.*` 的解析、比对键、清洗规则、枚举): 要用的规则抄一份固定快照进迁移, 否则以后规则改了, 旧库重放的结果跟着变. 改比对键一类落库口径时另加数据迁移. `tests/db/test_migration_stability.py` 守着这一条, 名单里是改不动的上游旧迁移.
+
+**已知依赖现行代码的上游迁移** (13 条, 旧库升级时按升级那一刻的函数或枚举算出写入值). 只影响还没走过这些 revision 的旧库 (例如从上游版本换过来的库), 已经走过的库不变.
+
+其中 10 条依赖的函数 fork 改过, 同一份旧库结果可能与上游不同:
+
+| revision | 依赖 | 与上游的差别 |
+|----------|------|--------------|
+| `9054ebacea29` | `parse_file_info` / `infer_content_type` / `file_phase_from_path` | 「无码流出」目录下的文件 `mosaic` 写 `LEAKED` (上游为空) |
+| `e06def65f72a` | `parse_file_info` 的 `definition` | 文件名带 `6K` / `5K` 的写 `6K` / `5K` (上游为空) |
+| `1ed95d44b077`, `4e95bf93b0c6`, `0980003004e2` | `parse_file_info` | 当步写入值同上两行, 中文字幕标记 (`-C` / `-UC` / 「中文字幕」) 为假 (上游为真); 字幕列后来删掉, `mosaic` / `definition` 由上两条再写一遍 |
+| `8dbd0fa0905e`, `ea2ffb776110`, `136fd7914700`, `6940e4cf8a80`, `dc04a8ae624e` | `parse_file_info` (`dc04` 另有 `infer_content_type`) | 只重算各自挑中的行; 路径碰上改过的规则 (如放在「无码流出」目录) 时不同 |
+
+另 3 条依赖现行代码但目前没有差别: `05ee7dd4c06d` (枚举成员; fork 只给 `ActorGender` 加了值, 这一版之前的库里不会有), `c1334030b9f1` (`nfc_path`), `fba1fbdf3649` (`path_key`), 两个函数 fork 没改.
+
+不改这些迁移: 改上游的迁移文件, 以后每次同步都会冲突; 现在写进库的是 fork 现行规则的值, 与运行时扫描同一口径. 以后改这些函数时记得: 旧库重放的结果跟着变.
+
+fork 的 downgrade 要还原结构; 删了数据做不到的, 在文档字符串写明不可逆, 并在降级时报错、指向升级前备份.
 
 CLI (`uv run alembic …`) 使用同一套 `env.py` 事务性 DDL, 但**不会**自动备份 — 依赖启动路径或手工 backup. `env.py` 自行创建的引擎在 upgrade 结束后必须 `dispose()`, 否则同一进程内多次升级 (测试) 会留下未关闭的连接.
 
@@ -68,9 +90,32 @@ SQLite 不能直接存储 Python `datetime`, 迁移回填中的裸 `INSERT` 须�
 
 用户更新版本后**不需要手动迁移**; 启动失败时可用 `AMANE_DATA_DIR` 指向独立目录隔离, 或用最近的 `*.pre-migrate-*.bak` 恢复 (先停服务, 换回主库文件并删除 `-wal` / `-shm`).
 
+## 独立库升级前备份 (fork)
+
+主库以外的库不走 Alembic, 第一次打开时自己改结构: `sources.db` / `raw-pages.db` / `outputs.db` / `translations.db` 升 `user_version`, `lineage.db` / `performer-lists.db` / `compilations.db` / `llm_rulings.db` 补列; `llm_rulings.db` 另按 `user_version` 清一次以前记下的拒答. 改之前按 `amane.db` 迁移前备份的写法在线备份到 `backups/<库名>.pre-migrate-<旧版本>-<UTC>.bak` (`store_backup.py`); 空间不够或备份失败就**不升级**, 这个库暂时用不了, 记 error 并进告警栏, 10 分钟内不重做. 只建表 / 建索引不算改结构. 新增改结构的步骤时接上 `backup_if_outdated` / `backup_if_columns_missing`.
+
+其它库的每日备份 (`db/backup_daily.py`) **默认关**: `backup.daily_other_max_gb` 大于 0 时, 主库之外、数据目录顶层不超过这个大小的 `*.db` 也每天一份; 默认只增不删, `backup.daily_other_keep` 设成 N 才只留最近 N 份每日备份 (最新一份没通过检查或行数少了一半以上时不删; 主库与升级前备份不删). 更大的库 (页面原文库、第二层记录库长大后) 每天复制一份会很快占满盘, 只在升级前备份. 升级前备份不受这两项影响.
+
+## 退回旧版 (fork)
+
+程序没有把新库改回旧结构的办法. 装回旧版后:
+
+- `amane.db`: 旧版直接起不来 (库版本高于当前代码). 换回旧的 `amane.db` (备份) 后, 已配对的浏览器要重新配对, 无人模式按关.
+- `sources.db` / `raw-pages.db` / `outputs.db`: 旧版拒绝打开, **不读不写**; 期间的第一层抓取记录 / 原文 / 成果清单丢失. 这版程序起, 这种情况记 error (库名、库版本、代码版本)、进告警栏, 写这些库的任务记失败; 更早的旧版只有「写不进」的告警, 任务照样算成功.
+- `translations.db`: 照常打开, 打开前先备份一份并告警.
+- `lineage.db` 等只补列的库没有版本号, 旧版照常读写多出列的表.
+
+做法: 停掉程序 → 把数据目录里要退回的库连同 `-wal` / `-shm` **一起移走** (留着新版的 `-wal` 只换主文件, 会悄悄读回新版内容或把库弄坏) → 从 `backups/` (主库的迁移前备份在数据目录顶层) 取升级前那份, 改回原库名放到数据目录 (备份若带 `-wal` 一起改名放回) → 启动旧版. 备份之后写入的数据会丢.
+
+### alembic 降级 (只针对 `amane.db`)
+
+- 在两个合并点 (`0388348ba1fe`、`76959a3891ff`) 上 `downgrade -1` 会报 `Ambiguous walk`, 要写明目标版本号 (或 `base`).
+- 上游的迁移**不能安全降级**, 要退回用升级前备份恢复, 不改这些文件 (改了每次同步都冲突): `9054ebacea29` 退回后 `ix_metadata_number` 丢 `COLLATE NOCASE` (番号唯一不再忽略大小写), `02e6ea96c41f` 退回后 `libraries.watch_enabled` 多出 `DEFAULT 1`, `e1f4a9c7b3d2` 退回后它重建过的表里索引丢 `COLLATE NOCASE` 和 `DESC`; 改数据而 `downgrade` 是空的那些 (`reproject_*`、`drop_retired_trash_tasks`、`purge_retired_trash_tasks_by_member_name`、`nfc_media_file_paths`、`inject_censored_mapping_into_mosaic`、`merge_definition_tiers`、`normalize_metadata_scores_to_ten_point`) 数据退不回.
+- fork 的 `a2d4c7e19b30`、`bc86ae35b9d2` 只改数据, 降级不还原状态与次数, 要原值用升级前备份; `7192fb1c478c` 回填的列在再退一步时整列删掉.
+
 ## 备份保留 (fork)
 
-**自动清理暂停用**: `backup.auto_cleanup` (默认关, 界面不显示) 关着时执行器只检查备份 (`check_backups`), 不移动、不删除、不改名任何备份, 不读写封存与钉子, 手动清理与备份明细的各项操作一律拒绝, 磁盘不足的提醒在每日循环里发 (`database_backup_disk`). `backup.enabled` 只管每日备份. 下面是打开以后的行为 (用例显式打开跑).
+**自动清理暂停用**: `backup.auto_cleanup` (默认关, 界面不显示) 关着时执行器只检查备份 (`check_backups`), 不移动、不删除、不改名任何备份, 不读写封存与钉子, 手动清理与备份明细的各项操作一律拒绝, 磁盘不足的提醒在每日循环里发 (`database_backup_disk`). `backup.enabled` 只管每日备份. 唯一例外是把 `backup.daily_other_keep` 设成大于 0 (默认 0), 见「独立库升级前备份」. 下面是打开以后的行为 (用例显式打开跑).
 
 规则与执行在 `src/amane/db/backup_retention.py` (分层、总量上限、认哪些文件见模块说明), 单份备份的检查在 `db/backup_check.py`, 刚做完那一份的处理在 `db/backup_new.py`, 接线在 `app/backup_janitor.py`. 跨模块约定:
 
@@ -82,13 +127,13 @@ SQLite 不能直接存储 Python `datetime`, 迁移回填中的裸 `INSERT` 须�
 - 内容变少在 `db/backup_judge.py` 里判. 表分两档: `NOISE_TABLES` (队列、日志、缓存、计数, 逐张写理由) 清空只记录; 其余含新表都是主表. 和时间在前最近的一份比, 主表变空、少一半以上、整张没了 (迁移脚本写明删表或改名、且库版本不同的除外)、影片 / 媒体文件 / 演员 / 来源快照少 5% 以上, 记为内容变少并钉住变少前最后一份好备份; 另记每张主表的历史最大行数, 少 5% 且不少于 20 行时钉住最大那次的备份, 只钉住和提醒, 不改后面备份的判定.
 - 清空属于正常的只有程序自己会删行的表; 另数标题、简介、头像等字段有值的行数 (`metadata#plot`) 一起比. 影片、媒体文件、演员按条目比 (`db/backup_entries.py`, 清单 `<备份>.ids.gz`, 坏了从备份里重读): 最后一次见到之后没有删除记录 (`db/removal_log.py`, 带时间) 或合并记录, 就保证留着的备份里还有它; 有记录的删除一次少一半以上或变空, 仍按行数钉住并写明有记录的条数.
 - 人工数据每次主库备份另存 `backups/manual-*.json.gz` (`db/backup_manual.py`, 留一年, 新表要归类); 订阅地址的查询值和长串都去掉. 备份旁的小文件写不成、读不懂都不拦备份.
-- 每天一次主库备份见 `db/backup_daily.py`: 任务在跑时顺延, 主库最多 3 天没有新备份; 和自动清理同一个开关.
+- 每天一次备份见 `db/backup_daily.py`: 任务在跑时顺延, 主库最多 3 天没有新备份; 和自动清理同一个开关.
 - 状态在 `db/backup_state.py`: 钉子与历史最大存两份一样的 (`pins.json`、`pins-copy.json`, 带校验与序号), 里面还记着清理记录写到了哪. 三样有任何一样缺了、坏了或比上次短, 这一轮一份都不清, 告警写明是哪一份; 还有一份状态完好就照它补齐, 下一轮恢复. 只是 `verified.json` 不见了或读不出来不算记录丢了, 重查即可. 两份状态都没了, 就把当时在场的全部备份**封存** (`db/backup_seal.py`): 记在状态里并在每份旁边放 `<备份>.sealed`, 任一处说封存就算; 封存的永不移走和真删、不占名额和总量, 之后新做的照常. 钉子与封存另记大小、修改时间、指纹, 改名挪位置后转认, 认不出时这个库这一轮不清. 钉住的备份旁另放 `<备份>.pinned`, 读状态时并进来 (只会多钉), 用户确认、移走后才去掉: 把以前拷的整个数据目录或 `backups/` 覆盖回来时状态与记录彼此一致, 只有它认得出后来钉过; 写不进这一轮不清, 内容读不懂也照样钉 (页面上可确认放开); 标记一时读不了 (被占用) 时这一轮不清、不覆盖, 下一轮再读. 「不用再找」过的标记留着、改成 `released` (钉子另记在状态的 `dismissed`), 文件再出现 (原处, 或改名挪位置) 时重新钉上 / 封存. 改名、挪位置后认文件按大小、修改时间、指纹; 只有修改时间对不上、内容一样的认不准: 照样报找不到, 同时保证内容一样的备份里有一份钉住 / 封存 (「不用再找」原来那份之后它还在; 已经有一份保着就不再加, 内容没变过的库每份都一样). 算过的指纹按路径、大小、修改时间记在进程里; 钉住时没算出指纹的, 之后补. 移走 (可多份)、「不用再找」(可把封存的一起) 走 `db/backup_sealed.py`; 多份一起看独有内容时只和没选中的比; 预览给每份一个按独有内容与作证备份算出的 `basis`, 移走时带回重算, 对不上回 `changed`; 批量中途失败时代号后带已移走的份数 (`disk_full:2`); 写入失败回代号, 磁盘满是 507 `disk_full`, 且移动之前的写入失败时文件不动. `backups/` 与数据目录顶层 (备份旁文件、`backups.started`) 都没有本程序痕迹才算第一次, 所以留登记、清单之前先 `ensure_records`. 影片、媒体文件、演员的删除一律经 `db/removal_log.py` 登记, `tests/db/test_delete_sites.py` 列着全部删除语句, 新增的要归类. 确认按「库＋表」记在 `confirmed.json`; 最新一份没有检查结果时不许确认 (`busy`), 比它新的不进忽略名单.
 - 确认接口带页面上显示的备份名、时间、各表前后行数, 和现状不一致或正在清理返回 409; 确认只记录, 清理仍按原来的时间做. `confirm-preview` 先给出确认后哪几份会变成可清.
 - 做备份时在同一个读事务里数原库每张表, 对不上就停下并写明哪张表差多少; 行数、指纹、库版本登记在 `<备份>.json`, 之后检查先和它对; 指纹一时读不出记为没能检查, 不算损坏.
 - 一个库判为完整的备份不足 3 份时一份都不删, 最新 3 份完整的总是留; 另外删除前数在用库的主要表 (`MAIN_TABLES`), 比最新备份少一半以上就整库不删. 表改名或换主要表时改对照.
 - 清理不直接删: 记录先落盘, 再把备份连同旁文件改名移进 `backups/trash/<时刻>/<原相对路径>` (`db/backup_trash.py`), 满 7 天或回收文件夹超过 30 GB 才从最旧的真删, 删前再核对它有的条目在留下的备份里都有, 核对不过就留着提醒. 它不算进 `max_total_gb`; 磁盘剩余不足 20 GB 只提醒. 要用就把文件移回原位置.
-- 超总量先减其它库的; 还超, 提醒满一天才减主库每天、每周那几份.
+- 超总量先减其它库的; 还超, 提醒满一天才减主库每天、每周那几份. (Q618) 主库不删: 最近几份、钉住的、最近 `over_keep_days` 份每日备份和这之外最近 `over_keep_weeks` 份每周备份; 只剩这些还超就只提醒, 写明至少要多少空间.
 - 记录都在数据目录 `backups/`: `verified.json` (检查结果, 按大小与修改时间失效, 通过的满 7 天重查) 、`cleanup-log.jsonl` (只追加, 移走、真删、钉住、判坏、记录损坏都记)、`pins.json` 与 `pins-copy.json`、`confirmed.json`、`last-run.json`、`daily.json`.
 
 ## 撤销记录 (fork)
@@ -117,7 +162,9 @@ SQLite 不能直接存储 Python `datetime`, 迁移回填中的裸 `INSERT` 须�
 
 ## Batch Mode
 
-SQLite 不支持删列、改类型等 ALTER TABLE 操作, Alembic 通过 batch mode 重建整表绕过 (创建临时表 → 拷贝数据 → 删旧表 → 重命名). 代价是大表改动会卡 (全量拷贝), 当前规模可接受; 整次 revision 仍包在事务性 DDL 事务里, 失败应整体回滚.
+SQLite 不支持删列、改类型等 ALTER TABLE 操作, Alembic 通过 batch mode 重建整表绕过 (创建临时表 → 拷贝数据 → 删旧表 → 重命名). 代价是大表改动会卡 (全量拷贝), 当前规模可接受; 整次升级仍包在事务性 DDL 事务里, 失败应整体回滚.
+
+重建靠反射, 带 `COLLATE NOCASE` / `DESC` 的索引会丢: 只删一个普通列时用 `op.drop_column` (SQLite 原生 `DROP COLUMN`), 必须重建时在 batch 之后手补这些索引.
 
 ## StrEnum 列
 

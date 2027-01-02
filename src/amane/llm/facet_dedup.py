@@ -13,18 +13,17 @@ from typing import Any, Protocol
 import structlog
 from aiolimiter import AsyncLimiter
 from pydantic import BaseModel, Field, ValidationError
-from pydantic_ai.direct import model_request
-from pydantic_ai.messages import ModelMessage, ModelRequest, SystemPromptPart, UserPromptPart
 from pydantic_ai.models import Model
 
 from ..config import NfoImportConfig, NfoLlmProvider
+from ..config.manager import LlmTask
 from ..db.models import FacetKind
 from ..enums import MetadataField
 from . import offline
-from .claude_cli import ClaudeCliClient, build_cli_client
-from .failures import classify_exception, record_failure
-from .model import build_model
-from .transport import llm_http_client
+from .adjudicator import is_refusal
+from .claude_cli import ClaudeCliClient
+from .fallback import FailureCause
+from .router import CliSide, HttpSide, ModelRouter, TaskRoute, record_routed_failure, task_settings, usable
 
 logger = structlog.get_logger()
 
@@ -184,62 +183,64 @@ def _system_prompt(kind: FacetKind) -> str:
     return SYSTEM_PROMPT.format(label=label)
 
 
-class LLMFacetGrouper:
-    def __init__(self, model: Model, *, rate_limit: float = 2.0) -> None:
-        self._model = model
-        self._limiter = AsyncLimiter(1, 1 / rate_limit)
+class _RoutedFacetGrouper:
+    """按任务路由分组: 主用拒答或出错时用同样的提示词问备用型号; 每次调用都记型号."""
+
+    _route: TaskRoute
 
     async def group(
         self, kind: FacetKind, items: Sequence[DedupItem], hints: Sequence[Sequence[str]]
     ) -> list[FacetGroup] | None:
-        messages: list[ModelMessage] = [
-            ModelRequest(
-                parts=[
-                    SystemPromptPart(content=_system_prompt(kind)),
-                    UserPromptPart(content=build_user_prompt(items, hints)),
-                ]
-            )
-        ]
-        offline.check("facet_dedup")
-        async with (
-            offline.shared_slot("llm", "facet_dedup", self._limiter.time_period),
-            self._limiter,
-        ):  # (fork) shared_slot: 重算子进程共用名额与发起间隔
-            try:
-                response = await model_request(self._model, messages)
-            except Exception as e:
-                logger.warning("facet dedup request failed", kind=str(kind), error=str(e))
-                record_failure(MetadataField.TAGS, *classify_exception(e))  # (fork) 连不上时任务结束后自动再试
+        system, user = _system_prompt(kind), build_user_prompt(items, hints)
+        names = [item.name for item in items]
+
+        def check(text: str) -> FailureCause | None:
+            if parse_groups(text, names) is not None:
                 return None
-        return parse_groups(response.text, [item.name for item in items])
+            return FailureCause.REFUSAL if is_refusal(text) else FailureCause.UNPARSABLE
+
+        offline.check("facet_dedup")
+        routed = await self._route.ask(f"facet:{kind}", system, user, check)
+        await self._route.log(routed, f"{kind}: {', '.join(names)}", always=True)
+        record_routed_failure(MetadataField.TAGS, routed)  # (fork) 连不上时任务结束后自动再试
+        if routed.error is not None:
+            return None
+        return parse_groups(routed.answer.text, names)
 
 
-class ClaudeCliFacetGrouper:
+class LLMFacetGrouper(_RoutedFacetGrouper):
+    def __init__(self, model: Model, *, rate_limit: float = 2.0, route: TaskRoute | None = None) -> None:
+        self._route = route or TaskRoute(
+            LlmTask.FACET_DEDUP, HttpSide(model, AsyncLimiter(1, 1 / rate_limit), stage="facet_dedup")
+        )
+
+    @classmethod
+    def of_route(cls, route: TaskRoute) -> LLMFacetGrouper:
+        judge = cls.__new__(cls)
+        judge._route = route
+        return judge
+
+
+class ClaudeCliFacetGrouper(_RoutedFacetGrouper):
     """经本机 Claude Code (订阅登录) 分组; 并发上限与冷却由 ``ClaudeCliClient`` 负责, 失败或冷却中返回 ``None``."""
 
-    def __init__(self, client: ClaudeCliClient) -> None:
+    def __init__(self, client: ClaudeCliClient, *, route: TaskRoute | None = None) -> None:
         self._client = client
-
-    async def group(
-        self, kind: FacetKind, items: Sequence[DedupItem], hints: Sequence[Sequence[str]]
-    ) -> list[FacetGroup] | None:
-        offline.check("facet_dedup")
-        text = await self._client.ask(f"facet:{kind}", _system_prompt(kind), build_user_prompt(items, hints))
-        return parse_groups(text, [item.name for item in items])
+        self._route = route or TaskRoute(LlmTask.FACET_DEDUP, CliSide(client, stage="facet_dedup"))
 
 
 def build_facet_grouper(
-    config: NfoImportConfig, *, proxy: str | None = None, cli_client: ClaudeCliClient | None = None
+    config: NfoImportConfig,
+    *,
+    proxy: str | None = None,
+    cli_client: ClaudeCliClient | None = None,
+    router: ModelRouter | None = None,
 ) -> LLMFacetGrouper | ClaudeCliFacetGrouper | None:
-    """未启用或 (api 方式) 缺密钥时返回 ``None``: 调用方只做确定性合并. 请求方式沿用 ``nfo_import.provider``."""
-    if not config.llm_enabled:
+    """未启用或 (api 方式) 缺密钥时返回 ``None``: 调用方只做确定性合并. 方式与型号按 ``facet_dedup`` 这项任务取."""
+    if not usable(config, LlmTask.FACET_DEDUP):
         return None
-    if config.provider is NfoLlmProvider.CLAUDE_CLI:
-        return ClaudeCliFacetGrouper(cli_client or build_cli_client(config))
-    if not config.api_key:
-        return None
-    http_client = llm_http_client(config.base_url, proxy=proxy, timeout=_TIMEOUT)  # (fork) 本机模型不走代理
-    model = build_model(
-        config.api_type, base_url=config.base_url, api_key=config.api_key, model=config.model, http_client=http_client
-    )
-    return LLMFacetGrouper(model, rate_limit=config.rate_limit)
+    router = router or ModelRouter(cli_client=cli_client)
+    route = router.route(config, LlmTask.FACET_DEDUP, stage="facet_dedup", proxy=proxy, timeout=_TIMEOUT)
+    if task_settings(config, LlmTask.FACET_DEDUP).provider is NfoLlmProvider.CLAUDE_CLI:
+        return ClaudeCliFacetGrouper(router.client(config), route=route)
+    return LLMFacetGrouper.of_route(route)

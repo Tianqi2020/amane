@@ -55,6 +55,7 @@ import { notificationColor, toneColor, type StatusTone } from "@/lib/ui-colors";
 import { useRawSearchValue, useSearchUpdater, useUrlPage } from "@/lib/url-state";
 import { formatFileSize, partLabel } from "@/lib/utils";
 import { formatTime } from "./format";
+import { KeyHolds } from "./key-holds";
 import { notCompared, OriginalDetails, OriginalNumberModal, videoFacts } from "./original-details";
 import { QueryError } from "@/components/common/query-error";
 import { RepackCard } from "./repack-card";
@@ -139,6 +140,7 @@ export function Cloud115OriginalsTab() {
     // 开关那一块占高: 窗口矮时整页滚动, 不把表格压到看不见
     <Stack gap="md" style={{ height: "100%", minHeight: narrow ? "60rem" : "38rem" }}>
       <RepackCard status={status.data} />
+      <KeyHolds running={status.data.running} />
       <TabToolbar
         start={
           <>
@@ -271,7 +273,20 @@ export function Cloud115OriginalsTab() {
                   size="xs"
                   variant="light"
                   disabled={actions.retry.isPending}
-                  onClick={() => actions.retry.mutate({ body: { problem } })}
+                  onClick={() => {
+                    const seen = status.data.problems_seen?.[problem];
+                    const title = t("repack.retryAll", {
+                      count: status.data.problems[problem] ?? 0,
+                    });
+                    void confirm({
+                      title,
+                      message: t("repack.retryAllConfirm"),
+                      confirmLabel: title,
+                      danger: false,
+                    }).then((ok) => {
+                      if (ok) actions.retry.mutate({ body: { problem, seen } });
+                    });
+                  }}
                 >
                   {t("repack.retryAll", { count: status.data.problems[problem] ?? 0 })}
                 </Button>
@@ -302,8 +317,8 @@ export function Cloud115OriginalsTab() {
                   <SortableTh field="folder" label={t("repack.folder")} {...sort} />
                   <SortableTh field="size" label={t("files.size")} {...sort} ta="right" />
                   <SortableTh field="video" label={t("repack.video")} {...sort} />
-                  <Table.Th>SHA-1</Table.Th>
-                  <Table.Th style={{ whiteSpace: "nowrap" }}>{t("repack.key")}</Table.Th>
+                  <SortableTh field="sha1" label="SHA-1" {...sort} />
+                  <SortableTh field="key" label={t("repack.key")} {...sort} />
                   <SortableTh field="updated_at" label={t("repack.updated")} {...sort} />
                   <Table.Th />
                 </Table.Tr>

@@ -35,13 +35,15 @@
       "resetAt": "Next reset: {{time}}"
     },
     "run": {
+      "held": "Queued, held",
       "button": "Search now",
       "running": "Searching",
       "submitted": "Search task submitted",
       "disabled": "Nothing is searched while the master switch is off",
       "nextAuto": "Next automatic search: {{time}}",
       "retryAt": "Postponed (you are using the computer or the screen is locked; a manual search also waits until you are away from the computer); will retry at {{time}}",
-      "failed": "Submit failed"
+      "failed": "Submit failed",
+      "confirm": "Search the forum now and download what is found; downloads count against the account's daily limit."
     },
     "tracking": "Tracking {{total}}, still looking for {{active}}, found {{found}}",
     "lastRun": "Last task #{{id}} ({{status}}): searched {{searched}}, downloaded {{downloaded}}, new links {{links}}",
@@ -169,6 +171,18 @@
       "redownload": "Download again",
       "cancel": "Cancel download"
     },
+    "accountConfirm": {
+      "title": "Write to your JavLibrary account",
+      "body": "This adds or removes the selected films on the Wanted list of your real JavLibrary account. Continue?",
+      "confirm": "Continue"
+    },
+    "writeHint": {
+      "add": "Adds to the Wanted list of your JavLibrary account",
+      "cancel": "Removes from the Wanted list of your JavLibrary account",
+      "redownload": "Adds back to the Wanted list of your JavLibrary account"
+    },
+    "archivedHint": "Discarded, but archived on 115, so it counts as owned. Use Restore on the film page to get it back",
+    "onCloudHint": "Already archived on 115, so it counts as owned and cannot be added to downloads",
     "testModeConfirm": {
       "title": "Test mode does not cover the JavLibrary account",
       "body": "Test mode is on: writes to the JavLibrary Wanted list are not journaled, so one-click undo will not revert them. Continue?",
@@ -178,10 +192,13 @@
       "added_one": "Added {{count}} to the download list. Open Links > Download list and choose Start now or Add to schedule to search the forum",
       "added_other": "Added {{count}} to the download list. Open Links > Download list and choose Start now or Add to schedule to search the forum",
       "inLibrary": "The library already has a video for this film. Discard it first to replace it, then choose Download again",
+      "archived": "Discarded, but archived on 115, so it counts as owned. Use Restore on the film page to get it back",
+      "onCloud": "Already archived on 115, so it counts as owned and cannot be added to downloads",
       "canceled": "Download canceled",
       "researched": "Back to waiting for a search: Start now or the schedule will search it again",
       "startedNow": "Queued: searching the forum now",
-      "scheduled": "Added to the schedule: searched at the configured time"
+      "scheduled": "Added to the schedule: searched at the configured time",
+      "startedWaiting": "A forum task is already queued or running; these numbers were not queued separately and will be searched by the next forum task"
     },
     "list": {
       "view": {
@@ -229,8 +246,10 @@
       "title": "Turn on the forum schedule?",
       "body": "The forum schedule is off. Once on, Start now searches immediately and the schedule searches once a day at the time below (misses are retried weekly).",
       "cronLabel": "Search time (cron, UTC)",
-      "cronHint": "Five-field cron in UTC; default 10 16 * * * = 00:10 Beijing time daily",
-      "confirm": "Turn on and continue"
+      "localCronHint": "5-field cron in this computer's time",
+      "cronHint": "5-field cron, in UTC",
+      "confirm": "Turn on and continue",
+      "timeLabel": "Scheduled search time (local time)"
     }
   }
 }

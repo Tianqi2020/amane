@@ -66,6 +66,15 @@ MANUAL 写入会把所改字段并入锁集合 (见 [data-model.md](data-model.m
 
 **批准流**: SQL 非法或 SQLite 运行时错误 → 工具返回 `error` 字符串, **不**升格为回合错误打断整轮. 慢查询 (`allow_slow`) 与破坏性写 (metadata / facet merge·delete·删规则 / 删库 / 删评论 / 删预设) 在工具体内 `raise ApprovalRequired`; 适配器把 `DeferredToolRequests` 映射成 AG-UI 中断 (`RUN_FINISHED.outcome.interrupts`), 中断 `id` 为 `int-{tool_call_id}`, 文案取自工具给的 metadata. 一次 `resume[]` 必须回答**全部**打开的中断, 故前端逐项暂存决定、集齐后整批提交, 批量批准即全部置 approve. 批准 → 工具体再次进入且 `tool_call_approved=True`; 拒绝 → `ToolDenied`. 模型只看见普通 tool return, **无**「用户已批准…」类附加说明; 刷新后用回放行末尾的中断还原待批状态. 
 
+## 路径与主机名遮蔽 (fork)
+
+`agent/path_mask.py::PathMaskCapability`, 只挂内置助理. `AgentService` 持有一个实例, 重建 agent 时沿用.
+
+- 每次请求模型前遮蔽消息副本里的工具返回段、重试提示段、模型先前的正文与调用参数; 存下的历史和页面显示保留真实值.
+- 占位符: `[lib:<id>]` / `[lib:<id>:<n>]` / `[cloud:<id>]` / `[safe:<n>]` 是库根与安全目录 (后缀 `~e` / `~f` 表示原文是转义反斜杠 / 正斜杠写法); `[dir:…]` / `[lan:…]` / `[name:…]` 是带密钥的摘要, 密钥在数据目录 `agent/path_mask.key`.
+- 模型在工具参数里带回的占位符在本机还原; 认不出的让模型重查, 不执行工具.
+- 限制: 用户自己打的字、会话标题生成不遮; 签名过的思考段不改; SQL 把路径拆碎后只剩用户名、主机名这类字面词挡得住; 回复正文里的占位符原样显示; 外部接入的工具接口 (`agent/external.py`) 不遮, 外部智能体用云端模型时路径照样会出去.
+
 ## 会话数据
 
 会话是**用户数据**, 写入 Cold `data_dir`, **不**纳入 `log_dir`: `{data_dir}/agent/sessions/{session_id}/`
@@ -118,7 +127,7 @@ MANUAL 写入会把所改字段并入锁集合 (见 [data-model.md](data-model.m
 - **无会话**: 依赖里的 `session_id` 为空, 交付的查询预设因此与会话解耦并直接 `persisted`; 探查视图落库但 `persisted=false`, 不出现在预设页, 只能按 `saved_query_id` 经 `inspect_result` 取行.
 - **不依赖模型配置**: 目录从工具组构造, 不经助理工厂, 未配置模型时照常可用.
 
-`GET /api/agent-guide` 免鉴权, 只回固定文本 (装 CLI / 鉴权 / 装 Skill / 约束), **不拼接实例地址、版本、路径或 token** — 实例地址由调用方从请求 URL 推得. 正文随发布更新, 不得引入任何随实例变化的内容. 免鉴权路径由 `middleware.py::_TOKEN_EXEMPT` 显式登记, 见 [api.md](api.md).
+`GET /api/agent-guide` 免鉴权, 只回固定文本 (装 CLI / 鉴权 / 装 Skill / 约束), **不拼接实例地址、版本、路径或 token** — 实例地址由调用方从请求 URL 推得. 正文随发布更新, 不得引入任何随实例变化的内容. 免鉴权路径由 `middleware.py::_TOKEN_EXEMPT` 显式登记, 见 [api.md](api.md). (fork) 引导与命令行 `amane upgrade` 不下载上游程序, 只提示合并上游后自己打包 (`just cli-build`).
 
 日志、配置与数据库不设读取接口: `GET /api/tools` 的 `paths` 给出位置, 由调用方自行读文件; 无法访问实例文件系统时, 改用 `amane api /api/tasks/<id>/record` 取任务记录包.
 

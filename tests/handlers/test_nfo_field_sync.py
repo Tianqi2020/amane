@@ -10,7 +10,14 @@ import pytest
 from amane.config import HotSettings
 from amane.db.models import FacetKind, TaskType
 from amane.db.repo_types import FacetRename, MetadataFacetChange
-from amane.handlers import NfoFieldSyncHandler, NfoFieldSyncPayload, nfo_sync_payload, reverse_sync_payloads
+from amane.handlers import (
+    NfoFieldSyncHandler,
+    NfoFieldSyncPayload,
+    nfo_field_sync,
+    nfo_sync_payload,
+    reverse_sync_payloads,
+)
+from amane.media.nfo_marks import FileMarksNfoOutcome, FileMarksNfoResult
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -62,6 +69,9 @@ async def test_patches_found_nfo_and_counts_the_rest(repo: Repository, tmp_path:
         1,
         0,
     )
+    assert result.retry is None  # 没有 NFO 的重做也做不成
+    [problem] = result.result.problems  # (Q395) 没改成的逐项点名
+    assert problem.startswith("NFS-003 ") and problem.endswith(": 找不到 NFO")
     assert first_nfo.read_text(encoding="utf-8") == NFO.replace(OLD, NEW)
     assert second_nfo.read_text(encoding="utf-8") == "<movie>\n  <studio>Other</studio>\n</movie>\n"
     assert result.followups == []
@@ -79,6 +89,7 @@ async def test_link_template_library_is_skipped(repo: Repository, tmp_path: Path
     )
 
     assert result.result is not None and (result.result.patched, result.result.not_found) == (0, 1)
+    assert result.retry is None
     assert nfo.read_text(encoding="utf-8") == NFO
 
 
@@ -236,3 +247,26 @@ async def test_reorganize_followups_skip_libraries_with_an_organize_target(repo:
 
     assert result.result is not None
     assert result.result.reorganize_tasks == 0 and result.followups == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_only_files_that_could_not_be_written_are_redone(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lib_root = tmp_path / "lib"
+    library = await repo.create_library(name="lib", path=str(lib_root))
+    assert library.id is not None
+    broken, _, _ = await _film(repo, library.id, lib_root, "NFS-030", nfo=NFO)
+    missing, _, _ = await _film(repo, library.id, lib_root, "NFS-031", nfo=None)
+
+    async def patch(video: Path, **_: object) -> FileMarksNfoResult:
+        outcome = FileMarksNfoOutcome.FAILED if video.stem == "NFS-030" else FileMarksNfoOutcome.NO_NFO
+        return FileMarksNfoResult(outcome=outcome)
+
+    monkeypatch.setattr(nfo_field_sync, "patch_nfo_facet_renames", patch)
+    result = await NfoFieldSyncHandler(repo, HotSettings()).handle(
+        NfoFieldSyncPayload(renames=[_rename(FacetKind.STUDIO, OLD, NEW)], metadata_ids=[broken, missing])
+    )
+
+    assert result.retry is not None and result.retry.payload is not None
+    assert result.retry.payload["metadata_ids"] == [broken]

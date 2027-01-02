@@ -6,7 +6,7 @@
 
 - 答复过: 库里有该站快照、来源库里记着快照或明确的「没有」(``sources.answered``, 与刮削的「查无」记忆同一份), 或这一行记过. 请求出错、限速、熔断不算.
 - 记录 (``note_online_scrape``): 每次联网刮削写库后更新; 必需项与可补项都补齐就删掉这一行.
-- 补问 (``queue_online_checks``, 挂在 ``handlers/rescue_backoff.py`` 的定时检查上): 同一部片几项都缺只排一次, 只点名没答复过的站 (``only_sites``),
+- 补问 (``queue_online_checks``, 挂在 ``handlers/rescue_backoff.py`` 的定时检查上): 同一部片几项都缺只排一次, 只点名没答复过、且爬虫 ``accepts`` 收这个番号的站 (``only_sites``; 不收的不算能给这一项的站),
   复用库里快照、不整理. 量的控制: 优先级 ``PRIORITY`` 低于所有正常任务; 队列里有正常刮削时这一轮不排; 在途不超过 ``BATCH`` 部; 有请求预算的站
   补问最多用掉一半 (``SiteAllowance``), 站点停用 / 熔断 / 判故障 / 近期被质询时不点名它, 也不计次数. 缺必需项的、命中率高的站 (别的站没给、它给了的比例,
   ``hit_rates``) 先问, 命中率低的排后但不跳过. 问过仍有站没答复的按 ``RETRY_AFTER`` 间隔再排, 排满 ``MAX_ATTEMPTS`` 次停下 (仍算没问到), 可手动重试.
@@ -23,16 +23,18 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import cache
 from itertools import batched
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 from weakref import WeakKeyDictionary
 
 import structlog
 
 from .. import failures  # (fork)
+from ..aggregate.models import AggregatedMetadata
 from ..aggregate.on_demand_gate import FILLED_BY_EARLIER, TRIGGER_FIELDS
 from ..aggregate.reconcile import base_site
 from ..aggregate.stale import current_sources
 from ..crawlers import actor_registry, number_routing, registry
+from ..crawlers.models import FilmActor, SearchQuery
 from ..crawlers.site_roles import RESCUE_SOURCE_IDS, builtin_descriptors
 from ..db.completeness import CompletenessState, evaluate, snapshot_items
 from ..db.models import TaskStatus
@@ -53,7 +55,9 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Collection, Iterable, Mapping, Sequence
     from typing import Any
 
-    from ..config.manager import HotSettings
+    from ..aggregate.engine import RoutedCrawler
+    from ..config.manager import HotSettings, SiteConfig
+    from ..crawlers.http import HttpClient
     from ..db.models import Metadata
     from ..db.repository import Repository
     from ..net.site_session import SessionStore
@@ -120,10 +124,18 @@ _NO_SUCH_FILM = frozenset({FailureReason.NOT_FOUND, FailureReason.NO_USABLE_META
 """站点记成失败, 但不是「没答复」: 站里没有这部片. 站没配好 (``crawler_unavailable``, 如没配过盾服务) 请求没发出去, 算没答复."""
 
 
+_SCORE_SITES = frozenset({str(SiteName.JAVDB), str(SiteName.JAVLIBRARY)})
+"""(fork) 解析得出评分、又声明了「只补这些字段」的站."""
+
+
 @cache
 def _field_limits() -> dict[str, frozenset[str]]:
     """来源声明的「只补这些字段」; 没声明的站什么都能给."""
-    return {d.id: frozenset(d.rescue_fields) for d in builtin_descriptors() if d.rescue_fields}
+    limits = {d.id: frozenset(d.rescue_fields) for d in builtin_descriptors() if d.rescue_fields}
+    # (fork) 评分不是「补空字段」, 不写在声明里 (引擎单独并入评分表), 但缺评分时照样要问这些站.
+    for site in _SCORE_SITES & limits.keys():
+        limits[site] |= {str(MetadataField.SCORE)}
+    return limits
 
 
 def missing_required(meta: Metadata, required: Collection[CompletenessItem]) -> list[CompletenessItem]:
@@ -175,6 +187,39 @@ def sites_for(
         if any((limits is None or f in limits) and site not in blocked.get(f, ()) for f in usable):
             out.add(site)
     return out
+
+
+_routers: dict[str, tuple[SiteConfig | None, RoutedCrawler]] = {}
+"""(fork) 只用来问 ``accepts`` 的爬虫实例 (不带请求客户端), 站点配置换了重建."""
+
+
+def _accepts(hot: HotSettings, site: str, query: SearchQuery) -> bool:
+    """爬虫自己的 ``accepts``: 返回假的番号引擎跳过它, 点名问也不发请求. 插件与问不了的按收."""
+    cls = registry.get(SiteName(site)) if site in SiteName else None
+    if cls is None:
+        return True
+    config = hot.scraping.site_config.get(SiteName(site))
+    try:
+        cached = _routers.get(site)
+        if cached is None or cached[0] is not config:
+            cached = _routers[site] = (config, cls(client=cast("HttpClient", None), config=config))
+        return cached[1].accepts(query)
+    except Exception:
+        logger.warning("crawler routing check failed", site=site, number=query.number, exc_info=True)
+        return True
+
+
+def reference_query(meta: Metadata) -> SearchQuery:
+    """(fork) 判爬虫收不收这部片用的查询. 参照 (片商、发行商、演员名) 取库里现值: 有的爬虫没有演员名就不收."""
+    actors = [FilmActor(name=name) for name in meta.actors or ()]
+    partial = AggregatedMetadata(number=meta.number, studio=meta.studio, publisher=meta.publisher, actors=actors)
+    return SearchQuery(number=meta.number, content_type=ContentType(meta.content_type), partial_result=partial)
+
+
+def accepted_sites(hot: HotSettings, meta: Metadata, sites: Iterable[str]) -> set[str]:
+    """(fork) ``sites`` 里会为这部片发请求的 (见 ``reference_query``)."""
+    query = reference_query(meta)
+    return {site for site in sites if _accepts(hot, site, query)}
 
 
 def snapshot_sites(meta: Metadata) -> set[str]:
@@ -232,7 +277,7 @@ async def note_online_scrape(
                 answers = await load_movie_answers(sources_runtime.get_store(), [meta.number])
                 voided -= _answered(meta, answers)
             known = set(check.sites) - voided if check is not None and same else set[str]()
-            sites = sites_for(hot, ContentType(meta.content_type), need, meta.number)
+            sites = accepted_sites(hot, meta, sites_for(hot, ContentType(meta.content_type), need, meta.number))
             silent = unanswered_sites(outcomes, report, skip_reasons) - snapshot_sites(meta)
             asked = {base_site(site) for site in payload.only_sites} if limited else sites
             if not limited:  # 按需站与兜底站整部刮削时不一定轮到: 要有结果或快照才算问过
@@ -500,7 +545,7 @@ async def plan_online_checks(repo: Repository, hot: HotSettings, *, store: Sourc
         if meta.id is None or not need:
             continue
         plan.stale.discard(meta.id)
-        sites = sites_for(hot, ContentType(meta.content_type), need, meta.number)
+        sites = accepted_sites(hot, meta, sites_for(hot, ContentType(meta.content_type), need, meta.number))
         stored = checks.get(meta.id)
         same = stored is not None and {str(i) for i in need} <= set(stored.items)
         answered = _answered(meta, answers)
@@ -557,6 +602,7 @@ async def queue_online_checks(
     normal_queued = any(t.status is TaskStatus.QUEUED and t.priority > PRIORITY for t in running)
     mine = [t for t in running if t.priority == PRIORITY]
     inflight = Counter(str(site) for t in mine for site in (t.payload or {}).get("only_sites", ()))
+    # 同号已经有任务在排 / 在跑的整部跳过 (同一部片同一站不会重排; 它问到的站下一轮按结果记)
     busy = {str((t.payload or {}).get("number")).upper() for t in running}
     files = await repo.list_media_files(metadata_ids=[c.metadata_id for c in plan.candidates], limit=None)
     with_file = {f.metadata_id for f in files}
@@ -749,6 +795,12 @@ async def retry_stopped_checks(repo: Repository) -> int:
     """次数用完停下的记录清零次数; 返回条数."""
     rows = [row for row in (await repo.online_checks()).values() if row.checked_at is None]
     stopped = [row for row in rows if row.attempts >= MAX_ATTEMPTS]
+    if stopped:  # Q491: 清零前的次数记下来
+        logger.info(
+            "online check attempts cleared",
+            count=len(stopped),
+            previous=[f"{row.metadata_id}:{row.attempts}" for row in stopped],
+        )
     for row in stopped:
         row.attempts, row.queued_at = 0, None
     await repo.save_online_checks(stopped)

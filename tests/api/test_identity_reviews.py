@@ -1,9 +1,12 @@
 """/identity-reviews: 列表与确认."""
 
 from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from amane import failures
+from amane.api.routes import identity_reviews
 from amane.db.models import IdentityResolution, IdentityReviewStatus, IdentityVerdict, TaskType
 from amane.handlers.identity import record_identity
 from amane.handlers.legacy_nfo import IdentityFinding
@@ -625,3 +628,48 @@ async def test_every_action_records_who_clicked(
     assert resp.status_code == 200, resp.text
     [current] = await store.rows(JUDGMENTS, {"number": meta.number})
     assert (current["decided_by"], current["witness_decision"]) == ("ui", f"user_{action}")  # 自报的不采用
+
+
+@pytest.mark.asyncio
+async def test_unrecorded_decision_alerts_on_first_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """(fork) 没有自动重试: 第一次记不进第二层就进告警栏, 不说「会自动再试」."""
+    shown: list[str] = []
+    monkeypatch.setattr(failures, "_show", lambda key, severity, title, reason, hint, **_: shown.append(hint))
+    monkeypatch.setattr(failures, "_counts", {})
+    store = MagicMock()
+    store.record_user_decision = AsyncMock(side_effect=RuntimeError("disk"))
+    monkeypatch.setattr(identity_reviews.lineage_runtime, "get_store", lambda: store)
+    await identity_reviews._record_decision(
+        MagicMock(), MagicMock(variant=""), "same", released=[], note="", decided_by="ui"
+    )
+    assert len(shown) == 1 and failures.AUTO_RETRY not in shown[0]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("field", ["rescue_unverified", "fallback_route"])
+async def test_site_note_rows_list_and_resolve(
+    client: AsyncClient, repo: Repository, stop_worker: None, field: str
+) -> None:
+    """Q581: 差异项不是元数据字段时整页照常列出、能裁决; 认不出的一行只跳过这一行."""
+    review_id, media_id = await _seed(repo, auto_organize=False)
+    review = await repo.get_identity_review(review_id)
+    assert review is not None
+    await repo.hold_identity(
+        media_id,
+        review.metadata_id,
+        verdict=IdentityVerdict.NO,
+        confidence=None,
+        reason="兜底来源给出了结果",
+        file_duration=None,
+        difference_reasons=[],
+        differences=[
+            {"site": "javlibrary", "field": field, "nfo": None, "online": NUMBER},
+            {"field": "no_such_field", "nfo": None, "online": None},
+        ],
+    )
+    resp = await client.get("identity-reviews")
+    assert resp.status_code == 200, resp.text
+    [item] = resp.json()["items"]
+    assert item["differences"] == [{"field": field, "nfo": None, "online": NUMBER, "site": "javlibrary"}]
+    resp = await client.post(f"identity-reviews/{review_id}/resolve", json={"action": "same"})
+    assert resp.status_code == 200, resp.text

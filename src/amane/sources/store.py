@@ -5,7 +5,9 @@
 ``source`` / ``decided_by`` / ``note``):
 
 - ``snapshots``: 站点快照观测. 逻辑键 ``(subject_kind, subject_key, site_key, detail_url)`` (``detail_url`` 为空按空串), 同键新内容追加并取代旧行;
-  同一番号的兄弟条目 (同站、不同详情页) 因此不会互相取代. 键里的 ``detail_url`` 是 ``normalize_detail_url`` 规范化之后的网址
+  同一番号的兄弟条目 (同站、不同详情页) 因此不会互相取代. (fork) 影片快照的键另按归属 (``metadata_id``) 分开,
+  别的片名下的行不比也不取代. 没记归属的行: 番号还没有条目时首刮写的就是这种, 建好条目后按行补上归属 (``claim_movie_snapshots``);
+  番号只有这一部片时, 带归属的写入拿它比内容 (相同就认到本片名下, 不同就取代); 有同号片时不动它, 本片另起自己的行. ``metadata_id`` 是第一层只追加的例外: 只填一次、原地写, 只填空值. 键里的 ``detail_url`` 是 ``normalize_detail_url`` 规范化之后的网址
   (只删 ``i3_*`` / ``utm_*`` / ``dmmref`` / ``fbclid`` / ``gclid`` 等跟踪参数与 ``#fragment``, 协议与主机转小写, 其余字节与参数顺序原样保留),
   实时写入与回填共用; **原始网址在 ``page_fetches.url``** (快照正文的 ``source_url`` 是引擎规范化之后的网址, 旧 NFO ``local_nfo`` 例外:
   ``source_url`` 是原网址, 不规范化; 它的页面是 NFO 文件本身 (``origin_kind=file``)). ``payload`` 是 zstd 压缩的规范 JSON (去掉顶层 ``_`` 标记键, 与 ``payload_sha256`` 同口径).
@@ -57,13 +59,14 @@ from typing import TYPE_CHECKING, Any
 import aiosqlite
 import structlog
 
-from .. import failures
+from .. import failures, task_issues
 from ..db import raw_archive
 from ..lineage import append_only as ao
 from ..net.errors import FailureReason
 from ..net.urls import normalize_detail_url, redact_stored_url
+from ..store_backup import backup_if_outdated
 from .pages import sha256_hex
-from .safeopen import DatabaseUnavailable, OpenBackoff, open_guarded
+from .safeopen import DatabaseTooNew, DatabaseUnavailable, OpenBackoff, open_guarded, too_new
 
 if TYPE_CHECKING:
     from ..aggregate.models import FetchAttempt, SiteObservation
@@ -209,6 +212,12 @@ def _last_status(pages: Sequence[CapturedPage]) -> int | None:
     return next((p.http_status for p in reversed(pages) if p.http_status is not None), None)
 
 
+def _fail_task_if_too_new(exc: BaseException) -> None:
+    """(fork) 库比程序新时第一层写入全丢: 正在跑的任务记失败, 不能当作做成了."""
+    if isinstance(exc, DatabaseTooNew):
+        task_issues.fail(f"第一层抓取记录没存下: {exc}")
+
+
 class StoreClosedError(RuntimeError):
     """来源库已关闭后又被读写."""
 
@@ -246,6 +255,8 @@ class SourcesStore:
         self._backoff = OpenBackoff(SOURCES_DB_NAME)
         self._pending: deque[dict[str, Any]] = deque()
         self._drain_task: asyncio.Task[None] | None = None
+        # (fork, Q545) 首刮交出去、还没认领的没归属行 → 交给了哪个任务; 别的任务看到同一行时不再交出去
+        self._first_rows: dict[int, int | None] = {}
         self._dropped = 0
         self._closed = False
 
@@ -283,12 +294,13 @@ class SourcesStore:
     async def _open(self) -> aiosqlite.Connection:
         conn = await open_guarded(self._db_path, SOURCES_DB_NAME, _KNOWN_TABLES)
         try:
-            await conn.execute("PRAGMA journal_mode=WAL")
             async with conn.execute("PRAGMA user_version") as cur:
                 row = await cur.fetchone()
             version = int(row[0]) if row else 0
             if version > SCHEMA_VERSION:
-                raise RuntimeError(f"{SOURCES_DB_NAME} 的表结构版本 {version} 比本程序认识的新")
+                raise too_new(SOURCES_DB_NAME, version, SCHEMA_VERSION)
+            await asyncio.to_thread(backup_if_outdated, self._db_path, SCHEMA_VERSION)  # (fork) 做不成就不升级
+            await conn.execute("PRAGMA journal_mode=WAL")
             await self._create_tables(conn)
             if 0 < version < 2:
                 await self._migrate_1_to_2(conn)
@@ -585,6 +597,7 @@ class SourcesStore:
             async with self._lock:
                 return await self._append_resource_fetch(conn, row)
         except DatabaseUnavailable as exc:
+            _fail_task_if_too_new(exc)
             failures.lost("resource_fetch", _FETCH_LOST, exc)  # (fork)
             return None
         except Exception as exc:
@@ -599,9 +612,11 @@ class SourcesStore:
             rows = await ao.current_rows(conn, RESOURCE_FETCHES, {"url": url, "method": "GET"}, limit=1)
         except DatabaseUnavailable:
             return None
-        except Exception:
+        except Exception as exc:
+            failures.note("sources_read", "来源库一直读不出", exc)  # (fork)
             logger.error("sources resource kind lookup failed", url=url, exc_info=True)
             return None
+        failures.ok("sources_read")  # (fork)
         return (rows[0]["kind"] or None) if rows else None
 
     async def resource_fetch_history(self, url: str) -> list[dict[str, Any]]:
@@ -650,6 +665,29 @@ class SourcesStore:
         except Exception as exc:
             failures.note("sources_read", "来源库一直读不出", exc)  # (fork)
             logger.error("sources snapshot times lookup failed", subject_key=subject_key, exc_info=True)
+            return None
+
+    async def movie_detail_payloads(
+        self, *, subject_key: str, site_key: str
+    ) -> list[tuple[str, dict[str, Any]]] | None:
+        """(fork, Q534) 一部片在某站归档过的全部快照 (含已被取代的) 的 ``(详情页网址, 内容)``, 新的在前; 库不可用 / 出错返回 ``None``."""
+        try:
+            conn = await self.connection()
+            async with conn.execute(
+                f"SELECT detail_url, payload FROM {SNAPSHOTS} "
+                "WHERE subject_kind = 'movie' AND subject_key = ? AND site_key = ? AND detail_url IS NOT NULL "
+                "ORDER BY id DESC",
+                (subject_key, site_key),
+            ) as cur:
+                rows = await cur.fetchall()
+            found = [(str(url), decode_payload(blob)) for url, blob in rows]
+            failures.ok("sources_read")
+            return found
+        except DatabaseUnavailable:
+            return None
+        except Exception as exc:
+            failures.note("sources_read", "来源库一直读不出", exc)
+            logger.error("sources detail payload lookup failed", subject_key=subject_key, exc_info=True)
             return None
 
     async def actor_snapshot_ids(self, actor_id: int) -> list[tuple[str, dict[str, str]]]:
@@ -749,9 +787,11 @@ class SourcesStore:
                 if body is not None:
                     observed = max(datetime.fromisoformat(t) for t in (fetched_at, seen_at) if t)
                     return body, observed
+            failures.ok("sources_read")  # (fork)
         except DatabaseUnavailable:
             return None
-        except Exception:
+        except Exception as exc:
+            failures.note("sources_read", "来源库一直读不出", exc)  # (fork)
             logger.error("sources stored page lookup failed", subject_key=subject_key, site=site_key, exc_info=True)
         return None
 
@@ -769,7 +809,11 @@ class SourcesStore:
                 (subject_kind, site_key, after),
             ) as cur:
                 return [(int(r[0]), str(r[1]), str(r[2])) for r in await cur.fetchall()]
-        except DatabaseUnavailable, sqlite3.Error:
+        except DatabaseUnavailable:
+            return None
+        except sqlite3.Error as exc:  # (fork) Q413
+            failures.note("sources_read", "来源库一直读不出", exc)
+            logger.error("sources pages-after lookup failed", site=site_key, exc_info=True)
             return None
 
     async def subjects_with_stored_page(self, *, subject_kind: str, site_key: str) -> set[str] | None:
@@ -840,23 +884,30 @@ class SourcesStore:
         return missed
 
     async def _movie_rows(
-        self, column: str, values: Sequence[Any]
+        self,
+        column: str,
+        values: Sequence[Any],
+        owners: Mapping[int, str] | None = None,
     ) -> list[tuple[Any, Any, str, tuple[str, int], bytes, str, str]]:
-        """``column`` (``metadata_id`` / ``subject_key``) 在 ``values`` 里的影片当前快照: ``(值, metadata_id, 站点键, (抓取时间, id), 正文, 详情页网址, 写入来源)``."""
+        """``column`` (``metadata_id`` / ``subject_key``) 在 ``values`` 里的影片当前快照: ``(值, metadata_id, 站点键, (抓取时间, id), 正文, 详情页网址, 写入来源)``.
+
+        (fork, Q544) ``owners`` (``metadata_id`` -> 番号): 按 ``metadata_id`` 认归属时番号也要对得上. 影片编号会复用 (删掉最大号的片后新片拿到同一编号),
+        不核对的话新片读到旧片的快照."""
         out: list[tuple[Any, Any, str, tuple[str, int], bytes, str, str]] = []
         conn = await self.connection()
         for start in range(0, len(values), 500):
             chunk = list(values[start : start + 500])
             marks = ",".join("?" * len(chunk))
             async with conn.execute(
-                f"SELECT id, {column}, metadata_id, site_key, fetched_at, payload, detail_url, source FROM {SNAPSHOTS} "
+                f"SELECT id, {column}, metadata_id, site_key, fetched_at, payload, detail_url, source, subject_key FROM {SNAPSHOTS} "
                 f"WHERE subject_kind = 'movie' AND superseded_by IS NULL AND {column} IN ({marks})",
                 chunk,
             ) as cur:
                 rows = await cur.fetchall()
             out.extend(
                 (v, mid, str(site), (str(at), int(rid)), blob, str(url or ""), str(source or ""))
-                for rid, v, mid, site, at, blob, url, source in rows
+                for rid, v, mid, site, at, blob, url, source, key in rows
+                if owners is None or str(key).upper() == owners[int(v)].upper()
             )
         return out
 
@@ -868,7 +919,8 @@ class SourcesStore:
         conn = await self.connection()
         queries: list[tuple[str, list[Any]]] = []
         if metadata_id is not None:
-            queries.append(("metadata_id = ?", [metadata_id]))
+            # (fork, Q544) 番号也要对得上: 编号会复用
+            queries.append(("metadata_id = ? AND upper(subject_key) = ?", [metadata_id, number.upper()]))
         if by_number:
             numbers = list(dict.fromkeys([number, number.upper()]))
             marks = ",".join("?" * len(numbers))
@@ -930,7 +982,9 @@ class SourcesStore:
                 latest[site] = (rank, blob, source)
 
         if metadata_id is not None:
-            for _, _, site, order, blob, url, source in await self._movie_rows("metadata_id", [metadata_id]):
+            for _, _, site, order, blob, url, source in await self._movie_rows(
+                "metadata_id", [metadata_id], owners={metadata_id: number}
+            ):
                 offer(site, order, blob, url, source)
         if by_number:
             for _, mid, site, order, blob, url, source in await self._movie_rows(
@@ -948,13 +1002,20 @@ class SourcesStore:
         """(fork) 重新解析出来的影片快照 ``snapshot_id`` 取代掉的旧内容, 由近到远, 到第一份不是重新解析出来的为止."""
         conn = await self.connection()
         async with conn.execute(
-            f"SELECT s.id, s.superseded_by, s.source, s.payload FROM {SNAPSHOTS} w, {SNAPSHOTS} s "
+            f"SELECT s.id, s.superseded_by, s.source, s.payload, s.metadata_id, w.metadata_id FROM {SNAPSHOTS} w, {SNAPSHOTS} s "
             "WHERE w.id = ? AND s.subject_kind = 'movie' AND s.subject_key = w.subject_key AND s.site_key = w.site_key",
             [snapshot_id],
         ) as cur:
-            replaced = {
-                int(by): (int(rid), str(source or ""), blob) for rid, by, source, blob in await cur.fetchall() if by
-            }
+            # (fork) 一行可能取代了不止一行: 优先同归属的前驱, 其次没归属的
+            replaced: dict[int, tuple[int, str, bytes]] = {}
+            ranks: dict[int, int] = {}
+            for rid, by, source, blob, mid, own in await cur.fetchall():
+                if not by:
+                    continue
+                rank = 2 if mid == own else 1 if mid is None else 0
+                if rank >= ranks.get(int(by), 0):
+                    ranks[int(by)] = rank
+                    replaced[int(by)] = (int(rid), str(source or ""), blob)
         out: list[dict[str, Any]] = []
         while snapshot_id in replaced:
             snapshot_id, source, blob = replaced.pop(snapshot_id)
@@ -978,7 +1039,9 @@ class SourcesStore:
             if (film, site) not in latest or order > latest[film, site][0]:
                 latest[film, site] = (order, blob)
 
-        for film, _, site, order, blob, _url, _source in await self._movie_rows("metadata_id", sorted(films)):
+        for film, _, site, order, blob, _url, _source in await self._movie_rows(
+            "metadata_id", sorted(films), owners=films
+        ):
             offer(int(film), site, order, blob)
         by_number: dict[str, list[int]] = {}
         for film, number in films.items():
@@ -1111,6 +1174,7 @@ class SourcesStore:
             except DatabaseUnavailable as exc:
                 # 原文库打不开 (坏库 / 冷却中): 降级. 页面只记元信息, 正文哈希记空 (库里没有这份正文), 快照照写, 并记一条 error
                 logger.error("raw pages store unavailable: snapshots written without page bodies", error=str(exc))
+                _fail_task_if_too_new(exc)  # (fork)
                 failures.lost("raw_pages", "原文库打不开, 页面正文没存", exc, count=len(usable))  # (fork)
                 return [None] * len(pages), [None] * len(pages)
             shas = [next(stored) if (not p.truncated and p.body) else None for p in pages]
@@ -1134,6 +1198,8 @@ class SourcesStore:
         decided_by: str = "system",
         note: str | None = None,
         on_error: Callable[[Exception], None] | None = None,  # (fork) 写失败时告诉调用方 (回填按失败计)
+        siblings: bool | None = None,  # (fork)
+        unowned: list[int] | None = None,  # (fork)
     ) -> dict[str, str]:
         """一个对象 (一部片 / 一位演员) 的全部观测, 一个事务写完. 返回 ``{site_key: payload_sha256}`` (只含有快照的站).
 
@@ -1141,6 +1207,10 @@ class SourcesStore:
         - 空结果 (除番号外没有任何字段) 与 ``attempts`` (没找到 / 对不上 / 出错): 只写 ``fetch_attempts``, 不顶替.
         - 原文先放进原文库, 再写 ``page_fetches``.
         写失败记 error、计入告警并调 ``on_error``, 返回空字典, 不抛 (第一层是旁路, 不挡刮削).
+
+        (fork) ``siblings``: 番号有没有别的影片条目. ``True`` 只比、只取代本片名下的行; ``False`` (只有这一部) 内容相同的没归属行认到
+        本片名下; ``None`` (不知道) 照常比与取代没归属的行, 不认领. ``unowned``: 没带 ``metadata_id`` 时, 写下的 (没有同号片时还有
+        又看到的) 没归属影片快照行 id 追加进去; 有同号片时只是又看到的存量行说不准是谁的, 不交出去 (提交成功后), 建好条目后交给 ``claim_movie_snapshots``.
         """
         if not observations and not attempts:
             return {}
@@ -1156,6 +1226,8 @@ class SourcesStore:
                 source=source,
                 decided_by=decided_by,
                 note=note,
+                siblings=siblings,
+                unowned=unowned,
             )
         except Exception as exc:
             if not isinstance(exc, DatabaseUnavailable):  # 打不开的库另有日志
@@ -1166,6 +1238,7 @@ class SourcesStore:
                     sites=[o.key for o in observations],
                     exc_info=True,
                 )
+            _fail_task_if_too_new(exc)  # (fork)
             failures.lost("sources_record", "来源库写不进, 站点快照没存下", exc)  # (fork)
             if on_error is not None:
                 on_error(exc)
@@ -1184,7 +1257,11 @@ class SourcesStore:
         source: str,
         decided_by: str,
         note: str | None = None,
+        siblings: bool | None = None,
+        unowned: list[int] | None = None,
     ) -> dict[str, str]:
+        written_unowned: list[int] = []  # (fork) 提交成功才交给调用方: 回滚后行 id 会被别的写入重用
+        claimed: list[tuple[str, str, int]] = []  # (fork) 提交后记日志
         usable: list[SiteObservation] = []
         empties: list[SiteObservation] = []
         for obs in observations:
@@ -1288,7 +1365,7 @@ class SourcesStore:
         async with self._lock:
             # 原文放进原文库也在锁内: 保留期清理持同一把锁删孤儿原文, 不会在「刚存好、行还没写」的空档里把它删掉.
             # 内容没变 (哈希与同键当前行相同, 只会写 snapshot_seen) 的观测不存正文, 只记页面元信息与正文哈希 (原文库不因反复刷新而增长).
-            unchanged = await self._unchanged_ids(conn, usable, encoded, base)
+            unchanged = await self._unchanged_ids(conn, usable, encoded, base, metadata_id, siblings)
             page_shas: dict[int, list[str | None]] = {}
             stored_shas: dict[int, list[str | None]] = {}
             for o in (*usable, *empties):
@@ -1302,7 +1379,7 @@ class SourcesStore:
                     kept_shas = stored_shas[id(obs)]
                     detail_url = normalize_detail_url(obs.detail_url)
                     key = {**base, "site_key": obs.key, "detail_url": detail_url}
-                    current = await ao.current_rows(conn, SNAPSHOTS, key)
+                    current, replaced = await self._current_of_owner(conn, key, metadata_id, siblings)  # (fork)
                     present = [s for s in kept_shas if s]  # 真存进原文库的; 只记元信息的不在其中
                     if current and (current[0]["payload_sha256"] == sha or _same_but_check_note(current[0], obs)):
                         sha = str(current[0]["payload_sha256"])  # (fork) 同一份内容记原来的哈希
@@ -1320,6 +1397,14 @@ class SourcesStore:
                             note=note,
                             commit=False,
                         )
+                        if subject_kind == "movie" and current[0]["metadata_id"] is None:  # (fork)
+                            if metadata_id is None:
+                                row_id = int(current[0]["id"])
+                                # 有同号片时这行可能是旧片的, 不认给这次的新条目; (Q545) 同号两部同时首刮时不抢对方写下的行
+                                if not siblings and self._first_rows.get(row_id, task_id) == task_id:
+                                    written_unowned.append(row_id)
+                            elif siblings is False:  # 番号只有这一部片: 又看到同一份内容, 归属补上
+                                claimed += await self._claim(conn, metadata_id, [int(current[0]["id"])])
                         await write_pages(
                             obs.pages,
                             shas,
@@ -1344,12 +1429,19 @@ class SourcesStore:
                                 "duration_ms": obs.duration_ms,
                                 "http_status": _last_status(obs.pages),
                             },
-                            key=key,
                             source=source,
                             decided_by=decided_by,
                             note=note,
                             commit=False,
                         )
+                        if metadata_id is None:  # (fork, Q545) 交给了别的任务、还没认领的行是那部片的, 不取代
+                            replaced = [i for i in replaced if self._first_rows.get(i, task_id) == task_id]
+                        await conn.executemany(  # (fork) 只取代同一归属的行 (见 ``_current_of_owner``)
+                            f"UPDATE {SNAPSHOTS} SET superseded_at = ?, superseded_by = ? WHERE id = ?",
+                            [(ao.now_iso(), snapshot_id, old_id) for old_id in replaced],
+                        )
+                        if subject_kind == "movie" and metadata_id is None:  # (fork)
+                            written_unowned.append(snapshot_id)
                         await write_pages(obs.pages, shas, kept_shas, snapshot_id=snapshot_id)
                     hashes[obs.key] = sha
                 for obs in empties:
@@ -1382,7 +1474,54 @@ class SourcesStore:
             except BaseException:
                 await conn.rollback()
                 raise
+        if unowned is not None:
+            unowned.extend(written_unowned)
+            self._first_rows.update(dict.fromkeys(written_unowned, task_id))  # (fork, Q545)
+        if metadata_id is not None:
+            self._log_claimed(metadata_id, claimed)
         return hashes
+
+    @staticmethod
+    async def _claim(conn: aiosqlite.Connection, metadata_id: int, ids: Sequence[int]) -> list[tuple[str, str, int]]:
+        """(fork) 给没归属的影片快照行补上归属 (不提交), 返回实际补上的 ``(番号, 站点键, 行 id)``. 只填空着的归属, 正文、页面与取代链都不动."""
+        claimed: list[tuple[str, str, int]] = []
+        for row_id in ids:
+            async with conn.execute(
+                f"UPDATE {SNAPSHOTS} SET metadata_id = ? WHERE id = ? AND metadata_id IS NULL AND subject_kind = 'movie' "
+                "RETURNING subject_key, site_key",
+                [metadata_id, row_id],
+            ) as cur:
+                claimed.extend([(str(number), str(site), row_id) for number, site in await cur.fetchall()])
+        return claimed
+
+    @staticmethod
+    def _log_claimed(metadata_id: int, claimed: Sequence[tuple[str, str, int]]) -> None:
+        for number, site, row_id in claimed:
+            logger.info("sources snapshot claimed", number=number, site=site, snapshot=row_id, metadata_id=metadata_id)
+
+    async def claim_movie_snapshots(self, metadata_id: int, ids: Sequence[int]) -> None:
+        """(fork) 首刮时条目还没建, 来源库先写下了没归属的行: 建好条目后把这些行认到它名下 (``record_observations`` 的 ``unowned``).
+
+        写失败记 error、计入告警, 不抛.
+        """
+        if not ids:
+            return
+        for row_id in ids:  # (fork, Q545)
+            self._first_rows.pop(row_id, None)
+        try:
+            conn = await self.connection()
+            async with self._lock:
+                try:
+                    claimed = await self._claim(conn, metadata_id, ids)
+                    await conn.commit()
+                except BaseException:
+                    await conn.rollback()
+                    raise
+        except Exception as exc:
+            logger.error("sources snapshot claim failed", metadata_id=metadata_id, exc_info=True)
+            failures.lost("sources_record", "来源库写不进, 站点快照没记下归属", exc)
+            return
+        self._log_claimed(metadata_id, claimed)
 
     async def _unchanged_ids(
         self,
@@ -1390,6 +1529,8 @@ class SourcesStore:
         usable: Sequence[SiteObservation],
         encoded: Sequence[tuple[str, bytes]],
         base: Mapping[str, str],
+        metadata_id: int | None,
+        siblings: bool | None,
     ) -> set[int]:
         """这一批里「内容没变、且原文库里已经有这份内容的正文」的观测 (``id(obs)``): 写进去的只会是 ``snapshot_seen``, 不再存正文.
 
@@ -1401,7 +1542,9 @@ class SourcesStore:
         for obs, (sha, _blob) in zip(usable, encoded, strict=True):
             key = (obs.key, normalize_detail_url(obs.detail_url))
             if key not in latest:
-                rows = await ao.current_rows(conn, SNAPSHOTS, {**base, "site_key": key[0], "detail_url": key[1]})
+                rows, _ = await self._current_of_owner(
+                    conn, {**base, "site_key": key[0], "detail_url": key[1]}, metadata_id, siblings
+                )
                 latest[key] = (
                     (rows[0]["payload_sha256"], await self._has_stored_body(conn, rows[0])) if rows else ("", False)
                 )
@@ -1411,6 +1554,23 @@ class SourcesStore:
                 out.add(id(obs))
             latest[key] = (sha, (has_body if prev_sha == sha else False) or carries_body)
         return out
+
+    @staticmethod
+    async def _current_of_owner(
+        conn: aiosqlite.Connection, key: Mapping[str, str], metadata_id: int | None, siblings: bool | None
+    ) -> tuple[list[dict[str, Any]], list[int]]:
+        """(fork) 同键当前行里, 这次写入该拿来比内容的行, 与内容变了时该取代的行 id.
+
+        影片快照按归属分开: 别的片名下的行既不比也不取代. 本片还没有自己的行时拿没归属的行比, 内容变了连它一起取代;
+        ``siblings`` 为真 (有同号片) 时没归属的行说不准是谁的, 带归属的写入不比也不取代它. 没带 ``metadata_id`` 的写入只看没归属的行.
+        演员快照不分归属.
+        """
+        rows = await ao.current_rows(conn, SNAPSHOTS, key)
+        if key["subject_kind"] != "movie":
+            return rows, [int(r["id"]) for r in rows]
+        own = [] if metadata_id is None else [r for r in rows if r["metadata_id"] == metadata_id]
+        unowned = [] if siblings and metadata_id is not None else [r for r in rows if r["metadata_id"] is None]
+        return own or unowned, [int(r["id"]) for r in (*own, *unowned)]
 
     @staticmethod
     async def _page_already_recorded(

@@ -256,8 +256,8 @@ MANUFACTURER_ALIASES: dict[Manufacturer, list[str]] = {
     Manufacturer.OPERA: ["OPERA", "Opera"],
     Manufacturer.PREMIUM_BEAUTY: ["プレミアム", "Premium Beauty", "PREMIUM", "Premium"],
     Manufacturer.ROOKIE: ["Rookie"],
-    Manufacturer.S1: ["S1 NO.1 STYLE", "S1", "エスワン", "S1 No.1 Style"],
-    Manufacturer.TAMEIKEGORO: ["溜池ゴロー", "溜池五郎", "溜池GORO", "Tameikegoro"],
+    Manufacturer.S1: ["S1 NO.1 STYLE", "S1", "エスワン", "S1 No.1 Style", "エスワンナンバーワンスタイル"],
+    Manufacturer.TAMEIKEGORO: ["溜池ゴロー", "溜池五郎", "溜池GORO", "Tameikegoro", "TAMEIKE"],
     Manufacturer.TOSATSU: ["変態紳士倶楽部", "变态绅士俱乐部"],
     Manufacturer.V: ["ヴィ", "V"],
     Manufacturer.WANZ_FACTORY: ["ワンズファクトリー", "Wanz Factory"],
@@ -280,6 +280,34 @@ def _build_alias_index() -> dict[str, Manufacturer]:
             if key not in index:
                 index[key] = maker
     return index
+
+
+def _script_of(char: str) -> str:
+    """(fork) 字符的文字类别; 空格与符号返回空串."""
+    if "\u3041" <= char <= "\u309f":
+        return "hiragana"
+    if "\u30a1" <= char <= "\u30fa" or "\u30fc" <= char <= "\u30ff" or "\uff66" <= char <= "\uff9f":
+        return "katakana"
+    if "\u3400" <= char <= "\u9fff":
+        return "han"
+    return "latin" if char.isalnum() else ""
+
+
+def _contains_word(text: str, word: str) -> bool:
+    """(fork) ``word`` 在 ``text`` 里独立出现: 两头不紧挨同类文字 (``bi`` 不算 ``hibino``, ``ヴィ`` 不算 ``ヴィーナス``).
+
+    太短的词 (ASCII 不足 3 个字符、其它文字不足 2 个) 只认整名相同, 这里一律不算.
+    """
+    if len(word) < (3 if word.isascii() else 2):
+        return False
+    head, tail = _script_of(word[0]), _script_of(word[-1])
+    for match in re.finditer(f"(?={re.escape(word)})", text):
+        at, end = match.start(), match.start() + len(word)
+        before = _script_of(text[at - 1]) if at else ""
+        after = _script_of(text[end]) if end < len(text) else ""
+        if not (head and before == head) and not (tail and after == tail):
+            return True
+    return False
 
 
 _SERIES_TO_MAKER: dict[str, Manufacturer] = _build_series_index()
@@ -530,7 +558,7 @@ class OfficialCrawler(Crawler):
             return _ALIAS_TO_MAKER[key], key
         # 子串互含: 别名在 studio 中, 或 studio 在别名中.
         for alias_lower, maker in _ALIAS_TO_MAKER.items():
-            if alias_lower in key or key in alias_lower:
+            if _contains_word(key, alias_lower) or _contains_word(alias_lower, key):  # (fork) 只认独立出现
                 return maker, alias_lower
         return None, None
 

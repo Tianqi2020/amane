@@ -121,7 +121,8 @@ func renderMain(version string) string {
 
 	b.WriteString("\n## 开始前\n\n")
 	b.WriteString("先确认要操作哪份 profile: 运行 `amane config list`. 本机有多份而用户没说清时, 停下来问用户, 不要猜; 一份都没有时, 问清实例地址, 按「鉴权」一节让用户自己登录.\n")
-	b.WriteString("再运行 `amane upgrade`: 它比对 GitHub 上的最新版本, 已是最新时什么都不做. 失败时 (离线、GitHub 不可达等) 不要重试, 也不要停下来, 直接用当前版本继续.\n")
+	// (fork, Q350) upgrade 已关闭, 不让智能体去升级或从上游下载.
+	b.WriteString("这是改过的版本, 请合并上游后自己打包: 不要运行 `amane upgrade`, 也不要从上游下载 CLI, 直接用当前版本.\n")
 
 	b.WriteString("\n## 工作方式\n\n")
 	fmt.Fprintf(&b, "1. 先运行 `amane catalog%s` 取工具索引, 按名字选择工具, 不要自行猜测工具名. 索引只给一行签名, 足够选出工具.\n", pf)
@@ -161,7 +162,7 @@ func renderMain(version string) string {
 	b.WriteString("- 批量删除或批量修改用户标签、订阅源条目.\n")
 	b.WriteString("- 预计耗时较长的查询 (allow_slow 只跳过实例的慢查询闸门, 时限仍由 sql_timeout_ms 决定), 以及任何预计会全表扫描的 SQL.\n")
 	b.WriteString("- 经 REST 的删除、合并与批量修改与工具调用同等对待, 不因绕开工具而放宽; 改实例配置 (`PATCH /api/config`)、重启实例、安装或卸载插件这类运维动作, 先向用户复述影响并取得同意, 或让用户自己执行.\n")
-	b.WriteString("- 标记与人工判定类接口 (待审决定、手工修改与删除资料、改设置、放行任务类型、提交整理任务) 只认用户在界面的操作; (删除文件与媒体库、换片、115 整理、媒体库的路径与整理设置同样如此). 不带用户同意的经 CLI 调用返回 403: 这一步只认界面里点的, 或带上用户同意的原话 (X-Amane-Approval) 和名字 (X-Amane-Operator). 请用户在界面执行; 用户在对话里明确同意这一步时, 加 `--operator <名字>` 与 `--approval <用户原话>`, 原话照抄, 不得代写, 不要改用别的方式绕过.\n")
+	b.WriteString("- 标记与人工判定类接口 (待审决定、手工修改与删除资料、改设置、放行任务类型、提交整理任务) 只认用户在界面的操作; (删除文件与媒体库、换片、115 整理、媒体库的路径与整理设置同样如此). 不带用户同意的经 CLI 调用返回 403: 这一步只认界面里点的, 或带上用户同意的原话 (X-Amane-Approval) 和名字 (X-Amane-Operator). 已配对浏览器以外的批准、打开无人模式等只认界面. 用户打开了无人模式时 (`GET /api/unattended` 的 active), 本机调用只带 `--operator` 即可, 整理与不可恢复的永久删除除外. 否则请用户在界面执行; 用户在对话里明确同意这一步时, 加 `--operator <名字>` 与 `--approval <用户原话>`, 原话照抄, 不得代写, 不要改用别的方式绕过.\n")
 	b.WriteString("\n用户未答复或答复含糊时不执行. 不要用 `--yes` 之类的开关跳过这一步: CLI 不提供它.\n")
 
 	b.WriteString("\n## 自服务\n\n")

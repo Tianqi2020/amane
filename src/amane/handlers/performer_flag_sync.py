@@ -15,9 +15,9 @@ from typing import TYPE_CHECKING
 
 import structlog
 
-from .. import failures  # (fork)
+from .. import failures, task_issues  # (fork)
 from ..crawlers.http import HttpClient
-from ..performer_flag.fetch import MIN_INTERVAL, HostFetcher, SyncStopped
+from ..performer_flag.fetch import MIN_INTERVAL, HostFetcher, PageMissing, SyncStopped
 from ..performer_flag.judge import FlagRules
 from ..performer_flag.service import recompute
 from ..performer_flag.store import ListStore
@@ -56,6 +56,14 @@ SOMURIE_HOST = "main.av-somurie.xyz"
 NHPEDIA_HOST = "seesaawiki.jp"
 
 
+def _report_missing_site(site: str, exc: PageMissing, report: SyncReport) -> None:
+    """(fork, Q620) 来源的索引类页面 404: 说清哪个站、哪一页、接下来怎样, 别的来源照常."""
+    reason = "要取的名单页面不存在 (404), 这次跳过这个站; 已有的名单保留, 下次同步再试"
+    report.stopped, report.stopped_url = f"{site}: {reason}", exc.url
+    logger.warning("performer flag source page missing", site=site, url=exc.url)
+    task_issues.warn("同步演员名单", site, f"{reason}: {exc.url}")
+
+
 class PerformerFlagSyncHandler(TaskHandler[PerformerFlagSyncPayload, PerformerFlagSyncResult]):
     def __init__(
         self,
@@ -86,7 +94,13 @@ class PerformerFlagSyncHandler(TaskHandler[PerformerFlagSyncPayload, PerformerFl
         try:
             if not payload.recompute_only:
                 await self._sync(
-                    cfg.av_somurie, cfg.nhpedia, cfg.nhpedia_pages_per_run, cfg.nhpedia_refresh_days, store, report
+                    cfg.av_somurie,
+                    cfg.nhpedia,
+                    cfg.nhpedia_pages_per_run,
+                    cfg.nhpedia_refresh_days,
+                    store,
+                    report,
+                    somurie_min_kept_ratio=cfg.av_somurie_min_kept_ratio,
                 )
         finally:
             await store.close()
@@ -120,6 +134,8 @@ class PerformerFlagSyncHandler(TaskHandler[PerformerFlagSyncPayload, PerformerFl
         refresh_days: int,
         store: ListStore,
         report: SyncReport,
+        *,
+        somurie_min_kept_ratio: float,
     ) -> None:
         web = (self._hot_source.web_client() if self._hot_source is not None else None) or self._web_client
         if web is None:
@@ -131,7 +147,9 @@ class PerformerFlagSyncHandler(TaskHandler[PerformerFlagSyncPayload, PerformerFl
             if use_somurie:
                 fetcher = HostFetcher(client, SOMURIE_HOST, interval=MIN_INTERVAL)
                 try:
-                    await sync_av_somurie(fetcher, store, report)
+                    await sync_av_somurie(fetcher, store, report, min_kept_ratio=somurie_min_kept_ratio)
+                except PageMissing as exc:
+                    _report_missing_site("av-somurie", exc, report)
                 finally:
                     report.requests += fetcher.requests
             if use_nhpedia:
@@ -145,6 +163,8 @@ class PerformerFlagSyncHandler(TaskHandler[PerformerFlagSyncPayload, PerformerFl
                         refresh_days=refresh_days,
                         progress=self.report_progress,
                     )
+                except PageMissing as exc:  # 单个演员页 404 在里面处理了, 漏出来的是索引页
+                    _report_missing_site("NHpedia", exc, report)
                 finally:
                     report.requests += fetcher.requests
         except SyncStopped as exc:

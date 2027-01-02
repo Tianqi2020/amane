@@ -112,7 +112,7 @@ async def test_moon003_rescrape_by_number_uses_file_evidence_and_keeps_snapshots
 async def test_manual_lock_counts_as_user_strength_and_locked_values_are_the_evidence_without_nfo(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
-    """用户手改并锁定了标题 / 演员 / 片长 (没有旧 NFO): 锁定值当证据, 强度 USER, 对立站排除; 锁定字段本身不被覆盖."""
+    """用户手改并锁定了标题 / 演员 / 片长 (没有旧 NFO): 锁定值当证据; 和所有来源都对不上时不排除, 只记存疑 (Q591); 锁定字段本身不被覆盖."""
     await _bound_file(repo, tmp_path, nfo=None)
     meta = await repo.get_metadata_by_number(NUMBER)
     assert meta is not None and meta.id is not None
@@ -122,8 +122,9 @@ async def test_manual_lock_counts_as_user_strength_and_locked_values_are_the_evi
     result = await _handler(repo, resource_store, data).handle(_by_number())
 
     assert result.result is not None and result.result.witness is not None
-    assert result.result.witness.decision == "user"
-    assert {e.site for e in result.result.excluded_sources} == {"dmm", "r18dev"}
+    assert result.result.witness.decision == "unmatched"
+    assert result.result.excluded_sources == []
+    assert {e.site for e in result.result.disputed_sources} == {"dmm", "r18dev"}
     after = await repo.get_metadata_by_number(NUMBER)
     assert after is not None and after.title == yonaka().title and after.runtime == 147
 
@@ -334,3 +335,15 @@ async def test_released_mark_of_the_main_entry_is_not_carried_to_a_variant_entry
     assert not any(
         isinstance(s, dict) and s.get("_identity", {}).get("state") == "released" for s in other.raw.values()
     )
+
+
+@pytest.mark.asyncio
+async def test_confirming_online_releases_disputed_snapshots_too(repo: Repository) -> None:
+    """(fork, Q621) 存疑 (兜底没核实) 的快照: 确认「是网上那部」后一并放行, 不然这些值永远写不进、待审也不再出."""
+    mark = {"state": "disputed", "at": "x", "site": "javlibrary"}
+    meta = await repo.upsert_metadata(
+        number=NUMBER, content_type=ContentType.CENSORED, raw={"javlibrary": {"title": "t", "_identity": mark}}
+    )
+    assert meta.id is not None
+    assert await repo.release_held_snapshots(meta.id, reason="r") == []
+    assert await repo.release_held_snapshots(meta.id, reason="r", include_excluded=True) == ["javlibrary"]

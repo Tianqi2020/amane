@@ -239,7 +239,11 @@ async def test_scan_auto_rule_shared_url_follows_setting(
         return
     assert [h["url"] for h in hits] == [shared]
     assert row is not None and row.meta["placeholder"]["by"] == "auto:shared_url"
-    undo = await client.post("placeholders/auto-undo", json={"rule": "shared_url"})
+    listed = (await client.get("placeholders/auto-undo", params={"rule": "shared_url"})).json()
+    assert listed["rows"] == 1
+    stale = await client.post("placeholders/auto-undo", json={"rule": "shared_url", "seen": "old"})
+    assert stale.status_code == 409
+    undo = await client.post("placeholders/auto-undo", json={"rule": "shared_url", "seen": listed["seen"]})
     assert undo.status_code == 200
     row = await store.get_by_url(shared)
     assert row is not None and "placeholder" not in row.meta

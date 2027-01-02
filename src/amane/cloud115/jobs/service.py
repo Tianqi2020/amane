@@ -35,11 +35,11 @@ from ..scope import Scope
 from ..session_store import clear_session
 from ..stops import TRANSFER_FOLDER, Cloud115PauseReason, NotReady, check_rar, local_limit, work_folder
 from ..transfer.slots import Lane
-from .cloud import cloud_download, drop_canceled, fetch_job
+from .cloud import cloud_download, drop_canceled, fetch_job, replaceable_unasked
 from .cloud_move import cloud_move
 from .fetch import fetch_copies
 from .pack_upload import upload_packs
-from .records import CloudProgress, JobContext, JobDropped, JobPlan, JobTrouble, JobWaits, plan_of
+from .records import CloudProgress, JobContext, JobDropped, JobPlan, JobTrouble, JobWaits, blocked_token, plan_of
 from .relocate import relocate
 from .transcoded_upload import drop_unsent_packs, upload_transcoded
 from .undiscard import fetch_packs
@@ -51,6 +51,7 @@ if TYPE_CHECKING:
     from ...config import HotSettings
     from ...db.repos.cloud115_jobs import UnsentFilm
     from ...db.repository import Repository
+    from ...transcode.turn import CompanionLocator
     from ..connection import ConnectionHub, Lease
     from ..rar_headers import HeaderReader
     from ..transfer.courier import Courier
@@ -124,7 +125,9 @@ class _Running:
 
 def _skipping(cloud: CloudProgress | None) -> dict[str, object]:
     """不要现在这组链接的云下载."""
-    changed = (cloud or CloudProgress()).model_copy(update={"skip": True, "accepted": False})
+    changed = (cloud or CloudProgress()).model_copy(
+        update={"skip": True, "accepted": False, "uncanceled": "", "confirmed_at": None, "prefer": None}
+    )
     return JobPlan(cloud=changed).model_dump(mode="json")
 
 
@@ -136,6 +139,7 @@ class JobService:
         data_dir: Path,
         hub: ConnectionHub,
         *,
+        companion_targets: CompanionLocator,
         alerts: AlertBoard | None = None,
         workers: Mapping[Cloud115JobKind, JobWorker] = WORKERS,
         read_headers: HeaderReader = read_rar,
@@ -147,6 +151,7 @@ class JobService:
         self._hot = hot
         self._data_dir = data_dir
         self._hub = hub
+        self._companion_targets = companion_targets
         self._alerts = alerts
         self._workers = workers
         self._read_headers = read_headers
@@ -162,6 +167,8 @@ class JobService:
         self._backoff = Backoff()  # (fork)
         self._offline_until = 0.0
         self._file_tries: dict[int, int] = {}  # (fork) 这次运行里各件被本机文件挡住过几次
+        self._queueing = asyncio.Lock()
+        """(Q556) 取消做到一半、件上还没记原因时不排自动上传."""
 
     # --- 生命周期 ---
 
@@ -261,17 +268,18 @@ class JobService:
         if row is None or row.status in (Cloud115JobStatus.DONE, Cloud115JobStatus.CANCELED):
             return False
         on_cloud = row.kind == Cloud115JobKind.CLOUD
-        if not await self._leave(job_id):
-            return False
-        await self._repo.cloud115_change_job(
-            job_id,
-            status=Cloud115JobStatus.CANCELED,
-            problem=Cloud115JobProblem.CLOUD_RUNNING if on_cloud else None,
-            detail=None,
-            finished_at=datetime.now(UTC),
-        )
-        await self._drop_files(job_id)
-        await self._tell_turns(row, "115 传输已取消, 点「接着做」重新传")
+        async with self._queueing:
+            if not await self._leave(job_id):
+                return False
+            await self._repo.cloud115_change_job(
+                job_id,
+                status=Cloud115JobStatus.CANCELED,
+                problem=Cloud115JobProblem.CLOUD_RUNNING if on_cloud else None,
+                detail=None,
+                finished_at=datetime.now(UTC),
+            )
+            await self._drop_files(job_id)
+            await self._tell_turns(row, "115 传输已取消, 点「接着做」重新传")
         if on_cloud:
             self.wake()
         return True
@@ -300,6 +308,14 @@ class JobService:
         await self._repo.cloud115_change_job(
             job_id, status=Cloud115JobStatus.PENDING, problem=None, detail=None, wait_until=None, finished_at=None
         )
+        logger.info(
+            "cloud115 job retry requested",
+            job=job_id,
+            number=row.number,
+            previous_status=row.status,
+            previous_problem=row.problem,
+            previous_detail=row.detail,
+        )
         self.wake()
         return True
 
@@ -315,6 +331,21 @@ class JobService:
         if plan.cloud is None:
             return False
         plan.cloud.accepted = True
+        await self._repo.cloud115_change_job(job_id, plan=plan.model_dump(mode="json"))
+        return await self.retry(job_id)
+
+    async def replace_old_task(self, job_id: int, token: str) -> bool:
+        """(fork) 用户确认撤掉挡路的旧离线任务并重下. 只记下, 传输那一轮去撤.
+
+        不是停在这里、或 ``token`` (当时给用户看的那几条) 对不上的返回假.
+        """
+        row = await self._repo.cloud115_job(job_id)
+        if row is None or (row.status, row.problem) != (Cloud115JobStatus.PROBLEM, Cloud115JobProblem.OLD_TASK):
+            return False
+        plan = plan_of(row)
+        if plan.cloud is None or not plan.cloud.blocked or token != blocked_token(plan.cloud.blocked):
+            return False
+        plan.cloud.confirmed_at = datetime.now(UTC)
         await self._repo.cloud115_change_job(job_id, plan=plan.model_dump(mode="json"))
         return await self.retry(job_id)
 
@@ -340,7 +371,7 @@ class JobService:
                 variant=row.variant,
                 match_key=row.match_key,
                 metadata_id=row.metadata_id,
-                plan=_skipping(cloud),
+                plan=_skipping(cloud.model_copy(update={"cancelling": None})),  # 账由旧的那一件补
             )
         )
 
@@ -398,6 +429,10 @@ class JobService:
         """设置里开着时, 要传的转码成品与换下的旧文件自动排队, 每到该传的一步只排一次."""
         if not self._hot().transcode.upload_replaced:
             return
+        async with self._queueing:
+            await self._queue_transcoded_locked()
+
+    async def _queue_transcoded_locked(self) -> None:
         asked = await self._repo.cloud115_jobs_asked(Cloud115JobKind.TRANSCODED)
         for row in await self._repo.transcodes_to_send():
             turn = turn_of(row)
@@ -416,6 +451,18 @@ class JobService:
             # 并到正在做的那一件时不记: 它可能已经看过这一行了, 下一轮再排
             if turn.stage is not None and row.id is not None and job.status != Cloud115JobStatus.WORKING:
                 await self._repo.change_transcode_turn(row.id, frm=(turn.stage,), asked_at=datetime.now(UTC))
+
+    async def _queue_unblocked(self) -> None:
+        """(fork) 停着等确认旧离线任务、而设置已经打开的, 放回去做; 撤之前照样重读列表核对."""
+        config = self._hot().cloud115
+        if not config.replace_blocking_tasks:
+            return
+        jobs, _ = await self._repo.cloud115_query_jobs((Cloud115JobStatus.PROBLEM,), offset=0, limit=100_000)
+        for job in jobs:
+            if job.problem != Cloud115JobProblem.OLD_TASK or job.id is None:
+                continue
+            if (cloud := plan_of(job).cloud) is not None and replaceable_unasked(config, cloud):
+                await self.retry(job.id)
 
     async def _tell_turns(self, job: Cloud115Job, reason: str) -> None:
         """传输做不下去或被取消: 记到这部片等着传的件上, 不再自动排, 用户点「接着做」重来."""
@@ -443,6 +490,7 @@ class JobService:
             return
         await self._queue_discards()
         await self._queue_transcoded()
+        await self._queue_unblocked()
         latest = await self._repo.cloud115_latest_scan()
         if latest is None or latest.id is None or not latest.completed:
             return
@@ -498,7 +546,7 @@ class JobService:
                     self.wake()
                     return
                 await self._hub.adjust_slots(lease.connection, self._repo)
-                await drop_canceled(self._repo, lease.connection, self._board)
+                await drop_canceled(self._repo, self._hot().forum, lease.connection, self._board)
                 await self._queue_transcoded()  # 换进片库的不用等整队做完
                 while (job := await self._next_in_turn()) is not None:
                     assert job.id is not None
@@ -521,6 +569,7 @@ class JobService:
                         disk=disk,
                         board=self._board,
                         read_headers=self._read_headers,
+                        companion_targets=self._companion_targets,
                         sleep=self._sleep,
                     )
                     self._running[job.id] = _Running(asyncio.create_task(self._run_job(job, ctx)), courier, job.kind)
@@ -548,6 +597,16 @@ class JobService:
         assert job.id is not None
         try:
             await self._work(job, ctx)
+        except Unreachable as exc:
+            # (Q556) 115 回 5xx: 还是整组停下等一会儿, 但这一件不能一直显示「进行中」
+            if isinstance(exc.code, int) and exc.code >= 500:
+                await self._repo.cloud115_change_job(
+                    job.id,
+                    status=Cloud115JobStatus.WAITING,
+                    detail=str(exc),
+                    wait_until=datetime.now(UTC) + timedelta(seconds=_OFFLINE_WAIT_S),
+                )
+            raise
         except PermissionError as exc:  # (fork) 一个文件动不了只耽误这一件, 不停整个传输
             await self._file_busy(job.id, ctx, exc)
         except JobWaits as exc:
@@ -567,7 +626,7 @@ class JobService:
             await self._repo.cloud115_change_job(
                 job.id, status=Cloud115JobStatus.PROBLEM, problem=exc.problem, detail=exc.detail
             )
-            logger.info("cloud115 transfer has a problem", job=job.id, problem=exc.problem.value)
+            logger.warning("cloud115 transfer has a problem", job=job.id, problem=exc.problem.value)
         except JobDropped as exc:
             await self._tell_turns(job, f"传到 115 没成: {exc.detail or '这件传输取消了'}")
             await self._repo.cloud115_change_job(

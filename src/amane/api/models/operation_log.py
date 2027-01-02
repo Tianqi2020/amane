@@ -17,6 +17,9 @@ class OperationLogItem(BaseModel):
     duration_ms: float
     client: str | None
     approval: str | None
+    consent: str | None = None
+    """(Q505) 审批是怎么过的: ``ui`` / ``approval`` / ``unattended`` / ``e2e``."""
+    ui_session_id: int | None = None
 
 
 class OperationLogList(BaseModel):

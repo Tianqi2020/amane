@@ -14,18 +14,26 @@ from __future__ import annotations
 import errno
 import os
 import stat
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
 import structlog
 
-from ..utils.path import existing_disk_path, path_is_under, resolved_path
+from ..concurrency import stall  # (fork, Q425)
+from ..utils.path import (
+    existing_disk_path,
+    is_name_surrogate,
+    is_name_surrogate_dir,
+    is_volume_mount,
+    path_is_under,
+    resolved_path,
+)
 from ..utils.settle import write_in_thread
 from . import fsops
 from .journal import get_journal
-from .presence import confirm_missing
+from .presence import RootState, confirm_missing
 from .recycle import RecycleBatch, in_store, is_reparse, read_manifest, remove_batch, store_refusal, tree_size
 from .rules import RESERVED_DIRNAMES, TRASH_DIRNAME, UNDO_DIRNAME
 
@@ -51,6 +59,11 @@ class DeletedFile:
     nlink: int
 
 
+EMPTY_ROOT_CODE = "empty_root"
+# (fork) 空库根时「清理失效记录」同样不删, 要先放一个文件 (与 missingKept 的说法一致).
+EMPTY_ROOT_HINT = "库文件夹为空（盘可能没挂上）；请先确认盘已挂上，再看里面是不是确实清空了；确实清空了的，往里放任意一个文件，再改用『清理失效记录』"
+
+
 @dataclass
 class DeleteOutcome:
     """单个目标的删除结果. ``changed`` 表示磁盘上已经不存在."""
@@ -62,6 +75,8 @@ class DeleteOutcome:
     """挪进回收目录的字节数 (可还原, 不释放空间); 永久删除的在 ``files`` 里."""
     moved: tuple[Path, Path] | None = None
     """(fork) ``(原路径, 现路径)``: 挪进回收目录或存放处的目标."""
+    code: str = ""
+    """(fork) 失败原因的代号, 界面按语言显示; 目前只有 ``EMPTY_ROOT_CODE``."""
 
 
 @dataclass
@@ -107,7 +122,9 @@ class PruneResult:
 
 
 @write_in_thread
-def delete_target(path: Path, *, library_root: Path, batch: RecycleBatch | None = None) -> DeleteOutcome:
+def delete_target(
+    path: Path, *, library_root: Path, batch: RecycleBatch | None = None, on_file: Callable[[], None] | None = None
+) -> DeleteOutcome:
     """删除一个目标 (文件、符号链接或目录).
 
     库根外的一切一律拒绝, 没有例外; 库根自身与保留目录 (``.amane_trash`` / ``.amane_undo``) 自身同样拒绝.
@@ -116,12 +133,16 @@ def delete_target(path: Path, *, library_root: Path, batch: RecycleBatch | None 
     恒为 0, 挪走的字节数记在 ``trashed_bytes``; 挪不动 (跨卷、权限、路径过长) 记失败, 不退回永久删除.
     测试模式开启时挪进存放处 (见 ``fsops``), 同样不释放空间.
     唯一的永久删除是清理回收目录与存放处里的内容 (回收站面板), 经 ``fsops.purge`` 记录.
+    (fork) ``on_file`` 只用于永久删除: 数大小和删除时每个文件动手之前调一次, 抛异常就停在这个文件之前.
     """
     disk_path = existing_disk_path(path, follow_symlinks=False)
     if disk_path is None:
         # (fork) 调用方据「已不在」删库内记录, 网络盘断开时不能报成不在.
-        if not confirm_missing.sync({0: str(path)}, str(library_root)).absent:
+        report = confirm_missing.sync({0: str(path)}, str(library_root))
+        if not report.absent:
             return DeleteOutcome(status="failed", error=f"读不到, 无法确认是否存在: {path}")
+        if report.root is RootState.EMPTY:  # (fork) 挂载点没挂上时也是一个空目录
+            return DeleteOutcome(status="failed", error=f"{EMPTY_ROOT_HINT}: {path}", code=EMPTY_ROOT_CODE)
         return DeleteOutcome(status="changed")
 
     refusal = _refuse_reason(disk_path, library_root=library_root)
@@ -130,12 +151,22 @@ def delete_target(path: Path, *, library_root: Path, batch: RecycleBatch | None 
         return DeleteOutcome(status="failed", error=refusal)
 
     # 符号链接按字面路径删除链接自身, 真实路径在哪里都不影响; 其余目标按真实路径复核一次.
-    is_link = disk_path.is_symlink()
+    # (fork) 回收目录 / 存放处里的 junction 也按链接删; 库里的仍走目录那一支 (按挂载点拒绝).
+    is_link = disk_path.is_symlink() or (in_store(disk_path, library_root) and is_name_surrogate_dir(disk_path))
     if not is_link:
         resolved_refusal = _resolved_refusal(disk_path, library_root=library_root)
         if resolved_refusal is not None:
             logger.warning("delete refused", path=str(disk_path), reason=resolved_refusal)
             return DeleteOutcome(status="failed", error=resolved_refusal)
+
+    if is_link and in_store(disk_path, library_root):  # (fork)
+        try:
+            refused = "target is a mount point" if is_volume_mount(disk_path) else None
+        except OSError:
+            refused = "cannot read the link target"
+        if refused is not None:
+            logger.warning("delete refused", path=str(disk_path), reason=refused)
+            return DeleteOutcome(status="failed", error=f"{refused}: {disk_path}")
 
     store_problem = store_refusal(disk_path, library_root)
     if store_problem is not None:
@@ -151,13 +182,13 @@ def delete_target(path: Path, *, library_root: Path, batch: RecycleBatch | None 
             stored = fsops.remove(disk_path, library_root=library_root, batch=batch)
         elif disk_path.is_dir():
             if in_store(disk_path, library_root) and not get_journal().active:
-                _purge(disk_path, library_root=library_root, files=files)
+                _purge(disk_path, library_root=library_root, files=files, on_file=on_file)
             else:
                 _check_tree(disk_path)
                 trashed = _size_if_untracked(disk_path)
                 stored = fsops.remove_tree(disk_path, library_root=library_root, batch=batch)
         elif in_store(disk_path, library_root) and not get_journal().active:
-            _purge(disk_path, library_root=library_root, files=files)
+            _purge(disk_path, library_root=library_root, files=files, on_file=on_file)
         else:
             trashed = _size_if_untracked(disk_path)
             stored = fsops.remove(disk_path, library_root=library_root, batch=batch)
@@ -173,14 +204,32 @@ def _size_if_untracked(path: Path) -> int:
     return 0 if get_journal().active else tree_size(path)
 
 
-def _purge(path: Path, *, library_root: Path, files: list[DeletedFile]) -> None:
+def _purge(
+    path: Path, *, library_root: Path, files: list[DeletedFile], on_file: Callable[[], None] | None = None
+) -> None:
     """清理回收目录里的内容 (永久删除, 经 ``fsops.purge`` 记录); 释放空间按实际删掉的文件统计."""
 
     def remove_any(target: Path) -> None:
-        if target.is_dir() and not target.is_symlink():
-            _remove_tree(target, files)
+        if target.is_symlink():  # (fork) 先判链接: is_dir 会跟随目标 (可能是断开的网络位置)
+            _remove_file(target, files, on_file)
+        elif is_name_surrogate_dir(target):  # (fork) junction 只删链接本身, 不进目标
+            fsops.refuse_volume_mount(target)
+            if on_file is not None:
+                on_file()
+            target.rmdir()
+        elif target.is_dir():
+            _remove_tree(target, files, on_file)
         else:
-            _remove_file(target, files)
+            _remove_file(target, files, on_file)
+
+    def check_removable(target: Path) -> None:  # (fork, Q553)
+        if is_reparse(target):
+            fsops.refuse_mounts(target)
+        elif target.is_dir():
+            target_stat = target.lstat()
+            if _crosses_boundary(target_stat, dev=target.parent.lstat().st_dev):
+                raise _BoundaryRefusal(f"target is a mount point: {target}")
+            _check_contents(target, dev=target_stat.st_dev, links_ok=True)
 
     def remover(target: Path) -> None:
         # 链接只删链接本身 (顺着它进去删的是别处的内容).
@@ -188,11 +237,11 @@ def _purge(path: Path, *, library_root: Path, files: list[DeletedFile]) -> None:
             fsops.rmtree_nofollow(target)
         # 回收目录根下带清单的批次: 与自动清理同一套 (改名、先删内容、最后删清单), 中途失败仍能看到并重试.
         elif target.parent == library_root / TRASH_DIRNAME and read_manifest(target) is not None:
-            remove_batch(target, remove_any)
+            remove_batch(target, remove_any, check_child=check_removable)
         else:
             remove_any(target)
 
-    fsops.purge(path, library_root=library_root, reason="清理回收目录", remover=remover, record=False)
+    fsops.purge(path, library_root=library_root, reason="清理回收目录", remover=remover, record=False, on_entry=on_file)
 
 
 def _links(item: DeletedFile) -> int:
@@ -250,19 +299,27 @@ def _depth(path: Path) -> int:
     return len(path.parts)
 
 
-def _remove_file(path: Path, files: list[DeletedFile]) -> None:
+def _remove_file(path: Path, files: list[DeletedFile], on_file: Callable[[], None] | None = None) -> None:
+    stall.beat()  # (fork, Q425)
+    if on_file is not None:  # (fork)
+        on_file()
     st = path.lstat()
     path.unlink()
     files.append(DeletedFile(dev=st.st_dev, ino=st.st_ino, size=st.st_size, nlink=st.st_nlink))
 
 
-def _remove_tree(target: Path, files: list[DeletedFile]) -> None:
+def _remove_tree(target: Path, files: list[DeletedFile], on_file: Callable[[], None] | None = None) -> None:
     """删除目录内容后删除目录本身; 不跟随符号链接, 不跨越挂载点边界."""
     target_stat = target.lstat()
     parent_stat = target.parent.lstat()
+    # (fork) 用这一次 lstat 再判: 前面几次查询出错时链接可能落到这里, 顺着进去删的是别处的内容
+    if stat.S_ISLNK(target_stat.st_mode) or is_name_surrogate(target_stat):
+        raise _BoundaryRefusal(f"target is a link: {target}")
     if _crosses_boundary(target_stat, dev=parent_stat.st_dev):
         raise _BoundaryRefusal(f"target is a mount point: {target}")
-    _remove_contents(target, dev=target_stat.st_dev, files=files)
+    # (fork, Q553) 先整棵过一遍: 里面有挂载点时一个也不删, 不会删到一半停下
+    _check_contents(target, dev=target_stat.st_dev, links_ok=True)
+    _remove_contents(target, dev=target_stat.st_dev, files=files, on_file=on_file)
     target.rmdir()
 
 
@@ -270,40 +327,57 @@ def _check_tree(target: Path) -> None:
     """``_remove_tree`` 的只读版: 同样的边界判定, 不删任何东西 (测试模式整目录改名前先过一遍)."""
     target_stat = target.lstat()
     parent_stat = target.parent.lstat()
+    # (fork) 用这一次 lstat 再判: 前面几次查询出错时链接可能落到这里, 顺着进去删的是别处的内容
+    if stat.S_ISLNK(target_stat.st_mode) or is_name_surrogate(target_stat):
+        raise _BoundaryRefusal(f"target is a link: {target}")
     if _crosses_boundary(target_stat, dev=parent_stat.st_dev):
         raise _BoundaryRefusal(f"target is a mount point: {target}")
     _check_contents(target, dev=target_stat.st_dev)
 
 
-def _check_contents(directory: Path, *, dev: int) -> None:
+def _check_contents(directory: Path, *, dev: int, links_ok: bool = False) -> None:
     with os.scandir(directory) as entries:
         for entry in entries:
             path = Path(entry.path)
             entry_stat = path.lstat()
             if not stat.S_ISDIR(entry_stat.st_mode):
                 continue
+            # (fork, Q553) ``links_ok``: 与删除同一口径, 目录链接只删链接本身 (卷挂载点除外)
+            if links_ok and is_name_surrogate(entry_stat):
+                fsops.refuse_volume_mount(path)
+                continue
             if entry.name in RESERVED_DIRNAMES:
                 raise _BoundaryRefusal(f"refuse to delete reserved subtree: {path}")
             if _crosses_boundary(entry_stat, dev=dev):
                 raise _BoundaryRefusal(f"mount boundary crossed: {path}")
-            _check_contents(path, dev=dev)
+            _check_contents(path, dev=dev, links_ok=links_ok)
 
 
-def _remove_contents(directory: Path, *, dev: int, files: list[DeletedFile]) -> None:
+def _remove_contents(
+    directory: Path, *, dev: int, files: list[DeletedFile], on_file: Callable[[], None] | None = None
+) -> None:
     with os.scandir(directory) as entries:
         for entry in entries:
+            stall.beat()  # (fork, Q425)
+            if on_file is not None:  # (fork)
+                on_file()
             path = Path(entry.path)
             # 真正的文件查询: 目录枚举顺带给出的统计在 Windows 上不含设备 / 文件编号 / 链接数.
             entry_stat = path.lstat()
             if stat.S_ISLNK(entry_stat.st_mode):
                 path.unlink()
                 continue
+            # (fork) junction 只删链接本身, 不进目标. 用上面那次 lstat 判: 再查一次出错会让它落进递归那一支
+            if stat.S_ISDIR(entry_stat.st_mode) and is_name_surrogate(entry_stat):
+                fsops.refuse_volume_mount(path)
+                path.rmdir()
+                continue
             if stat.S_ISDIR(entry_stat.st_mode):
                 if entry.name in RESERVED_DIRNAMES:
                     raise _BoundaryRefusal(f"refuse to delete reserved subtree: {path}")
                 if _crosses_boundary(entry_stat, dev=dev):
                     raise _BoundaryRefusal(f"mount boundary crossed: {path}")
-                _remove_contents(path, dev=dev, files=files)
+                _remove_contents(path, dev=dev, files=files, on_file=on_file)
                 path.rmdir()
                 continue
             path.unlink()

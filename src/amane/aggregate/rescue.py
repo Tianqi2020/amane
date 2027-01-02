@@ -34,7 +34,15 @@ from ..enums import ActorGender, MetadataField, SiteName
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
 from ..rescue_permanent import permanent_failure_reason
 from ..utils.text import strip_promo_boilerplate
-from .actor_merge import ActorEntity, ExtraCostar, gender_key, person_keys, site_group
+from .actor_merge import (
+    CORROBORATE_ONLY_SITES,
+    ActorEntity,
+    ExtraCostar,
+    corroborate_only,
+    gender_key,
+    person_keys,
+    site_group,
+)
 from .identity import (
     AUTHORITATIVE_SITES,
     DATE_AGREE_DAYS,
@@ -58,8 +66,9 @@ from .identity import (
     title_leads,
 )
 from .models import AggregatedMetadata
+from .name_strength import is_short_kana
 from .reconcile import norm_text
-from .stale import is_identity_marked
+from .stale import IDENTITY_MARK, is_identity_marked
 
 MIN_AGREE_DIMENSIONS = 2
 """兜底结果至少要在这么多个维度上与参照一致才算同一片."""
@@ -403,8 +412,6 @@ def _without_date_conflict(pair: PairComparison) -> PairComparison:
 
 def _short_names_of(ref_actors: Iterable[str], own_actors: Iterable[str]) -> bool:
     """参照名单里的每个人都只写了名 (短假名, 不超过 3 字), 并且各是对方名单里某人全名的一部分 (「ひなの」对「香椎ひなの」): 写的是同一批人, 只是没写姓."""
-    from .actor_dup import is_short_kana  # actor_dup 引用 actor_merge, 延迟导入避免循环
-
     refs = list(ref_actors)
     owns = list(own_actors)
     return bool(refs) and all(is_short_kana(r) and any(r in o and r != o for o in owns) for r in refs)
@@ -471,9 +478,7 @@ def _majority_excludes(pairs: Sequence[tuple[SiteView, PairComparison]]) -> bool
     return False
 
 
-def _reissue_date_refs(
-    view: SiteView, pairs: Sequence[tuple[SiteView, PairComparison]], known_male: Collection[str]
-) -> frozenset[str]:
+def _reissue_date_refs(view: SiteView, pairs: Sequence[tuple[SiteView, PairComparison]]) -> frozenset[str]:
     """日期冲突、但参照的日期都比兜底来源的晚、而别的独立站点组 (至少两个) 与兜底来源的日期一致: 这个参照是再发 / 再贩日期 (同片不同发行)."""
     if not view.dates:
         return frozenset()
@@ -549,6 +554,14 @@ def _same_film(a: SiteView, b: SiteView, known_male: Collection[str]) -> bool:
     return bool(pair.agree) and pair.relation is not Relation.DIFFERENT
 
 
+_TITLE_HOURS = re.compile(r"全\s*([0-9０-９]{1,2})\s*時間")
+
+
+def _runtime_from_title(view: SiteView) -> bool:
+    found = _TITLE_HOURS.search(view.title_text or "")
+    return bool(found) and view.runtime == int(found.group(1)) * 60
+
+
 def judge_rescue(
     site: str,
     meta: MediaMetadata,
@@ -572,7 +585,7 @@ def judge_rescue(
         return RescueVerdict(site, accepted=False, reason=RescueReason.NO_REFERENCE)
     view = _non_male_view(views[0], known_male)
     all_pairs = [(ref, compare_views(_non_male_view(ref, known_male), view)) for ref in references]
-    reissue = _reissue_date_refs(view, all_pairs, known_male)
+    reissue = _reissue_date_refs(view, all_pairs)
     softened: dict[str, list[str]] = {}
     adjusted: list[tuple[SiteView, PairComparison]] = []
     for ref, pair in all_pairs:
@@ -618,6 +631,14 @@ def judge_rescue(
             withhold_dates=True,
             reissue=True,
         )
+    # (fork, Q325) 唯一冲突是片长, 而这一页的片长正是片名里写的总时数 (「全4時間」→240), 标题与日期都对得上: 是站点照片名填的, 不算冲突.
+    if (
+        conflict == (Dimension.RUNTIME,)
+        and {Dimension.TITLE, Dimension.DATE} <= set(agree)
+        and _runtime_from_title(views[0])
+    ):
+        softened.setdefault(site, []).append("runtime:title_hours")
+        conflict = ()
     soft: tuple[Dimension, ...] = ()
     if conflict == (Dimension.ACTORS,):
         # 只有演员不一致: 其余维度 (日期 / 片长 / 标题 / 片商) 有足够多项正面一致时不排除, 演员名单只是旁证 (HUNTA-010: 参照只列了一个人; 素人 / 官方短名).
@@ -843,9 +864,16 @@ def written_raw(raw: Mapping[str, Mapping[str, Any]]) -> dict[str, dict[str, Any
     return {
         key: dict(snapshot)
         for key, snapshot in raw.items()
-        if key.split(":", 1)[0] != "local_nfo"
-        and not (is_identity_marked(snapshot) and snapshot["_identity"].get("state") != "held")
+        if key.split(":", 1)[0] != "local_nfo" and not _marked_not_held(snapshot)
     }
+
+
+def _marked_not_held(snapshot: Mapping[str, Any]) -> bool:
+    """带有效身份标记且不是「身份未定」(held) 的快照; 标记不是字典 (坏数据) 的按被排除处理."""
+    if not is_identity_marked(snapshot):
+        return False
+    mark = snapshot[IDENTITY_MARK]
+    return not (isinstance(mark, Mapping) and mark.get("state") == "held")
 
 
 def evidence_raw(
@@ -869,7 +897,7 @@ def evidence_raw(
     wanted = str(field) if field is not None else None
     out: dict[str, dict[str, Any]] = {}
     for key, snapshot in raw.items():
-        if is_identity_marked(snapshot) and snapshot["_identity"].get("state") != "held":
+        if _marked_not_held(snapshot):
             continue  # 被排除 (另一部片) 的快照不当证据; 身份未定 (held) 的仍参与旧 NFO 比对, 让「是不是这部」照常交给裁决
         if not is_rescue_snapshot(key, snapshot, rescue_ids):
             out[key] = dict(snapshot)
@@ -1092,7 +1120,7 @@ class ScalarStatus(StrEnum):
     DISAGREED = "disagreed"
     """两个以上来源给了值但没有两个一致: 取 ``rescue_routes`` 里最靠前的; 或多数一致的那一组与别的来源矛盾."""
     UNCHECKED = "unchecked"
-    """不做一致判断的字段 (标签词汇各站不同): 取最靠前的."""
+    """标签有一致的来源组时不提示组外的分歧 (各站词汇不同)."""
 
 
 @dataclass(frozen=True)
@@ -1128,8 +1156,9 @@ def choose_scalar(name: MetadataField, values: Sequence[tuple[str, Any]]) -> Sca
     if name is MetadataField.TAGS:
         best = max(clusters, key=len)
         if len(best) < 2:
-            return ScalarChoice(ScalarStatus.UNCHECKED, keys, (keys[0],), shown)
-        # 标签不提示分歧, 但采用值与记录的来源要对得上: 采用一致组的第一个, 来源记整组.
+            # (fork) 没有两个来源一致: 取最靠前的 (来源顺序清单 A-09), 同别的字段一样记分歧
+            return ScalarChoice(ScalarStatus.DISAGREED, keys, (keys[0],), shown)
+        # 有一致的组时标签不提示分歧, 但采用值与记录的来源要对得上: 采用一致组的第一个, 来源记整组.
         chosen = best[0]
         return ScalarChoice(ScalarStatus.UNCHECKED, (chosen, *(k for k in keys if k != chosen)), tuple(best), shown)
     best = max(clusters, key=len)  # max 取第一个最大, 即靠前的那组
@@ -1166,12 +1195,28 @@ def consensus_actors(
     given = [(key, non_male_actors(actors)) for key, actors in lists]
     given = [(key, actors) for key, actors in given if actors]
     sources = tuple(key for key, _ in given)
-    if not given:
+    strong = [(key, actors) for key, actors in given if not corroborate_only(key)]  # (fork)
+    if not strong:
         return ActorConsensus([], sources)
-    if len(given) == 1:
-        key, actors = given[0]
-        return ActorConsensus([(a, (key,)) for a in actors], sources, single=True)
     keys_of = person_keys(identity or {})
+    if len(strong) == 1:
+        # (fork) 佐证站只给这份名单里的人加来源, 不缩小也不扩大名单
+        key, actors = strong[0]
+        adopted: list[tuple[FilmActor, tuple[str, ...]]] = [
+            (
+                a,
+                (
+                    key,
+                    *(
+                        other
+                        for other, listed in given
+                        if corroborate_only(other) and any(keys_of(a.name) & keys_of(b.name) for b in listed)
+                    ),
+                ),
+            )
+            for a in actors
+        ]
+        return ActorConsensus(adopted, sources, single=all(len(keys) == 1 for _, keys in adopted))
     seen: list[tuple[FilmActor, list[str], set[str]]] = []
     for key, actors in given:
         for item in actors:
@@ -1236,7 +1281,8 @@ class CostarReason(StrEnum):
     PAGE_UNMATCHED = "page_unmatched"
     """``PENDING``: 演员页列了本片, 但认不出那一条是不是本片 (``aggregate/page_film.py``), 不自动补."""
     PAGE_UNMATCHED_LISTED = "page_unmatched_listed"
-    """``PENDING``: 同上, 而她当初凭资料页补进了名单: 不自动撤下, 仍在名单里, 由用户定."""
+    """``PENDING``: 她当初凭资料页补进了名单, 这次认不出那一条是不是本片、或有反证 (依据里写明哪一条)、或本片早于她最早的作品:
+    (fork, Q517、Q567) 撤下, 由用户定 (采纳 = 补回). 重算时仍认她原在名单上 (``db/repos/costars.page_listed``)."""
     LIST_BACKED = "list_backed"
     """``ADOPTED``: 同一份名单过半已由本人资料页证实, 整份采用 (她自己的作品表没列本片)."""
     MIRROR_UNCHECKED = "mirror_unchecked"
@@ -1325,6 +1371,9 @@ SINGLE_SOURCE_ADOPTIONS = frozenset(
 REFERENCE_ONLY_GROUPS = frozenset({"javlibrary"})
 """(fork) 只作参考的站点组: 单独列出一个人不构成补进名单的来源 (``CostarReason.REFERENCE_ONLY``); 别的站点组也列了才算数."""
 
+NOT_ENOUGH_ALONE_GROUPS = REFERENCE_ONLY_GROUPS | CORROBORATE_ONLY_SITES
+"""(fork) 单独列出一个人不能把她补进名单的站点组: 参考站与出演者只作佐证的站 (清单 A-39)."""
+
 _KANA = re.compile(r"^[\u3040-\u309f\u30a0-\u30ffー]+$")
 _CJK = re.compile(r"^[\u3400-\u9fff]+$")
 _LATIN_WORD = re.compile(r"^[A-Za-z][A-Za-z'.-]*$")
@@ -1365,7 +1414,7 @@ def judge_costar(
     身份定不下 (同名多人、或站点结果身份核对不通过) 优先于来源数. 身份核对为 ``CONFIRMED`` 时, 演员页作品列表 (``confirmed_by``,
     站名) 里有本片的那些站, 只要不属于已列了他的站点组, 就多算一个独立来源: 一个站点组列了、另一个站的演员页也有本片, 即补入.
 
-    (fork) 单一来源补入 (``PROFILE_BACKED``) 三条限制: 只有 JavLibrary 列了不算 (``REFERENCE_ONLY``, 它的演员栏只作参考); 名字很短的
+    (fork) 单一来源补入 (``PROFILE_BACKED``) 三条限制: 只有 JavLibrary 或 HMV 列了不算 (``REFERENCE_ONLY``, 前者的演员栏只作参考, 后者只作佐证); 名字很短的
     (``SHORT_NAME``, 素人常见短名会挂到同名职业演员上) 进待审; 个人级信号 ``ts_signal`` (名字标记 / 来源演员标记 / 演员库变性者标记) 为真时一律不自动补
     (``TS_SIGNAL``, 用户采纳的除外); 片级信号 ``ts_film`` (本片是变性题材) 只挡单一来源补入, 两个站点组都列了、或身份核对确认的不受它影响.
 
@@ -1403,7 +1452,7 @@ def judge_costar(
     if (known or unbacked) and extra.groups:
         if ts_film:
             return CostarStatus.PENDING, CostarReason.TS_SIGNAL
-        if set(extra.groups) <= REFERENCE_ONLY_GROUPS:
+        if set(extra.groups) <= NOT_ENOUGH_ALONE_GROUPS:
             return CostarStatus.PENDING, CostarReason.REFERENCE_ONLY
         if not empty_cast and identity is not CostarIdentity.CONFIRMED and is_short_costar_name(extra.actor.name):
             if identity is CostarIdentity.PROFILED:

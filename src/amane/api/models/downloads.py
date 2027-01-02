@@ -68,7 +68,8 @@ class DownloadItem(DownloadBrief):
 
 class DownloadForumInfo(BaseModel):
     enabled: bool = Field(description="论坛总开关 (定时任务也受它控制)")
-    cron: str = Field(description="定时搜索的 cron (UTC)")
+    cron: str = Field(description="定时搜索的 cron")
+    cron_local: bool = Field(description="cron 按本机时间写; 否则按 UTC")
     next_auto_run: datetime | None = Field(default=None, description="下次定时任务时间; 总开关关着为空")
     running: bool = Field(description="有论坛任务在排队或运行")
     login_state: str = Field(description="论坛登录状态 (logged_in / logged_out / needs_verify / unknown)")
@@ -100,7 +101,7 @@ class DownloadStartRequest(BaseModel):
 class DownloadActionResult(BaseModel):
     number: str
     result: str = Field(
-        description="added / already / in_library (片库里已有视频, 用弃置) / canceled / not_active / scheduled / listed"
+        description="added / already / in_library (片库里已有视频, 用弃置) / archived (弃置了且 115 上有存档, 用撤销弃置) / on_cloud (没弃置, 115 上有视频或压缩包) / canceled / not_active / scheduled / listed"
     )
 
 
@@ -113,4 +114,8 @@ class DownloadByNumberResponse(BaseModel):
     number: str
     discarded: bool
     in_library: bool
+    archived: bool = Field(default=False, description="弃置了且 115 上有存档: 算已拥有, 不能加入下载 (用撤销弃置取回)")
+    cloud_only: bool = Field(
+        default=False, description="没弃置, 库里没有视频而 115 上有视频或压缩包: 算已拥有, 不能加入下载"
+    )
     download: DownloadBrief | None = None

@@ -20,6 +20,9 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from ..aggregate.edition_decision import DEFAULT_TOLERANCE, EditionTolerance
+from ..aggregate.rescue import RescueReason
+from ..aggregate.stale import IDENTITY_MARK
 from ..crawlers.cast_names import clean_cast_names
 from ..db.models import TaskGroupKind, TaskType
 from ..lineage import append_only as ao
@@ -43,14 +46,15 @@ ADOPT_PRIORITY = -1
 """自动采用排在用户手动提交的任务之后."""
 
 
-def adopt_payload(meta: Metadata) -> ScrapePayload:
-    """采用一部片的重算结果: 来源库快照、不请求、不调模型 (``offline``), 不整理."""
+def adopt_payload(meta: Metadata, run_id: str | None = None) -> ScrapePayload:
+    """采用一部片的重算结果: 来源库快照、不请求、不调模型 (``offline``), 不整理. ``run_id`` (Q336) 是来自哪次重算."""
     return ScrapePayload(
         number=meta.number,
         content_type=meta.content_type,
         variant=meta.variant or "",
         offline=True,
         no_organize=True,
+        adopt_run_id=run_id,
     )
 
 
@@ -67,21 +71,40 @@ def _withdrawn(key: str, sites: Mapping[str, Any]) -> bool:
 
     本次判定按站名记 (盖住它的各语言键); 只记在 ``not_aggregated`` 里的是这次没重取也没重判的旧快照, 按完整键."""
     own = sites.get(key) or {}
+    if own.get("remaster_dropped"):  # (fork, Q559) 另一版重制的链接和编号本来就不记
+        return True
     if own.get("identity") or own.get("demoted") or own.get("not_aggregated") == "identity:excluded":
         return True
     whole = sites.get(key.split(":", 1)[0]) or {}
     return not own.get("not_aggregated") and bool(whole.get("identity") or whole.get("demoted"))
 
 
-def lost_refs(detail: Mapping[str, Any], changed: Collection[str], sites: Mapping[str, Any]) -> list[str]:
-    """(fork) 链接 / 站内编号少了键、而那个键没有被身份排除或降级的字段: 同样不自动采用."""
+def _only_unverified(key: str, sites: Mapping[str, Any], raw: Mapping[str, Any]) -> bool:
+    """(fork, Q558) 这个键被排除只是因为兜底结果没核实 (``rescue_unsure``: 一致的维度不够, 没有冲突). 本次判定给了理由的以本次为准,
+    没重判的 (离线重算不放行这类标记) 看快照上的标记."""
+    own = sites.get(key) or sites.get(key.split(":", 1)[0]) or {}
+    mark = own.get("identity")
+    if not mark:
+        snapshot = raw.get(key)
+        mark = snapshot.get(IDENTITY_MARK) if isinstance(snapshot, Mapping) else None
+    return isinstance(mark, Mapping) and mark.get("reason") == str(RescueReason.UNSURE)
+
+
+def lost_refs(
+    detail: Mapping[str, Any],
+    changed: Collection[str],
+    sites: Mapping[str, Any],
+    raw: Mapping[str, Any] | None = None,
+) -> list[str]:
+    """(fork) 链接 / 站内编号少了键、而那个键没有被身份排除或降级的字段: 同样不自动采用. ``raw`` 是影片的原始快照:
+    只因没核实被排除的站 (``_only_unverified``) 不算被排除, 删它的链接也留给人看 (Q558)."""
     out = []
     for name in ("external_ids", "source_urls"):
         diff = detail.get(name)
         if name not in changed or not isinstance(diff, Mapping):
             continue
         missing = set(diff.get("stored") or {}) - set(diff.get("candidate") or {})
-        if not all(_withdrawn(key, sites) for key in missing):
+        if not all(_withdrawn(key, sites) and not _only_unverified(key, sites, raw or {}) for key in missing):
             out.append(name)
     return out
 
@@ -124,6 +147,7 @@ async def queue_rule_rerun(
     changes: Sequence[RuleChange] = RULE_CHANGES,
     *,
     sources: SourcesStore | None = None,
+    edition_tolerance: EditionTolerance = DEFAULT_TOLERANCE,
 ) -> int | None:
     """有还没重跑过的影片登记时排一次全库离线重算 (带自动采用), 返回任务 id; 没排返回 ``None``.
     都标了 ``affected_only`` 时只算受影响的片 (``rule_targets.py``), 一部都没有也照排: 记完成、排补取都跟在它后面."""
@@ -140,7 +164,11 @@ async def queue_rule_rerun(
     # (fork) 全是「只算受影响的片」的登记时缩小范围 (现查; 空范围也照样排, 跑完才走得到补取与记完成)
     marked = {c.id for c in changes if c.affected_only}
     narrowed = all(rule_id in marked for rule_id in pending)
-    ids = sorted(await movie_targets(pending, repo, store, sources)) if narrowed else []
+    ids = (
+        sorted(await movie_targets(pending, repo, store, sources, edition_tolerance=edition_tolerance))
+        if narrowed
+        else []
+    )
     params: dict[str, object] = {"source": "rule_rerun", "rule_changes": len(pending)}
     if narrowed:
         params["affected_films"] = len(ids)
@@ -218,21 +246,21 @@ async def adopt_followups(
             if agreed := unpacked.get("agreed_cast"):
                 single = await repo.single_source_costar_names(metadata_id)
                 expected += superseded_costars(detail, agreed, single)
+        meta = await repo.get_metadata(metadata_id)
         if (
-            lost_refs(detail, changed, unpacked.get("sites") or {})
+            lost_refs(detail, changed, unpacked.get("sites") or {}, meta.raw if meta is not None else None)
             or lost_fields(detail, changed)
             or (hold_fewer_actors and fewer_actors(detail, changed, expected))
         ):
             held.append(metadata_id)
             continue
-        meta = await repo.get_metadata(metadata_id)
         if meta is None:
             continue
         followups.append(
             FollowupTask(
                 key=f"adopt:{metadata_id}",
                 task_type=TaskType.SCRAPE,
-                payload=adopt_payload(meta).model_dump(mode="json"),
+                payload=adopt_payload(meta, run_id).model_dump(mode="json"),
                 priority=ADOPT_PRIORITY,
             )
         )

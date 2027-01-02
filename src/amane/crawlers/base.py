@@ -20,12 +20,12 @@ from ..net.site_session import (
 )
 from ..plugins.models import SourceCapability, SourceDescriptor, SourceTrait
 from . import number_routing
-from .editions import tight_runtime
+from .editions import strip_edition_markers, tight_runtime
 from .hint import release_years
 from .http import HttpClient, capture_detail, page_rewinder
 from .login_form import LoginForm
 from .login_probe import LoginProbe
-from .parsing import select_number_index
+from .parsing import is_listed_number
 from .same_number import (
     Candidate,
     hint_supports,
@@ -248,7 +248,7 @@ class Crawler(ABC):
     picks_by_file_evidence: ClassVar[bool] = False
     #: (fork) 数据来自本机镜像, 重新请求不走网络 (r18dev): 缓存模式下没按文件时长挑过的快照一律重新挑一次 (之后记号在, 不再重复).
     local_mirror: ClassVar[bool] = False
-    #: 同号有多个条目时最多抓几个详情页来比.
+    #: 同号有多个条目时抓几个详情页来比; (fork) 这几个里没有片长吻合的才接着往后抓.
     SAME_NUMBER_PROBE_LIMIT: ClassVar[int] = 4
 
     @classmethod
@@ -341,14 +341,26 @@ class Crawler(ABC):
         self.logger.info("search hit", number=number, url=url, language=lang)
 
         # 只截详情阶段; 页面并入调用方在外层开的 ``collect_details()`` (没有外层则丢弃), 不挂在 crawler 实例上 (实例并发共用).
-        with capture_detail():
+        with capture_detail() as capture:
             result = await self._scrape_hit(url, options)
+        # (fork) 检索只给一条也可能是别的作品: 详情页番号不符按未命中 (与按已知地址、按文件证据两条路径同一口径)
+        if result is not None and not self._matches_number(result, query):
+            capture.pages.clear()
+            self.logger.warning("number mismatch", wanted=number, found=result.number, url=url)
+            return None
         elapsed = round(time.monotonic() - t0, 2)
         if result is None:
-            self.logger.warning("scrape failed", number=number, url=url, duration_s=elapsed)
+            # (fork, Q492) 走到这里是详情页取到了但没解析出内容; 查无与请求失败另有记录
+            self.logger.warning(
+                "scrape failed", number=number, url=url, duration_s=elapsed, reason="detail page yielded nothing"
+            )
         else:
             self.logger.info("scrape ok", number=number, title=result.title, duration_s=elapsed)
         return result
+
+    def _matches_number(self, result: MediaMetadata, query: SearchQuery) -> bool:
+        """(fork) 详情页自报的番号是否就是要找的. 站内番号写法特殊的来源覆盖它."""
+        return is_listed_number(result.number, query.number)
 
     async def _scrape_hit(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:
         """(fork) 经搜索命中的详情页. 默认同 ``_scrape``; 页面取不到番号不代表查无此片的来源覆盖它, 抛暂时失败."""
@@ -361,27 +373,36 @@ class Crawler(ABC):
     async def _fetch_by_evidence(
         self, urls: list[str], query: SearchQuery, options: FetchOptions | None
     ) -> MediaMetadata | None:
-        """同号有多个条目: 各抓详情页 (至多 ``SAME_NUMBER_PROBE_LIMIT`` 个), 按文件时长、文件名 / 目录名线索挑那一部.
+        """同号有多个条目: 各抓详情页 (``SAME_NUMBER_PROBE_LIMIT`` 个, 没有片长吻合的接着抓), 按文件时长、文件名 / 目录名线索挑那一部.
         挑不出 (不同的片、证据不够) 时登记同号未定并返回 ``None`` (这一来源这次不写入); 都是同一部片或无从比对时取站内排第一的."""
         assert query.file_duration is not None
         fd = query.file_duration
         pages: dict[str, MediaMetadata] = {}
         broken: BrokenDetailError | None = None  # (fork)
-        for url in urls[: self.SAME_NUMBER_PROBE_LIMIT]:
+        skipped: dict[str, int] = {}  # (fork, Q492) 没用上的条目按原因计数
+        for index, url in enumerate(urls):
+            # (fork, Q374) 到上限时还没有片长与文件吻合的条目就接着抓: 对的那部可能排在后面
+            if index >= self.SAME_NUMBER_PROBE_LIMIT and any(fd.matches(p.runtime) is True for p in pages.values()):
+                break
             with capture_detail():
                 try:
                     page = await self._scrape_hit(url, options)
                 except BrokenDetailError as exc:  # (fork) 某一条长期残缺时, 别的条目照样能用
                     broken = exc
+                    skipped["broken detail page"] = skipped.get("broken detail page", 0) + 1
                     continue
                 except SourceError as exc:
                     if exc.reason is FailureReason.NOT_FOUND:
+                        skipped["not found"] = skipped.get("not found", 0) + 1
                         continue
                     raise
-            if page is not None and select_number_index([page.number], query.number) is not None:
+            if page is not None and self._matches_number(page, query):
                 pages[url] = page
+            else:
+                why = "detail page yielded nothing" if page is None else "number mismatch"
+                skipped[why] = skipped.get(why, 0) + 1
         if not pages:
-            self.logger.warning("scrape failed", number=query.number, url=urls[0])
+            self.logger.warning("scrape failed", number=query.number, url=urls[0], reason=skipped)
             if broken is not None:
                 raise broken
             return None
@@ -395,6 +416,7 @@ class Crawler(ABC):
                 path_clue=path_clue(page, path_text),
                 hint_match=hint_supports(page, query.hint),
                 year_clue=year_clue(years, query.file_path),
+                title=norm_text(strip_edition_markers(page.title)),  # (fork, Q566)
                 detail=f"{url} / {page.studio or '-'} / {page.release or '-'} / {page.runtime or '-'} 分 / {page.title or '-'}",
             )
             for url, page in pages.items()
@@ -432,7 +454,7 @@ class Crawler(ABC):
                     capture.pages.clear()  # 弃用的旧地址不是这部片的原文
                     return None
                 raise
-            if result is None or select_number_index([result.number], query.number) is None:
+            if result is None or not self._matches_number(result, query):
                 self.logger.info("known detail url mismatch, falling back to search", number=query.number, url=known)
                 capture.pages.clear()
                 return None

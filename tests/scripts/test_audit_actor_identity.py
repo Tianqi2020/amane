@@ -10,6 +10,7 @@ import pytest
 from scripts import audit_actor_identity as audit
 
 from ..schema_template import copy_schema
+from .gate import GATE, connect
 
 _NOW = "2026-12-01 00:00:00"
 
@@ -45,7 +46,7 @@ def _add_film(
 def _db(tmp_path: Path) -> Path:
     db = tmp_path / "amane.db"
     copy_schema(db)
-    with sqlite3.connect(db) as con:
+    with connect(db) as con:
         # 1: つぼみ 型 (minnano 页面是别人, 存档里没有作品列表, 名字孤立, 与另外两站冲突).
         _add_actor(
             con,
@@ -99,7 +100,7 @@ def _rows(path: Path) -> list[list[str]]:
 
 
 def _bytes(db: Path) -> bytes:
-    with sqlite3.connect(db) as con:
+    with connect(db) as con:
         con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     return db.read_bytes()
 
@@ -123,7 +124,7 @@ def test_alias_from_unvouched_page_is_only_listed_for_review(tmp_path: Path) -> 
     """来源页面只是主名没佐证 (没有作品证据): 列为待核实别名、给「人工确认」, 不给删除建议, 也不进修正."""
     db = tmp_path / "amane.db"
     copy_schema(db)
-    with sqlite3.connect(db) as con:
+    with connect(db) as con:
         _add_actor(con, 8, "庚", raw={"sougouwiki": {"name": "辛", "aliases": ["壬"], "birthday": "1990-01-01"}})
         _add_alias(con, 8, "壬")
         con.commit()
@@ -157,14 +158,14 @@ def test_apply_deletes_only_what_was_asked_and_is_repeatable(tmp_path: Path) -> 
     out = tmp_path / "out"
 
     # 疑似错人与同片共演都需要显式打开, 单独 --apply 什么也不动.
-    audit.main(["--db", str(db), "--out-dir", str(out), "--apply"])
-    with sqlite3.connect(db) as con:
+    audit.main(["--db", str(db), "--out-dir", str(out), "--apply", *GATE])
+    with connect(db) as con:
         assert con.execute("SELECT count(*) FROM actor_aliases").fetchone()[0] == 4
         assert con.execute("SELECT birthday FROM actors WHERE id = 1").fetchone() == ("1993-11-11",)
 
     for _ in range(2):
-        audit.main(["--db", str(db), "--out-dir", str(out), "--apply", "--include-suspect", "--include-pairs"])
-        with sqlite3.connect(db) as con:
+        audit.main(["--db", str(db), "--out-dir", str(out), "--apply", "--include-suspect", "--include-pairs", *GATE])
+        with connect(db) as con:
             assert con.execute("SELECT name FROM actor_aliases ORDER BY actor_id").fetchall() == [("丁",), ("己",)]
             kinds = con.execute("SELECT kind, target FROM actor_corrections ORDER BY id").fetchall()
             assert ("alias", "吉瀬晴美") in kinds and ("field", "birthday") in kinds
@@ -184,25 +185,25 @@ def test_apply_deletes_only_what_was_asked_and_is_repeatable(tmp_path: Path) -> 
 
 def test_locked_fields_are_not_touched(tmp_path: Path) -> None:
     db = _db(tmp_path)
-    with sqlite3.connect(db) as con:
+    with connect(db) as con:
         con.execute("UPDATE actors SET locked_fields = ? WHERE id = 1", (json.dumps(["birthday", "aliases"]),))
-    audit.main(["--db", str(db), "--out-dir", str(tmp_path / "o"), "--apply", "--include-suspect"])
-    with sqlite3.connect(db) as con:
+    audit.main(["--db", str(db), "--out-dir", str(tmp_path / "o"), "--apply", "--include-suspect", *GATE])
+    with connect(db) as con:
         assert con.execute("SELECT birthday FROM actors WHERE id = 1").fetchone() == ("1993-11-11",)
         assert ("吉瀬晴美",) in con.execute("SELECT name FROM actor_aliases WHERE actor_id = 1").fetchall()
 
 
 def _batch(db: Path) -> str:
-    with sqlite3.connect(db) as con:
+    with connect(db) as con:
         return con.execute("SELECT batch_id FROM actor_corrections ORDER BY id LIMIT 1").fetchone()[0]
 
 
 def test_revert_restores_aliases_and_fields(tmp_path: Path) -> None:
     db = _db(tmp_path)
     out = tmp_path / "o"
-    audit.main(["--db", str(db), "--out-dir", str(out), "--apply", "--include-suspect", "--include-pairs"])
-    audit.main(["--db", str(db), "--out-dir", str(out), "--revert", "--batch", _batch(db)])
-    with sqlite3.connect(db) as con:
+    audit.main(["--db", str(db), "--out-dir", str(out), "--apply", "--include-suspect", "--include-pairs", *GATE])
+    audit.main(["--db", str(db), "--out-dir", str(out), "--revert", "--batch", _batch(db), *GATE])
+    with connect(db) as con:
         assert sorted(r[0] for r in con.execute("SELECT name FROM actor_aliases")) == sorted(
             ["丁", "乙", "己", "吉瀬晴美"]
         )
@@ -214,11 +215,35 @@ def test_revert_skips_values_changed_since(tmp_path: Path, capsys: pytest.Captur
     """还原前当前值已不是当时写入的值 (之后又被改过): 跳过并报告, 不覆盖."""
     db = _db(tmp_path)
     out = tmp_path / "o"
-    audit.main(["--db", str(db), "--out-dir", str(out), "--apply", "--include-suspect"])
-    with sqlite3.connect(db) as con:
+    audit.main(["--db", str(db), "--out-dir", str(out), "--apply", "--include-suspect", *GATE])
+    with connect(db) as con:
         con.execute("UPDATE actors SET birthday = '2001-01-01' WHERE id = 1")
-    audit.main(["--db", str(db), "--out-dir", str(out), "--revert", "--batch", _batch(db)])
-    with sqlite3.connect(db) as con:
+    audit.main(["--db", str(db), "--out-dir", str(out), "--revert", "--batch", _batch(db), *GATE])
+    with connect(db) as con:
         assert con.execute("SELECT birthday FROM actors WHERE id = 1").fetchone() == ("2001-01-01",)
         assert ("吉瀬晴美",) in con.execute("SELECT name FROM actor_aliases WHERE actor_id = 1").fetchall()
     assert "当前值已不是当时写入的值" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("action", [["--apply", "--include-suspect"], ["--revert", "--batch", "x"]])
+def test_writing_needs_operator_and_approval(tmp_path: Path, action: list[str]) -> None:
+    db = _db(tmp_path)
+    before = _bytes(db)
+    args = ["--db", str(db), "--out-dir", str(tmp_path / "o"), *action]
+    for extra in ([], GATE[:2], GATE[2:]):
+        with pytest.raises(SystemExit):
+            audit.main([*args, *extra])
+    assert _bytes(db) == before
+    assert not (tmp_path / "backups").exists() and not (tmp_path / "o").exists()
+
+
+def test_apply_backs_up_and_records_the_operator(tmp_path: Path) -> None:
+    db = _db(tmp_path)
+    audit.main(["--db", str(db), "--out-dir", str(tmp_path / "o"), "--apply", *GATE])
+    assert len(list((tmp_path / "backups").glob("amane.db.pre-migrate-script-*.bak"))) == 1
+    with connect(db) as con:
+        rows = con.execute("SELECT operator, path, status, approval FROM operation_log").fetchall()
+    [(operator, path, status, approval)] = rows
+    assert (operator, status, approval) == ("api:测试", 200, "测试用的同意原话")
+    assert path.startswith("scripts/audit_actor_identity.py --apply [完成; 备份 amane.db.pre-migrate-script-")
+    assert "批次 " in path

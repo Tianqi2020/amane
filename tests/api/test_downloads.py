@@ -11,7 +11,7 @@ from amane.cloud115.classify import Classifier, match_key
 from amane.cloud115.scan import Scanner
 from amane.cloud115.scope import Scope
 from amane.config.manager import Cloud115Config
-from amane.db.cloud115_models import Cloud115Job, Cloud115JobKind, Cloud115JobStatus
+from amane.db.cloud115_models import Cloud115File, Cloud115Job, Cloud115JobKind, Cloud115JobStatus
 from amane.db.discard import DiscardRecord
 from amane.db.models import TaskType
 
@@ -76,6 +76,63 @@ async def test_film_with_a_video_is_refused_and_discarded_film_becomes_redownloa
     assert {r["number"]: r["result"] for r in body["results"]} == {"ABC-001": "in_library", "DEF-002": "added"}
     redl = (await client.get("downloads/by-number/DEF-002")).json()
     assert redl["discarded"] is True and redl["download"]["kind"] == "redownload"
+
+
+async def test_discarded_film_archived_on_115_counts_as_owned(client: AsyncClient, repo: Repository) -> None:
+    """(fork) Q478: 弃置了且 115 上有存档的片算已拥有, 不能加入下载; 只弃置没存档的照旧「重下」."""
+    for number in ("DEF-002", "GHI-003"):
+        gone = await repo.upsert_metadata(number, raw={})
+        assert gone.id is not None
+        assert await repo.apply_metadata_discard(gone.id, DiscardRecord(reasons=["x"], archives=[]), []) is not None
+    async with repo._write_session() as session:
+        session.add(
+            Cloud115File(
+                id="1",
+                parent_id="0",
+                path="/DEF-002.rar",
+                name="DEF-002.rar",
+                is_dir=False,
+                category="archive",
+                match_key=match_key("DEF-002"),
+            )
+        )
+        await session.commit()
+
+    body = (await client.post("downloads", json={"numbers": ["DEF-002", "GHI-003"]})).json()
+
+    assert {r["number"]: r["result"] for r in body["results"]} == {"DEF-002": "archived", "GHI-003": "added"}
+    detail = (await client.get("downloads/by-number/DEF-002")).json()
+    assert detail["archived"] is True and detail["download"] is None
+    assert (await client.get("downloads/by-number/GHI-003")).json()["archived"] is False
+
+
+async def test_owned_on_115_without_discard_cannot_be_added(client: AsyncClient, repo: Repository) -> None:
+    """(fork) Q478 (RC1 N-06①): 没弃置、115 上只有压缩包的片同样算已拥有; 结果与弃置的分开, 提示不提「撤销弃置」."""
+    await repo.upsert_metadata("ZZSB-003", raw={})
+    async with repo._write_session() as session:
+        session.add(
+            Cloud115File(
+                id="1",
+                parent_id="0",
+                path="/ZZSB-003.rar",
+                name="ZZSB-003.rar",
+                is_dir=False,
+                category="archive",
+                match_key=match_key("ZZSB-003"),
+            )
+        )
+        await session.commit()
+
+    body = (await client.post("downloads", json={"numbers": ["ZZSB-003"]})).json()
+
+    assert {r["number"]: r["result"] for r in body["results"]} == {"ZZSB-003": "on_cloud"}
+    detail = (await client.get("downloads/by-number/ZZSB-003")).json()
+    assert (detail["cloud_only"], detail["archived"], detail["discarded"], detail["download"]) == (
+        True,
+        False,
+        False,
+        None,
+    )
 
 
 async def test_list_says_what_115_has(client: AsyncClient, repo: Repository, app: Any) -> None:

@@ -30,6 +30,16 @@ _BUSY = frozenset({429, 500, 502, 503, 504})
 _sink: ContextVar[dict[tuple[str, str, str], TaskWarning] | None] = ContextVar("task_issues", default=None)
 
 
+_fatal: ContextVar[dict[str, None] | None] = ContextVar("task_fatal", default=None)
+
+
+def fail(reason: str) -> None:
+    """(fork) 处理器照常跑完, 但任务要记失败且不自动重试 (例: 库比程序新, 抓到的第一层内容没存下). 不在任务里时什么都不做."""
+    items = _fatal.get()
+    if items is not None:
+        items[failures.reason_of(reason)] = None
+
+
 def warn(
     step: str,
     subject: str,
@@ -60,15 +70,31 @@ async def run_collecting[P: BaseModel | dict, R: BaseModel | dict](
 ) -> TaskResult[R]:
     """跑一个处理器并收下它途中记的问题."""
     from .llm.failures import collect_failures  # 放函数里: ``net.http`` 引本模块, 模块级引 ``llm`` 会成环
+    from .llm.fallback import collect_fallbacks
 
     items: dict[tuple[str, str, str], TaskWarning] = {}
     token = _sink.set(items)
+    fatal: dict[str, None] = {}  # (fork)
+    fatal_token = _fatal.set(fatal)
     try:
-        with collect_failures() as llm:
+        with collect_failures() as llm, collect_fallbacks() as fallbacks:
             result = await handler.handle(payload)
     finally:
         _sink.reset(token)
+        _fatal.reset(fatal_token)
+    if fatal:  # (fork) 后继任务照建: 它们自己写不进时一样记失败
+        result.success = False
+        result.keep_followups = True
+        result.no_retry = True
+        result.retry = None
+        result.error = "; ".join([*([result.error] if result.error else []), *fatal])
     result.warnings.extend(items.values())
+    result.llm_fallbacks = fallbacks.summary()
     if any(event.kind in _UNREACHABLE or (event.status_code or 0) in _BUSY for event in llm.failures):
         result.llm_unreachable = "翻译 / 模型服务连不上"
     return result
+
+
+def warn_late_cancel(subject: str) -> None:
+    """(fork, Q610) 取消来时已在不可打断的最后一段: 任务按完成记, 在结果里说明."""
+    warn("取消来晚了", subject, "取消来时已在最后一段, 已经做完", code="cancel_too_late")

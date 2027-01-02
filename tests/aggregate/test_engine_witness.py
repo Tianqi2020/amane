@@ -213,3 +213,47 @@ class TestRuntimeClosestToFile:
             witness=_witness(minutes=128.4),
         )
         assert result.metadata.runtime == 130  # 差 1.6 与 1.4 分: 不越过取值顺序
+
+
+class TestUserValuesMatchNoSource:
+    """(Q591) 手改锁定的值与所有来源都对不上: 不排除、不清空, 记存疑."""
+
+    @pytest.mark.asyncio
+    async def test_every_source_stays_and_is_disputed(self) -> None:
+        data = {k: v for k, v in _moon003().items() if k in (DMM, R18)}
+        result = await aggregate(
+            SearchQuery(NUMBER), _crawlers(data), _priority([DMM, R18]), witness=_witness(minutes=None, user=True)
+        )
+        assert result.excluded_sources == []
+        assert result.metadata.title == lunatics().title
+        assert {item["site"] for item in result.identity_disputes} == {DMM, R18}
+        assert all(item["basis"] == "user_witness" for item in result.identity_disputes)
+        assert result.witness is not None and result.witness["decision"] == "unmatched"
+
+        from amane.handlers.identity import source_identity_finding
+
+        finding = source_identity_finding(result.identity_disputes, None)
+        assert finding is not None and finding.reason.startswith("你手改的")
+
+    @pytest.mark.asyncio
+    async def test_a_site_that_cannot_be_compared_is_not_a_supporter(self) -> None:
+        """(fork, Q621) 多一个「比不出」的中立站, 支持方仍是空: 对立站照样记存疑, 不排除."""
+        data = {k: v for k, v in _moon003().items() if k in (DMM, R18)}
+        data[OFF] = MediaMetadata(number=NUMBER, source_url="https://off.example/x")
+        result = await aggregate(
+            SearchQuery(NUMBER), _crawlers(data), _priority([DMM, R18, OFF]), witness=_witness(minutes=None, user=True)
+        )
+        assert result.excluded_sources == []
+        assert {DMM, R18} <= {item["site"] for item in result.identity_disputes}
+
+    @pytest.mark.asyncio
+    async def test_second_phase_site_is_not_excluded_either(self) -> None:
+        data = {DMM: lunatics(), OFF: lunatics()}
+        state = await execute_graph(
+            build_graph(_priority([DMM, OFF]), {}),
+            _crawlers(data),
+            SearchQuery(NUMBER),
+            deferred_sites=frozenset({OFF}),
+            witness=_witness(minutes=None, user=True),
+        )
+        assert state.excluded == {} and set(state.disputed) == {DMM, OFF}

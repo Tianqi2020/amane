@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
 import pytest
+from sqlalchemy import text
 
 from amane.config import FacetDedupConfig, HotSettings
 from amane.db.models import Actor, FacetDedupSource, FacetDedupStatus, FacetKind, Metadata, TaskType
@@ -209,6 +210,11 @@ def test_batch_hold_flags_the_guards_of_the_old_auto_merge() -> None:
     run.series_ids = {}
     run.variants = [frozenset(names)]
     assert hold(run, names, [], pruned=False) == "variant"
+    # (fork) 读音没取到: 含汉字名的组不进批量确认, 全是假名 / 英文的照旧
+    run.variants = {}
+    run.readings_failed = True
+    assert hold(run, names, [], pruned=False) == "readings"
+    assert hold(run, ["アタッカーズ", "Attackers"], [], pruned=False) == ""
 
 
 @pytest.mark.asyncio
@@ -1683,17 +1689,7 @@ async def test_dmm_series_restore_respects_the_unmask_switch(repo: Repository) -
 
 
 @pytest.mark.asyncio
-async def test_dmm_series_restore_respects_the_minor_words_switch(repo: Repository) -> None:
-    await _wildcard_pair(repo, "official", "インターンシップ女子校生", "インターンシップ女子○生")
-    hot = _unmask_hot()
-    hot.unmask = hot.unmask.model_copy(update={"minor_words": False})
-    await _assert_unmask_goes_pending(
-        repo, hot, "インターンシップ女子校生", "インターンシップ女子○生", "涉及未成年的词"
-    )
-
-
-@pytest.mark.asyncio
-async def test_dmm_series_restore_of_a_minor_word_goes_ahead_when_the_switch_is_on(repo: Repository) -> None:
+async def test_dmm_series_restore_of_a_school_age_word_goes_ahead(repo: Repository) -> None:
     await _wildcard_pair(repo, "official", "インターンシップ女子校生", "インターンシップ女子○生")
     await FacetDedupHandler(repo, _unmask_hot()).handle(FacetDedupPayload(kind=FacetKind.SERIES))
     assert await _entity_names(repo, FacetKind.SERIES) == ["インターンシップ女子校生"]
@@ -3408,3 +3404,56 @@ async def test_scrape_write_aligns_names_only_when_each_character_matches(
     meta = await repo.get_metadata_by_number("AIAV-2")
     assert meta is not None
     assert getattr(meta, field) == stored
+
+
+@pytest.mark.asyncio
+async def test_rows_stored_with_an_old_match_key_are_refreshed_before_merging(repo: Repository) -> None:
+    """(fork, Q534) 归一规则补认 U+2500 之后, 库里还存着旧键的行先补算, 再按比对键合并 (新刮削也按存着的键查实体)."""
+    await _series(repo, {"再会─偶然": 2, "再会―偶然": 1})
+    async with repo._write_session() as session:
+        await session.execute(text("UPDATE series SET match_key = '再会─偶然' WHERE name = '再会─偶然'"))
+        await session.commit()
+
+    result = await FacetDedupHandler(repo, _hot()).handle(
+        FacetDedupPayload(kind=FacetKind.SERIES, deterministic_only=True)
+    )
+
+    assert result.success and result.result is not None
+    [entity] = await repo.list_facet_dedup_entities(FacetKind.SERIES)
+    assert (entity.name, entity.match_key, entity.count) == ("再会─偶然", "再会偶然", 3)
+    rows, _ = await repo.list_facet_dedup_reviews()
+    assert [r.reason for r in rows] == ["写法只差空格、全半角、大小写或标点"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("listed", [True, False], ids=["site-series-page-lists-more", "only-this-film"])
+async def test_a_series_whose_site_page_lists_more_works_is_not_flagged_as_a_title(
+    repo: Repository, listed: bool
+) -> None:
+    """(fork, Q331) 库里只有一部、系列名又是片名的一段: 来源站系列页另列了同系列的别的作品 (清单 A-21) 就是真系列."""
+    name = "架空の夏休み出張記録"
+    works = [["ZZA-001", f"{name} 甲"], ["ZZA-002", f"{name} 乙"]] if listed else [["ZZA-001", f"{name} 甲"]]
+    from amane.db.models import Series
+
+    async with repo._write_session() as session:
+        session.add(Series(name=name))
+        raw = {"javdb": {"series": name, "series_works": works}}
+        session.add(Metadata(number="ZZA-001", series=name, title=f"{name} 甲", raw=raw))
+        await session.commit()
+    await _series_run(repo)
+    rows, _ = await repo.list_facet_dedup_reviews()
+    assert [r.names for r in rows] == ([] if listed else [[name]])
+
+
+@pytest.mark.asyncio
+async def test_short_studio_names_differing_only_by_decor_symbols_merge(repo: Repository) -> None:
+    """(fork, Q584 / 清单 C-02) 片商名很短 (3 个字以内) 也一样直接合并, 没有这条例外."""
+    await _series_rows(repo, [("A-1", "系列甲", "架空☆", {}), ("A-2", "系列甲", "架空★", {})])
+    from amane.db.models import Studio
+
+    async with repo._write_session() as session:
+        session.add_all([Studio(name="架空☆"), Studio(name="架空★")])
+        await session.commit()
+    await _series_run_kind(repo, FacetKind.STUDIO)
+    rows, _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.AUTO_MERGED])
+    assert [sorted(r.names) for r in rows] == [["架空★", "架空☆"]]

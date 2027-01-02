@@ -25,6 +25,7 @@ from ...db.repos.unmask import UnmaskSpanRow, source_payload_sha256
 from ...db.review_sort import UnmaskSortField
 from ...enums import MetadataField, UnmaskDecisionAction
 from ...handlers.models import CacheKind, ScrapePart, ScrapePayload
+from ...handlers.scrape import pick_bound_file
 from ..deps import ConfigDep, RepoDep
 from ..models.unmask_records import (
     UnmaskDecisionRequestItem,
@@ -39,6 +40,7 @@ from ..models.unmask_records import (
     UnmaskRecordListResponse,
     UnmaskResolveRequest,
     UnmaskResolveResponse,
+    UnmaskSpanRef,
     UnmaskTagSourceCount,
     UnmaskTagSourcesResponse,
     UnmaskWordDecisionView,
@@ -84,10 +86,8 @@ def _item(record: UnmaskRecord, number: str, title: str | None, decisions: list[
 
 
 async def _items(repo: RepoDep, rows: list[UnmaskRecordRow]) -> list[UnmaskRecordItem]:
-    by_meta: dict[int, list[UnmaskDecision]] = {}
-    for metadata_id in dict.fromkeys(row.record.metadata_id for row in rows):
-        by_meta[metadata_id] = await repo.list_unmask_decisions(metadata_id)
-    return [_item(row.record, row.number, row.title, by_meta[row.record.metadata_id]) for row in rows]
+    by_meta = await repo.list_unmask_decisions_many([row.record.metadata_id for row in rows])  # (fork) 批量读
+    return [_item(row.record, row.number, row.title, by_meta.get(row.record.metadata_id, [])) for row in rows]
 
 
 @router.get("")
@@ -118,11 +118,12 @@ WORD_GROUP_PREFIX = "word:"
 
 
 def _group_key(span: UnmaskSpan) -> str | None:
-    """这一处归哪一组: 有全库同一打码的键的按整词归 (不论现在怎么定的); 其余只收待审的, 按打码字 + 候选写法归."""
+    """这一处归哪一组: 有全库同一打码的键的按整词归 (不论现在怎么定的); 其余收待审的与人工定过的 (定过的只在「显示已定的组」里列, 可撤销),
+    按打码字 + 候选写法归."""
     key = word_key(span)
     if key is not None:
         return WORD_GROUP_PREFIX + key
-    if span.status is UnmaskStatus.REVIEW and span.options:
+    if (span.status is UnmaskStatus.REVIEW or span.method is UnmaskMethod.MANUAL) and span.options:  # (fork, Q592)
         return span.masked + "|" + "/".join(sorted(span.options))
     return None
 
@@ -177,8 +178,8 @@ def _collect_groups(
                 own.get((row.metadata_id, row.field, row.original_hash, span.start, span.masked)),
                 word_decisions.get(word) if word is not None else None,
             )
-            if word is None and decided.status is not UnmaskStatus.REVIEW:
-                continue  # 没有整词的组只列待审的
+            if word is None and decided.status is not UnmaskStatus.REVIEW and decided.method is not UnmaskMethod.MANUAL:
+                continue  # 没有整词的组只列待审的和人工定过的
             groups.setdefault(key, []).append((row, decided))
     return groups
 
@@ -217,10 +218,13 @@ def _group_items(
             fill = span.fill if span.status is UnmaskStatus.APPLIED else None
             scores = shown_scores(span)
             film = films.get((row.metadata_id, state, fill))
+            ref = UnmaskSpanRef(record_id=row.record_id, start=span.start)  # (fork)
             if film is not None:
                 film.count += 1
+                film.spans.append(ref)
                 if scores:
                     film.scores.append(scores)
+                    film.score_models.append(span.model)
                 continue
             films[row.metadata_id, state, fill] = UnmaskGroupFilm(
                 metadata_id=row.metadata_id,
@@ -230,6 +234,8 @@ def _group_items(
                 fill=fill,
                 title=row.title,
                 scores=[scores] if scores else [],
+                spans=[ref],
+                score_models=[span.model] if scores else [],
             )
         decision = (
             word_decisions.get(key.removeprefix(WORD_GROUP_PREFIX)) if key.startswith(WORD_GROUP_PREFIX) else None
@@ -267,14 +273,17 @@ async def resolve_unmask_group(req: UnmaskGroupResolveRequest, repo: RepoDep) ->
     ``fill`` 必须是组的候选写法之一; ``action`` 为空是撤销 (回到自动判定)."""
     members = (await _group_spans(repo, await repo.list_unmask_word_decisions())).get(req.key)
     if not members:
-        raise HTTPException(status_code=404, detail="这一组已经没有打码处了, 请刷新")
+        raise HTTPException(status_code=404, detail="这一组已经定过了或记录变了, 请刷新")
     first = members[0][1]
     if req.action is UnmaskDecisionAction.FILL and req.fill not in first.options:
         raise HTTPException(status_code=422, detail="填的字必须是这一组的候选写法之一")
-    if req.action is UnmaskDecisionAction.SKIP_CATEGORY:
-        raise HTTPException(status_code=422, detail="「这类不补」只用于标签")
+    if req.action in (UnmaskDecisionAction.SKIP_CATEGORY, UnmaskDecisionAction.APPLY_CATEGORY):
+        raise HTTPException(status_code=422, detail="「这类不补」「补上这类」只用于标签")
     if req.scope == "all" and req.key.startswith(WORD_GROUP_PREFIX):
         return await _resolve_word(req, repo, members)
+    if not req.spans:  # (fork)
+        raise HTTPException(status_code=422, detail="要带上看到的那几处 (spans)")
+    seen = {(ref.record_id, ref.start) for ref in req.spans}
     if req.scope == "films":
         chosen = set(req.metadata_ids)
         members = [(row, span) for row, span in members if row.metadata_id in chosen]
@@ -288,6 +297,10 @@ async def resolve_unmask_group(req: UnmaskGroupResolveRequest, repo: RepoDep) ->
         members = [(row, span) for row, span in members if span.status is UnmaskStatus.REVIEW]
         if req.action is None or not members:
             raise HTTPException(status_code=422, detail="这一组没有待审的处可以整组定")
+    members = [(row, span) for row, span in members if (row.record_id, span.start) in seen]  # (fork)
+    skipped = len(seen - {(row.record_id, span.start) for row, span in members})
+    if not members:
+        raise HTTPException(status_code=409, detail="看到的那几处已经变了, 请刷新")
     by_record: dict[int, list[UnmaskSpan]] = {}
     for row, span in members:
         by_record.setdefault(row.record_id, []).append(span)
@@ -319,7 +332,7 @@ async def resolve_unmask_group(req: UnmaskGroupResolveRequest, repo: RepoDep) ->
         spans=spans_done,
         failed=len(failed),
     )
-    return UnmaskGroupResolveResponse(records=done_records, spans=spans_done, failed=failed)
+    return UnmaskGroupResolveResponse(records=done_records, spans=spans_done, failed=failed, skipped=skipped)
 
 
 def _fill(span: UnmaskSpan, req: UnmaskGroupResolveRequest, first: UnmaskSpan) -> str | None:
@@ -371,7 +384,7 @@ def _tag_source_counts(rows: Sequence[UnmaskSpanRow]) -> tuple[dict[str, set[int
 
 @router.get("/tag-sources")
 async def unmask_tag_sources(repo: RepoDep, config: ConfigDep) -> UnmaskTagSourcesResponse:
-    """补回的类别里只有一个收录站给的 (``archive_single``), 按那个来源统计部数与类别数; 用来决定要不要按来源撤回."""
+    """类别里只有一个收录站给的 (``archive_single``, 没补、待审), 按那个来源统计部数与类别数; 用来决定要不要把这个来源整个排除."""
     rows = await repo.list_unmask_span_rows(tags=True)  # (fork) 一次读全, 校验放到线程里
     titles, categories = await asyncio.to_thread(_tag_source_counts, rows)
     excluded = {str(site) for site in config.hot.unmask.tag_exclude_sources}
@@ -390,7 +403,7 @@ async def resolve_unmask_record(record_id: int, req: UnmaskResolveRequest, repo:
     """写人工判定 (第二层, 只追加) 并按需给这部片排一次刮削 (复用站点快照与译文缓存), 库值由刮削按判定重新生成.
 
     只能对当前有效的记录判定; 每条判定要对上记录里的一处打码 (起点与打码字) 或一个类别代码.
-    填的字要与打码字等长、不含打码字. 标签只能「这类不补」或撤销人工判定.
+    填的字要与打码字等长、不含打码字. 标签只能「这类不补」「补上这类」或撤销人工判定.
     """
     record = await repo.get_unmask_record(record_id)
     if record is None:
@@ -417,10 +430,11 @@ async def resolve_unmask_record(record_id: int, req: UnmaskResolveRequest, repo:
         key = (decision.start, decision.masked)
         if key not in targets:
             raise HTTPException(status_code=422, detail=f"记录里没有这一处: {decision.start} {decision.masked}")
-        if is_tags and decision.action not in (None, UnmaskDecisionAction.SKIP_CATEGORY):
-            raise HTTPException(status_code=422, detail="标签只能选「这类不补」或撤销人工判定")
-        if not is_tags and decision.action is UnmaskDecisionAction.SKIP_CATEGORY:
-            raise HTTPException(status_code=422, detail="「这类不补」只用于标签")
+        tag_actions = (UnmaskDecisionAction.SKIP_CATEGORY, UnmaskDecisionAction.APPLY_CATEGORY)
+        if is_tags and decision.action not in (None, *tag_actions):
+            raise HTTPException(status_code=422, detail="标签只能选「这类不补」「补上这类」或撤销人工判定")
+        if not is_tags and decision.action in tag_actions:
+            raise HTTPException(status_code=422, detail="「这类不补」「补上这类」只用于标签")
         if decision.action is UnmaskDecisionAction.FILL:
             assert decision.fill is not None
             if len(decision.fill) != targets[key] or not is_plain_fill(decision.fill):
@@ -460,13 +474,13 @@ async def resolve_unmask_record(record_id: int, req: UnmaskResolveRequest, repo:
 async def _payload(repo: RepoDep, metadata: Metadata) -> ScrapePayload:
     """复用站点快照与译文缓存重刮这部 (旧 NFO 只兜底, 库里存的快照照常用, 不必带文件重读: 2026-12-19)."""
     assert metadata.id is not None
-    files = [m for m in await repo.get_media_by_metadata_id(metadata.id) if m.id is not None]
+    bound = await pick_bound_file(repo, await repo.get_media_by_metadata_id(metadata.id))  # (fork) 同按条目重刮
     return ScrapePayload(
         number=metadata.number,
         content_type=metadata.content_type,
-        media_file_id=files[0].id if files else None,
+        media_file_id=bound.id if bound else None,
         use_cache={CacheKind.metadata, CacheKind.trans},
-        variant="" if files else metadata.variant,
+        variant="" if bound else metadata.variant,
         no_organize=True,
         parts={ScrapePart.metadata},  # (fork) 只重新合并文本字段, 不为它请求来源站、不重做图片
     )
@@ -479,7 +493,8 @@ async def _submit_rescrapes(repo: RepoDep, films: Sequence[Metadata]) -> list[in
 
 async def _rescrape_many(repo: RepoDep, metadata_ids: Sequence[int]) -> int:
     """(fork) 给几部片各排一次重刮 (同 ``_payload``); 返回排了几条."""
-    films = [m for m in [await repo.get_metadata(i) for i in metadata_ids] if m is not None and m.id is not None]
+    found = {m.id: m for m in await repo.get_metadata_by_ids(metadata_ids)}
+    films = [found[i] for i in metadata_ids if i in found]
     if not films:
         return 0
     return len(await _submit_rescrapes(repo, films))

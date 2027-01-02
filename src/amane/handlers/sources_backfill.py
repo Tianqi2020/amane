@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from ..aggregate.edition_decision import EditionTolerance  # (fork)
 from ..aggregate.engine import aggregate, compile_priority
 from ..aggregate.models import FetchAttempt, SiteObservation
 from ..config import VideoInfoConfig
@@ -253,14 +254,14 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
 
     async def _r18dev_recheck(
         self, store: SourcesStore, payload: SourcesBackfillPayload, result: SourcesBackfillResult
-    ) -> None:
+    ) -> str | None:
         """可选步骤: 对 raw 里有 ``r18dev:*`` 的片重查本机镜像库 (不联网), 把这次查询记成一次真实观测 (``r18dev_recheck``):
         内容一致落 seen 加库版本, 不一致追加新快照. 12-13 以前存量当时是哪一版库补不出来, 这里记的是「此刻」的版本."""
         if self._factory is None:
-            return
+            return None
         crawlers = await self._factory.get_crawlers([SiteName.R18DEV.value])
         if SiteName.R18DEV.value not in crawlers:
-            return
+            return None
         priority = compile_priority([SiteName.R18DEV], {}, {})
         video_info = self._hot_source.hot().video_info if self._hot_source is not None else VideoInfoConfig()
         after = payload.r18dev_after_id or payload.after_id
@@ -268,11 +269,11 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
         while True:
             page = await self._repo.list_backfill_metadata(after, _PAGE, payload.metadata_ids)
             if not page:
-                return
+                return None
             after = page[-1].id
             context = await self._repo.recheck_context([row.id for row in page])
             for row in page:
-                result.r18dev_last_id = row.id
+                done_id, result.r18dev_last_id = result.r18dev_last_id, row.id
                 variant = context[row.id].variant if row.id in context else ""
                 langs = {
                     _R18_KEY_LANGUAGES[k]
@@ -315,6 +316,7 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
                         field_language,
                         None,
                         multi_lang_sites=frozenset({SiteName.R18DEV}),
+                        edition_tolerance=EditionTolerance.from_settings(video_info),  # (fork) 与其它处同一容差
                     )
                     observations = [
                         o
@@ -325,6 +327,14 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
                         if exact is not None:
                             result.r18dev_exact_hits += 1
                         break
+                if (
+                    not observations
+                    and found is not None
+                    and any(a.outcome == "error" and a.key.startswith(SiteName.R18DEV.value) for a in found.attempts)
+                ):
+                    # (fork) 镜像库读不出是没取到, 不能记成「镜像里没有」; 停在这里, 连上后从这一部接着跑
+                    result.r18dev_last_id = done_id
+                    return f"r18 镜像库读取失败, 重查中止; 恢复后用 r18dev_after_id={done_id} 接着跑"
                 result.r18dev_rechecked += 1
                 if not observations and ambiguous:
                     result.r18dev_hint_ambiguous += 1
@@ -621,8 +631,9 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
             await self._backfill_resources(store, result, url_subjects)
         if payload.read_nfo_files and site_selected(NFO_SOURCE, payload.site_keys):
             await self._read_nfo_files(store, payload, result)
+        mirror_error = None  # (fork)
         if payload.r18dev_recheck:
-            await self._r18dev_recheck(store, payload, result)
+            mirror_error = await self._r18dev_recheck(store, payload, result)
 
         result.snapshots_empty = totals.empty
         result.duplicates = totals.duplicates
@@ -644,4 +655,6 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
             return TaskResult(
                 False, result=result, error=f"有 {result.failed_writes} 次没写进来源库, 处理好磁盘后重跑即可补上"
             )
+        if mirror_error is not None:  # (fork)
+            return TaskResult(False, result=result, error=mirror_error)
         return TaskResult(True, result=result)
