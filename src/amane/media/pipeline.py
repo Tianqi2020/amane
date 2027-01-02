@@ -34,6 +34,7 @@ from .cover_orient import (  # (fork) 封面横竖
     orientation_of,
     placeholder_urls,
     sample_jacket,
+    usable_portrait,
 )
 from .cover_ratio import (  # (fork) 来源取舍
     BASIS_USED_REJECTED_FALLBACK,
@@ -114,6 +115,8 @@ class MaterializedImages:
     """高清大图的取舍这次做完了 (下不到的高清图里没有一时失败的); 刮削据此记进第二层, 之后不再为此重做图片."""
     cover_missing: bool = False  # (fork) 封面兜底
     """要下封面、封面没锁定, 却一张也没下到 (候选全部失效 / 占位 / 带水印 / 下载失败, 或没有候选); 刮削据此跑只补封面的回合."""
+    portrait_cover: bool = False  # (fork) 竖图兜底
+    """封套用的是海报那张竖版正面图 (一张横版封套都没拿到). 这时 ``cover_missing`` 仍为真, 兜底回合照样去找横版."""
 
 
 async def _is_user_import_url(store: ResourceStore, url: str) -> bool:
@@ -1317,6 +1320,20 @@ async def _materialize_images(
         )
     ):
         result_poster_urls = [current_poster, *(u for u in result_poster_urls if u != current_poster)]
+    # (fork, 清单 A-10) 一张横版 / 方形封套都没拿到: 用海报那张竖版正面图当封套 (优先级最低, 有横版了自然换掉). 小图不用.
+    portrait_cover = False
+    if want_thumb and pinned_thumbs is None and DownloadableResource.thumb in kinds and result_poster_urls:
+        have = await cached_sizes(store, ordered_thumbs)
+        front_url = result_poster_urls[0]
+        wide = any(
+            orientation_of(size) not in (None, Orientation.PORTRAIT) and not is_promo_banner(url, size)
+            for url, size in have.items()
+        )
+        if not wide and await usable_portrait(store, result_poster_urls):
+            ordered_thumbs = [front_url, *(u for u in ordered_thumbs if u != front_url)]
+            portrait_cover = True
+            orient_notes.append(f"cover_orient:portrait_cover:{short_hash(front_url)}")
+            logger.info("portrait used as cover, no landscape cover", url=front_url)
     # (fork) 取舍留痕: 只写最终用上的那张
     ratio_notes: dict[str, list[str]] = {}
     if thumb_judge is not None and (notes := thumb_trace.notes(ratio_thumb)):
@@ -1360,7 +1377,10 @@ async def _materialize_images(
         ratio_notes=ratio_notes,
         hd_compared=hd_checked and not hd_unsettled,  # (fork)
         extrafanart_report=extrafanart_report,  # (fork) 下架片剧照兜底
-        cover_missing=want_thumb and pinned_thumbs is None and (thumb_winner is None or no_cover),  # (fork) 封面兜底
+        cover_missing=want_thumb
+        and pinned_thumbs is None
+        and (thumb_winner is None or no_cover or portrait_cover),  # (fork) 封面兜底
+        portrait_cover=portrait_cover,  # (fork)
     )
     logger.debug(
         "images materialized",

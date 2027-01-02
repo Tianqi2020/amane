@@ -14,7 +14,15 @@ from typing import TYPE_CHECKING, Any
 from ..aggregate.barred import barred_urls
 from ..aggregate.media_urls import image_matches, trailer_matches
 from ..enums import DownloadableResource, MetadataField
-from ..media.cover_orient import Orientation, cached_sizes, is_promo_banner, orientation_of, placeholder_urls
+from ..media.cover_orient import (
+    Orientation,
+    cached_sizes,
+    is_promo_banner,
+    is_small_portrait,
+    orientation_of,
+    placeholder_urls,
+)
+from ..media.duga_cover import duga_covers
 from ..media.image_upkeep import known_numbers
 from ..media.resource_store import internal_url_hash
 
@@ -75,14 +83,25 @@ async def _placeholders_only(
 
 
 async def _stands(store: ResourceStore, field: MetadataField, url: str) -> bool:
-    """这张现在能当这个字段的图: 本机有文件、不是占位图或拒收; 封套另要不是竖图 / 宣传横幅."""
+    """这张现在能当这个字段的图: 本机有文件、不是占位图或拒收; 封套另要不是小竖图 / 宣传横幅."""
     source = await _have(store, url)
     if source is None or await placeholder_urls(store, [source]) or store.not_adopted(source):
         return False
     if field is MetadataField.THUMB_URLS:
         size = (await cached_sizes(store, [url]))[url]
-        return not (orientation_of(size) is Orientation.PORTRAIT or is_promo_banner(url, size))
+        return not (is_small_portrait(size) or is_promo_banner(url, size))  # 大竖图可以是兜底封套
     return True
+
+
+async def _portrait_over_wide(store: ResourceStore, fresh: str | None, current: str) -> bool:
+    """``fresh`` 是竖图而 ``current`` 是缓存里读得出的非竖图."""
+    if fresh is None:
+        return False
+    sizes = await cached_sizes(store, [fresh, current])
+    return orientation_of(sizes.get(fresh)) is Orientation.PORTRAIT and orientation_of(sizes.get(current)) not in (
+        None,
+        Orientation.PORTRAIT,
+    )
 
 
 async def restored_images(
@@ -147,9 +166,12 @@ async def fields_left_without_images(
         fresh = _first(value)
         if fresh == current:
             continue
+        # (fork) 新结果只是兜底竖图而现用是横版封套: 不算拿到了图, 横版还站得住就保持
+        downgrade = field is MetadataField.THUMB_URLS and await _portrait_over_wide(store, fresh, current)
         # 只带占位标记、本机却有文件的新地址也不算拿到了图
         if (
-            fresh is not None
+            not downgrade
+            and fresh is not None
             and not await store.is_placeholder_address(fresh)
             and await _have(store, fresh) is not None
         ):
@@ -158,7 +180,12 @@ async def fields_left_without_images(
             continue
         if field is MetadataField.TRAILER_URLS and not trailer_matches(current, known_numbers(prior, raw)):
             continue
-        if internal_url_hash(current) is None and not _listed(raw, keys, current):
+        wanted = (*keys, "extrafanart", "verified_stills") if downgrade else keys  # 借来的封套列在剧照里
+        if (
+            internal_url_hash(current) is None
+            and not _listed(raw, wanted, current)
+            and not (downgrade and current in duga_covers(raw))
+        ):
             listed_before = getattr(prior, str(field) if field is not MetadataField.EXTRAFANART else "extrafanart_urls")
             swapped = await _placeholders_only(store, value, raw, keys)
             if isinstance(listed_before, Mapping):

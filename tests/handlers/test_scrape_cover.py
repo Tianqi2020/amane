@@ -315,7 +315,7 @@ _PORTRAIT_SIZES = {SMALL: (423, 600), COVER: (850, 1200)}
 async def test_large_portrait_from_rescue_becomes_the_poster(
     repo: Repository, resource_store: ResourceStore, rescrape: dict[str, Any] | None
 ) -> None:
-    """整部片只有竖图: 首轮只有小竖图, 兜底站给的大竖图留作海报, 封套仍空; 之后限定范围的重刮不弄丢."""
+    """整部片只有竖图: 首轮只有小竖图, 兜底站给的大竖图留作海报并兜底当封套; 之后限定范围的重刮不弄丢."""
     jptt = MockCrawler(_cover_only(["試験花子"]))
     kwargs: dict[str, Any] = {"main_thumb": SMALL, "kinds": _PORTRAIT_KINDS}
 
@@ -326,7 +326,7 @@ async def test_large_portrait_from_rescue_becomes_the_poster(
     assert outcome.success
     meta = await repo.get_metadata_by_number(NUMBER, "")
     assert meta is not None
-    assert meta.thumb_urls == []
+    assert meta.thumb_urls == [COVER]
     assert meta.poster_urls[:1] == [COVER]
     assert meta.raw[JPTT][RESCUE_MARK] is True
     assert outcome.result is not None
@@ -363,7 +363,7 @@ async def test_large_portrait_wins_over_a_poster_that_never_downloaded(
     assert outcome.success
     meta = await repo.get_metadata_by_number(NUMBER, "")
     assert meta is not None
-    assert meta.thumb_urls == []
+    assert meta.thumb_urls == [COVER]
     assert meta.poster_urls[:1] == [COVER]
 
 

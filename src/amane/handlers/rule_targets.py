@@ -2043,6 +2043,11 @@ async def _avbase_unpictured_films(repo: Repository, lineage: LineageStore, sour
     return {metadata_id for metadata_id, urls in firsts.items() if not urls & cached}
 
 
+async def _thumbless_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(清单 A-10) 封套空着、有海报的片: 海报是不是够大的竖图要看图, 重算时按缓存判."""
+    return await repo.thumbless_ids()
+
+
 MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None], Awaitable[set[int]]]] = {
     "PR425-cast2": _costar_pages,
     "lineage-sources": _unmatched_records,
@@ -2083,6 +2088,7 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "cover-hd-first-download": _hd_cover_download_films,
     "portrait-cover-rescue": _coverless_films,
     "sample-picture-jacket": _sample_jacket_films,
+    "b0102-portrait-cover": _thumbless_films,
     "b0102-excluded-refs": _excluded_ref_films,
     "b0102-release-majority": _split_release_films,
     "b0102-title-typo": _maker_title_films,

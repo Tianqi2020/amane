@@ -233,6 +233,7 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
     ("b0102-title-typo", "2027-01-02T03:00:00Z", "", "片名取自片商官网而两个以上独立站点组在同一处写着同一个别的字时按多数改这一个字 (Q409)"),
     ("b0102-fresh-site-refs", "2027-01-02T03:00:00Z", "", "来源快照在库而评分、链接、站内编号没进影片的重算并进 (Q516)"),
     ("b0102-avbase-verified-stills", "2027-01-02T03:00:00Z", "", "avbase 快照按现行解析器补出核对过的剧照, 剧照一张都没下到的片补取 avbase (Q284)"),
+    ("b0102-portrait-cover", "2027-01-02T06:00:00Z", "", "所有来源都没有横版封套时用海报那张大竖图当封套, 有横版即换回; 封套空着的片重做图片"),
 )
 # fmt: on
 
@@ -407,6 +408,7 @@ MOVIE_RULES_AFFECTED_ONLY: frozenset[str] = frozenset(
         "cast-q517-strangers",
         "cast-q567-counter",
         "avwikidb-source",
+        "b0102-portrait-cover",
         "b0102-excluded-refs",
         "b0102-release-majority",
         "b0102-title-typo",

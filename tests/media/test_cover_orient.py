@@ -339,7 +339,7 @@ async def test_pipeline_all_portraits_leaves_cover_empty(
     out = await _materialize(
         resource_store, tmp_path, ["https://s/small.jpg"], list(sizes), sizes, content_type=content_type
     )
-    assert out.thumb_urls == []
+    assert out.thumb_urls == ["https://s/bigger.jpg"]  # 没有横版: 海报那张大竖图兜底 (清单 A-10)
     assert out.cover_missing
     assert out.poster_urls == ["https://s/bigger.jpg"]  # 最大的竖图; 小竖图不要
 
@@ -374,7 +374,7 @@ async def test_pipeline_rejected_candidate_does_not_fill_empty_cover(
     sizes = {"https://s/dmm.jpg": BIG, "https://s/bus.jpg": PORTRAIT, stamped: JACKET}
     for _ in range(2):  # 第二次沿用拒收记录, 不再下载
         out = await _materialize(resource_store, tmp_path, [], list(sizes), sizes)
-        assert out.thumb_urls == []
+        assert out.thumb_urls == ["https://s/dmm.jpg"]  # 竖图兜底; 拒收的 javdb 图不进封套
         assert out.cover_missing
         assert out.poster_urls == ["https://s/dmm.jpg"]
     assert resource_store.not_adopted(stamped)
@@ -595,7 +595,7 @@ async def test_pipeline_promo_banner_is_not_a_cover(
     out = await _materialize(
         resource_store, tmp_path, ["https://s/p.jpg"], list(sizes), sizes, content_type=content_type
     )
-    assert (out.thumb_urls, out.poster_urls[:1], out.cover_missing) == ([], ["https://s/p.jpg"], True)
+    assert (out.thumb_urls, out.poster_urls[:1], out.cover_missing) == (["https://s/p.jpg"], ["https://s/p.jpg"], True)
 
 
 @pytest.mark.parametrize("missing", [None, "first", "dvd"])
