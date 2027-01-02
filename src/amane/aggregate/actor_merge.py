@@ -63,7 +63,10 @@ waap / mousouzoku / aurora / sod_select 核对页面自报的品番, mgstage / p
 拼出的地址取页面而不核对页面自报的品番, 不算. 聚合 / 索引站 (javbus、javdb、javlibrary、avbase 等)
 抄录 / 收录而来, 不算 (用户 2026-12-15 定)."""
 
-NON_ACTOR_VOTER_SITES = frozenset({"local_nfo"})
+LEGACY_NFO_KEY = "local_nfo"
+"""``Metadata.raw`` 里旧 NFO 导入留下的快照键 (``SiteName.LOCAL_NFO``)."""
+
+NON_ACTOR_VOTER_SITES = frozenset({LEGACY_NFO_KEY})
 """官方有名单时, 补入非官方站独有的人不计这些来源的票: 旧 NFO 多半是 MDCx 从 javbus、javdb 抄来的, 不是独立来源."""
 
 
@@ -196,11 +199,6 @@ def site_group(key: str) -> str:
     同一网站的演员资料来源与影片来源), 其余按站点名, 各语言节点同组."""
     base = key.split(":", 1)[0]
     return _SITE_GROUPS.get(base, base)
-
-
-def independent_count(keys: Iterable[str]) -> int:
-    """来源键里独立的站点组数 (dmm 与 r18dev 同源只算一个): 「几个站站在旧 NFO 一边」按它数, 不按站数."""
-    return len({site_group(k) for k in keys})
 
 
 def is_capped_javlibrary(key: str, actors: Sequence[object]) -> bool:
@@ -1374,7 +1372,7 @@ def lists_overlap(a: Sequence[str], b: Sequence[str]) -> bool:
 
 
 # 不算独立来源的站: 旧 MDCx 的 NFO 是用户自己的旧数据, 不是对影片的独立陈述.
-NON_INDEPENDENT_SITES = frozenset({"local_nfo"})
+NON_INDEPENDENT_SITES = frozenset({LEGACY_NFO_KEY})
 
 
 _NOTE_WORDS = frozenset(
@@ -1643,7 +1641,7 @@ def film_gender_labels(raw: Mapping[str, object]) -> list[tuple[str, str, ActorG
     """
     out: list[tuple[str, str, ActorGender]] = []
     for key, snapshot in raw.items():
-        if key.split(":", 1)[0] == "local_nfo" or not isinstance(snapshot, Mapping):
+        if key.split(":", 1)[0] == LEGACY_NFO_KEY or not isinstance(snapshot, Mapping):
             continue
         items = snapshot.get("actors")
         labelled: list[tuple[str, ActorGender]] = []
@@ -1673,10 +1671,6 @@ class GenderEvidence:
     def is_male(self) -> bool:
         """有男性证据且没有任何女性证据: 女性证据一票否决."""
         return bool(self.male) and not self.female
-
-
-LEGACY_NFO_KEY = "local_nfo"
-"""``Metadata.raw`` 里旧 NFO 导入留下的快照键 (``SiteName.LOCAL_NFO``)."""
 
 
 CAST_CLEANED_SITES = frozenset({"sougouwiki_film", "sougouwiki"})

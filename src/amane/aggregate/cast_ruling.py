@@ -51,14 +51,13 @@ from .page_film import PageFilmFacts, judge_page_film
 from .rescue import REFERENCE_ONLY_GROUPS
 
 _WIKI_GROUP = "sougouwiki_film"
+"""DMM 只列一部分时按它 (用户 12-20): 它比一致的那批人多时, 那批人不算完整."""
 _CORROBORATORS = ("avwiki", "avbase")
 
 __all__ = ["CastRuling", "PagePerson", "declared_total", "rule_cast", "writing_key"]
 
 MIRROR_GROUPS = frozenset({"javbus"})
 """名单抄自 DMM 的站点组: 与 DMM 一致说明不了名单完整."""
-_PARTIAL_FULL_LIST_GROUP = "sougouwiki_film"
-"""DMM 只列一部分时按它 (用户 12-20): 它比一致的那批人多时, 那批人不算完整."""
 
 _HIRAGANA_SHIFT = str.maketrans({chr(c): chr(c - 0x60) for c in range(0x30A1, 0x30F7)})
 _TOTAL_IN = re.compile(r"(?:ほか|他)\s*計\s*([0-9０-９]+)\s*[名人]")
@@ -260,7 +259,7 @@ def _agreed(
     if len(found) != 1:
         return ()
     members = found[0]
-    wiki = lists.get(_PARTIAL_FULL_LIST_GROUP, [])
+    wiki = lists.get(_WIKI_GROUP, [])
     if declared > len(members) or (len(wiki) > len(members) and all(film.has(n, wiki) for n in members)):
         return ()
     for names in lists.values():

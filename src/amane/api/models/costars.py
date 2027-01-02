@@ -119,6 +119,6 @@ class CostarGroupDecisionRequest(BaseModel):
 class CostarGroupDecisionResponse(BaseModel):
     action: Literal["adopt", "revoke"]
     records: int
+    """处理的记录数."""
     skipped: list[int] = Field(default_factory=list)
     """(fork) 请求里点名但没处理的记录 id: 已不是待审 (别处处理过) 或不在这个名字下."""
-    """处理的记录数."""

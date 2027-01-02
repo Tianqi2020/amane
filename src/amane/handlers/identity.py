@@ -50,6 +50,7 @@ async def record_identity(
     )
 
 
+# 站级存疑理由的固定开头. 合并待审时各部分的理由按行分开存 (不加迁移), 据此把站级那一行摘出来.
 SOURCE_REASON_PREFIX = "网上来源之间认成了不同的片"
 FALLBACK_REASON_PREFIX = "只有兜底放行的"
 """兜底放行取得的结果记成待审时理由的开头 (站级部分的一行, 与 ``SOURCE_REASON_PREFIX`` 一样不属于旧 NFO 部分)."""
@@ -80,8 +81,6 @@ def _unverified_reason(sites: Collection[str]) -> str:
         "(需要两个独立来源在片名 / 日期 / 演员 / 片长里至少两项一致, 或片长与文件吻合加一项印证); 这些值没有写入任何字段, 须人工确认是同一部"
     )
 
-
-"""站级存疑理由的固定开头. 合并待审时各部分的理由按行分开存 (不加迁移), 据此把站级那一行摘出来."""
 
 _DIMENSION_LABEL = {
     "date": "日期",
@@ -155,25 +154,6 @@ def source_identity_finding(
         file_duration=file_duration,
         difference_reasons=[str(DifferenceReason.SOURCE_CONFLICT)],
         differences=differences,
-    )
-
-
-def merge_identity_findings(*findings: IdentityFinding | None) -> IdentityFinding | None:
-    """旧 NFO 的结论与站级核对的结论合并: 任一有就保留, 都没有才是 None. 先给出的结论决定判定与把握."""
-    present = [f for f in findings if f is not None]
-    if not present:
-        return None
-    first = present[0]
-    if len(present) == 1:
-        return first
-    reasons = list(dict.fromkeys(r for f in present for r in f.difference_reasons))
-    return IdentityFinding(
-        verdict=first.verdict,
-        confidence=first.confidence,
-        reason="\n".join(f.reason for f in present if f.reason),
-        file_duration=first.file_duration,
-        difference_reasons=reasons,
-        differences=[row for f in present for row in f.differences],
     )
 
 

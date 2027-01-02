@@ -1128,8 +1128,8 @@ OFFICIAL_SERIES_REASON = "系列名被打码, 同片官方站 (prestige、mgstag
 SERIES_CATALOG_REASON = "系列名被打码, 同片没有官方明文, 取同一 DMM 系列号的系列目录记的 mgstage 系列名"
 SERIES_NAME_REASONS = frozenset({OFFICIAL_SERIES_REASON, SERIES_CATALOG_REASON})
 """整段换成官方系列名的两种理由 (填的字数可以与打码不同)."""
-"""(Q524, 用户 12-31) 只限系列名、只限这两个官方站、值里只有这一处打码: 填的字数与打码不同 (``end - start != len(fill)``)."""
 _OFFICIAL_SERIES_SITES = frozenset({SiteName.PRESTIGE, SiteName.MGSTAGE})
+"""(Q524, 用户 12-31) 只限系列名、只限这两个官方站、值里只有这一处打码: 填的字数与打码不同 (``end - start != len(fill)``)."""
 
 _COUNTERS = tuple("万円人回発分")
 _MARKS_AT_LEAST = 3

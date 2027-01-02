@@ -582,11 +582,6 @@ class StageNameUpdater:
         """两个演员之间的第二条独立证据 (只读库里已存的快照, 不联网); 演员不存在时为空."""
         return (await self.pair_check(first_id, second_id)).second
 
-    async def hard_contradictions(self, first_id: int, second_id: int) -> list[str]:
-        """不论独立作品够不够都不能自动合并的冲突 (交人工): 性别不同; 某个来源的出演名单把两人分开列且没被多站别名推翻
-        (名单分列是软反证, 见 ``find_second_evidence``)."""
-        return (await self.pair_check(first_id, second_id)).hard
-
     @staticmethod
     def _draft(names: list[str], reason: str, canonical: str) -> FacetGroupDraft:
         return FacetGroupDraft(

@@ -89,9 +89,9 @@ class NodeLineItem(BaseModel):
 class ExitStatusResponse(BaseModel):
     exits: list[ExitStatusItem]
     buckets: list[BucketStatusItem]
+    """排队多的在前; 24 小时内没发过、现在也没人排队的桶不列."""
     rate_headers: list[RateHeaderItem] = []
     """各站点最近的响应头限速数值 (只列带了这些头的桶), 最近见到的在前."""
-    """排队多的在前; 24 小时内没发过、现在也没人排队的桶不列."""
     surfshark: NodeLineItem = NodeLineItem(state="off")
     paused: dict[str, float] = {}
     """(fork) 正在整站暂停的主机 -> 剩余秒数."""

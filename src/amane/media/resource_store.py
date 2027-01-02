@@ -165,13 +165,13 @@ META_PLACEHOLDER = "placeholder"
 但 ``resolve`` / ``acquire`` 当它不存在 (候选链继续往下找); ``checked_at`` 是上次重试下载的时间, 按重刮核对间隔节流.
 下载到正常图换掉它时这一项随旧值进 history 并移除."""
 PLACEHOLDER_RETRY_HOURS = 24
+"""调用方没给 ``recheck_hours`` 时, 占位行隔多久再试一次下载."""
 META_BROKEN = "broken"
 """(fork) ``meta["placeholder"]["broken"]``: 存量体检认出的缺陷名 (``content_check``); 只对当时那份内容 (``sha256``) 有效, 重下到好文件即失效."""
 META_STAMP = "stamp"
 """(fork) javdb 水印: 带水印来源 (``cover_watermark.is_watermarked_url``) 的行核对过没有水印时记 ``meta["stamp"] = {"score"}``, 不再重算;
 核出带水印 (或判断不了) 时改记进 ``meta["placeholder"]`` (``{"stamp": 得分, "detected_at"}``), 与占位图一样当作没有这张图
 (完整度、``resolve`` / ``acquire`` 都不认, 按占位行的核对间隔重下, 重下仍带水印就不采用)."""
-"""调用方没给 ``recheck_hours`` 时, 占位行隔多久再试一次下载."""
 REASON_PLACEHOLDER_REPLACED = "placeholder_replaced"
 REASON_LOCAL_SIZE_MISMATCH = "local_size_mismatch"
 REASON_REMOTE_CHANGED = "remote_changed"

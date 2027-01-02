@@ -1150,10 +1150,10 @@ class ExecutionState:
     rescue_accepted: list[SourceKey] = _f(default_factory=list)
     """第三段里通过身份核对且确实补上了字段的节点."""
     rescue_candidates: list[RescueCandidate] = _f(default_factory=list)
+    """第三段里通过身份核对、等交叉验证后采用的兜底结果 (按请求顺序)."""
     unverified: dict[SourceKey, tuple[FetchNode, MediaMetadata]] = _f(default_factory=dict)
     """(fork, Q579) 没有参照、也没凑够独立佐证的兜底结果: 任何字段都不取它 (``usable``), 只留快照等身份待审;
     后一轮取到能与它互相印证的结果时重新一起核对."""
-    """第三段里通过身份核对、等交叉验证后采用的兜底结果 (按请求顺序)."""
     rescue_reports: dict[SourceKey, RescueSiteReport] = _f(default_factory=dict)
     """每个兜底站这一次的结果 (采用 / 丢弃原因 / 没查到 / 跳过原因)."""
     rescue_notes: list[dict[str, Any]] = _f(default_factory=list)
