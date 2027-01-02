@@ -37,6 +37,7 @@ from .wikipedia import (
     _label_aliases,
     _prefer_label,
     _provider_ids,
+    checked_api_answer,
     name_labels,
 )
 
@@ -168,7 +169,7 @@ class WikidataActorCrawler(ActorCrawler):
     async def _get_json(self, url: str) -> Any:
         """取 JSON; 404 是「没有」(``None``), 其它失败冒泡."""
         try:
-            return await paced(
+            data = await paced(
                 self.client,
                 HOST,
                 site_interval(self.client, HOST, self.config, SiteName.WIKIDATA, MIN_INTERVAL),
@@ -178,6 +179,7 @@ class WikidataActorCrawler(ActorCrawler):
             if exc.reason is FailureReason.NOT_FOUND:
                 return None
             raise
+        return checked_api_answer(data, url)
 
     async def _fetch(self, name: str) -> ActorMetadata | None:
         ids = known_site_ids.get() or {}

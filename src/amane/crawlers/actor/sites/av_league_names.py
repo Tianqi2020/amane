@@ -63,7 +63,10 @@ def _read(path: Path) -> NameRecord | None:
     """(同步) 没有或已损坏时返回 ``None``."""
     try:
         return NameRecord.model_validate_json(path.read_bytes())
-    except OSError, ValidationError:
+    except FileNotFoundError:  # (fork, Q375) 还没有名单
+        return None
+    except (OSError, ValidationError) as exc:
+        logger.warning("av_league name list unreadable, fetching again", problem=type(exc).__name__)
         return None
 
 

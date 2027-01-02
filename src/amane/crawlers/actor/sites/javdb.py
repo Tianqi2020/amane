@@ -12,6 +12,7 @@ from parsel import Selector
 
 from amane.concurrency.priority import bind_task_priority, task_priority
 from amane.enums import ActorGender, SiteName
+from amane.net.errors import FailureReason, SourceError
 from amane.parsing.actor_name import strip_uncensored_marker
 from amane.plugins.models import SourceCapability
 from amane.utils.film_page_date import film_entries  # (fork)
@@ -71,6 +72,8 @@ class JavDBActorCrawler(ActorCrawler):
         if html.css("span.actor-section-name").get():
             detail = extract_text(html, '//link[@rel="canonical"]/@href')
             return detail or None
+        if not html.css("#actors, .actors, .actor-box"):  # (fork) 没有结果容器: 认不出的页面, 不当「站内没有」
+            raise SourceError(FailureReason.EMPTY_RESPONSE, url=search_url, detail="unrecognized_page")
         return pick_javdb_actor_search_hit(html, name, base_url=self.base_url)
 
     @contextmanager

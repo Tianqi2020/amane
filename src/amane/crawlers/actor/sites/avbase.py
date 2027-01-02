@@ -11,7 +11,7 @@ from typing import Any
 from urllib.parse import quote
 
 from amane.enums import ActorGender, SiteName
-from amane.net.errors import FailureReason, RequestError
+from amane.net.errors import FailureReason, RequestError, SourceError
 from amane.plugins.models import SourceCapability
 from amane.utils.dates import normalize_calendar_date
 from amane.utils.film_page_date import film_entries  # (fork)
@@ -61,8 +61,10 @@ class AvbaseActorCrawler(ActorCrawler):
                 return None
             raise
         props = next_data_props(text)
-        talent = props.get("talent") if props else None
-        if not props or not isinstance(talent, dict):
+        if props is None:  # (fork) 认不出的 200 页 (维护页 / 改版页) 不当「站内没有」
+            raise SourceError(FailureReason.EMPTY_RESPONSE, url=url, detail="unrecognized_page")
+        talent = props.get("talent")
+        if not isinstance(talent, dict):
             return None
         return build_metadata(talent, url=url, works=props.get("works"), total=props.get("total"))
 

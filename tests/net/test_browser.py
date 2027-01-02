@@ -2513,3 +2513,27 @@ async def test_solver_loopback_proxy_skipped_only_for_declared_scopes(
 )
 def test_loopback_means_this_machine_only(url: str, expected: bool):
     assert _is_loopback(url) is expected
+
+
+@pytest.mark.asyncio
+async def test_q275_failures_that_were_in_flight_together_count_once(monkeypatch: pytest.MonkeyPatch):
+    """(fork) Q275: 同时等着的几个请求一起失败只算一次; 依次发出又失败的照常累计."""
+    gate = asyncio.Event()
+
+    class _Together(_ScriptedBackend):
+        async def get_page(self, url: str, **kwargs: Any) -> BrowserPageResult:
+            await gate.wait()
+            return await super().get_page(url, **kwargs)
+
+    backend = _Together([(None, _TIMEOUT)])
+    pool = _paused_pool(monkeypatch, backend, threshold=3)
+    waiting = [asyncio.create_task(pool.get_page(f"https://a.example/{i}", scope="a")) for i in range(4)]
+    await asyncio.sleep(0.05)
+    gate.set()
+    await asyncio.gather(*waiting)
+    assert backend.calls == 4
+    assert pool.pause_remaining("a") == 0.0  # 一次空页, 不是四次
+
+    await pool.get_page("https://a.example/5", scope="a")
+    await pool.get_page("https://a.example/6", scope="a")
+    assert pool.pause_remaining("a") == 60.0

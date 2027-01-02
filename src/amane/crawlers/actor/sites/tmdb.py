@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field
 
 from ....enums import ActorGender, SiteName
 from ....net.connectivity import ConnectivityOutcome, SkipReason
-from ....net.errors import FailureReason, RequestError
+from ....net.errors import FailureReason, RequestError, SourceError
 from ....parsing.actor_name import normalize_actor_name
 from ....plugins.models import SourceCapability
 from ....utils.language import has_han, has_kana
@@ -191,11 +191,15 @@ class TmdbActorCrawler(ActorCrawler):
     async def _get(self, path: str, params: Mapping[str, str]) -> Any:
         """404 是「没有」(``None``), 其它失败冒泡."""
         try:
-            return await self.client.get_json(f"{self.base_url}{path}?{urlencode(params)}", headers=self._auth())
+            data = await self.client.get_json(f"{self.base_url}{path}?{urlencode(params)}", headers=self._auth())
         except RequestError as exc:
             if exc.reason is FailureReason.NOT_FOUND:
                 return None
             raise
+        # (fork) 应答里没有请求的东西 (出错对象等) 不是「站内没有」
+        if not isinstance(data, dict) or not ("id" in data or "results" in data):
+            raise SourceError(FailureReason.API_ERROR, detail="unrecognized answer")
+        return data
 
     async def _person(self, person_id: str) -> TmdbPerson | None:
         data = await self._get(f"/person/{person_id}", {"language": "ja-JP", "append_to_response": "translations"})

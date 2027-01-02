@@ -132,10 +132,12 @@ class ActorCrawler(ABC):
             page_url = urljoin(page_url, href)
             try:
                 text = await load(page_url)
-            except SourceError:
+            except SourceError as exc:  # (fork, Q375) 翻页失败只用已有的结果, 写明原因
+                self.logger.warning("actor film page not loaded", url=page_url, reason=str(exc.reason))
                 break
             more = parse(text, page_url)
             if more is None:
+                self.logger.warning("actor film page not recognized", url=page_url)
                 break
             merged = merge_film_pages(merged, more)
         return merged
@@ -161,15 +163,15 @@ class ActorCrawler(ABC):
         return await self._guarded(lambda: self._scrape(url))
 
     async def _guarded(self, call: Callable[[], Awaitable[ActorMetadata | None]]) -> ActorMetadata | None:
-        from ..base import with_account
+        from ..base import with_account  # (fork) 函数内导入: ``crawlers/base`` 经站点包回到本模块, 顶层导入会成环
 
         return await with_account(self, lambda: self._guarded_call(call))  # (fork) 多账号
 
     async def _guarded_call(self, call: Callable[[], Awaitable[ActorMetadata | None]]) -> ActorMetadata | None:
-        from ..base import guard_site_access, login_seq, note_login_failure
+        from ..base import guard_site_access, login_seq, note_login_failure  # (fork) 同上: 顶层导入会成环
 
-        client = getattr(self, "client", None)
-        probe = guard_site_access(client, getattr(self, "base_url", ""))
+        client = self.client
+        probe = guard_site_access(client, self.base_url)
         seq = login_seq(client)
         token = actor_request.set(True)  # (fork) 主机门里演员请求先于影片请求
         try:

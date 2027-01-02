@@ -37,6 +37,9 @@ DEFERRABLE_SITES = frozenset({SiteName.JAVDB})
 FOLLOWUP_PRIORITY = -2
 """补抓任务的优先级 (低于推送的 -1): 排在新演员刮削后面."""
 
+ID_LOOKUP_SITES = frozenset({SiteName.DMM.value, SiteName.WIKIDATA.value})
+"""只按编号查人的站."""
+
 _POLL_SECONDS = 0.5
 
 
@@ -71,6 +74,23 @@ def cap_for(site: str, *, enabled: bool, seconds: int, retry: bool) -> float | N
     if not enabled or retry or site not in DEFERRABLE_SITES:
         return None
     return float(seconds)
+
+
+def alias_followups(actor_id: int, missed: Collection[str], learned: Collection[str]) -> list[FollowupTask]:
+    """(fork, Q315) 这次学到了新的查找名 (``learned``): 答「没有」的按名字查人的站 (``missed``) 带着新名字再问一次.
+
+    只在名字真的多了时排; 补问里没有再学到新名字就到此为止. 按编号查人的站与新名字无关, 不排."""
+    sites = sorted(set(missed) - ID_LOOKUP_SITES)
+    if not sites or not learned:
+        return []
+    return [
+        FollowupTask(
+            key=f"actor-alias:{actor_id}",
+            task_type=TaskType.ACTOR_SCRAPE,
+            payload=ActorScrapePayload(actor_id=actor_id, no_organize=True, only_sites=sites).model_dump(mode="json"),
+            priority=FOLLOWUP_PRIORITY,
+        )
+    ]
 
 
 def deferred_followups(

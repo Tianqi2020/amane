@@ -15,7 +15,7 @@ from urllib.parse import quote, urlsplit
 
 from amane.enums import ActorGender, SiteName
 from amane.net.connectivity import ConnectivityOutcome, probe_get
-from amane.net.errors import SourceError
+from amane.net.errors import FailureReason, SourceError
 from amane.plugins.models import SourceCapability
 
 from ...base import CrawlerProfile
@@ -60,6 +60,8 @@ class GFriendsActorCrawler(ActorCrawler):
 
     async def fetch(self, name: str) -> ActorMetadata | None:
         index = await self._ensure_index()
+        if not index:  # (fork) 索引没取到: 不是「库里没有这个人」
+            raise SourceError(FailureReason.API_ERROR, detail="gfriends index is empty")
         hit = _lookup(index, name)
         if not hit:
             return None

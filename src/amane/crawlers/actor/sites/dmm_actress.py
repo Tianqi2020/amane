@@ -123,7 +123,10 @@ class DmmActorCrawler(ActorCrawler):
         )
         if isinstance(response, dict) and response.get("errors"):
             raise SourceError(FailureReason.API_ERROR, detail=str(response["errors"])[:200], url=GRAPHQL_URL)
-        return parse_actress(response.get("data") if isinstance(response, dict) else None, actress_id)
+        data = response.get("data") if isinstance(response, dict) else None
+        if not isinstance(data, dict):  # (fork) 没有 data 的应答不是「站内没有」
+            raise SourceError(FailureReason.API_ERROR, detail="no data in graphql answer", url=GRAPHQL_URL)
+        return parse_actress(data, actress_id)
 
     async def _search(self, name: str) -> str | None:
         raise NotImplementedError("DmmActorCrawler overrides _fetch()")

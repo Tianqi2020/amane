@@ -413,6 +413,8 @@ class _PauseState:
     trips: int = 0
     until: float = 0.0
     probing: bool = False
+    failed_at: float = 0.0
+    """(fork, Q275) 上一次记失败的时刻: 在它之前就发出的请求是同一批, 不重复计."""
 
 
 class BrowserPool:
@@ -608,7 +610,7 @@ class BrowserPool:
         state.probing = True
         return None, True
 
-    def _pause_note(self, scope: str, *, ok: bool, probe: bool) -> None:
+    def _pause_note(self, scope: str, *, ok: bool, probe: bool, started: float) -> None:
         if self._pause_threshold <= 0 or self._pause_s <= 0:
             return
         if pause_bypass.get():
@@ -624,6 +626,9 @@ class BrowserPool:
                 logger.info("browser pause cleared", scope=scope, trips=state.trips)
             self._pause_states.pop(scope, None)
             return
+        if not probe and started < state.failed_at:  # (fork, Q275) 同时等着的一起失败只算一次
+            return
+        state.failed_at = time.monotonic()
         state.failures += 1
         if probe or state.failures >= self._pause_threshold:
             state.trips += 1
@@ -653,6 +658,7 @@ class BrowserPool:
         paused, probe = self._pause_gate(scope)
         if paused is not None:
             return None, paused
+        started = time.monotonic()  # (fork, Q275)
         settled = False
         failed_backends: list[str] = []  # 链里已经失败的后端 (选择器超时不算): 外层取消时据此判断这次算不算失败
         try:
@@ -675,14 +681,14 @@ class BrowserPool:
                 not is_selector_timeout(failure) and not deferred and not self._closed
             ):  # 选择器超时 / 池关闭与站点好坏无关
                 ok = html is not None and classify_block(html) not in _FAILOVER_BLOCKS
-                self._pause_note(scope, ok=ok, probe=probe)
+                self._pause_note(scope, ok=ok, probe=probe, started=started)
                 settled = True
             return html, failure
         except asyncio.CancelledError:
             # 兜底阶段对单站有外层时限 (``RESCUE_TIMEOUT``), 链里 solver 失败后第二个后端挂住时就是被它取消的: 这种取消不进
             # ``except Exception``, 不记就永远凑不够连续失败. 链里已有后端失败、池没关, 就算一次失败.
             if failed_backends and not self._closed:
-                self._pause_note(scope, ok=False, probe=probe)
+                self._pause_note(scope, ok=False, probe=probe, started=started)
                 settled = True
             raise
         finally:

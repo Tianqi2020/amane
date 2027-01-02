@@ -25,7 +25,7 @@ from parsel import Selector
 
 from amane.enums import ActorGender, SiteName
 from amane.net.connectivity import ConnectivityOutcome
-from amane.net.errors import FailureReason, RequestError
+from amane.net.errors import FailureReason, RequestError, SourceError
 from amane.plugins.models import SourceCapability
 from amane.utils.dates import normalize_calendar_date
 
@@ -47,6 +47,9 @@ _SIZE = re.compile(r"(\d{2,3})\s*-\s*(\d{2,3})\s*-\s*(\d{2,3})")
 _COUNT = re.compile(r"\((\d+)\)")
 _NAME_SUFFIX = re.compile(r"(?:^|\s+)[-–—|].*$|[\s\-–—|]+$")
 """标题里名字后面的「 - JAV Profile」一类后缀 (空白后接破折号起到末尾), 以及只剩的尾部破折号; 名字内部不带空白的连字符不动."""
+
+_SITE_PAGE_MARKERS = ('class="site-main"', "facetwp-template", "idol-name")
+"""(fork) 站点正常页面 (演员页、检索页含无结果) 的结构标记, 依据 ``tests/crawlers/fixtures/javdatabase`` 的真实应答."""
 
 
 def name_tokens(name: str) -> tuple[str, ...]:
@@ -179,9 +182,9 @@ class JavDatabaseActorCrawler(ActorCrawler):
         return " ".join(tokens) or name.strip()
 
     async def _get(self, url: str) -> str | None:
-        """取页; 404 是「站内没有」(``None``), 其它失败冒泡."""
+        """取页; 404 是「站内没有」(``None``), 其它失败冒泡. (fork) 认不出的 200 页 (维护页 / 改版页) 也是失败."""
         try:
-            return await paced(
+            text = await paced(
                 self.client,
                 HOST,
                 site_interval(self.client, HOST, self.config, SiteName.JAVDATABASE, MIN_INTERVAL),
@@ -191,6 +194,9 @@ class JavDatabaseActorCrawler(ActorCrawler):
             if exc.reason is FailureReason.NOT_FOUND:
                 return None
             raise
+        if not any(marker in text for marker in _SITE_PAGE_MARKERS):
+            raise SourceError(FailureReason.EMPTY_RESPONSE, url=url, detail="unrecognized_page")
+        return text
 
     async def _fetch(self, name: str) -> ActorMetadata | None:
         target = name.strip()

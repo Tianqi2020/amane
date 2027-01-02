@@ -179,7 +179,14 @@ from .actor_borrowed_name import (  # (fork)
 )
 from .actor_cast_namesake import alike_names, describe_votes, miscredit_merge, namesake_merge, pair_votes  # (fork)
 from .actor_costar_recheck import recheck_costars_for_actor  # (fork)
-from .actor_defer import DEFERRABLE_SITES, QUEUE_CAP_DETAIL, cap_for, deferred_followups, fetch_with_queue_cap  # (fork)
+from .actor_defer import (  # (fork)
+    DEFERRABLE_SITES,
+    QUEUE_CAP_DETAIL,
+    alias_followups,
+    cap_for,
+    deferred_followups,
+    fetch_with_queue_cap,
+)
 from .actor_fill_gate import FILL_FIELDS, fill_reason, held_fill_sites  # (fork)
 from .actor_first_fetch import note_first_fetches, refund_unsent  # (fork)
 from .actor_javdb_gate import holds_javdb, javdb_reason  # (fork)
@@ -1570,6 +1577,12 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             image_count=len(merged.image_urls),
         )
         await queue_performer_flag_recompute(self._repo, self._config, actor_id=pushed_actor_id)  # (fork)
+        learned_names: set[str] = set()  # (fork, Q315) 本次新学到的查找名
+        if pushed_actor_id == payload.actor_id and not payload.offline:
+            learned_names = set(await self._repo.get_actor_lookup_names(payload.actor_id)) - set(names)
+        missed_sites = {a.key for a in attempts if a.outcome == "miss"} | {
+            str(row.site) for row in current().site_outcomes() if row.detail == REMEMBERED_MISS
+        }
         return TaskResult(
             success=True,
             retry=site_failures.actor_retry(payload, current().site_outcomes()),  # (fork)
@@ -1598,6 +1611,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                     sorted(deferred_by_queue),
                     found_urls if pushed_actor_id == payload.actor_id else None,
                 ),
+                *alias_followups(pushed_actor_id, missed_sites, learned_names),  # (fork, Q315)
             ],
         )
 

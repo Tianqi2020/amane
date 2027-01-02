@@ -11,14 +11,14 @@ from urllib.parse import quote, urlsplit
 from parsel import Selector
 
 from amane.enums import ActorGender, SiteName
-from amane.net.errors import SourceError
+from amane.net.errors import FailureReason, SourceError
 from amane.plugins.models import SourceCapability
 from amane.utils import zhconv
 from amane.utils.dates import normalize_calendar_date
 from amane.utils.glyphs import SHINJITAI_FOLD
 
 from ...base import CrawlerProfile
-from ...host_gate import paced  # (fork)
+from ...host_gate import paced, site_interval  # (fork)
 from ...parsing import extract_text, is_same_name
 from ..base import ActorCrawler
 from ..known_person import current_person  # (fork)
@@ -286,13 +286,15 @@ class WikipediaActorCrawler(ActorCrawler):
     async def _wikidata_json(self, url: str) -> Any:
         """(fork, Q374) wikidata 的请求经主机门, 与 ``wikidata`` 来源合计不超过约定频率."""
         if urlsplit(url).hostname != WIKIDATA_HOST:  # 用户改过站点地址
-            return await self.client.get_json(url, cookies=self.cookies)
-        return await paced(
+            return checked_api_answer(await self.client.get_json(url, cookies=self.cookies), url)
+        data = await paced(
             self.client,
             WIKIDATA_HOST,
-            WIKIDATA_MIN_INTERVAL,
+            # (fork, Q577) 跟着限速设置 (``network.rate_limits`` 里的 wikidata 主机) 调快; 本爬虫的站点设置是 wikipedia 的, 不算在这个主机上
+            site_interval(self.client, WIKIDATA_HOST, None, SiteName.WIKIDATA, WIKIDATA_MIN_INTERVAL),
             lambda: self.client.get_json(url, cookies=self.cookies),
         )
+        return checked_api_answer(data, url)
 
     async def _wikidata_search(self, name: str) -> WikidataHits:
         """逐语言 (``search_languages``) wbsearchentities; 描述命中 AV 关键词者按语言顺序去重, (fork) 没命中但名字完全相同的另列.
@@ -680,6 +682,13 @@ def _provider_ids(qid: str, entity: dict[str, Any]) -> dict[str, str]:
         if isinstance(val, str) and val:
             out[key] = val
     return out
+
+
+def checked_api_answer(data: Any, url: str) -> Any:
+    """(fork) MediaWiki 接口的应答: 不是对象或带 ``error`` 是接口出错, 不当「没有」."""
+    if not isinstance(data, dict) or "error" in data:
+        raise SourceError(FailureReason.API_ERROR, detail="api error answer", url=url)
+    return data
 
 
 def _entry_languages(config: SiteConfig | None) -> tuple[str, ...]:

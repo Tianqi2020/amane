@@ -20,7 +20,7 @@ import pytest
 from amane.crawlers.actor.sites import gfriends as gfriends_module
 from amane.crawlers.actor.sites.gfriends import GFriendsActorCrawler
 from amane.crawlers.http import HttpClient
-from amane.net.errors import RequestError
+from amane.net.errors import RequestError, SourceError
 
 _AGENCY = "A-Agency"
 _CACHED_FILE = "Alice.jpg"
@@ -193,8 +193,9 @@ async def test_empty_answer_without_cache_backs_off(tmp_path: Path) -> None:
     """没有旧索引可用时保留空索引并退避, 不能每查一个演员就重试一次."""
     crawler, web = _crawler(_Case(tree={}), tmp_path)
 
-    assert await _url_of(crawler, "Alice") is None
-    assert await _url_of(crawler, "Alice") is None
+    for _ in range(2):  # (fork) 索引没取到是失败, 不是「库里没有这个人」
+        with pytest.raises(SourceError):
+            await _url_of(crawler, "Alice")
     assert web.get_json.await_count == 1
 
 
