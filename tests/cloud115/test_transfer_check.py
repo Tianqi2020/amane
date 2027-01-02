@@ -193,3 +193,23 @@ async def test_check_propagates_errors_before_it_starts(rig: Rig) -> None:
     rig.cloud.fail["list_page"] = Throttled("操作太频繁", code=990009)
     with pytest.raises(Throttled):
         await rig.make().run()
+
+
+async def test_check_reads_files_off_the_event_loop(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """(fork, Q248) 自检核对下载内容时整份读两个文件: 放线程里读, 不在事件循环上读盘 (大文件会把别的页面一起卡住)."""
+    import threading
+    from pathlib import Path
+
+    on_loop: list[str] = []
+    real = Path.read_bytes
+
+    def spy(self: Path) -> bytes:
+        if threading.current_thread() is threading.main_thread():
+            on_loop.append(self.name)
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", spy)
+    report = await rig.make().run()
+
+    assert report.ok, report.steps
+    assert on_loop == []

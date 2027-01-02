@@ -299,3 +299,19 @@ async def test_space_is_first_come_first_served(first: int, sizes: list[int], st
     with pytest.raises(ValueError, match="名额"):
         async with budget.reserve(101):
             pass
+
+
+@pytest.mark.asyncio
+async def test_file_in_use_skips_only_that_one(repo: Repository) -> None:
+    """(fork, Q253) Windows 上文件或文件夹正被别的程序占用 (拒绝访问): 只让这一份这次跳过, 别的照做, 服务不停."""
+    await _seed(repo, 3)
+    repacker = FakeRepacker(repo, {1: [PermissionError(13, "拒绝访问")]})
+    failure: BaseException | None = None
+    try:
+        report = await _runner(repo, repacker).run()
+    except PermissionError as exc:
+        failure, report = exc, RepackReport()
+    assert failure is None
+    assert repacker.calls.count(1) == 1
+    assert report.done == {Cloud115OriginalStatus.VERIFIED: 2}
+    assert (report.in_use, report.stopped) == (1, None)
