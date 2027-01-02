@@ -29,7 +29,7 @@ from ..db.models import MediaFile
 from ..library import outputs
 from ..media.nfo_backup import NfoLookup
 from ..media.nfo_marks import _locate_nfo
-from ..parsing import ContentType, Mosaic, effective_mosaic, parse_file_info
+from ..parsing import ContentType, Mosaic, parse_file_info
 from ..parsing.file_info import combine_marks, name_mosaic, says_uncensored_leak
 from ..parsing.nfo_files import is_nfo_backup, mirror_source_name
 from ..parsing.version_folders import folder_version
@@ -100,15 +100,14 @@ def _text_mark(text: str) -> Mosaic | None:
 
 
 def _version_of_mark(mark: Mosaic, content_type: ContentType | None) -> DuplicateVersion:
-    """马赛克标记归到版本, 换算与角标 / 路径模板 / 列表筛选同一口径 (``effective_mosaic``).
+    """文件名、文件夹名或 NFO 里写的标记归到版本 (库里记的标记写入时已分好, 不走这里的换算).
 
     只写「无码」(没写流出) 的: 有码番号上按破解, 无码番号上是普通版; 其余类型 (FC2、欧美、国产、素人、动画) 与类型未知的是无码.
     「无码流出」由调用方另行归无码.
     """
-    effective = effective_mosaic(mark, content_type)
-    if effective is Mosaic.LEAKED:
+    if mark is Mosaic.LEAKED:
         return DuplicateVersion.LEAKED
-    if effective is Mosaic.UNCENSORED:
+    if mark is Mosaic.UNCENSORED and content_type is not ContentType.CENSORED:
         return DuplicateVersion.NORMAL if content_type is ContentType.UNCENSORED else DuplicateVersion.UNCENSORED
     return DuplicateVersion.CRACKED
 
@@ -460,7 +459,8 @@ def file_version(
     if media.mosaic is not None:
         # 以前记的是流出、文件名现在看得出还写着破解的, 按破解
         stored_mark = combine_marks(media.mosaic, named) or media.mosaic
-        if name_leak and stored_mark is Mosaic.UNCENSORED:
+        # 有码番号上记着「无码」的是无码流出 (写入时单写无码的已记成破解)
+        if stored_mark is Mosaic.UNCENSORED and (name_leak or content_type is ContentType.CENSORED):
             return FileVersion(DuplicateVersion.UNCENSORED, VersionSource.FILENAME, special)
         return FileVersion(_version_of_mark(stored_mark, content_type), VersionSource.FILENAME, special)
     if content_type is ContentType.UNCENSORED:

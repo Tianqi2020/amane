@@ -751,18 +751,15 @@ def is_vr(tags: Iterable[str]) -> bool:
 def file_phase_from_path(path: str | Path) -> FilePhase:
     """(fork) 入库相位只取路径能给出的部分: 中字不在路径里 (文件名标记不算), 恒为假, 由 MediaFile 的外挂字幕列承载."""
     info = parse_file_info(path)
+    mosaic = info.mosaic
+    # (fork, A-37) 记下时就分好, 读的一方不再改判: 有码番号上单写「无码」的是破解, 「无码流出」的仍记无码
+    if mosaic is Mosaic.UNCENSORED and info.content_type is ContentType.CENSORED and not says_uncensored_leak(path):
+        mosaic = Mosaic.CRACKED
     return FilePhase(
-        mosaic=info.mosaic,
+        mosaic=mosaic,
         has_subtitle=False,
         definition=info.definition,
     )
-
-
-def effective_mosaic(mosaic: Mosaic | None, content_type: ContentType | None) -> Mosaic | None:
-    """(fork) 有码番号上只标了「无码」(没写流出) 的按破解: 无码只指番号本来无码. 与查重的版本口径一致."""
-    if mosaic is Mosaic.UNCENSORED and content_type is ContentType.CENSORED:
-        return Mosaic.CRACKED
-    return mosaic
 
 
 def media_file_info(
@@ -770,9 +767,11 @@ def media_file_info(
 ) -> FileInfo:
     """(fork) 已入库文件的解析结果: 马赛克标记取库里记的 (``MediaFile.mosaic``), 不从当时的路径解析.
 
+    库里记的已经按 A-37 分好, ``content_type`` 不再改判它.
+
     整理按模板改名后路径里不再带版本标记, 只看路径会在重写角标 / NFO 时把版本丢掉.
     """
-    return replace(parse_file_info(path, has_subtitle=has_subtitle), mosaic=effective_mosaic(mosaic, content_type))
+    return replace(parse_file_info(path, has_subtitle=has_subtitle), mosaic=mosaic)
 
 
 def shows_uncensored(mosaic: Mosaic | None, content_type: ContentType | None) -> bool:
@@ -812,10 +811,10 @@ def max_definition(values: Iterable[str | None]) -> str | None:
 def summarize_file_phases(phases: Iterable[FilePhase], content_type: ContentType) -> FilePhaseSummary:
     """``content_type`` 是条目类型: 有码取类型为有码, 无码取类型为无码或任一文件带无码标记; 其余按「任一文件具备」聚合.
 
-    (fork) 各文件的标记取生效值 (``effective_mosaic``): 有码条目上的无码标记算破解.
+    (fork) 各文件的标记照库里记的 (写入时已按 A-37 分好).
     """
     items = list(phases)
-    mosaic_present = {m for phase in items if (m := effective_mosaic(phase["mosaic"], content_type)) is not None}
+    mosaic_present = {m for phase in items if (m := phase["mosaic"]) is not None}
     return FilePhaseSummary(
         has_subtitle=any(phase["has_subtitle"] for phase in items),
         censored=content_type is ContentType.CENSORED,

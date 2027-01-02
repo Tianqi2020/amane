@@ -23,8 +23,8 @@ from amane.parsing import (
         ("/media/HEYZO-1234.mp4", ContentType.UNCENSORED, None),
         ("/media/MD0165-1.mp4", ContentType.CHINESE, None),
         ("/media/MIDV-123-U.mp4", ContentType.CENSORED, Mosaic.CRACKED),
-        ("/media/MIDV-123-无码.mp4", ContentType.CENSORED, Mosaic.UNCENSORED),
-        ("/media/无码/MIDV-123.mp4", ContentType.CENSORED, Mosaic.UNCENSORED),
+        ("/media/MIDV-123-无码.mp4", ContentType.CENSORED, Mosaic.CRACKED),  # (fork) 记下时就分好
+        ("/media/无码/MIDV-123.mp4", ContentType.CENSORED, Mosaic.CRACKED),
     ],
 )
 def test_file_phase_from_path_keeps_marker_only(path: str, content_type: ContentType, mosaic: Mosaic | None) -> None:
@@ -115,9 +115,9 @@ def test_summarize_file_phases_without_files(content_type: ContentType, censored
 
 
 def test_summarize_file_phases_uncensored_marker_on_censored_entry() -> None:
-    """有码番的无码标记副本: 条目有码, 这份按破解."""
+    """(fork) 有码番上记着无码的副本是无码流出 (单写无码的记下时已分成破解): 照记的给."""
     marked: FilePhase = {"mosaic": Mosaic.UNCENSORED, "has_subtitle": False, "definition": None}
     summary = summarize_file_phases((marked,), ContentType.CENSORED)
     assert summary.censored is True
-    assert summary.uncensored is False
-    assert summary.mosaics == (Mosaic.CRACKED,)
+    assert summary.uncensored is True
+    assert summary.mosaics == (Mosaic.UNCENSORED,)

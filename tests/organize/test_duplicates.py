@@ -77,12 +77,12 @@ def _mf(
             False,
         ),
         (_mf(1, "ABC-123.mp4"), _mf(2, "ABC-123.mkv", mosaic=Mosaic.UNCENSORED), ContentType.CENSORED, False),
-        # 有码条目上只写「无码」、没写流出的是破解.
+        # (fork) 有码条目上记着无码的是无码流出 (单写无码的记下时已分成破解).
         (
             _mf(1, "ABC-123.mp4", mosaic=Mosaic.CRACKED),
             _mf(2, "ABC-123.mkv", mosaic=Mosaic.UNCENSORED),
             ContentType.CENSORED,
-            True,
+            False,
         ),
         (
             _mf(1, "ABC-123.mp4", mosaic=Mosaic.LEAKED),

@@ -13,7 +13,6 @@ from ...parsing import (
     MosaicNature,
     StereoFormat,
     VideoSize,
-    effective_mosaic,
     effective_stereo_format,
     mosaic_nature,
     shows_uncensored,
@@ -62,12 +61,12 @@ def to_media_file_response(
 ) -> MediaFileResponse:
     """``censored`` / ``uncensored`` 是这一份文件的马赛克性质, 与 ``mosaic`` 及条目类型合成.
 
-    (fork) ``mosaic`` 给生效值 (``effective_mosaic``): 有码番号上只标「无码」的按破解.
+    (fork) ``mosaic`` 照库里记的 (写入时已按 A-37 分好).
     ``censored`` 只看性质 (带标记的副本不算有码), ``uncensored`` 与列表的 ``uncensored`` 筛选同口径:
     条目类型为无码, 或这一份的生效标记是无码. ``content_type`` 为 None (未绑定条目) 时只看自身标记.
     ``is_vr`` 取自所属条目 (未绑定为假), 用于推导有效立体排布.
     """
-    mosaic = effective_mosaic(media.mosaic, content_type)
+    mosaic = media.mosaic
     response = to_resp(MediaFileResponse, media)
     size = (
         VideoSize(width=media.video_width, height=media.video_height)

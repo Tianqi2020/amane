@@ -273,6 +273,18 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
             ).all()
         return [(metadata_id, raw or {}) for metadata_id, raw in rows if metadata_id is not None]
 
+    async def thumbless_ids(self) -> set[int]:
+        """(fork) 封套空着、有海报、没弃置的影片 id."""
+        async with self._session() as session:
+            rows = await session.exec(
+                select(col(Metadata.id)).where(
+                    col(Metadata.discarded_at).is_(None),
+                    func.json_array_length(func.coalesce(col(Metadata.thumb_urls), "[]")) == 0,
+                    func.json_array_length(func.coalesce(col(Metadata.poster_urls), "[]")) > 0,
+                )
+            )
+            return {i for i in rows.all() if i is not None}
+
     async def coverless_stills(self) -> list[tuple[int, dict[str, list[str]]]]:
         """(fork, Q625) 封套空着 (海报有没有不论)、有剧照、没弃置的影片 (id, 剧照分组)."""
         async with self._session() as session:

@@ -7,7 +7,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypedDict
 
 from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator
-from sqlalchemy import UnaryExpression, and_, asc, desc, exists, func, literal, or_
+from sqlalchemy import UnaryExpression, asc, desc, exists, func, literal, or_
 from sqlalchemy.sql.elements import ColumnElement
 from sqlmodel import col, select
 from sqlmodel.sql.expression import SelectOfScalar
@@ -166,18 +166,12 @@ def _media_file_entry_type_predicate(content_type: ContentType) -> ColumnElement
 
 
 def _media_file_mosaic_predicate(mosaic: Mosaic) -> ColumnElement[bool]:
-    """(fork) 按生效标记筛文件, 口径同 ``parsing.effective_mosaic``: 有码条目上记的无码算破解. 空值安全."""
-    stored = col(MediaFile.mosaic).is_(mosaic)
-    censored_entry = _media_file_entry_type_predicate(ContentType.CENSORED)
-    if mosaic is Mosaic.CRACKED:
-        return or_(stored, and_(col(MediaFile.mosaic).is_(Mosaic.UNCENSORED), censored_entry))
-    if mosaic is Mosaic.UNCENSORED:
-        return and_(stored, ~censored_entry)
-    return stored
+    """(fork) 按库里记的标记筛文件 (写入时已按 A-37 分好). 空值安全."""
+    return col(MediaFile.mosaic).is_(mosaic)
 
 
 def _media_file_uncensored_predicate() -> ColumnElement[bool]:
-    """文件视角的无码: 所属条目类型为无码, 或这一份文件带无码标记 (有码条目上的不算, 按破解).
+    """文件视角的无码: 所属条目类型为无码, 或这一份文件带无码标记 (有码条目上的是无码流出).
 
     两侧都要空值安全: ``mosaic`` 可空, 用 ``=`` 时 NULL 参与 ``OR`` 会让整个条件求值为 NULL, 取反后把没有标记
     的文件一起排除; 子查询写成 ``IN`` 时未绑定条目 (``metadata_id IS NULL``) 同样求值为 NULL.
@@ -218,18 +212,12 @@ def _metadata_linked_file_exists(*extra: ColumnElement[bool]) -> ColumnElement[b
 
 
 def _metadata_mosaic_predicate(mosaic: Mosaic) -> ColumnElement[bool]:
-    """(fork) 条目按文件的生效标记筛, 口径同 ``parsing.effective_mosaic``."""
-    stored = _metadata_linked_file_exists(col(MediaFile.mosaic) == mosaic)
-    censored = col(Metadata.content_type) == ContentType.CENSORED
-    if mosaic is Mosaic.CRACKED:
-        return or_(stored, and_(censored, _metadata_linked_file_exists(col(MediaFile.mosaic) == Mosaic.UNCENSORED)))
-    if mosaic is Mosaic.UNCENSORED:
-        return and_(~censored, stored)
-    return stored
+    """(fork) 条目按文件记的标记筛."""
+    return _metadata_linked_file_exists(col(MediaFile.mosaic) == mosaic)
 
 
 def _metadata_uncensored_predicate() -> ColumnElement[bool]:
-    """条目无码: 类型为无码, 或存在带无码标记的文件 (有码条目上的不算, 按破解). 没有挂载文件也成立."""
+    """条目无码: 类型为无码, 或存在带无码标记的文件 (有码条目上的是无码流出). 没有挂载文件也成立."""
     return or_(col(Metadata.content_type) == ContentType.UNCENSORED, _metadata_mosaic_predicate(Mosaic.UNCENSORED))
 
 
