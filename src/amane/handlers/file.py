@@ -99,7 +99,7 @@ from ..organize import (
     video_dest,
 )
 from ..organize.bif import discover_bif, place_bif  # (fork) 整理时带走 Emby 缩略图轨
-from ..organize.duplicates import DuplicateVersion, file_version, nfo_mosaic
+from ..organize.duplicates import DuplicateVersion, file_version
 from ..organize.legacy_assets import LegacyAssets, LegacyContext, find_legacy_assets, snapshot_titles
 from ..organize.link import create_video_link
 from ..organize.misfit import is_misfit, is_series_entry
@@ -1532,18 +1532,18 @@ async def _with_folder_version(
 
 
 async def record_nfo_version_as_mosaic(repo: Repository, media: MediaFile, trailer_pattern: str | None) -> None:
-    """整理前把片源文件夹下这份文件的版本记进 ``MediaFile.mosaic``: 与整理时用的同一来源 (``file_version``:
+    """整理前把片源文件夹下这份文件的版本记进 ``MediaFile.mosaic``: 就是整理时用的那个判定 (``file_version``:
     Amane 写的 NFO 优先, 没标的按片源文件夹的设置), 设为普通的清掉原记的标记.
 
     整理按模板改名、移出片源文件夹, 版本不先记下来, 整理后查重就把它当普通版; 必须在移动之前 (移动后读不到源 NFO).
     记的是原始标记, 不是换算后的值: 有码番号上的「无码」由读的一方套 ``effective_mosaic``, 条目类型改正后能跟着恢复.
     不在片源文件夹下的文件不读盘, 库里记的标记保持原样.
     """
-    if media.id is None or (ruled := folder_version(media.path)) is None:
+    if media.id is None or folder_version(media.path) is None:
         return
-    mosaic = await asyncio.to_thread(nfo_mosaic, Path(media.path), trailer_pattern)
-    if mosaic is None and ruled != DuplicateVersion.NORMAL:
-        mosaic = Mosaic(ruled)
+    # 不给条目类型: 判出来的是原始标记, 不做「有码番号的无码按破解」换算
+    version = await asyncio.to_thread(file_version, media, None, trailer_pattern)
+    mosaic = _VERSION_MOSAIC[version.version]
     if mosaic is media.mosaic:
         return
     await repo.update_media_file(media.id, mosaic=mosaic)
@@ -2786,9 +2786,8 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                     )
                     if version.conflict is not None:
                         # 片源文件夹定的版本与文件名写的不一致: 不移动、不写 NFO, 等人工改文件名或文件夹设置.
-                        detail = (
-                            f"片源文件夹定的是{enum_text(version.version)}, 文件名写的是{enum_text(version.conflict)}"
-                        )
+                        ruled = getattr(version, "folder", None) or version.version  # (fork) 文件夹定的版本
+                        detail = f"片源文件夹定的是{enum_text(ruled)}, 文件名写的是{enum_text(version.conflict)}"
                         conflicted += _record_conflicts(
                             conflicts,
                             [
