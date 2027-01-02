@@ -49,6 +49,7 @@ def build_cast_evidence(state: ExecutionState) -> dict[str, CastEvidence]:
         if data is not None and (key in state.excluded or key in state.held)
     }
     items, barred_items = _items(usable), _items(barred)
+    items += [(key, a) for key, actors in state.borrowed_cast for a in actors]  # (fork, Q338 / Q340) 借来的写明出处
     cast = [actor.name for actor in state.result.actors]
     matcher = costar_matcher(
         state.actor_identity,
@@ -97,7 +98,7 @@ def build_cast_evidence(state: ExecutionState) -> dict[str, CastEvidence]:
                     group=site_group(key),
                     written=item.name,
                     person_id=item.source_person_id,
-                    url=snapshots[key].source_url,
+                    url=getattr(snapshots.get(key), "source_url", None),
                     fetched_at=fetched_at.get(key),
                 ),
             )

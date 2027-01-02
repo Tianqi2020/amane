@@ -133,4 +133,10 @@ def to_metadata(detail: R18VideoDetail, number: str, language: Language | None =
         extrafanart=extrafanart,
         edition=detail.edition,
         edition_candidates=detail.edition_candidates,
+        edition_cast=[  # (fork, Q338)
+            FilmActor(name=n, gender=ActorGender.FEMALE, source_person_id=str(p.id) if p.id is not None else None)
+            for p in detail.edition_cast
+            if (n := p.best(language))
+        ],
+        edition_cast_from=detail.edition_cast_cid if detail.edition_cast else None,
     )

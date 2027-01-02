@@ -8,15 +8,19 @@ import json
 import time
 from typing import TYPE_CHECKING, override
 
-from ... import failures
+from sqlalchemy.exc import SQLAlchemyError
+
+from ... import failures, task_issues
 from ...enums import Language, SiteName
 from ...net.connectivity import ConnectivityOutcome, SkipReason
 from ...plugins.models import SourceTrait
+from .. import partial
 from ..base import Crawler, CrawlerProfile
 from ..http import capture_detail, record_source_page
 from ..models import FetchOptions, MediaMetadata, SearchQuery
 from ..preferred_id import preferred_for
 from ..r18dev import R18Repository, content_id_candidates, read_failure, to_metadata
+from ..r18dev.edition_cast import find_edition_cast  # (fork, Q338)
 from ..r18dev_version import mirror_version
 
 if TYPE_CHECKING:
@@ -86,6 +90,8 @@ class R18DevCrawler(Crawler):
                         detail = await repository.get_detail(*args, preferred_cid=preferred)
                     else:
                         detail = await repository.get_detail(*args)
+                if detail is not None and not detail.actresses:  # (fork, Q338)
+                    detail = await self._with_edition_cast(repository, query.number, detail)
         except Exception as e:
             # (fork) 镜像未导入 / 表缺失 / 连接失败: 记成这个站失败 (没取到), 不当「没有」.
             self.logger.warning("query failed", error=str(e), duration_s=round(time.monotonic() - t0, 3))
@@ -115,6 +121,24 @@ class R18DevCrawler(Crawler):
         )
         self.logger.info("hit", content_id=detail.video.content_id, title=result.title, duration_s=elapsed)
         return result
+
+    async def _with_edition_cast(
+        self, repository: R18Repository, number: str, detail: R18VideoDetail
+    ) -> R18VideoDetail:
+        """(fork, Q338) 主行没有女优时带上同一作品别的版次的 (``r18dev/edition_cast.py``). 这步没做成不连累本体: 记任务告警,
+        结果打上「版次没核全」, 下次重新请求."""
+        try:
+            async with repository.session.begin_nested():
+                found = await find_edition_cast(repository, number, detail.video.content_id)
+        except (SQLAlchemyError, OSError, TimeoutError) as exc:
+            self.logger.warning("edition cast lookup failed", number=number, exc_info=True)
+            task_issues.warn("取别的版次的出演者", number, type(exc).__name__)
+            partial.missed(partial.EDITION)
+            return detail
+        if found is None:
+            return detail
+        content_id, people = found
+        return detail.model_copy(update={"edition_cast": people, "edition_cast_cid": content_id})
 
     async def _record_row(self, detail: R18VideoDetail, language: Language | None) -> None:
         """镜像库里取到的这一行记进第一层 (``db`` 页面): 正文是原始行的规范 JSON (改了 ``to_metadata`` 也能重解析), 带库版本与导入时间.
