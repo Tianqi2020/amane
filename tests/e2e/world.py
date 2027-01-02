@@ -125,7 +125,7 @@ class World:
         await self.drain()  # 启动与建库排的任务先跑完, 之后的快照不掺它们
 
     async def _library(self, name: str, path: Path, **extra: Any) -> int:
-        body = {"name": name, "path": str(path), "automation": "none", **extra}
+        body = {"name": name, "path": str(path), "automation": "none", "scan": False, **extra}
         response = await self.client.post("libraries", json=body)
         assert response.status_code == 201, response.text
         return response.json()["id"]
@@ -149,7 +149,7 @@ class World:
         assert response.status_code == 202, response.text
         await self.drain()
         task = await self.repo.get_task(response.json()["id"])
-        assert task is not None and task.status == TaskStatus.COMPLETED, (task and task.error, submission)
+        assert task is not None and task.status == TaskStatus.DONE, (task and task.error, submission)
         return task
 
     async def scan(self, library_id: int) -> None:
