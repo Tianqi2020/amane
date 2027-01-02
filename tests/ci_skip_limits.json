@@ -1,0 +1,7 @@
+[
+  { "match": "amane-testdata", "max": 19, "why": "私有爬虫夹具 (没有部署密钥; 整个跳过的模块记 1 条)" },
+  { "match": "不装 rar", "max": 13, "why": "rar 是收费软件 (仓库变量 CI_INSTALL_RAR=true 才装)" },
+  { "match": "超分要带", "max": 5, "why": "超分要带 Vulkan 的显卡" },
+  { "match": "AMANE_DEV_NAMES_FIXTURE", "max": 1, "why": "开发库导出的私有名单" },
+  { "match": "AMANE_REAL_CLAUDE_CLI", "max": 1, "why": "真调 claude 要账号、产生用量" }
+]
