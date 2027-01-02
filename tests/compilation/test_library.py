@@ -649,25 +649,40 @@ async def test_signature_sees_another_source_for_a_javdb_only_physical_date(repo
     assert await repo.compilation_signature() != before
 
 
+async def test_signature_sees_a_physical_date_the_merged_column_lacks(repo: Repository) -> None:
+    """(fork, A-16) 判定只看快照里的实体发售日, 库里的合并值为空时别家补上也要重算."""
+    await add(repo, "AAA-001", raw={"javdb": {"release_physical": "2020-01-01"}})
+    before = await repo.compilation_signature()
+    await repo.upsert_metadata(
+        "AAA-001", raw={"javdb": {"release_physical": "2020-01-01"}, "dmm": {"release_physical": "2020-01-01"}}
+    )
+    assert await repo.compilation_signature() != before
+
+
 @pytest.mark.parametrize(
-    ("raw", "javdb_only"),
+    ("raw", "confirmed"),
     [
-        pytest.param({"javdb": True}, True, id="只有javdb"),
-        pytest.param({"javdb:zh": True, "local_nfo": True}, True, id="语言节点与旧NFO"),
-        pytest.param({"javdb": True, "dmm": True}, False, id="还有别家"),
-        pytest.param({"javdb": True, "dmm": {"_stale": {}}}, True, id="别家过期"),
-        pytest.param({"javdb": True, "dmm": {"_identity": {"state": "excluded"}}}, True, id="别家被排除"),
-        pytest.param({"javdb": True, "dmm": {"_identity": {"state": "demoted"}}}, False, id="demoted照常算"),
-        pytest.param({"javdb": True, "dmm": {"release_physical": " "}}, True, id="别家空串"),
+        pytest.param({"javdb": True}, False, id="只有javdb"),
+        pytest.param({"javdb:zh": True, "local_nfo": True}, False, id="语言节点与旧NFO"),
+        pytest.param({"local_nfo": True}, False, id="只有旧NFO"),
+        pytest.param({"javdb": True, "dmm": True}, True, id="还有别家"),
+        pytest.param({"dmm:ja": True}, True, id="别家语言节点"),
+        pytest.param({"javdb": True, "dmm": {"_stale": {}}}, False, id="别家过期"),
+        pytest.param({"javdb": True, "dmm": {"_identity": {"state": "excluded"}}}, False, id="别家被排除"),
+        pytest.param({"javdb": True, "dmm": {"_identity": {"state": "demoted"}}}, True, id="demoted照常算"),
+        pytest.param({"javdb": True, "dmm": {"release_physical": " "}}, False, id="别家空串"),
         pytest.param({}, False, id="没有快照库里有值"),
     ],
 )
-async def test_physical_date_given_only_by_javdb(repo: Repository, raw: dict[str, Any], javdb_only: bool) -> None:
+async def test_physical_release_needs_a_source_other_than_javdb_and_old_nfo(
+    repo: Repository, raw: dict[str, Any], confirmed: bool
+) -> None:
+    """(fork, A-16) 有没有实体版只看快照: 只有 javdb 一家是单一来源, 旧 NFO 与库里的合并值 (可能只来自旧 NFO) 不作证据."""
     day = {"release_physical": "2020-01-01"}
     snapshots = {site: day if extra is True else day | extra for site, extra in raw.items()}
     await add(repo, "AAA-001", release_physical="2020-01-01", raw=snapshots)
     [film] = (await load_library(repo)).films
-    assert (film.release_physical is not None, film.physical_javdb_only) == (True, javdb_only)
+    assert film.physical_confirmed is confirmed
 
 
 async def test_failed_series_alignment_is_reported(

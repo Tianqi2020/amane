@@ -134,11 +134,16 @@ def test_version_entry_does_not_borrow_the_original_runtime() -> None:
     ("url", "mins", "expected"),
     [
         pytest.param("https://video.dmm.co.jp/av/content/?id=1abc00001rejo01", 118, 118, id="本编号的页"),
-        pytest.param("https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=1abc00001rejo01/", 118, 118, id="旧式网址"),
+        pytest.param(
+            "https://www.dmm.co.jp/digital/videoa/-/detail/=/cid=1abc00001rejo01/", 118, 118, id="旧式配信网址"
+        ),
+        pytest.param("https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=1abc00001rejo01/", 120, None, id="DVD页不算"),
+        pytest.param("https://www.dmm.co.jp/rental/ppr/-/detail/=/cid=1abc00001rejo01/", 120, None, id="租赁页不算"),
+        pytest.param("https://video.dmm.co.jp/av/list/?id=1abc00001rejo01", 118, None, id="列表页不算"),
         pytest.param("https://video.dmm.co.jp/av/content/?id=1abc00001", 177, None, id="原片的页不算"),
         pytest.param("https://video.dmm.co.jp/av/content/?id=1abc00001rejo01", None, None, id="页上没有片长"),
     ],
 )
 def test_dmm_page_runtime(url: str, mins: int | None, expected: int | None) -> None:
-    """(fork, Q534) 只认同一商品编号的 DMM 页片长."""
+    """(fork, Q534, A-14, R-17) 只认同一商品编号的 DMM 配信详情页片长: 老片的 DVD 页与配信共用商品编号, 片长是 DVD 的标称值."""
     assert dmm_page_runtime("1abc00001rejo01", [(url, {"runtime": mins})]) == expected

@@ -132,12 +132,19 @@ def _same_edition(key: WorkKey, found: Sequence[R18Product]) -> list[R18Product]
 
 
 _CID_IN_DETAIL_URL = re.compile(r"[?&/](?:id|cid)=([0-9a-z_]+)", re.IGNORECASE)
+_DIGITAL_DETAIL_URL = re.compile(
+    r"^https?://(?:video\.dmm\.co\.jp/[a-z]+/content/|www\.dmm\.co\.jp/digital/[a-z]+/-/detail/)", re.IGNORECASE
+)
+"""DMM 配信详情页 (新站 ``video.dmm.co.jp/…/content/`` 与旧站 ``/digital/``). 通贩 ``/mono/``、租赁 ``/rental/`` 与列表页不算."""
 
 
 def dmm_page_runtime(content_id: str, pages: Iterable[tuple[str, Mapping[str, Any]]]) -> int | None:
-    """(fork, Q534) 来源库里 DMM 详情页快照 ``(网址, 内容)`` (新的在前) 中, 网址商品编号与 ``content_id`` 逐字相同的第一份片长."""
+    """(fork, Q534, A-14, R-17) 来源库里 DMM 详情页快照 ``(网址, 内容)`` (新的在前) 中, 网址商品编号与 ``content_id`` 逐字相同的
+    第一份配信详情页片长. 系列清单是配信清单, 老片的 DVD 页与配信共用商品编号, 片长是 DVD 的标称值, 不取 (片长随版本走)."""
     wanted = content_id.lower()
     for url, payload in pages:
+        if not _DIGITAL_DETAIL_URL.match(url):
+            continue
         found = _CID_IN_DETAIL_URL.search(url)
         runtime = payload.get("runtime")
         if found and found[1].lower() == wanted and isinstance(runtime, int) and runtime > 0:

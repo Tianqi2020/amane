@@ -57,7 +57,6 @@ class CompilationFilmRow:
     """标签由用户锁着."""
     field_sources: dict[str, str]
     raw: str | None
-    release_physical: str | None = None
     content_type: ContentType | None = None
 
     def from_old_nfo(self, field: str) -> bool:
@@ -180,7 +179,6 @@ class CompilationsRepoMixin(SoundRepoMixin):
                     tags_locked=MetadataField.TAGS.value in film.user_locked_fields,
                     field_sources=film.field_sources,
                     raw=raw if isinstance(raw, str) else None,
-                    release_physical=film.release_physical,
                     content_type=film.content_type,
                 )
                 for film, raw in rows
@@ -215,7 +213,7 @@ class CompilationsRepoMixin(SoundRepoMixin):
             ]
 
     async def compilation_signature(self) -> str:
-        """判定输入的变化标识: 影片增减, 有实体发售日的部数与其中 javdb 之外也给了的部数, 认出了影片的视频的增减与时长、大小 (实测时长由此来),
+        """判定输入的变化标识: 影片增减, 有实体发售日的部数与 javdb、旧 NFO 之外有快照给了的部数, 认出了影片的视频的增减与时长、大小 (实测时长由此来),
         系列清单里的重发对与分割版; 变了才值得重算. 文件别的改动 (打码、字幕、状态、路径) 不算."""
         files = sql_select(  # sqlmodel 的 select 最多 4 列
             func.count(),
@@ -225,7 +223,7 @@ class CompilationsRepoMixin(SoundRepoMixin):
             func.total(col(MediaFile.size)),
             func.total(col(MediaFile.metadata_id) * col(MediaFile.duration)),  # 两个文件对调影片时也变
         ).where(col(MediaFile.metadata_id).is_not(None))
-        # 只有 javdb 给的实体日不算实体版: 别家后来补上时部数不变, 另数一次
+        # 只有 javdb 给的实体日不算实体版, 旧 NFO 与合并值不作证据 (A-16): 按快照另数一次, 别家后来补上时也变
         snapshot = func.json_each(col(Metadata.raw)).table_valued("key", "value", "type")
         site = func.substr(snapshot.c.key, 1, func.instr(snapshot.c.key.concat(":"), ":") - 1)
         value = case((snapshot.c.type == "object", snapshot.c.value), else_="{}")
@@ -235,7 +233,6 @@ class CompilationsRepoMixin(SoundRepoMixin):
             .select_from(Metadata)
             .join(snapshot, true())
             .where(
-                col(Metadata.release_physical).is_not(None),
                 site.not_in([SiteName.JAVDB.value, SiteName.LOCAL_NFO.value]),
                 day != "",
                 func.json_type(value, f"$.{STALE_MARK}").is_(None),

@@ -287,14 +287,14 @@ def forms_of(
 ) -> tuple[FormVerdict, ...]:
     """配信短片: 实测不超过一小时、没有实体版、不是重新剪辑、不是分割版 (``splits`` 是番号键), 只认有码作品.
 
-    只有 javdb 给出实体发售日的不算有实体版 (单一来源不采用)."""
+    有没有实体版见 ``LibraryFilm.physical_confirmed``: 只有 javdb 给出的不算 (单一来源不采用), 旧 NFO 不作证据 (A-16)."""
     recuts = {item.metadata_id for item in compilations if item.kind is CompilationKind.RECUT}
     return tuple(
         FormVerdict(film.id, FilmForm.DIGITAL_SHORT, film.file_seconds)
         for film in sorted(films, key=lambda item: item.id)
         if film.file_seconds is not None
         and film.file_seconds <= SHORT_SECONDS
-        and (not film.release_physical or film.physical_javdb_only)
+        and not film.physical_confirmed
         and film.content_type == ContentType.CENSORED
         and film.id not in recuts
         and number_key(film.number) not in splits

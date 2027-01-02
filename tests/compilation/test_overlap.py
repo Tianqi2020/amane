@@ -207,10 +207,7 @@ def test_strongest_first() -> None:
         pytest.param({}, False, False, True, id="配信短片"),
         pytest.param({"file_seconds": 3601}, False, False, False, id="超过一小时"),
         pytest.param({"file_seconds": None}, False, False, False, id="没有时长"),
-        pytest.param({"release_physical": "2020-01-01"}, False, False, False, id="有实体版"),
-        pytest.param(
-            {"release_physical": "2020-01-01", "physical_javdb_only": True}, False, False, True, id="实体日只有javdb"
-        ),
+        pytest.param({"physical_confirmed": True}, False, False, False, id="有实体版"),
         pytest.param({}, True, False, False, id="重新剪辑"),
         pytest.param({}, False, True, False, id="分割版"),
         pytest.param({"content_type": ContentType.FC2}, False, False, False, id="FC2"),

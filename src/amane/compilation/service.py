@@ -184,15 +184,15 @@ def _film(row: CompilationFilmRow) -> LibraryFilm:
         series=row.series or "",
         actors=row.judging_actors,
         plots=tuple(plots),
-        release_physical=row.release_physical,
-        physical_javdb_only=_only_javdb_physical(snapshots),
+        physical_confirmed=_physical_confirmed(snapshots),
         content_type=row.content_type,
     )
 
 
-def _only_javdb_physical(snapshots: Mapping[str, Mapping[str, object]]) -> bool:
+def _physical_confirmed(snapshots: Mapping[str, Mapping[str, object]]) -> bool:
+    """``snapshots`` 已去掉旧 NFO 与过期 / 被排除的快照; javdb 之外还有一家给了实体发售日."""
     givers = {site_group(site) for site, snapshot in snapshots.items() if _text(snapshot.get("release_physical"))}
-    return givers == {SiteName.JAVDB}
+    return bool(givers - {SiteName.JAVDB})
 
 
 def _text(value: object) -> str:

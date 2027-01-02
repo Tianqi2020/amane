@@ -191,9 +191,9 @@ class LibraryFilm:
     plots: tuple[str, ...] = ()
     file_seconds: float | None = None
     """(fork) 文件实测时长: 各分集最大文件之和; 任一分集没测到为空."""
-    release_physical: str | None = None
-    physical_javdb_only: bool = False
-    """(fork) 实体发售日只有 javdb 一家给出: 单一来源, 不算有实体版的证据."""
+    physical_confirmed: bool = False
+    """(fork, A-16) javdb 与旧 NFO 之外有别家快照给了实体发售日, 才算有实体版: 只有 javdb 一家是单一来源; 旧 NFO 与库里的合并值
+    (可能只来自旧 NFO) 不作证据."""
     content_type: ContentType | None = None
 
 
