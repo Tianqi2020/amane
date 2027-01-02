@@ -43,7 +43,11 @@ def app(request: pytest.FixtureRequest, tmp_path: Path, fake_rar: str) -> FastAP
 
 @pytest_asyncio.fixture
 async def world(
-    client: AsyncClient, app: FastAPI, repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    client: AsyncClient,  # noqa: F811
+    app: FastAPI,
+    repo: Repository,  # noqa: F811
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> World:
     built = World(client, app, repo, tmp_path)
     await built.build(monkeypatch)

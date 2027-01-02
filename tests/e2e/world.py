@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sqlite3
 from pathlib import Path
@@ -19,7 +20,7 @@ from amane.db.models import TaskStatus
 from amane.downloads.service import DownloadService
 from amane.net.errors import FailureKind, RequestError, RequestFailure
 from amane.net.http import WebClient
-from tests.helpers import LOAD_TOLERANT_TIMEOUT, await_for, tree_snapshot
+from tests.helpers import await_for, tree_snapshot
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -40,6 +41,8 @@ LEDGER_TABLES = frozenset({"tasks", "task_groups", "undo_records", "operation_lo
 _IGNORED_COLUMNS = frozenset({"id", "operator", "updated_by", "task_id", "group_id"})
 _RECORD_KEYS = frozenset({"history", "local"})
 _KEPT_DIRS = (".amane_trash", ".amane_undo")
+DRAIN_TIMEOUT = 180.0
+"""新库启动时先排一批一次性整理任务 (含整库备份), CI 上要二三十秒."""
 
 
 def film(number: str, **overrides: Any) -> MediaMetadata:
@@ -119,6 +122,7 @@ class World:
             folder.mkdir(parents=True, exist_ok=True)
         self.dst_id = await self._library("目标库", self.dst)
         self.src_id = await self._library("下载库", self.src, organize_target_id=self.dst_id)
+        await self.drain()  # 启动与建库排的任务先跑完, 之后的快照不掺它们
 
     async def _library(self, name: str, path: Path, **extra: Any) -> int:
         body = {"name": name, "path": str(path), "automation": "none", **extra}
@@ -137,7 +141,7 @@ class World:
             tasks = await self.repo.list_tasks(statuses=(TaskStatus.QUEUED, TaskStatus.RUNNING), limit=1)
             return not tasks
 
-        await await_for(idle, timeout=LOAD_TOLERANT_TIMEOUT)
+        await await_for(idle, timeout=DRAIN_TIMEOUT)
 
     async def run(self, submission: dict[str, Any]) -> Any:
         """经界面接口提交一个任务, 等队列空, 返回它 (须成功)."""
@@ -199,7 +203,9 @@ class World:
             names = [
                 row["name"]
                 for row in db.execute("SELECT name, sql FROM sqlite_master WHERE type = 'table'")
-                if not row["name"].startswith("sqlite_") and "VIRTUAL" not in (row["sql"] or "") and "_fts" not in row["name"]
+                if not row["name"].startswith("sqlite_")
+                and "VIRTUAL" not in (row["sql"] or "")
+                and "_fts" not in row["name"]
             ]
             wanted = set(only) if only is not None else set(names) - LEDGER_TABLES
             result: dict[str, list[str]] = {}
@@ -229,10 +235,8 @@ def _normalized(row: dict[str, Any], paths: dict[int, str]) -> dict[str, Any]:
         elif column.endswith("_at"):
             value = value is not None
         elif isinstance(value, str) and value[:1] in "[{":
-            try:
+            with contextlib.suppress(ValueError):
                 value = _strip(json.loads(value))
-            except ValueError:
-                pass
         elif isinstance(value, bytes):
             value = value.hex()
         result[column] = value
@@ -247,4 +251,3 @@ def changed_tables(before: dict[str, list[str]], after: dict[str, list[str]]) ->
         if old != new:
             result[name] = {"lost": [r for r in old if r not in new], "extra": [r for r in new if r not in old]}
     return result
-
