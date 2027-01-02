@@ -25,6 +25,7 @@ from PIL import Image
 from amane.config import HotSettings, ScrapingConfig
 from amane.crawlers import archive
 from amane.crawlers.http import HttpClient
+from amane.crawlers.sites.official import MANUFACTURER_DOMAINS
 from amane.enums import DownloadableResource
 from amane.media import ResourceStore, materialize_images
 from amane.media import archive_still as ast
@@ -192,6 +193,55 @@ class TestCandidates:
         key = ast.archive_key(pics("abc00123", 1))
         assert key == f"https://web.archive.org/web/id_/{pics('abc00123', 1)}"
         assert ast.archive_refs([pics("abc00123", 1), "https://x/y.jpg"]) == [key]
+
+
+def maker(cid: str, n: int) -> str:
+    return f"https://moodyz.com/contents/works/{cid}/{cid}jp-{n:02d}.jpg"
+
+
+class TestMakerSiteStills:
+    """(fork, Q46) 片商官网的剧照下架后也取网页存档副本; DMM 的先试, DMM 一张都没有才轮到官网的."""
+
+    def test_candidates_put_maker_stills_after_dmm(self) -> None:
+        urls = {"official": [maker("midd982", 1)], "dmm": [pics("midd982", 1)]}
+        assert ast.archive_candidates(urls) == [pics("midd982", 1), maker("midd982", 1)]
+        assert ast.archive_refs([maker("midd982", 1)]) == [ast.archive_key(maker("midd982", 1))]
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://moodyz.com.example.com/a/midd982jp-01.jpg",
+            "https://moodyz.com/works/detail/midd982",  # 不是图
+        ],
+    )
+    def test_not_a_maker_still(self, url: str) -> None:
+        assert ast.archive_original_url(url) is None
+
+    def test_hosts_are_the_official_sites(self) -> None:
+        from amane.utils.maker_images import MAKER_DOMAINS
+
+        assert {d.removeprefix("www.") for d in MANUFACTURER_DOMAINS.values()} == set(MAKER_DOMAINS)
+
+    @pytest.mark.asyncio
+    async def test_maker_stills_are_tried_after_dmm_misses(self, resource_store: ResourceStore) -> None:
+        stills = [maker("midd982", n) for n in (1, 2)]
+        fake = FakeWeb(snapshots=set(stills), dmm="gone")
+        urls = {"official": stills, "dmm": [pics("midd982", n) for n in range(1, 7)]}
+
+        paths = await run(resource_store, fake, urls)
+
+        assert len(paths) == 2
+        assert len(fake.queries) == ast.ARCHIVE_STILL_MAX_MISSES + 2
+
+    @pytest.mark.asyncio
+    async def test_maker_stills_are_left_alone_when_dmm_is_archived(self, resource_store: ResourceStore) -> None:
+        fake = FakeWeb()
+        urls = {"official": [maker("rbk00012", 1)], "dmm": [pics("rbk00012", 1)]}
+
+        paths = await run(resource_store, fake, urls)
+
+        assert len(paths) == 1
+        assert len(fake.queries) == 1
 
 
 class TestFallback:
