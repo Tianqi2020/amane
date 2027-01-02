@@ -21,6 +21,7 @@ from sqlalchemy import func
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from ...aggregate.actor import PROFILE_FIELDS  # (fork)
 from ...aggregate.actor_basis import basis_key
 from ...aggregate.actor_dup import normalize_id
 from ...aggregate.actor_id_vote import stored_form
@@ -76,18 +77,6 @@ _WITHDRAWN_BY = "actor_scrape.withdraw"
 
 UNMERGE_KIND = "unmerge"
 """``actor_corrections``: 撤回合并时从保留那一位撤下的对方资料页 (``mixed_pages``), 之后刮削不再采用; 还原这条即解除."""
-
-_SCALARS = (
-    "birthday",
-    "birthplace",
-    "height",
-    "bust",
-    "waist",
-    "hip",
-    "cup",
-    "overview",
-    "tagline",
-)
 
 
 @dataclass(frozen=True)
@@ -369,7 +358,7 @@ async def _strip_source_data(
     sources = dict(target.field_sources or {})
     old_sources = before.get("field_sources") or {}
     locked = locked_fields_of(target)
-    for key in _SCALARS:
+    for key in PROFILE_FIELDS:
         if sources.get(key) not in gone or ActorField(key) in locked:
             continue
         removed["fields"][key] = {

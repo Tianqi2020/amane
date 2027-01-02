@@ -534,4 +534,27 @@ async def revert_alias_films_in_session(
             marked.reason = f"改认已撤销 | {marked.reason}"
             marked.decided_at = datetime.now(UTC)
             session.add(marked)
+    if row.applied_by == "user":  # (fork, Q592) 是在待审上点「不是她的」挪的: 那条待审退回待处理
+        await _reopen_rejected(session, actor.id, row)
     return None, missed
+
+
+async def _reopen_rejected(session: AsyncSession, actor_id: int, correction: ActorCorrection) -> None:
+    numbers = set((correction.evidence or {}).get("numbers") or [])
+    stmt = (
+        select(ActorFieldReview)
+        .where(
+            col(ActorFieldReview.actor_id) == actor_id,
+            col(ActorFieldReview.field).startswith(ALIAS_REVIEW_PREFIX),
+            col(ActorFieldReview.status) == ActorFieldReviewStatus.RESOLVED,
+            col(ActorFieldReview.resolution) == REJECTED_RESOLUTION,
+        )
+        .order_by(col(ActorFieldReview.resolved_at).desc())
+    )
+    for review in (await session.exec(stmt)).all():
+        if numbers and numbers <= set(review.candidates.get(correction.target, [])):
+            review.status = ActorFieldReviewStatus.PENDING
+            review.resolution = review.resolved_at = None
+            review.updated_at = datetime.now(UTC)
+            session.add(review)
+            return

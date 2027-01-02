@@ -13,6 +13,7 @@ from sqlmodel import col, select
 from ...aggregate.actor_dup import normalize_id
 from ...aggregate.actor_unverified import AUTO_UNVERIFIED
 from ...enums import LIBRARY_SITE, ActorField, ActorGender
+from ...reviews.rejudge import rows as rejudge_rows  # (fork)
 from ...reviews.rejudge.rows import capture  # (fork)
 from ...utils.name_key import match_key
 from ..actor_overview import source_hash
@@ -81,10 +82,92 @@ async def _close_undone(session: AsyncSession, review_id: int, fingerprint: str)
         select(ReviewRejudgeLog).where(
             col(ReviewRejudgeLog.row_table) == "actor_field_reviews",
             col(ReviewRejudgeLog.row_id) == review_id,
+            col(ReviewRejudgeLog.outcome) != _REOPEN,
             col(ReviewRejudgeLog.undone_at).is_not(None),
         )
     )
     return any(entry.after.get("fingerprint") == fingerprint for entry in logs.all())
+
+
+_REOPEN = "reopen"
+"""(fork, Q627) ``ReviewRejudgeLog.outcome``: 用户定过的演员待审因候选变了被改回待审, ``before`` 是当时的结论."""
+_REOPEN_COLUMNS = (*_CLOSE_COLUMNS, "candidates", "kept_value", "kind")
+_RETURNED = "候选改回, 原结论恢复"
+
+
+async def _reopen_logs(session: AsyncSession, review_id: int) -> Sequence[ReviewRejudgeLog]:
+    stmt = (
+        select(ReviewRejudgeLog)
+        .where(
+            col(ReviewRejudgeLog.row_table) == "actor_field_reviews",
+            col(ReviewRejudgeLog.row_id) == review_id,
+            col(ReviewRejudgeLog.outcome) == _REOPEN,
+        )
+        .order_by(col(ReviewRejudgeLog.id).desc())
+    )
+    return (await session.exec(stmt)).all()
+
+
+def _base(fingerprint: str) -> str:
+    return fingerprint.partition("+")[0]
+
+
+async def _recall_decision(
+    session: AsyncSession, row: ActorFieldReview, draft: ActorFieldReviewDraft, fingerprint: str
+) -> bool:
+    """(fork, Q627) 这一行要按新候选改写之前: 用户以前的结论还适用就保住它, 返回 ``True`` (本行已处理好, 不用再改写).
+
+    - 用户撤销过同样候选的那次改回: 维持现在 (用户要回来) 的结论.
+    - 候选与库值改回了用户定过的那一次: 放回当时的结论."""
+    if row.id is None:
+        return False
+    base = draft_fingerprint(draft)
+    logs = await _reopen_logs(session, row.id)
+    if row.status is ActorFieldReviewStatus.RESOLVED and is_manual_resolution(row.resolution):
+        return any(
+            log.undone_at is not None and log.undo_note != _RETURNED and _base(log.after.get("fingerprint", "")) == base
+            for log in logs
+        )
+    if draft.resolution:
+        return False
+    for log in logs:
+        before = log.before
+        if log.undone_at is None and _base(before["fingerprint"]) == base and before["kept_value"] == draft.kept_value:
+            if row.status is ActorFieldReviewStatus.RESOLVED and is_manual_resolution(row.resolution):
+                return False
+            rejudge_rows.restore(row, before)
+            row.fingerprint, row.candidates, row.updated_at = fingerprint, draft.candidates, _utcnow()
+            session.add(row)
+            log.undone_at, log.undo_note = _utcnow(), _RETURNED
+            session.add(log)
+            return True
+    return False
+
+
+def _user_decision(row: ActorFieldReview | None) -> dict[str, object] | None:
+    """(fork, Q627) 行上现在是用户的结论时取它的列值, 改写之后交给 ``_log_reopen``."""
+    if row is None or row.status is not ActorFieldReviewStatus.RESOLVED or not is_manual_resolution(row.resolution):
+        return None
+    return capture(row, _REOPEN_COLUMNS)
+
+
+async def _log_reopen(session: AsyncSession, row: ActorFieldReview, before: dict[str, object] | None) -> None:
+    """(fork, Q627) 用户的结论被这次改写换掉了: 原结论记进重审日志 (审核页可「恢复待审」撤回这次改回)."""
+    if before is None:
+        return
+    await session.flush()
+    assert row.id is not None
+    session.add(
+        ReviewRejudgeLog(
+            kind="actor_field",
+            row_table="actor_field_reviews",
+            row_id=row.id,
+            outcome=_REOPEN,
+            reason=f"候选变了, 重新待审; 原结论: {before['resolution']}",
+            before=before,
+            after=capture(row, _REOPEN_COLUMNS),
+        )
+    )
 
 
 IDENTITY_INPUTS_KEY = "_inputs_fp"
@@ -183,9 +266,9 @@ def _coerce_correction_value(target: str, value: object) -> object:
 
 
 RESTORED_BY_TRUST_KEY = "restored_by_trust"
+"""(fork, 审查第 5 轮) ``ActorCorrection.evidence`` 里的键: 这条是认定某站可信时连带还原的 (值是站名), 取消认定后不再算用户还原."""
 REWRITTEN_KEY = "rewritten"
 """(fork) ``evidence`` 里的记号: 这条撤销记录因为程序后来又写回同一个值而作废, 不是用户还原."""
-"""(fork, 审查第 5 轮) ``ActorCorrection.evidence`` 里的键: 这条是认定某站可信时连带还原的 (值是站名), 取消认定后不再算用户还原."""
 
 
 @dataclass
@@ -316,6 +399,9 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
                         row.updated_at = _utcnow()
                         session.add(row)
                     continue  # 用户已处理且候选没变 (旧行没有指纹: 不重开)
+                if row is not None and await _recall_decision(session, row, draft, fingerprint):  # (fork, Q627)
+                    continue
+                decided = _user_decision(row)
                 if row is None:
                     row = ActorFieldReview(
                         actor_id=actor_id, field=draft.field, kind=draft.kind, status=ActorFieldReviewStatus.PENDING
@@ -332,6 +418,7 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
                 row.updated_at = _utcnow()
                 session.add(row)
                 if not draft.resolution:
+                    await _log_reopen(session, row, decided)  # (fork, Q627)
                     continue
                 # (fork) 程序已按规则定了: 结案并记下结论 (候选保留). 来源页面的结案写重审日志 (可撤销); 撤销过的同样依据不再结
                 logged = draft.resolution in AUTO_UNVERIFIED
@@ -339,6 +426,7 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
                     await session.flush()
                     assert row.id is not None
                     if await _close_undone(session, row.id, fingerprint):
+                        await _log_reopen(session, row, decided)
                         continue
                 before = capture(row, _CLOSE_COLUMNS)
                 row.status = ActorFieldReviewStatus.RESOLVED
@@ -358,6 +446,7 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
                             after=capture(row, _CLOSE_COLUMNS),
                         )
                     )
+                await _log_reopen(session, row, decided)
             await session.commit()
             return sum(1 for draft in drafts if not draft.resolution)
 
@@ -385,6 +474,10 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
                 and row.fingerprint == fingerprint
             ):
                 return
+            if row is not None and await _recall_decision(session, row, draft, fingerprint):  # (fork, Q627)
+                await session.commit()
+                return
+            decided = _user_decision(row)
             row = row or ActorFieldReview(
                 actor_id=actor_id, field=draft.field, kind=draft.kind, status=ActorFieldReviewStatus.PENDING
             )
@@ -397,6 +490,7 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
             row.reason = draft.reason
             row.updated_at = _utcnow()
             session.add(row)
+            await _log_reopen(session, row, decided)  # (fork, Q627)
             await session.commit()
 
     async def get_actor_field_review(self, review_id: int) -> ActorFieldReview | None:
