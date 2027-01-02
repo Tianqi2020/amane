@@ -1,7 +1,7 @@
 """(fork) content_overlaps / movie_forms: 内容已在库的标记与影片形态; series_catalog_works.llm_answer
 
 Revision ID: 9a3f6c1d2b84
-Revises: c623b4d8a1f7
+Revises: d7a1c4e9b2f6
 Create Date: 2026-12-31 00:00:02
 
 只建两张新表、给清单作品加一个可空列 (合集结论盖掉的大模型原答案), 不改任何已有值.
@@ -14,7 +14,7 @@ import sqlmodel
 from alembic import op
 
 revision: str = "9a3f6c1d2b84"
-down_revision: str | None = "c623b4d8a1f7"
+down_revision: str | None = "d7a1c4e9b2f6"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
