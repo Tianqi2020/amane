@@ -646,17 +646,31 @@ def rename_unsupported(
     name: str,
     original: str,
     snapshots: Mapping[str, ActorMetadata],
+    sougouwiki: ActorMetadata | None,
     credits: Sequence[NameCredit] = (),
     works_index: WorkIndex | None = None,
     fill_only: Collection[str] = (),
 ) -> str | None:
-    """(fork, B-07) 已经从 ``original`` 改成 ``name`` 的现名说得出哪里错时给出理由: 缺第二个独立来源, 或它比原名更早用过.
-    说不出错处的 (只是按现行规则从原名推不出它) 返回 ``None``, 不撤."""
-    missing = second_source_missing(name, original, snapshots, None, credits, works_index, fill_only)
+    """(fork, B-07) 已经从 ``original`` 改成 ``name`` 的现名说得出哪里错时给出理由: 缺第二个独立来源; 或它比原名更早用过,
+    且按发行日期最近一部单人原创 (不计再发行、合集) 署的不是它 (不晚于原名的最近一部; 否则是回到旧名).
+    说不出错处的 (只是按现行规则从原名推不出它) 返回 ``None``, 不撤. 来源口径与正向规则一样 (带 sougouwiki)."""
+    missing = second_source_missing(name, original, snapshots, sougouwiki, credits, works_index, fill_only)
     if missing or works_index is None:
         return missing
-    older = _older_than(name, original, snapshots, None, credits, works_index)
-    return f"「{name}」比原名「{original}」更早用过: {older}" if older else None
+    older = _older_than(name, original, snapshots, sougouwiki, credits, works_index)
+    if not older:
+        return None
+    last: dict[str, str] = {}
+    for period in name_usage(snapshots, sougouwiki, original, credits, works_index):
+        key = _usage_key(period.name)
+        last[key] = max(last.get(key, ""), period.last)
+    mine, theirs = last.get(_usage_key(name), ""), last.get(_usage_key(original), "")
+    if not theirs or mine > theirs:
+        return None
+    return (
+        f"「{name}」比原名「{original}」更早用过 ({older}), 按发行日期最近一部单人原创署的是原名 "
+        f"({theirs}; 现名 {mine or '没有'})"
+    )
 
 
 def second_source_missing(

@@ -404,6 +404,7 @@ class StageNameUpdater:
             actor.name,
             old,
             trusted_snapshots(actor.raw, {r.site: r.status for r in records}),
+            meta,
             await self._repo.get_actor_name_credits(actor.id),
             await work_index(self._repo),
             {r.site for r in records if r.detail.get(FILL_ONLY)},

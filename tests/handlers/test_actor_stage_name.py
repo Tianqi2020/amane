@@ -20,7 +20,6 @@ from amane.db.repo_types import FacetGroupDraft
 from amane.db.repos.actor_field_reviews import ActorIdentityDraft
 from amane.enums import ActorField, ActorGender, SiteName
 from amane.handlers import FacetDedupHandler, FacetDedupPayload, NfoFieldSyncPayload
-from amane.handlers.actor_name_overlap import record_name_overlap
 from amane.handlers.actor_scrape import ActorScrapeHandler
 from amane.handlers.actor_stage_name import StageNameUpdater, common_film_count
 from amane.handlers.models import ActorScrapePayload, ActorScrapeResult, FacetDedupResult
@@ -1164,13 +1163,11 @@ async def test_a_rename_backed_by_one_maker_and_one_site_is_kept(repo: Repositor
 
 
 @pytest.mark.asyncio
-async def test_a_rename_to_an_older_name_is_withdrawn_and_asked(repo: Repository) -> None:
+async def test_a_return_to_an_older_name_is_not_withdrawn(repo: Repository) -> None:
+    """(fork, B-07) 早年用过又改回来的名字, 最近一部署的是它: 不撤."""
     actor_id = await _renamed_by_usage(repo, ["2018-01-01", "2026-01-01", "2026-02-01"], "月島新子")
     await StageNameUpdater(repo, _hot()).apply(actor_id, _meta(names=["月島新子"], current=None, films=["CAWD-089"]))
-    assert await _name(repo, actor_id) == "花野旧子"
-    await record_name_overlap(repo, actor_id, None)
-    [row] = await repo.list_actor_field_reviews(actor_id=actor_id)
-    assert set(row.candidates) == {"花野旧子", "月島新子"} and row.kept_value == "花野旧子"
+    assert await _name(repo, actor_id) == "月島新子"
 
 
 @pytest.mark.asyncio
@@ -1193,7 +1190,7 @@ async def test_an_undone_withdrawal_is_not_repeated(repo: Repository) -> None:
     [
         (["2026-01-01"], True, True),  # 有资料页主名、不比原名早: 说不出错处
         (["2026-01-01"], False, False),  # 缺第二个独立来源 (用户 12-19)
-        (["2018-01-01", "2026-01-01"], True, False),  # 有第二来源但发行日期上比原名更早用过 (B-07、D1277)
+        (["2018-01-01", "2026-01-01"], True, True),  # 早年用过又改回来, 最近一部是现名 (B-07、D1277)
         # 边界: 两个名字最早的发行日期同一天 (原名 2020-01-01). 不撤: 同一天说明不了现名更旧, 最近一部仍署现名 (B-07)
         (["2020-01-01", "2026-01-01"], True, True),
     ],
@@ -1231,3 +1228,34 @@ async def test_rename_records_are_not_read_as_a_whole_table_for_each_actor(repo:
     history = [s for s in statements if "facet_dedup_reviews.status IN" in s and "facet_dedup_reviews.reason" in s]
     assert history
     assert all("facet_dedup_reviews.decided_canonical =" in s for s in history), history
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("new_day", "kept"), [("2019-01-01", False), ("2026-01-01", True)])
+async def test_an_older_dmm_number_withdraws_only_when_the_latest_work_is_the_original(
+    repo: Repository, new_day: str, kept: bool
+) -> None:
+    """(fork, B-07) 现名的 DMM 女优编号比原名早: 最近一部署原名才撤, 最近一部署现名不撤 (按发行日期, 原名最近 2020-01-01)."""
+    actor_id = await _renamed_by_usage(repo, [new_day], "月島新子")
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None and actor.raw is not None
+    actor.raw = {**actor.raw, "avbase": {**actor.raw["avbase"], "name_ids": {"月島新子": "100", "花野旧子": "200"}}}
+    await repo.save_actor(actor)
+    updater = StageNameUpdater(repo, _hot())
+    updater._settle_from = AsyncMock(return_value=None)
+    await updater._withdraw_rename(actor, _meta(names=["月島新子"], current=None, films=["CAWD-089"]), False)
+    assert await _name(repo, actor_id) == ("月島新子" if kept else "花野旧子")
+
+
+@pytest.mark.asyncio
+async def test_withdrawing_counts_the_sougouwiki_page_like_renaming_does(repo: Repository) -> None:
+    """(fork, B-07) 第二来源只有这次的 sougouwiki 结果给得出时, 不算缺第二来源."""
+    actor_id = await _renamed_by_usage(repo, ["2026-01-01"], "花野旧子")
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None and actor.raw is not None
+    actor.raw = {**actor.raw, "minnano": ActorMetadata(name="花野旧子").model_dump(mode="json")}
+    await repo.save_actor(actor)
+    updater = StageNameUpdater(repo, _hot())
+    updater._settle_from = AsyncMock(return_value=None)
+    await updater._withdraw_rename(actor, _meta(names=["月島新子"], current="月島新子", films=["CAWD-089"]), False)
+    assert await _name(repo, actor_id) == "月島新子"
