@@ -36,10 +36,12 @@ ACTOR = "高橋しょう子"
 CONFLICT = "CCC-003"
 """两个来源认成了两部片的番号: 刮削后进身份待审."""
 
-LEDGER_TABLES = frozenset({"tasks", "task_groups", "undo_records", "operation_log"})
+LEDGER_TABLES = frozenset({"tasks", "task_groups", "task_links", "task_id_counter", "undo_records", "operation_log"})
 """撤销账本与任务 / 操作日志本身的行, 撤销后照样留着 (RC1 H-05 口径)."""
-_IGNORED_COLUMNS = frozenset({"id", "operator", "updated_by", "task_id", "group_id"})
-_RECORD_KEYS = frozenset({"history", "local"})
+_IGNORED_COLUMNS = frozenset({"id", "operator", "updated_by", "task_id", "group_id", "lineage_judgment_id"})
+"""行号 (含指向第二层只追加历史的指针)、任务号与审计列."""
+_RECORD_KEYS = frozenset({"history", "local", "at"})
+"""JSON 里的记录键: meta 的 history / local, 以及只记时间的 at."""
 _KEPT_DIRS = (".amane_trash", ".amane_undo")
 DRAIN_TIMEOUT = 180.0
 """新库启动时先排一批一次性整理任务 (含整库备份), CI 上要二三十秒."""
@@ -244,13 +246,27 @@ def _normalized(row: dict[str, Any], paths: dict[int, str]) -> dict[str, Any]:
 
 
 def changed_tables(before: dict[str, list[str]], after: dict[str, list[str]]) -> dict[str, Any]:
-    """两份 ``tables()`` 快照的差异: 表 → 只在前 / 只在后的行. 相同则为空."""
+    """两份 ``tables()`` 快照的差异, 相同则为空: 一表一行换一行的只列不同的字段, 否则列只在前 / 只在后的行."""
     result: dict[str, Any] = {}
     for name in sorted(set(before) | set(after)):
         old, new = before.get(name, []), after.get(name, [])
-        if old != new:
-            result[name] = {"lost": [r for r in old if r not in new], "extra": [r for r in new if r not in old]}
+        if old == new:
+            continue
+        lost, extra = [r for r in old if r not in new], [r for r in new if r not in old]
+        if len(lost) == len(extra) == 1:
+            result[name] = _leaves(json.loads(lost[0]), json.loads(extra[0]))
+        else:
+            result[name] = {"lost": lost, "extra": extra}
     return result
+
+
+def _leaves(old: Any, new: Any, at: str = "") -> dict[str, tuple[Any, Any]]:
+    if isinstance(old, dict) and isinstance(new, dict):
+        found: dict[str, tuple[Any, Any]] = {}
+        for key in sorted(set(old) | set(new)):
+            found.update(_leaves(old.get(key), new.get(key), f"{at}.{key}" if at else key))
+        return found
+    return {} if old == new else {at: (old, new)}
 
 
 BBB_IN_STOCK = f"dst/{STUDIO}/BBB-002/BBB-002.mp4"

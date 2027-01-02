@@ -43,7 +43,7 @@ async def test_download_lands_scrapes_and_never_organizes(world: World) -> None:
     film = await world.repo.get_metadata_by_number("AAA-001")
     assert film is not None
     assert (film.title, film.studio) == ("テスト作品 AAA-001 の長い題名です", STUDIO)
-    assert [a["name"] for a in (await world.json(f"metadata/{film.id}"))["actor_links"]] == [ACTOR]
+    assert film.actors == [ACTOR]
     for number in ("AAA-001", CONFLICT):
         request = (await world.json(f"downloads/by-number/{number}"))["download"]
         assert request is not None and request["state"] == "done", request
@@ -250,7 +250,7 @@ async def test_discard_packs_the_video_and_keeps_a_record(world: World) -> None:
     await arrive(world)
     await world.organize()
     film = await world.repo.get_metadata_by_number("AAA-001")
-    assert film is not None
+    assert film is not None and film.id is not None
     folder = (world.files / organized("AAA-001")).parent
 
     task = await world.post(f"metadata/{film.id}/discard", {"reasons": ["不喜欢"], "comment": "评价"}, status=202)
