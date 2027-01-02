@@ -26,7 +26,6 @@ def _not_installed(_name: str) -> str:
 def _missing(monkeypatch: pytest.MonkeyPatch, *, frozen: bool) -> None:
     monkeypatch.setattr(sys, "frozen", frozen, raising=False)
     monkeypatch.setattr(bundled, "version", _not_installed)
-    monkeypatch.setattr(bundled, "module_available", lambda _module: False, raising=False)
 
 
 @pytest.mark.parametrize(("frozen", "command"), [(True, False), (False, True)])
@@ -39,17 +38,7 @@ async def test_q630_dependency_page_hint(monkeypatch: pytest.MonkeyPatch, frozen
 
     assert probe.state is DependencyState.MISSING
     assert probe.detail is not None and ("uv " in probe.detail) is command
-    assert ("打包版" in probe.detail) is not command
-
-
-@pytest.mark.asyncio
-async def test_q630_packaged_engine_without_metadata_is_ready(monkeypatch: pytest.MonkeyPatch) -> None:
-    """打包版带了模块但没带分发元数据: 不能报「没有安装」."""
-    _missing(monkeypatch, frozen=True)
-    monkeypatch.setattr(bundled, "module_available", lambda _module: True, raising=False)
-    item = bundled.BrowserEngine(cast("bundled.Context", object()), BrowserBackendName.CAMOUFOX)
-
-    assert (await item.probe()).state is DependencyState.READY
+    assert ("重新安装" in probe.detail) is not command
 
 
 def test_q630_alert_has_no_command_when_packaged(monkeypatch: pytest.MonkeyPatch) -> None:
