@@ -25,6 +25,7 @@ from pathlib import Path
 import structlog
 
 from .. import failures
+from ..concurrency import stall  # (fork, Q425)
 from ..utils.path import nfc_path, path_is_under, resolved_path
 from . import fsops, pack_locate
 from .discard_pack import data_path_for, internal_path_for
@@ -300,6 +301,7 @@ def precheck_sources(
     seen: dict[str, Path] = {}
     for source, name in zip(sources, names, strict=True):
         snapshots: dict[Path, FileSnapshot] = {}
+        stall.beat()  # (fork, Q425)
         for member in source.members:
             if is_in_reserved_dir(member):
                 raise DiscardError(f"文件在保留目录里, 不处理: {member}")

@@ -513,6 +513,7 @@ def _write_journaled(nfo: Path, data: bytes, *, backup: bool, library_root: Path
     return moved_to is not None and moved_to == nfo_backup_path(nfo)
 
 
+@stall.watching  # (fork, Q425)
 def _patch_nfo(
     video_path: Path,
     patch_text: Callable[[str], TextPatch],
