@@ -1,11 +1,22 @@
 import re
-from urllib.parse import urljoin
+from collections.abc import Collection
+from dataclasses import dataclass
+from urllib.parse import parse_qs, urljoin, urlsplit
 
 from parsel import Selector
 
 from ...enums import MetadataField, SiteName
 from ...net.errors import FailureReason, SourceError, classify_block
-from ..base import Crawler, CrawlerProfile, broken_detail_error
+from ...utils.name_key import match_key
+from ..base import (
+    Crawler,
+    CrawlerProfile,
+    broken_detail_error,
+    guard_site_access,
+    login_seq,
+    note_login_failure,
+    with_account,
+)
 from ..http import capture_response
 from ..login_form import LoginForm
 from ..login_probe import SUSPENDED_MARKERS, SUSPENDED_UNTIL_PATTERN, LoginProbe
@@ -61,7 +72,81 @@ _DETAIL_PAGE_KEEP = 8
 """留着的检索时已取到的详情页最多几份 (取走即删, 防没被用到的堆积)."""
 
 
+#: (fork, Q563) 演员作品表最多翻几页 (每页 20 部).
+STAR_WORKS_MAX_PAGES = 5
+
+
+@dataclass(frozen=True, slots=True)
+class StarWorks:
+    """(fork, Q563) 演员页的作品表."""
+
+    url: str
+    numbers: tuple[str, ...]
+    complete: bool
+    """翻到了最后一页."""
+
+    @property
+    def person_id(self) -> str:
+        """站内演员编号 (网址里的 ``s=``)."""
+        return parse_qs(urlsplit(self.url).query).get("s", [""])[0]
+
+
+def parse_star_link(text: str, names: Collection[str]) -> str | None:
+    """(fork, Q563) 详情页出演者里名字对得上的那一位的演员页链接 (相对地址)."""
+    wanted = {match_key(name) for name in names} - {""}
+    for link in Selector(text=text).xpath('//span[@class="cast"]/span[@class="star"]/a'):
+        if match_key(link.xpath("string()").get() or "") in wanted:
+            return link.xpath("@href").get()
+    return None
+
+
+def parse_star_page(text: str) -> tuple[list[str], str | None]:
+    """(fork, Q563) 演员页: (番号, 下一页链接)."""
+    html = Selector(text=text)
+    numbers = [extract_text(item, './/div[@class="id"]/text()') for item in html.xpath('//div[@class="video"]')]
+    return [n for n in numbers if n], html.xpath('//a[contains(@class, "next")]/@href').get()
+
+
 class JavLibraryCrawler(Crawler):
+    async def star_works(self, number: str, names: Collection[str]) -> StarWorks | None:
+        """(fork, Q563) 只读: 从本片详情页认出这位演员, 取她的作品表. 没有这部片 / 名单上认不出她返回 ``None``."""
+        return await with_account(self, lambda: self._star_works_guarded(number, names))
+
+    async def _star_works_guarded(self, number: str, names: Collection[str]) -> StarWorks | None:
+        probe = guard_site_access(self.client, self.base_url)
+        seq = login_seq(self.client)
+        try:
+            return await self._star_works(number, names)
+        except SourceError as exc:
+            note_login_failure(self.client, exc, seq)
+            raise
+        finally:
+            if probe:
+                self.client.end_probe()
+
+    async def _star_works(self, number: str, names: Collection[str]) -> StarWorks | None:
+        urls = await self._search_all(SearchQuery(number=number))
+        for detail_url in urls:
+            text = self._detail_pages.pop(detail_url, None) or await self.client.get_html(detail_url)
+            if not (href := parse_star_link(text, names)):
+                continue
+            # mode=2: 全部作品 (缺省只列有评论的)
+            first = page_url = urljoin(detail_url, href) + "&mode=2"
+            numbers: list[str] = []
+            for _ in range(STAR_WORKS_MAX_PAGES):
+                page = await self.client.get_html(page_url)
+                found, more = parse_star_page(page)
+                if not found:  # 作品表至少有本片: 一部都解析不出是出错页 / 改版
+                    raise SourceError(
+                        classify_block(page) or FailureReason.EMPTY_RESPONSE, detail="演员页没有作品", url=page_url
+                    )
+                numbers += found
+                if not more:
+                    return StarWorks(first, tuple(dict.fromkeys(numbers)), True)
+                page_url = urljoin(page_url, more)
+            return StarWorks(first, tuple(dict.fromkeys(numbers)), False)
+        return None
+
     @property
     def _detail_pages(self) -> dict[str, str]:
         pages: dict[str, str] | None = vars(self).get("_detail_pages_store")

@@ -14,7 +14,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from ... import failures, operator_context  # (fork, Q336)
 from ...aggregate.actor_dup import normalize_id  # (fork, Q494)
 from ...aggregate.actor_identity import FILL_ONLY
-from ...aggregate.actor_merge import costar_pieces
+from ...aggregate.actor_merge import costar_pieces, site_group
 from ...aggregate.rescue import (
     ESTABLISHED_MIN_FILMS,
     INDEPENDENT_WORKS,
@@ -1319,6 +1319,27 @@ class CostarsRepoMixin(RepositoryMixinBase):
         """(fork) 这部片被拆分移出过的演员展示名 (拆分记录: 记录在案的反证)."""
         async with self._session() as session:
             return await split_away_names(session, metadata_id)
+
+    async def costar_independent_listing(
+        self, numbers: Collection[str], names: Collection[str], *, exclude_metadata_id: int | None = None
+    ) -> tuple[str, ...]:
+        """(fork, Q563) ``numbers`` 里库内有、且某个独立来源的原始名单 (不含旧 NFO 与参考 / 佐证站) 署着这些名字之一的番号."""
+        keys = {match_key(n) for n in names} - {""}
+        found: dict[str, None] = {}
+        async with self._session() as session:
+            for batch in chunks(list(numbers)):
+                stmt = select(Metadata).where(col(Metadata.number).collate("NOCASE").in_(batch))
+                for row in (await session.exec(stmt)).all():
+                    if row.id == exclude_metadata_id:
+                        continue
+                    for source, snapshot in (row.raw or {}).items():
+                        group = site_group(source)
+                        if group == NFO_SOURCE or group in NOT_ENOUGH_ALONE_GROUPS or not isinstance(snapshot, dict):
+                            continue
+                        listed = (a.get("name") for a in snapshot.get("actors") or [] if isinstance(a, dict))
+                        if any(match_key(n) in keys for n in listed if n):
+                            found[row.number] = None
+        return tuple(found)
 
     async def costar_identity_check(
         self, ids_by_name: Mapping[str, Collection[int]], number: str, *, exclude_metadata_id: int | None = None

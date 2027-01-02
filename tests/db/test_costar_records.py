@@ -561,3 +561,13 @@ async def test_q563_identity_check_marks_works_listed_by_independent_sources(rep
     await repo.upsert_metadata(number="JL-009", actors=["参考花子"], field_sources={"actors": "avbase"})
     _, sites = (await repo.costar_identity_check(ids, "JL-000", exclude_metadata_id=cur.id))["参考花子"]
     assert "independent_works" in sites
+
+
+@pytest.mark.asyncio
+async def test_q563_independent_listing_ignores_reference_sites_and_legacy_nfo(repo: Repository) -> None:
+    """(fork, Q563) 作品表里的片, 只有独立来源署了她才算."""
+    for number, source in (("W-1", "dmm"), ("W-2", "javlibrary"), ("W-3", "local_nfo"), ("W-4", "dmm")):
+        name = "別人" if number == "W-4" else "女優丙"
+        await repo.upsert_metadata(number, actors=[name], raw={source: {"number": number, "actors": [{"name": name}]}})
+    found = await repo.costar_independent_listing(["w-1", "W-2", "W-3", "W-4", "W-5"], ["女優丙"])
+    assert found == ("W-1",)

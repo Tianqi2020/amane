@@ -60,11 +60,13 @@ import aiosqlite
 import structlog
 
 from .. import failures, task_issues
+from ..crawlers.parsing import fold_number  # (fork, Q563)
 from ..db import raw_archive
 from ..lineage import append_only as ao
 from ..net.errors import FailureReason
 from ..net.urls import normalize_detail_url, redact_stored_url
 from ..store_backup import backup_if_outdated
+from ..utils.name_key import match_key  # (fork, Q563)
 from .pages import sha256_hex
 from .safeopen import DatabaseTooNew, DatabaseUnavailable, OpenBackoff, open_guarded, too_new
 
@@ -96,8 +98,19 @@ PURGED_SNAPSHOTS = "purged_snapshots"
 REPARSE_SOURCE = "reparse"
 """(fork) 快照行的 ``source``: 解析代码改过后用存着的原页重新解析出来的."""
 RESOURCE_FETCHES = "resource_fetches"
+REFERENCE_WORKS = "reference_works"
+"""(fork, Q563) 参考站的演员作品表 (外部抓取): 按 (站, 本片番号, 名字) 记, 同键新的一次取代旧的."""
 _KNOWN_TABLES = frozenset(
-    {SNAPSHOTS, SNAPSHOT_SEEN, PAGE_FETCHES, FETCH_ATTEMPTS, PURGE_LOG, PURGED_SNAPSHOTS, RESOURCE_FETCHES}
+    {
+        SNAPSHOTS,
+        SNAPSHOT_SEEN,
+        PAGE_FETCHES,
+        FETCH_ATTEMPTS,
+        PURGE_LOG,
+        PURGED_SNAPSHOTS,
+        RESOURCE_FETCHES,
+        REFERENCE_WORKS,
+    }
 )
 
 ORIGIN_DETAIL_KEYS: Mapping[str, frozenset[str]] = {
@@ -147,6 +160,10 @@ _PURGED_COLUMNS = (
 )
 
 
+_REFERENCE_WORKS_COLUMNS = (  # (fork, Q563)
+    "site_key TEXT NOT NULL, subject_key TEXT NOT NULL, name_key TEXT NOT NULL, person_id TEXT, url TEXT, "
+    "numbers TEXT NOT NULL, complete INTEGER NOT NULL, fetched_at TEXT NOT NULL, task_id INTEGER"
+)
 _RESOURCE_COLUMNS = (
     "url TEXT NOT NULL, site_key TEXT, kind TEXT, method TEXT NOT NULL DEFAULT 'GET', "
     "subject_kind TEXT, subject_key TEXT, metadata_id INTEGER, actor_id INTEGER, "
@@ -379,6 +396,14 @@ class SourcesStore:
             ),
         )
 
+        await ao.ensure_table(  # (fork, Q563) 只新增表, 不改表结构版本
+            conn,
+            REFERENCE_WORKS,
+            _REFERENCE_WORKS_COLUMNS,
+            indexes=(
+                f"CREATE INDEX IF NOT EXISTS ix_{REFERENCE_WORKS}_key ON {REFERENCE_WORKS}(site_key, subject_key, name_key)",
+            ),
+        )
         await ao.ensure_table(
             conn,
             RESOURCE_FETCHES,
@@ -604,6 +629,40 @@ class SourcesStore:
             logger.error("sources resource fetch record failed", url=url, outcome=outcome, exc_info=True)
             failures.lost("resource_fetch", _FETCH_LOST, exc)  # (fork)
             return None
+
+    async def record_reference_works(
+        self,
+        *,
+        site_key: str,
+        number: str,
+        name: str,
+        person_id: str,
+        url: str,
+        numbers: Sequence[str],
+        complete: bool,
+        task_id: int | None = None,
+    ) -> None:
+        """(fork, Q563) 记一次取到的演员作品表."""
+        conn = await self.connection()
+        key = {"site_key": site_key, "subject_key": fold_number(number), "name_key": match_key(name)}
+        values = {
+            **key,
+            "person_id": person_id,
+            "url": redact_url(url),
+            "numbers": list(numbers),
+            "complete": int(complete),
+            "fetched_at": ao.now_iso(),
+            "task_id": task_id,
+        }
+        async with self.write_lock:
+            await ao.append_row(conn, REFERENCE_WORKS, values, key=key, source=site_key)
+
+    async def latest_reference_works(self, *, site_key: str, number: str, name: str) -> tuple[str, ...] | None:
+        """(fork, Q563) 最近一次取到的作品表番号; 没取过返回 ``None``."""
+        conn = await self.connection()
+        where = {"site_key": site_key, "subject_key": fold_number(number), "name_key": match_key(name)}
+        rows = await ao.current_rows(conn, REFERENCE_WORKS, where, limit=1)
+        return tuple(json.loads(rows[0]["numbers"])) if rows else None
 
     async def latest_resource_kind(self, url: str) -> str | None:
         """这个网址最近一条 GET 观测的 ``kind`` (没有、库不可用、出错都返回 ``None``): 取回原图等后来的观测沿用它."""
