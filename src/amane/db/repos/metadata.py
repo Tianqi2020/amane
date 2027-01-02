@@ -45,7 +45,7 @@ from ...lineage.guard import (
 )
 from ...parsing import ContentType, Mosaic, infer_content_type
 from ...performer_flag.filters import PerformerFlagFilter  # (fork)
-from ...undo import BATCH_SIZE, Staged, new_batch, recording, staged  # (fork)
+from ...undo import BATCH_SIZE, Recorder, Staged, new_batch, recording, staged  # (fork)
 from ...undo.restore import YIELD_SECONDS  # (fork)
 from ...utils.collections import unique_ids
 from ...utils.text import decode_entities, normalize_long_text
@@ -239,6 +239,28 @@ def _film_record(films: Sequence[Metadata], action: str, batch: str | None) -> d
         "entity": "metadata",
         "entity_id": films[0].id if len(films) == 1 else None,
         "batch": batch,
+    }
+
+
+_FILM_LINKS = ("metadata_actors", "metadata_directors", "metadata_tags")
+"""(fork) 影片自己的名单关联表."""
+
+
+async def _keep_film(recorder: Recorder, metadata_id: int) -> None:
+    """(fork, Q627) 改之前取影片行与名单关联: 值、锁、来源一起进修改记录."""
+    await recorder.capture_rows("metadata", "id", [metadata_id], full=True)
+    for table in _FILM_LINKS:
+        await recorder.capture_rows(table, "metadata_id", [metadata_id], full=True)
+
+
+def _film_change(metadata: Metadata, kind: str, title: str) -> dict[str, Any]:
+    """(fork, Q627) 手改一部影片的修改记录抬头."""
+    return {
+        "kind": kind,
+        "title": f"{title}: {metadata.number}",
+        "action": "update",
+        "entity": "metadata",
+        "entity_id": metadata.id,
     }
 
 
@@ -1497,11 +1519,13 @@ class MetadataRepoMixin(RepositoryMixinBase):
         actor_genders: Mapping[str, ActorGender] | None = None,
         tag_glyph_target: Language | None = None,
         derive: Callable[[Metadata], MetadataFields] | None = None,
+        undo: bool = True,  # (fork, Q627)
         **updates: Unpack[MetadataFields],
     ) -> Metadata | None:
         """不存在返回 None; 写入策略见 WriteMode. 个人评分越界抛 ``ValueError``. ``tag_glyph_target`` 同 ``upsert_metadata``.
 
-        (fork) ``derive``: 写锁内按读到的行算要写的字段, 代替 ``updates``; 它抛的异常原样传出, 什么都不写."""
+        (fork) ``derive``: 写锁内按读到的行算要写的字段, 代替 ``updates``; 它抛的异常原样传出, 什么都不写.
+        手动写入记进修改记录; 已经包在别的修改记录里的调用方给 ``undo=False``."""
         if "user_rating" in updates:
             check_user_rating(updates["user_rating"])
         updates = _normalize_text_fields(updates)
@@ -1518,6 +1542,10 @@ class MetadataRepoMixin(RepositoryMixinBase):
             # 手改字段留改前改后记录 (自动写入由各任务自己记).
             tracked = [key for key in updates if key not in _UNTRACKED_FIELDS] if mode is WriteMode.MANUAL else []
             old_values = {key: copy.deepcopy(getattr(metadata, key)) for key in tracked}
+            entry = None
+            if undo and mode is WriteMode.MANUAL:  # (fork, Q627)
+                entry = records.new(**_film_change(metadata, "film_edit", "手改影片"))
+                await _keep_film(entry, metadata_id)
             before = await self._write_metadata_fields(
                 session,
                 metadata,
@@ -1537,6 +1565,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
                     after=getattr(metadata, key),
                     source="manual",
                 )
+            if entry is not None:
+                await entry.stage()
             await records.commit()
             await session.refresh(metadata)
             changed = _image_signature(metadata) != before
@@ -2212,6 +2242,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
             name = str(field)
             old_value = copy.deepcopy(getattr(metadata, name, None))
             sources = {**(metadata.field_sources or {}), name: site}
+            entry = records.new(**_film_change(metadata, "film_source", "换来源站"))  # (fork, Q627)
+            await _keep_film(entry, metadata_id)
             await self._write_metadata_fields(
                 session,
                 metadata,
@@ -2246,6 +2278,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 after=getattr(metadata, name, None),
                 source="manual",
             )
+            await entry.stage()
             await records.commit()
             await session.refresh(metadata)
             return metadata
@@ -2284,9 +2317,11 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 if by_user
                 else set()
             )
-            _set_locks(metadata, wanted, user_added=added)
-            session.add(metadata)
-            await session.commit()
+            async with recording(session, **_film_change(metadata, "film_locks", "改字段锁")) as rec:  # (fork, Q627)
+                await rec.capture_rows("metadata", "id", [metadata_id], full=True)
+                _set_locks(metadata, wanted, user_added=added)
+                session.add(metadata)
+                await rec.commit()
             await session.refresh(metadata)
             return metadata
 

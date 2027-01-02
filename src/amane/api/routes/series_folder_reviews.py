@@ -167,7 +167,7 @@ async def resolve_series_folder_review(
             if stale is not None:
                 return stale
             async with repo.series_folder_review_record(review_id, metadata.id):  # (fork, Q592) 可在修改记录里撤销
-                updated = await repo.update_metadata(metadata.id, mode=WriteMode.MANUAL, series=review.folder_name)
+                updated = await repo.update_metadata(metadata.id, mode=WriteMode.MANUAL, series=review.folder_name, undo=False)
                 if updated is None:
                     raise HTTPException(status_code=404, detail="影片不存在")
                 resolved = await repo.resolve_series_folder(review_id, SeriesFolderResolution.KEEP_FOLDER)

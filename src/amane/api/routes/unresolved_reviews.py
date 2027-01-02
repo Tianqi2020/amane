@@ -609,7 +609,7 @@ async def _apply_chosen_cover(repo: Repository, runtime: AppRuntime, review: Ima
         raise HTTPException(status_code=404, detail="影片不存在")
     old_primary_site = next((str(c.get("site") or "") for c in review.candidates if c.get("role") == "primary"), "")
     rest = [u for u in metadata.thumb_urls if u != url]
-    await repo.update_metadata(review.metadata_id, mode=WriteMode.MANUAL, thumb_urls=[url, *rest])
+    await repo.update_metadata(review.metadata_id, mode=WriteMode.MANUAL, thumb_urls=[url, *rest], undo=False)
     poster: str | None = None
     try:
         poster = await crop_poster_from_cover(
@@ -625,7 +625,7 @@ async def _apply_chosen_cover(repo: Repository, runtime: AppRuntime, review: Ima
             hint="请到影片页手动换海报",
         )
     if poster is not None:
-        await repo.update_metadata(review.metadata_id, mode=WriteMode.MANUAL, poster_urls=[poster])
+        await repo.update_metadata(review.metadata_id, mode=WriteMode.MANUAL, poster_urls=[poster], undo=False)
         return
     wrong = _urls_of_site(metadata, old_primary_site, "poster_urls") if old_primary_site else set()
     posters = [u for u in metadata.poster_urls if internal_url_hash(u) is None and u not in wrong]
