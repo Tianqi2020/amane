@@ -257,3 +257,13 @@ class TestUserValuesMatchNoSource:
             witness=_witness(minutes=None, user=True),
         )
         assert state.excluded == {} and set(state.disputed) == {DMM, OFF}
+
+
+@pytest.mark.asyncio
+async def test_q591_disputed_sources_still_supply_every_field() -> None:
+    """(fork, Q591) 手改值与所有来源都对不上: 字段照常取自来源, 不清空."""
+    data = {k: v for k, v in _moon003().items() if k in (DMM, R18)}
+    result = await aggregate(
+        SearchQuery(NUMBER), _crawlers(data), _priority([DMM, R18]), witness=_witness(minutes=None, user=True)
+    )
+    assert result.metadata.field_sources and result.metadata.actors and result.metadata.release

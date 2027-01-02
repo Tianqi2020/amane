@@ -610,3 +610,19 @@ async def test_broken_nfo_warns_only_when_the_import_was_asked_for(
 
     assert result.success is True and result.result is not None
     assert any("旧 NFO 读不出, 已按普通刮削" in w for w in result.result.warnings) is manual
+
+
+@pytest.mark.asyncio
+async def test_q580_unreadable_nfo_leaves_no_import_summary(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """(fork, Q580) 点名导入读不出: 任务成功、警告写明, 不出导入汇总 (没有任何字段来自旧 NFO)."""
+    media_id = await _media(repo, tmp_path, with_nfo=False)
+    (tmp_path / "ABC-123" / "ABC-123.nfo").write_text("not xml", encoding="utf-8")
+    handler = _handler(repo, resource_store, OnlineCrawler(), auto_on_scrape=False)
+
+    result = await handler.handle(_payload(media_id).model_copy(update={"legacy_nfo": True}))
+
+    assert result.success is True and result.result is not None
+    assert result.result.legacy_nfo is None
+    assert any("旧 NFO 读不出" in w for w in result.result.warnings)
