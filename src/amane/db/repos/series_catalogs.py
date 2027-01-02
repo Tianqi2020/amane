@@ -897,7 +897,7 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
         """清除「新」标记; 按清单或按作品 id 清, 都不给表示全部清单. 返回清除的作品数."""
         async with self._write_session() as session:
             await acquire_write_lock(session)
-            wanted = [col(SeriesCatalogWork.is_new)]
+            wanted: list[ColumnElement[bool]] = [col(SeriesCatalogWork.is_new) == True]  # noqa: E712
             if catalog_ids is not None:
                 wanted.append(col(SeriesCatalogWork.catalog_id).in_(list(catalog_ids)))
             if work_ids is not None:
