@@ -53,8 +53,8 @@ def film(number: str, **overrides: Any) -> MediaMetadata:
         "runtime": 120,
         "actors": [ACTOR],
         "studio": STUDIO,
-        "thumb_url": f"https://img.test/{number}-thumb.jpg",
-        "poster_url": f"https://img.test/{number}-poster.jpg",
+        "thumb_urls": [f"https://img.test/{number}-thumb.jpg"],
+        "poster_urls": [f"https://img.test/{number}-poster.jpg"],
     }
     return MediaMetadata.model_validate({**base, **overrides})
 
@@ -251,3 +251,37 @@ def changed_tables(before: dict[str, list[str]], after: dict[str, list[str]]) ->
         if old != new:
             result[name] = {"lost": [r for r in old if r not in new], "extra": [r for r in new if r not in old]}
     return result
+
+
+BBB_IN_STOCK = f"dst/{STUDIO}/BBB-002/BBB-002.mp4"
+"""目标库里早就有的那一份 BBB-002."""
+
+
+def organized(number: str) -> str:
+    """默认视频模板 ``{studio}/{number}/{number}.{ext}`` 下在目标库里的位置."""
+    return f"dst/{STUDIO}/{number}/{number}.mp4"
+
+
+async def arrive(world: World) -> None:
+    """通用开场: 目标库已有 BBB-002; 下载 AAA-001 (正常)、BBB-002 (同名)、CCC-003 (身份存疑) 落进源库并刮削."""
+    world.put(BBB_IN_STOCK, "old-bbb")
+    await world.scan(world.dst_id)
+    await world.download("AAA-001", "BBB-002", CONFLICT)
+
+
+async def pending(world: World, url: str) -> dict[str, Any]:
+    """审核列表里唯一的那条待处理."""
+    items = (await world.json(url, status="pending"))["items"]
+    assert len(items) == 1, items
+    return items[0]
+
+
+def lineage_rows(world: World, number: str) -> list[dict[str, Any]]:
+    """第二层身份判定的全部行 (含被取代的历史)."""
+    db = sqlite3.connect(world.tmp / "data" / "lineage.db")
+    db.row_factory = sqlite3.Row
+    try:
+        rows = db.execute("SELECT * FROM identity_judgments WHERE number = ? ORDER BY id", (number,))
+        return [dict(row) for row in rows]
+    finally:
+        db.close()

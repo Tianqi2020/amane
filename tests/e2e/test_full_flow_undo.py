@@ -1,0 +1,159 @@
+"""(fork) 全流程验收, 撤销部分: 对待处理、整理、弃置的每一次修改撤销 / 放回, 库与文件逐表逐文件复原.
+
+比对口径 (RC1 H-05): 放过撤销账本自身与任务日志的行、行号换新、时间列、JSON 键序、operator / updated_by 审计列、
+meta 里的 history 与 local 记录键、task_id. 别的差异都算没复原 (``world.World.tables``).
+整理没有修改记录条目, 它的撤销是测试模式「全部还原」, 按 D-02 只退文件, amane 自己的库不整体退回.
+"""
+
+import pytest
+
+from amane.db.models import TaskStatus
+from tests.e2e.world import (
+    BBB_IN_STOCK,
+    World,
+    arrive,
+    changed_tables,
+    organized,
+    pending,
+)
+
+pytestmark = pytest.mark.asyncio(loop_scope="function")
+
+TEST_MODE = pytest.mark.parametrize("app", [True], indirect=True)
+
+
+async def _restore(world: World) -> None:
+    """放回修改记录里唯一的那一条."""
+    (record,) = (await world.json("undo"))["items"]
+    answer = await world.post(f"undo/{record['id']}/restore")
+    assert (answer["missing"], answer["skipped"]) == ([], []), answer
+    await world.drain()
+
+
+async def _resolved_duplicate(world: World, action: str) -> tuple[dict, dict]:
+    """整理拦下同名 → 用户处理 → 返回处理前的库与文件快照."""
+    await arrive(world)
+    await world.organize()
+    review = await pending(world, "duplicate-reviews")
+    before = world.tables(), world.tree()
+    await world.post(f"duplicate-reviews/{review['id']}/resolve", {"action": action})
+    await world.drain()
+    return before
+
+
+@pytest.mark.parametrize("action", ["keep_old", "keep_both"])
+async def test_undo_duplicate_decision(world: World, action: str) -> None:
+    """D-10、D-11: 从「修改记录」放回一次同名处理: 审核回到待处理, 库与文件逐项复原."""
+    tables, tree = await _resolved_duplicate(world, action)
+
+    await _restore(world)
+
+    assert world.tree() == tree
+    assert changed_tables(tables, world.tables()) == {}
+    assert (await pending(world, "duplicate-reviews"))["number"] == "BBB-002"
+
+
+async def test_undo_identity_choice_reopens_the_review(world: World) -> None:
+    """D-21、C-05: 撤销「是网上那部」: 待审回到待处理, 影片资料与来源放行状态回到点击前."""
+    await arrive(world)
+    review = await pending(world, "identity-reviews")
+    tables, tree = world.tables(), world.tree()
+    await world.post(f"identity-reviews/{review['id']}/resolve", {"action": "online"})
+    await world.drain()
+
+    await world.post(f"identity-reviews/{review['id']}/resolve", {"action": "undo"})
+    await world.drain()
+
+    assert (await pending(world, "identity-reviews"))["id"] == review["id"]
+    assert world.tree() == tree
+    assert changed_tables(tables, world.tables()) == {}
+
+
+@TEST_MODE
+async def test_undo_organize_puts_every_file_back(world: World) -> None:
+    """D-02、D-10、D-13: 测试模式「全部还原」把整理挪走和写出的文件逐个退回, 文件记录指回源库."""
+    await arrive(world)
+    tree = world.tree()
+    rows = {m.id: (m.path, m.library_id) for m in await world.repo.list_media_files(limit=None)}
+    await world.organize()
+    assert (world.files / organized("AAA-001")).is_file()
+    status = await world.json("test-mode")
+    assert status["entries"] > 0
+
+    await world.post("test-mode/undo", {"through_seq": status["through_seq"]}, status=202)
+    await world.drain()
+
+    assert await world.repo.list_tasks(statuses=(TaskStatus.FAILED,), task_types=("test_mode_undo",), limit=1) == []
+    assert world.tree() == tree
+    assert {m.id: (m.path, m.library_id) for m in await world.repo.list_media_files(limit=None)} == rows
+    assert (await world.json("test-mode"))["entries"] == 0
+
+
+async def _discarded(world: World) -> tuple[int, dict, dict]:
+    await arrive(world)
+    await world.organize()
+    film = await world.repo.get_metadata_by_number("AAA-001")
+    assert film is not None and film.id is not None
+    before = world.tables(), world.tree()
+    await world.post(f"metadata/{film.id}/discard", {}, status=202)
+    await world.drain()
+    assert not (world.files / organized("AAA-001")).exists()
+    return film.id, *before
+
+
+async def test_undo_discard_brings_the_video_back(world: World) -> None:
+    """D-10、D-16: 撤销弃置: 视频按原样放回原位置, 影片不再是弃置状态, 文件记录回来; 库里原有那份不受影响."""
+    film_id, _, tree = await _discarded(world)
+
+    await world.post(f"metadata/{film_id}/discard/restore", {}, status=202)
+    await world.drain()
+
+    target = world.files / organized("AAA-001")
+    assert target.is_file()
+    after = world.tree()["files"]
+    for path in (organized("AAA-001"), BBB_IN_STOCK):
+        assert after[path] == tree["files"][path]
+    film = await world.repo.get_metadata(film_id)
+    assert film is not None and film.discarded_at is None and film.discard is None
+    row = await world.media(organized("AAA-001"))
+    assert row is not None and row.metadata_id == film_id
+
+
+async def test_undo_discard_restores_everything(world: World) -> None:
+    """D-10: 撤销弃置后库与文件和弃置前完全一样."""
+    film_id, tables, tree = await _discarded(world)
+
+    await world.post(f"metadata/{film_id}/discard/restore", {}, status=202)
+    await world.drain()
+
+    assert world.tree() == tree
+    assert changed_tables(tables, world.tables()) == {}
+
+
+async def _interrupted(world: World, relative: str) -> None:
+    """模拟整理挪文件时被打断: 意图记录还在 (D-13 靠它在启动时补提交路径)."""
+    row = await world.media(relative)
+    await world.repo.begin_organize_intent(
+        row.id,
+        source_path=row.path,
+        dest_path=str(world.files / "dst" / "elsewhere.mp4"),
+        library_root=str(world.src),
+        dest_library_id=world.dst_id,
+    )
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="Q626: 删文件记录连带删掉 organize_intents, 放回不带回")
+async def test_undo_keeps_the_interrupted_organize_record(world: World) -> None:
+    """D-10、D-13: 删掉再放回一条文件记录, 它的整理意图记录 (中断续做用) 要跟着回来."""
+    await arrive(world)
+    await world.organize()
+    await _interrupted(world, "src/BBB-002.mp4")
+    review = await pending(world, "duplicate-reviews")
+    before = world.tables(only=["organize_intents"])
+    assert before["organize_intents"]
+    await world.post(f"duplicate-reviews/{review['id']}/resolve", {"action": "keep_old"})
+    await world.drain()
+
+    await _restore(world)
+
+    assert world.tables(only=["organize_intents"]) == before
