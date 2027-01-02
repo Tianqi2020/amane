@@ -42,7 +42,7 @@ from .rows import (
     update_row,
 )
 from .store import MASKED, ArchiveBroken, is_hidden, read_archive, undo_dir
-from .trash_back import move_back, why_absent
+from .trash_back import move_away, move_back, why_absent
 
 _BOOKKEEPING = frozenset({"updated_at", "operator"})
 _ADOPT = {"libraries": "path", "media_files": "path"}
@@ -129,6 +129,15 @@ class ReturnedFiles:
     """记录里每个文件行的原路径 -> 不该放回的原因 (没搬回、原位没有文件); None 为在."""
     replaced: dict[str, str | None]
     """原路径 -> 原位是另一个文件的说明; 同一路径的行已经在时不看它."""
+    brought: list[list[str]] = field(default_factory=list)
+    """(fork, Q305) 已经从回收目录搬回原位的 ``(原路径, 回收目录里的路径)``."""
+    sent: list[list[str]] = field(default_factory=list)
+    """(fork, Q305) 撤销放回时已经挪回回收目录的, 同上."""
+    stuck: dict[str, str] = field(default_factory=dict)
+    """(fork, Q305) 没挪进回收目录的 ``原路径 -> 原因``: 它下面的文件行不撤."""
+
+    def holding(self, path: str) -> bool:
+        return any(str(p) in self.stuck for p in (Path(path), *Path(path).parents))
 
 
 @cache
@@ -439,10 +448,10 @@ class _Restorer:
                 self.ids[(table, before["id"])] = value[0] if isinstance(value, list) else value
             return
         if table == "media_files" and self.files is not None:
-            why = self.files.absent[before["path"]]
+            why = self.files.absent.get(before["path"])
             # 同一路径的行已经在 (原位换过一份又扫进了库): 照常认领, 不比大小
             if why is None and not await find_row(self.session, table, {"path": before["path"]}):
-                why = self.files.replaced[before["path"]]
+                why = self.files.replaced.get(before["path"])
             if why:
                 self.miss(table, before, why)
                 return
@@ -983,9 +992,15 @@ async def return_files(
         except OSError as exc:
             raise RestoreBlocked("留档暂时读不了 (可能被别的程序占着), 过一会儿再试") from exc
         payload = body.get("payload") or {}
-        if not (moved := payload.get("moved")) or await _guard(session, payload.get("guard", [])):
+        moved, retrash = payload.get("moved") or [], payload.get("retrash") or []
+        if not (moved or retrash) or await _guard(session, payload.get("guard", [])):
             return None
         returned = set(json.loads(record.restored_note or "{}").get("returned", []))
+        foreign = await _foreign_rows(session, retrash, body["entries"]) if retrash else {}
+    if retrash:
+        stuck = foreign | await asyncio.to_thread(move_away, [m for m in retrash if m[0] not in foreign])
+        sent = [m for m in retrash if m[0] not in stuck]
+        return ReturnedFiles(set(), {}, {}, {}, sent=sent, stuck=stuck)
     going, absent = await asyncio.to_thread(_probe_moves, moved)
     if going - returned:  # 先记下要搬哪些再搬: 中途断电后再点, 认得原位的是自己搬回去的
         async with write() as session:
@@ -1001,7 +1016,28 @@ async def return_files(
     unmoved = await asyncio.to_thread(move_back, moved)
     rows = [e["before"] for e in body["entries"] if e["t"] == "media_files" and e["before"] is not None]
     gone = [Path(o) for o in absent if o not in returned]
-    return ReturnedFiles(going, unmoved, *await asyncio.to_thread(_look_at_places, rows, unmoved, gone))
+    brought = [m for m in moved if m[0] in (going | returned) and m[0] not in unmoved]
+    places = await asyncio.to_thread(_look_at_places, rows, unmoved, gone)
+    return ReturnedFiles(going, unmoved, *places, brought=brought)
+
+
+def _added_file(entry: Mapping[str, Any]) -> bool:
+    return entry["t"] == "media_files" and entry["before"] is None and entry["after"] is not None
+
+
+async def _foreign_rows(
+    session: AsyncSession, moves: list[list[str]], entries: list[Mapping[str, Any]]
+) -> dict[str, str]:
+    """(fork, Q305) 要挪走的路径上 (含目录下面) 登记着不归这次撤销的文件: 这一项不能挪."""
+    mine = {(e["after"]["path"], e["after"].get("created_at")) for e in entries if _added_file(e)}
+    held: dict[str, str] = {}
+    sql = text("SELECT path, created_at FROM media_files WHERE path = :p OR (path >= :low AND path < :high)")
+    conn = await session.connection()
+    for original, _ in moves:
+        bounds = {"p": original, "low": original + os.sep, "high": original + chr(ord(os.sep) + 1)}
+        if any((path, created) not in mine for path, created in (await conn.execute(sql, bounds)).all()):
+            held[original] = f"这里又登记了别的文件, 没有挪进回收目录: {original}"
+    return held
 
 
 async def restore(
@@ -1099,12 +1135,16 @@ async def restore(
             await trail.open_part(restorer.ids, result.inserted)
             held = time.monotonic()
 
-        if payload.get("moved"):  # 文件由 ``return_files`` 先搬回来, 文件真的在了才放回库行
+        if payload.get("moved") or payload.get("retrash"):  # 文件由 ``return_files`` 先搬, 搬成了才动库行
             if files is None:
                 raise RestoreBlocked("这条记录刚变过, 再点一次")
             restorer.files = files
             restorer.returned = (set(earlier.get("returned", [])) | files.going) - set(files.unmoved)
-            result.missing += [{"table": "files", "id": p, "reason": r} for p, r in files.unmoved.items()]
+            failed = files.unmoved | files.stuck
+            result.missing += [{"table": "files", "id": p, "reason": r} for p, r in failed.items()]
+            for key, pairs in (("retrash", files.brought), ("moved", files.sent)):  # (Q305) 这条放回还能撤销
+                if pairs:
+                    recorder.payload[key] = pairs
         await trail.open_part(restorer.ids, result.inserted)
         for saved in body.get("parents", []):
             await restorer.parent(saved)
@@ -1122,6 +1162,8 @@ async def restore(
             await checkpoint()
         # 片商 / 发行商 / 系列最后撤: 要等当时放回的影片先撤掉, 才看得出还有没有别的片在用
         added = sorted((e for e in reversed(entries) if e["before"] is None), key=lambda e: e["t"] in _SCALARS)
+        if files is not None and files.stuck:  # (Q305) 文件还在原位的行留着
+            added = [e for e in added if not (_added_file(e) and files.holding(e["after"]["path"]))]
         for table, group in groupby(added, key=lambda e: e["t"]):
             if has_rowid_id(table) and table != "metadata" and table not in _SCALARS and table not in _REWRITTEN:
                 for part in batched(group, _REMOVE_BATCH, strict=False):
