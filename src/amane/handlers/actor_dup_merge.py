@@ -36,9 +36,11 @@ from ..db.models import FacetDedupSource, FacetDedupStatus, FacetKind
 from ..db.raw_archive import REASON_MERGE_DISCARDED, ArchiveWriteError, archive_snapshot
 from ..db.repo_types import FacetGroupDraft, MergeRecord
 from ..db.repos.declined_split import split_declined
+from ..db.repos.facet_dedup_reviews import pending_evidence
 from ..db.repos.tasks import ACTOR_FOLLOWUP_PRIORITY
 from ..enums import ActorGender, TaskType
 from ..observability.recorder import get_task_id
+from ..reviews.rejudge.protocol import RejudgeContext, RejudgeOutcome, RejudgeVerdict
 from ..sources import runtime as sources_runtime
 from ..sources.safeopen import DatabaseUnavailable
 from ..sources.store import StoreClosedError
@@ -284,9 +286,7 @@ class ActorDupMergeHandler(TaskHandler[ActorDupMergePayload, ActorDupMergeResult
         result: ActorDupMergeResult,
     ) -> None:
         """记为「不是同一人」(已有同组待审行就改记它, 没有就先记一条再改) 或撤回已有待审行; 都写重审日志, 可在日志页撤销."""
-        from ..db.repos.facet_dedup_reviews import pending_evidence
         from ..reviews.rejudge.facet_dedup import FacetDedupRejudger  # 惰性导入: 重审模块反过来依赖本包
-        from ..reviews.rejudge.protocol import RejudgeContext, RejudgeOutcome, RejudgeVerdict
 
         decline = refined.action is RefinedAction.DECLINE
         if await kept_by_votes(refined, names, self._repo, StageNameUpdater(self._repo, self._hot)):  # (fork)

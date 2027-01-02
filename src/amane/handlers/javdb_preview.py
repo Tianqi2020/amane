@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 import structlog
 
@@ -31,6 +31,11 @@ __all__ = ["carry_preview_mark", "javdb_preview"]
 MARK = "_preview"
 
 logger = structlog.get_logger(__name__)
+
+
+@runtime_checkable
+class _PreviewsTrailer(Protocol):
+    async def preview_trailer(self, detail_url: str) -> tuple[str | None, str]: ...
 
 
 def _fresh_miss(mark: dict[str, Any], release: str | None, now: datetime) -> bool:
@@ -66,11 +71,10 @@ def javdb_preview(factory: CrawlerFactoryLike, result: AggregateResult) -> Calla
         if not use and mark.get("url"):
             return None  # 地址已经记着, 现在不用
         crawler = (await factory.get_crawlers([SiteName.JAVDB])).get(SiteName.JAVDB)
-        preview = getattr(crawler, "preview_trailer", None)
-        if preview is None:
+        if not isinstance(crawler, _PreviewsTrailer):
             return None
         try:
-            url, reason = await preview(snap["source_url"])
+            url, reason = await crawler.preview_trailer(snap["source_url"])
         except SourceError as exc:  # 限速 / 预算 / 网络: 不记「没有」, 下次照常问
             logger.warning("javdb preview not fetched", reason=str(exc.reason), url=snap["source_url"])
             return None

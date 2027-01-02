@@ -11,6 +11,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from ...enums import ActorGender
 from ...utils.collections import unique_ids
 from ..models import (
+    # (fork)
     Actor,
     ActorOverviewFilter,
     ActorOverviewTranslation,
@@ -34,6 +35,7 @@ def _has_image_expr():
     return func.json_array_length(col(Actor.image_urls)) > 0
 
 
+# (fork)
 def _no_image_expr():
     """没有头像: 空列、空数组或字面量空数组."""
     return or_(
@@ -136,6 +138,7 @@ def _build_browse_filters(
             .correlate(Actor)
             .exists()
         )
+        # (fork)
         filters.append(has_films if filmless == "hide" else ~has_films)
     if params.has_person is True:
         filters.append(_has_person_expr())
@@ -203,6 +206,7 @@ def _build_browse_filters(
         cup_col = func.upper(col(Actor.cup))
         _append_comparable_range(filters, cup_col, params.cup_min, params.cup_max)
     if params.birthplace:
+        # (fork)
         filters.append(col(Actor.birthplace).ilike(contains_pattern(params.birthplace), escape=LIKE_ESCAPE))
     return filters
 
@@ -222,6 +226,7 @@ async def browse_actors(
     stmt = (
         select(Actor, count_expr)
         .outerjoin(MetadataActor, col(MetadataActor.actor_id) == col(Actor.id))
+        # (fork)
         .outerjoin(Metadata, (col(Metadata.id) == col(MetadataActor.metadata_id)) & metadata_not_discarded())
         .group_by(col(Actor.id))
         .order_by(_actor_primary_order(params.sort_by, params.order, count_expr=count_expr), col(Actor.id).asc())

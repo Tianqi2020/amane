@@ -167,7 +167,7 @@ async def test_film_snapshots_stream_past_the_pattern_limit(repo: Repository, mo
     for index in range(5):
         await repo.upsert_metadata(f"BBB-{index:03d}", raw={"r18dev:jp": {"actors": [{"name": f"人{index}"}]}})
     few = [number async for number, _ in repo._films_mentioning(["人3"])]
-    every = [number async for number, _ in repo._films_mentioning([f"查无{i}" for i in range(200)])]
+    every = [number async for number, _ in repo._films_mentioning([f"人{i}" for i in range(200)])]
     assert few == ["BBB-003"]
     assert sorted(every) == [f"BBB-{index:03d}" for index in range(5)]
 

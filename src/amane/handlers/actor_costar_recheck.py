@@ -14,6 +14,7 @@ import structlog
 
 from ..db.models import CostarStatus
 from ..reviews.rejudge.protocol import RejudgeOutcome
+from ..reviews.rejudge.service import rescrape_payload_for
 
 if TYPE_CHECKING:
     from ..config import HotSettings
@@ -26,8 +27,7 @@ _PAGE = 2000
 
 async def recheck_costars_for_actor(repo: Repository, hot: HotSettings, actor_id: int) -> list[int]:
     """返回排了重刮的影片 id (去重); 没有对应的待审行或都判不能补时为空."""
-    from ..reviews.rejudge.costar import CostarRejudger
-    from ..reviews.rejudge.service import rescrape_payload_for
+    from ..reviews.rejudge.costar import CostarRejudger  # 惰性导入: 重审模块反过来依赖本包
 
     rows, total = await repo.list_costar_rows(status=CostarStatus.PENDING, offset=0, limit=_PAGE)
     while len(rows) < total:

@@ -407,7 +407,10 @@ async def test_followups_of_the_recheck_after_a_rename_are_returned(repo: Reposi
         return TaskResult(success=True, followups=[push])
 
     handler._scrape = scrape  # type: ignore[method-assign]
-    names = [SimpleNamespace(name="甲野花子"), SimpleNamespace(name="乙野花子")]  # 刮削前 / 后的展示名
+    # Q419: 性别直接读属性 (真实条目总有), 替身要带上
+    names = [
+        SimpleNamespace(name=n, gender=ActorGender.FEMALE) for n in ("甲野花子", "乙野花子")
+    ]  # 刮削前 / 后的展示名
     repo.get_actor = AsyncMock(side_effect=[*names, names[1]])  # type: ignore[method-assign]
     result = await handler._scrape_settled(ActorScrapePayload(actor_id=me))
     assert [f.key for f in result.followups] == [translate.key]

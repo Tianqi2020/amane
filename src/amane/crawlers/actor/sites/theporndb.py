@@ -85,6 +85,7 @@ class ThePornDBActorCrawler(ActorCrawler):
             genders=frozenset({ActorGender.FEMALE, ActorGender.MALE}),
         )
 
+    # (fork)
     def not_configured_reason(self) -> str | None:
         return None if self.config is not None and self.config.api_token else "没有设置 API token"
 
@@ -129,10 +130,12 @@ class ThePornDBActorCrawler(ActorCrawler):
             if not merge_id:
                 return None
             payload = await self._gql(_FIND_QUERY, {"id": merge_id}, headers)
+            # (fork)
             found = payload.get("findPerformer")
             current = found if isinstance(found, dict) else None
         return None
 
+    # (fork)
     async def _gql(self, query: str, variables: dict[str, Any], headers: dict[str, str]) -> dict[str, Any]:
         data = await self.client.post_json(
             self.base_url, json={"query": query, "variables": variables}, headers=headers

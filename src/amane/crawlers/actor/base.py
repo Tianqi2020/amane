@@ -4,7 +4,7 @@ import time
 from abc import ABC, abstractmethod
 from contextlib import AbstractAsyncContextManager, AbstractContextManager, nullcontext
 from contextvars import ContextVar
-from typing import TYPE_CHECKING, ClassVar, Protocol
+from typing import TYPE_CHECKING, ClassVar, Protocol, runtime_checkable
 from urllib.parse import urljoin
 
 import structlog
@@ -61,6 +61,42 @@ class ActorFetcher(Protocol):
     async def fetch(self, name: str) -> ActorMetadata | None: ...
 
 
+# (fork, Q419) 抓取器 (含测试替身) 可有可无的能力: 用 isinstance 判, 不按属性名反射.
+@runtime_checkable
+class ReportsNotConfigured(Protocol):
+    def not_configured_reason(self) -> str | None: ...
+
+
+@runtime_checkable
+class FillOnlyAware(Protocol):
+    fill_only: bool
+
+
+@runtime_checkable
+class RomajiAware(Protocol):
+    needs_romaji_name: bool
+
+
+@runtime_checkable
+class HasBaseUrl(Protocol):
+    base_url: str
+
+
+@runtime_checkable
+class HasClient(Protocol):
+    client: object
+
+
+@runtime_checkable
+class HasWebClient(Protocol):
+    web_client: object
+
+
+@runtime_checkable
+class HasExitRouter(Protocol):
+    exit_router: object
+
+
 class ActorCrawler(ABC):
     """默认 ``_search`` → ``_scrape``. 纯头像来源可 override ``fetch()`` 直接查索引."""
 
@@ -95,6 +131,7 @@ class ActorCrawler(ABC):
             return
         if self.config.base_url:
             self.base_url = self.config.base_url.rstrip("/")
+        # (fork)
         for k, v in live_cookies(self.config.cookie, self.config.cookie_expires, time.time()).items():
             self.cookies[k] = v
 

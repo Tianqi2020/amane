@@ -70,6 +70,7 @@ _AV_KEYWORDS: tuple[str, ...] = (
 _AV_INDUSTRY_RE = re.compile(r"\b(?:av|adult|porn|xxx)\b", re.IGNORECASE)
 _AV_ROLE_RE = re.compile(r"\b(?:actress|actor|idol|model|star)\b", re.IGNORECASE)
 
+# (fork)
 _SEARCH_CANDIDATE_LIMIT = 10
 
 # 词条语言只决定取哪一版正文, 不参与上面的实体检索; 取值集合与默认优先级同源, SiteConfig.languages 的枚举从这里收窄.
@@ -89,6 +90,7 @@ _SKIP_WRAPPERS = frozenset({"table", "figure"})
 # 章节白名单: 命中即整节取用, 未命中的章节 (作品 / 出演 / 脚注等) 只保留导语.
 # 标题写法在词条之间不统一, 漏收的写法会让该节整节丢弃, 新出现的写法要补进白名单.
 # 关键字只存简体形态; 比对前折叠标题: 中文繁体经 zhconv 转换, 日文词条不做变体转换, 新字体另见补充表.
+# (fork)
 _JA_HEADING_FOLD = SHINJITAI_FOLD
 _SECTION_KEYWORDS: tuple[str, ...] = (
     "人物",
@@ -299,6 +301,7 @@ class WikipediaActorCrawler(ActorCrawler):
 
         单语言失败不阻断; 全部失败时冒泡最后一次异常.
         """
+        # (fork)
         hits = WikidataHits()
         out = hits.matched
         last_error: SourceError | None = None
@@ -308,8 +311,10 @@ class WikipediaActorCrawler(ActorCrawler):
                 f"&language={lang}&uselang={lang}&limit={_SEARCH_CANDIDATE_LIMIT}&format=json"
             )
             try:
+                # (fork)
                 data = await self._wikidata_json(url)
             except SourceError as exc:
+                # (fork)
                 last_error = hits.error = exc
                 continue
             if not isinstance(data, dict):
@@ -327,10 +332,12 @@ class WikipediaActorCrawler(ActorCrawler):
                 out[qid] = desc or None
         if not out and not hits.others and last_error is not None:
             raise last_error
+        # (fork)
         return hits
 
     async def _entity_data(self, qid: str) -> dict[str, Any] | None:
         url = f"{self.base_url}/wiki/Special:EntityData/{qid}.json"
+        # (fork)
         data = await self._wikidata_json(url)
         if not isinstance(data, dict):
             return None
@@ -398,6 +405,7 @@ class WikipediaActorCrawler(ActorCrawler):
             birthplace = page.birthplace
             figure = page.figure
             if not birthday:
+                # (fork)
                 birthday, birthday_from = page.birthday, "infobox" if page.birthday else None
 
         # 身高另有 Wikidata P2048; 信息框所在词条优先于实体声明.
@@ -434,6 +442,7 @@ class WikipediaActorCrawler(ActorCrawler):
             image_urls=[image_url] if image_url else [],
             provider_ids=provider_ids,
             source_url=source_url,
+            # (fork)
             fetched_at=datetime.now(UTC).isoformat(timespec="seconds"),
         )
 
@@ -771,6 +780,7 @@ def _is_section(title: str) -> bool:
     return any(keyword in folded for keyword in _SECTION_KEYWORDS)
 
 
+# (fork)
 _VISIBLE_TEXT = (
     ".//text()[not(ancestor::style) and not(ancestor::script) and not(ancestor::*[contains(@class, 'mw-editsection')])]"
 )

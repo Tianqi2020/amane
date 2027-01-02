@@ -145,6 +145,7 @@ def split_actor_aliases(name: str) -> tuple[str, list[str]]:
         group: list[str] = []
         for alias in _ALIAS_SEPARATOR.split(inner):
             alias = alias.strip()
+            # (fork)
             if alias and not alias.isdigit() and alias not in group:
                 group.append(alias)
         groups.append(group)

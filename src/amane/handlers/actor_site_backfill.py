@@ -31,6 +31,7 @@ from .. import failures
 from ..aggregate.actor_identity import identity_key
 from ..config.manager import LEGACY_SEEN_PROFILE_SITES
 from ..crawlers.actor import filter_sites_for_gender
+from ..crawlers.actor.base import ReportsNotConfigured
 from ..db.actor_person import locked_fields_of
 from ..db.models import TaskStatus
 from ..db.task_group_context import as_system_origin
@@ -346,8 +347,8 @@ async def sync_new_profile_sites(
         ready: list[str] = []
         for site in todo:
             fetcher = (await crawlers.get_actor_crawlers([site])).get(site)
-            check = getattr(fetcher, "not_configured_reason", None)
-            if fetcher is None or (callable(check) and isinstance(check(), str)):
+            reason = fetcher.not_configured_reason() if isinstance(fetcher, ReportsNotConfigured) else None
+            if fetcher is None or reason is not None:
                 logger.info("actor site backfill waits: site not configured", site=site)
                 continue
             ready.append(site)

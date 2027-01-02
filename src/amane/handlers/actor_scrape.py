@@ -85,7 +85,18 @@ from ..aggregate.stale import (
     stale_sites,
 )
 from ..crawlers.actor import ActorCrawler, ActorFetcher, ActorMetadata, filter_sites_for_gender
-from ..crawlers.actor.base import film_window_start, known_site_ids, searched_urls  # (fork, Q230)
+from ..crawlers.actor.base import (  # (fork)  # (fork, Q230)
+    FillOnlyAware,
+    HasBaseUrl,
+    HasClient,
+    HasExitRouter,
+    HasWebClient,
+    ReportsNotConfigured,
+    RomajiAware,
+    film_window_start,
+    known_site_ids,
+    searched_urls,
+)
 from ..crawlers.actor.known_person import current_person, known_person  # (fork)
 from ..crawlers.actor.sites.minnano import is_minnano_thumbnail, minnano_alias_scopes  # (fork)
 from ..crawlers.cast_names import cast_roster_scope  # (fork)
@@ -237,11 +248,7 @@ class ActorCrawlerFactoryLike(Protocol):
 
 def _not_configured(crawler: object | None) -> str | None:
     """站点缺必需设置的原因 (没有 ``not_configured_reason`` 的抓取器、测试替身一律当可用)."""
-    check = getattr(crawler, "not_configured_reason", None)
-    if not callable(check):
-        return None
-    reason = check()
-    return reason if isinstance(reason, str) else None
+    return crawler.not_configured_reason() if isinstance(crawler, ReportsNotConfigured) else None
 
 
 def _same_profile(page: ActorMetadata, actor: Actor | None, aliases: Sequence[str]) -> bool:
@@ -547,11 +554,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
     async def _gender_settled(self, before: Actor, after: Actor) -> bool:
         """(fork, Q595) 性别是这次刮削里才定下的, 而有站因为「性别未知、没有作品佐证」没用上: 那次判定记下的输入指纹已是新性别,
         按指纹排复核的路径永远不会排, 当场重核."""
-        if (
-            getattr(before, "gender", None) is not ActorGender.UNKNOWN
-            or after.gender is ActorGender.UNKNOWN
-            or after.id is None
-        ):
+        if before.gender is not ActorGender.UNKNOWN or after.gender is ActorGender.UNKNOWN or after.id is None:
             return False
         rows = await self._repo.list_actor_identity_records(after.id)
         return any(row.status == SiteStatus.UNCHECKED for row in rows)
@@ -690,6 +693,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         actor = await self._repo.get_actor(payload.actor_id)
         if actor is None:
             # 排队期间演员被合并或删除: 没有可刮的对象, 不算失败 (Q202).
+            # (fork)
             rec.info("actor gone before scrape, skipped", actor_id=payload.actor_id)
             return TaskResult(
                 True,
@@ -914,6 +918,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         )
 
         # 缓存模式下快照超过 ``cache_max_age_days`` 的站这次重新请求 (请求不到仍退回旧快照); 离线重算与核对模式不看它
+        # (fork)
         expired_sites: set[str] = set()
         if use_metadata_cache and not payload.only_changed and not payload.offline:
             expired_sites = await self._expired_snapshot_sites(actor, cfg.cache_max_age_days)
@@ -931,6 +936,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         attempts: list[FetchAttempt] = []
         rec.update_summary(eligible_sites=list(sites), sites_queried=list(sites))
         # 缺必需设置的站 (theporndb 没 token 等): 不发请求, 不算失败, 也不进 sites_queried (Q203).
+        # (fork)
         not_configured: set[SiteName] = set()
 
         # 分母取上限: 暂缓的站只在学到性别时才查询, 落空时由其后步骤补满, 进度不回退.
@@ -971,7 +977,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 phase = [site for site in phase if site not in reasons]
                 done += len(reasons)
             fill_only_sites.update(
-                str(s) for s, c in crawlers.items() if getattr(c, "fill_only", False) is True
+                str(s) for s, c in crawlers.items() if isinstance(c, FillOnlyAware) and c.fill_only is True
             )  # (fork)
             romaji = await self._romaji_names(names) if _any_needs_romaji(crawlers.values()) else []  # (fork)
 
@@ -1050,6 +1056,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 return site, meta
 
             # 并发完成, 结果按配置顺序收集: failed_sites 与合并优先级都不随完成顺序变化.
+            # (fork)
             gathered = await asyncio.gather(*(_one(site) for site in phase))
             for site, meta in gathered:
                 if meta is not None and is_mixed_page(mixed, str(site), meta.model_dump()):
@@ -1092,8 +1099,10 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
 
         # 段间: 用第一段学到的性别重判暂缓站; 未取得性别则维持不查.
         second: list[SiteName] = []
+        # (fork)
         released_blind: set[SiteName] = set()
         learned = first_known_gender(results, profile_sites=all_profile_sites)
+        # (fork)
         if deferred:
             if learned is not None:
                 second, _ = filter_sites_for_gender(deferred, learned)
@@ -1105,6 +1114,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 released_blind = set(second)
         if second:
             rec.info("actor scrape second phase", gender=learned, sites=list(second))
+            # (fork)
             rec.update_summary(eligible_sites=[*sites, *second])
             await _fetch_phase(second)
 
@@ -1567,6 +1577,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             "actor scrape completed",
             field_sources=merged.field_sources,
             failed_sites=failed_sites,
+            # (fork)
             not_queried_sites=[s for s in configured if s not in queried and s not in not_configured],
             not_configured_sites=sorted(not_configured),
             image_count=len(merged.image_urls),
@@ -1585,6 +1596,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 actor_id=payload.actor_id,
                 field_sources=dict(merged.field_sources),
                 failed_sites=failed_sites,
+                # (fork)
                 stale_sites=stale_now,
                 stale_fallback_sites=sorted(stale_fallback),
                 image_count=len(merged.image_urls),
@@ -2098,7 +2110,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         if not any(r.site == SiteName.JAVDB.value and r.status == "accepted" for r in records):
             return None
         crawler = (await self._factory.get_actor_crawlers([SiteName.JAVDB])).get(SiteName.JAVDB)
-        base_url = getattr(crawler, "base_url", None)
+        base_url = crawler.base_url if isinstance(crawler, HasBaseUrl) else None
         if not isinstance(base_url, str) or not base_url:
             return None
         got, want = urlsplit(recorded.strip()), urlsplit(base_url)
@@ -2393,8 +2405,10 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             return []
         return [
             FollowupTask(
+                # (fork)
                 key=f"actor-push:{actor_id}",
                 task_type=TaskType.ACTOR_PUSH,
+                # (fork)
                 payload=ActorPushPayload(actor_ids=[actor_id]).model_dump(mode="json"),
                 priority=-1,
             )
@@ -2468,12 +2482,12 @@ def known_ids_for(provider_ids: Mapping[str, str] | None, site_ids: Mapping[str,
 
 
 def _any_needs_romaji(crawlers: Iterable[object]) -> bool:  # (fork) javdatabase 罗马字查找名
-    return any(getattr(c, "needs_romaji_name", False) is True for c in crawlers)
+    return any(isinstance(c, RomajiAware) and c.needs_romaji_name is True for c in crawlers)
 
 
 def _names_for(crawler: object, names: Sequence[str], romaji: Sequence[str]) -> Sequence[str]:  # (fork)
     """需要罗马字名的来源: 原查找名之后追加 r18dev 罗马字名 (已在查找名里的不重复); 其它来源原样."""
-    if getattr(crawler, "needs_romaji_name", False) is not True or not romaji:
+    if not (isinstance(crawler, RomajiAware) and crawler.needs_romaji_name is True) or not romaji:
         return names
     # (fork) Q227 更正: r18dev 的罗马字本来就是「名 姓」, 与 javdatabase 演员页地址 (名-姓) 同序, 原样用 (12-16 日志: 反序后首查
     # 140 次里 134 次 404). 查找名里别的来源存的同词集拉丁名 (多为「姓 名」, 如 Onodera Mayu) 排在前面会先被拿去查; 爬虫按词集去重,
@@ -2538,8 +2552,9 @@ def _site_halted(crawler: object, site: SiteName) -> bool:
 
 def _halted_left(crawler: object, site: SiteName) -> float:
     """(fork) 这个来源的主机还要整站暂停多少秒."""
-    web = getattr(getattr(crawler, "client", None), "web_client", None)
-    router = getattr(web, "exit_router", None)
+    client = crawler.client if isinstance(crawler, HasClient) else None
+    web = client.web_client if isinstance(client, HasWebClient) else None
+    router = web.exit_router if isinstance(web, HasExitRouter) else None
     return router.halted_left(str(site)) if isinstance(router, ExitRouter) else 0.0
 
 
@@ -2750,6 +2765,7 @@ async def _fetch_site(
             return known_meta
         for name in names:
             # 不同写法落到同一个请求 (同一地址 / 检索词) 时只试一次: 异体字变体常和真名编码后相同.
+            # (fork)
             key = crawler.request_key(name) if isinstance(crawler, ActorCrawler) else name
             if key in tried:
                 continue
@@ -2954,6 +2970,7 @@ def _unique_sites(sites: list[SiteName]) -> list[SiteName]:
     return out
 
 
+# (fork)
 def _adoption_still_valid(detail: Mapping[str, object], meta: ActorMetadata | None, site: str) -> bool:
     """人工确认「页面就是这个演员」只认确认时看到的那份页面: 这次取到 / 读到的快照指纹与确认时记的不同就失效 (回到按作品核对判定).
     这次没有这个站的结果、或确认时没记指纹 (旧记录) 时照旧认."""

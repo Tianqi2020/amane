@@ -266,6 +266,7 @@ async def resolve_actor_by_name(
         if actor is not None:
             return actor
     # 歧义或无命中: 以该名字本身新建展示名实体
+    # (fork)
     if not create:
         return None
     actor = Actor(name=name)
@@ -479,6 +480,7 @@ async def lookup_actors_by_name(session: AsyncSession, name: str) -> list[Actor]
     return found
 
 
+# (fork)
 async def find_actors_like_name(session: AsyncSession, name: str, *, exclude_id: int | None = None) -> list[Actor]:
     """展示名或别名与 ``name`` 相同、或比对键相等 (名字含汉字或假名时) 的演员, 按 id 升序去重; 只读."""
     if not name:

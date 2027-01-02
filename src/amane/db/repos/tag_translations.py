@@ -518,7 +518,7 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
                 facet = await _move_library_tag(session, old_name, new_name)
                 if facet is not None:
                     await _record_tag_changes(session, facet.changes, source="manual")
-                add_changes(rec, before, await rename_snapshot(session, scope))
+                add_changes(rec, before, await rename_snapshot(session, scope, before))
                 rec.payload["stamp"] = _utcnow().isoformat()
                 await rec.commit()
             await session.refresh(row)

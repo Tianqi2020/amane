@@ -27,6 +27,7 @@ from ..models import ActorMetadata
 _MALE_NOTE = "男優"
 # 备注是来源对这个人的分类标签, 不全是性别: 「男の娘」「ニューハーフ」没有对应的 ActorGender 值, 性别保持未知 (None),
 # 原文记进 ``ActorMetadata.note``; 性别未知的演员照常查女优站, 不因此被当成男优或被跳过.
+# (fork)
 _MAX_FILMS = 1000
 _MONTHS = {
     m: i for i, m in enumerate(("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"), 1)
@@ -62,8 +63,10 @@ class AvbaseActorCrawler(ActorCrawler):
             raise
         props = next_data_props(text)
         talent = props.get("talent") if props else None
+        # (fork)
         if not props or not isinstance(talent, dict):
             return None
+        # (fork)
         return build_metadata(talent, url=url, works=props.get("works"), total=props.get("total"))
 
 
@@ -117,6 +120,7 @@ def build_metadata(
     return ActorMetadata(
         name=name,
         aliases=[n for actor in _actors(talent) if (n := _text(actor.get("name"))) and n != name],
+        # (fork)
         gender=ActorGender.MALE if note == _MALE_NOTE else None,
         note=note or None,
         birthday=normalize_calendar_date(_text(info.get("birthday"))),

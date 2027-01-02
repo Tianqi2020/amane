@@ -22,7 +22,7 @@ from sqlalchemy import bindparam, text
 
 from ..crawlers.r18dev.database import report_read_failure  # (fork)
 from ..db.models import FacetKind
-from ..reviews.rejudge.protocol import RejudgeOutcome
+from ..reviews.rejudge.protocol import RejudgeContext, RejudgeOutcome, RejudgeScope
 
 if TYPE_CHECKING:
     from ..config import HotSettings
@@ -133,7 +133,6 @@ async def settle_pending(repo: Repository, hot: HotSettings, kind: FacetKind) ->
     from ..db.models import FacetDedupReview, FacetDedupStatus  # 惰性导入: 重审模块反过来依赖本模块
     from ..reviews.rejudge import service
     from ..reviews.rejudge.facet_dedup import FacetDedupRejudger
-    from ..reviews.rejudge.protocol import RejudgeContext, RejudgeScope
 
     rows = await repo.rejudge_rows(
         "facet_dedup_reviews",

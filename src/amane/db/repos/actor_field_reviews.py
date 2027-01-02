@@ -37,6 +37,7 @@ from ..repo_types import _utcnow
 from ..review_rejudge_models import ReviewRejudgeLog  # (fork)
 from .actor_protections import MANUAL_ID_KIND, manual_ids_of
 from .base import RepositoryMixinBase, acquire_write_lock
+from .review_reopen import REOPEN, RETURNED, add_reopen_log, reopen_logs  # (fork, Q627)
 
 if TYPE_CHECKING:
     from sqlmodel.ext.asyncio.session import AsyncSession
@@ -82,30 +83,14 @@ async def _close_undone(session: AsyncSession, review_id: int, fingerprint: str)
         select(ReviewRejudgeLog).where(
             col(ReviewRejudgeLog.row_table) == "actor_field_reviews",
             col(ReviewRejudgeLog.row_id) == review_id,
-            col(ReviewRejudgeLog.outcome) != _REOPEN,
+            col(ReviewRejudgeLog.outcome) != REOPEN,
             col(ReviewRejudgeLog.undone_at).is_not(None),
         )
     )
     return any(entry.after.get("fingerprint") == fingerprint for entry in logs.all())
 
 
-_REOPEN = "reopen"
-"""(fork, Q627) ``ReviewRejudgeLog.outcome``: 用户定过的演员待审因候选变了被改回待审, ``before`` 是当时的结论."""
 _REOPEN_COLUMNS = (*_CLOSE_COLUMNS, "candidates", "kept_value", "kind")
-_RETURNED = "候选改回, 原结论恢复"
-
-
-async def _reopen_logs(session: AsyncSession, review_id: int) -> Sequence[ReviewRejudgeLog]:
-    stmt = (
-        select(ReviewRejudgeLog)
-        .where(
-            col(ReviewRejudgeLog.row_table) == "actor_field_reviews",
-            col(ReviewRejudgeLog.row_id) == review_id,
-            col(ReviewRejudgeLog.outcome) == _REOPEN,
-        )
-        .order_by(col(ReviewRejudgeLog.id).desc())
-    )
-    return (await session.exec(stmt)).all()
 
 
 def _base(fingerprint: str) -> str:
@@ -122,10 +107,10 @@ async def _recall_decision(
     if row.id is None:
         return False
     base = draft_fingerprint(draft)
-    logs = await _reopen_logs(session, row.id)
+    logs = await reopen_logs(session, "actor_field_reviews", row.id)
     if row.status is ActorFieldReviewStatus.RESOLVED and is_manual_resolution(row.resolution):
         return any(
-            log.undone_at is not None and log.undo_note != _RETURNED and _base(log.after.get("fingerprint", "")) == base
+            log.undone_at is not None and log.undo_note != RETURNED and _base(log.after.get("fingerprint", "")) == base
             for log in logs
         )
     if draft.resolution:
@@ -138,7 +123,7 @@ async def _recall_decision(
             rejudge_rows.restore(row, before)
             row.fingerprint, row.candidates, row.updated_at = fingerprint, draft.candidates, _utcnow()
             session.add(row)
-            log.undone_at, log.undo_note = _utcnow(), _RETURNED
+            log.undone_at, log.undo_note = _utcnow(), RETURNED
             session.add(log)
             return True
     return False
@@ -157,17 +142,7 @@ async def _log_reopen(session: AsyncSession, row: ActorFieldReview, before: dict
         return
     await session.flush()
     assert row.id is not None
-    session.add(
-        ReviewRejudgeLog(
-            kind="actor_field",
-            row_table="actor_field_reviews",
-            row_id=row.id,
-            outcome=_REOPEN,
-            reason=f"候选变了, 重新待审; 原结论: {before['resolution']}",
-            before=before,
-            after=capture(row, _REOPEN_COLUMNS),
-        )
-    )
+    add_reopen_log(session, "actor_field", "actor_field_reviews", row.id, before, capture(row, _REOPEN_COLUMNS))
 
 
 IDENTITY_INPUTS_KEY = "_inputs_fp"

@@ -1306,9 +1306,9 @@ class ExecutionState:
     """(fork) 主合并后按片名人数与完整官方名单转待审的名字 (``_hold_merged_by_official_count``): 待审行在 ``held_costars``;
     找共演缺口与补入候选时不再列他们 (结果不会变, 不为他们请求第三段). ``_resolve_actors`` 每次重算."""
     cast_pages: list[PagePerson] = _f(default_factory=list)
+    """(fork, Q336) 收尾裁定读到的资料页列了本片的人 (没裁定就没读, 为空)."""
     borrowed_cast: list[tuple[str, list[FilmActor]]] = _f(default_factory=list)
     """(fork, Q338 / Q340) 本体各站都没有演员时借来的名单与出处 (``_borrow_cast``)."""
-    """(fork, Q336) 收尾裁定读到的资料页列了本片的人 (没裁定就没读, 为空)."""
     ruled_costars: list[dict[str, Any]] | None = None
     """(fork) 收尾裁定 (``_rule_cast``) 之后的共演记录; 没裁定过为 ``None``."""
 

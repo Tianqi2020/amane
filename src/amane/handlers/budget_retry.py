@@ -58,7 +58,6 @@ RESERVE_FRACTION = 0.2
 REQUEUE_AFTER = 2 * 3600.0
 ATTEMPT_RESET_AFTER = timedelta(days=7)
 """最近一次排补抓已过这么久, 次数重新计 (之后又出现的新缺口不受很久以前那几次的牵连)."""
-DEFAULT_MAX_ATTEMPTS = 5
 PRIORITY = -2
 SKIP_BASE = "budget_exhausted"
 CHALLENGE_REASONS = frozenset({"cloudflare_challenge", "browser_paused", "corner_timeout", "corner_cooldown"})
@@ -135,7 +134,7 @@ class BudgetRetryScheduler:
         routes = {str(ct): [str(s) for s in sites] for ct, sites in hot.scraping.content_routes.items()}
         now = self._clock()
         wall_now = datetime.now(UTC)
-        max_attempts = int(getattr(hot.scraping, "budget_retry_max_attempts", DEFAULT_MAX_ATTEMPTS))
+        max_attempts = hot.scraping.budget_retry_max_attempts
         in_queue = await scrape_numbers_in_queue(self._repo)
         total = 0
         for site in sessions.sessions():

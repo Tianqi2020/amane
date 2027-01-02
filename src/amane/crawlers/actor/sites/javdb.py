@@ -29,6 +29,7 @@ _ACTOR_INDEX_SLUGS = frozenset({"censored", "uncensored", "western"})
 _BG_URL_RE = re.compile(r"url\(\s*['\"]?(https?://[^)'\"]+)['\"]?\s*\)", re.IGNORECASE)
 _PLACEHOLDER_AVATAR_RE = re.compile(r"actor_unknow", re.IGNORECASE)
 # 影片数标注随语言变化; 可能写入 aliases.
+# (fork)
 _DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _FILM_COUNT_RE = re.compile(r"\d+\s*(?:部影片|movie\(s\))", re.IGNORECASE)
 _GENDER_TOKENS: dict[str, ActorGender] = {
@@ -57,6 +58,7 @@ class JavDBActorCrawler(ActorCrawler):
             capabilities=frozenset({SourceCapability.ACTOR_PROFILE}),
             genders=frozenset({ActorGender.FEMALE, ActorGender.MALE}),
             # 与影片来源同一份登录探测: 配了 cookie 却见未登录标记时 HttpClient 警告一次.
+            # (fork)
             login_probe=JAVDB_LOGIN_PROBE,
         )
 
@@ -65,6 +67,7 @@ class JavDBActorCrawler(ActorCrawler):
         search_url = f"{self.base_url}/search?q={q}&f=actor&locale=zh"
         text = await self.client.get_html(search_url, cookies=self.cookies)
         html = Selector(text=text)
+        # (fork)
         reject_login_page(html, url=search_url, page="search")
         note_search_page_ok(self.client)
         # 精确命中偶发落到详情页.
@@ -97,8 +100,10 @@ class JavDBActorCrawler(ActorCrawler):
         return await self.client.get_html(url, cookies=self.cookies)
 
     async def _scrape(self, url: str) -> ActorMetadata | None:
+        # (fork)
         text = await self._page(url)
         reject_login_page(Selector(text=text), url=url)
+        # (fork)
         first = parse_javdb_actor_detail(text, page_url=url, base_url=self.base_url)
 
         async def load(page: str) -> str:
@@ -163,6 +168,7 @@ def parse_javdb_actor_detail(html_text: str, *, page_url: str, base_url: str) ->
     source = extract_text(html, '//link[@rel="canonical"]/@href') or page_url
     actor_id = _actor_id_from_href(urlsplit(source).path) or _actor_id_from_href(urlsplit(page_url).path)
 
+    # (fork)
     numbers = [
         n.upper()
         for n in dict.fromkeys(

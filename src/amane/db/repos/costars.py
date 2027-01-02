@@ -3,7 +3,7 @@ from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, 
 from dataclasses import dataclass
 from datetime import date, timedelta
 from difflib import SequenceMatcher
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import structlog
 from sqlalchemy.sql.elements import ColumnElement
@@ -482,32 +482,30 @@ class CostarRow:
     title: str | None
 
 
-type FilmPageRow = tuple[
-    str,
-    tuple[str, ...],
-    tuple[str, ...],
-    bool,
-    str,
-    tuple[str, ...],
-    tuple[str, ...],
-    int,
-    str,
-    bool,
-    str,
-    tuple[str, ...],
-    bool,
-    tuple[str, ...],
-    str,
-    str,
-    tuple[str, ...],
-    tuple[str, ...],
-    tuple[str, ...],
-]
-"""(fork) 依次是 ``cast_ruling.PagePerson`` 的各项: 展示名, 站, 展示名与别名, 早于出道, 谁的页面写她共演 (只有线索行非空), 身份核对过的站,
-她页面上本片条目写的共演者, 本片比她库里别的片晚了多少年 (不到
-``ERA_GAP_YEARS`` 记 0), 生日, 她页面上有没有发行日与片名都和本片一致的作品; 第 11 项非空 = 另一部同番号片里的人 (哪一条), 页面还没按现行解析重读过的站,
-本片名单上是不是已有她 (只凭资料页补进的), 本片条目写的日期, 她库里其它作品最早与最晚的发售日, 这些作品的片商 (含全部写法), 别名或站点编号
-和她重合的演员, 列本片的那几页自己写的主名与别名."""
+class FilmPageRow(NamedTuple):
+    """(fork) ``get_film_page_people`` 的一行; 各项与 ``cast_ruling.PagePerson`` 同名同序 (聚合按位置交给它).
+
+    ``mentioned_by`` 非空的是线索行, ``elsewhere`` 非空的是另一部同番号片里的人."""
+
+    name: str
+    sites: tuple[str, ...]
+    names: tuple[str, ...]
+    early: bool
+    mentioned_by: str
+    confirmed: tuple[str, ...]
+    costars: tuple[str, ...]
+    years_after: int
+    birthday: str
+    same_work: bool
+    elsewhere: str
+    unread: tuple[str, ...]
+    listed: bool
+    dates: tuple[str, ...]
+    works_from: str
+    works_to: str
+    studios: tuple[str, ...]
+    kin: tuple[str, ...]
+    page_names: tuple[str, ...]
 
 
 def _own_page_names(raw: Mapping[str, Any] | None, sites: Collection[str]) -> tuple[str, ...]:
@@ -1241,26 +1239,26 @@ class CostarsRepoMixin(RepositoryMixinBase):
                 owners_same[actor_id] = same
                 unread = tuple(s for s in sorted(sites) if s in _REREAD_SITES and _unread(actor, s))
                 out.append(
-                    (
-                        actor.name,
-                        tuple(sorted(sites)),
-                        names,
-                        early,
-                        "",
-                        confirmed,
-                        shared,
-                        gap,
-                        born,
-                        same,
-                        "",
-                        unread,
-                        number in added.values(),
-                        tuple(sorted({day for site, day in dates.get(actor_id, ()) if site in sites})),
-                        released[0] if released else "",
-                        released[-1] if released else "",
-                        tuple(studios),
-                        await _kin(session, actor, names, provider_kin),
-                        _own_page_names(actor.raw, sites),
+                    FilmPageRow(
+                        name=actor.name,
+                        sites=tuple(sorted(sites)),
+                        names=names,
+                        early=early,
+                        mentioned_by="",
+                        confirmed=confirmed,
+                        costars=shared,
+                        years_after=gap,
+                        birthday=born,
+                        same_work=same,
+                        elsewhere="",
+                        unread=unread,
+                        listed=number in added.values(),
+                        dates=tuple(sorted({day for site, day in dates.get(actor_id, ()) if site in sites})),
+                        works_from=released[0] if released else "",
+                        works_to=released[-1] if released else "",
+                        studios=tuple(studios),
+                        kin=await _kin(session, actor, names, provider_kin),
+                        page_names=_own_page_names(actor.raw, sites),
                     )
                 )
             # (fork) 素人百科页条目写的共演者: 只是线索, 多一个「谁的页面写的」
@@ -1276,26 +1274,26 @@ class CostarsRepoMixin(RepositoryMixinBase):
                 if number_match(written, number) is NumberMatch.NONE:
                     continue
                 out.extend(
-                    (
-                        name,
-                        (),
-                        (name,),
-                        False,
-                        owner.name,
-                        (),
-                        (),
-                        0,
-                        "",
-                        owners_same.get(actor_id, False),
-                        "",
-                        (),
-                        False,
-                        (),
-                        "",
-                        "",
-                        (),
-                        (),
-                        (),
+                    FilmPageRow(
+                        name=name,
+                        sites=(),
+                        names=(name,),
+                        early=False,
+                        mentioned_by=owner.name,
+                        confirmed=(),
+                        costars=(),
+                        years_after=0,
+                        birthday="",
+                        same_work=owners_same.get(actor_id, False),
+                        elsewhere="",
+                        unread=(),
+                        listed=False,
+                        dates=(),
+                        works_from="",
+                        works_to="",
+                        studios=(),
+                        kin=(),
+                        page_names=(),
                     )
                     for name in stored_cast_names(str(n) for n in mentioned.get(written, []))
                 )
@@ -1310,7 +1308,27 @@ class CostarsRepoMixin(RepositoryMixinBase):
                 listed = (((owner.raw or {}).get(site) or {}).get("film_costars") or {}).get(written, [])
                 people += [(name, (name,)) for name in stored_cast_names(str(n) for n in listed)]
                 out.extend(
-                    (name, (), names, False, "", (), (), 0, "", False, where, (), False, (), "", "", (), (), ())
+                    FilmPageRow(
+                        name=name,
+                        sites=(),
+                        names=names,
+                        early=False,
+                        mentioned_by="",
+                        confirmed=(),
+                        costars=(),
+                        years_after=0,
+                        birthday="",
+                        same_work=False,
+                        elsewhere=where,
+                        unread=(),
+                        listed=False,
+                        dates=(),
+                        works_from="",
+                        works_to="",
+                        studios=(),
+                        kin=(),
+                        page_names=(),
+                    )
                     for name, names in people
                 )
             return out

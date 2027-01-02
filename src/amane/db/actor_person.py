@@ -87,6 +87,7 @@ def merge_person_fields_into_target(target: Actor, sources: list[Actor]) -> None
     merged = actor_to_aggregated(target)
     for src in sources:
         # 目标已有同站而内容不同的来源快照在合并里被丢弃: 先归档.
+        # (fork)
         for site, snapshot in (src.raw or {}).items():
             if site in merged.raw and merged.raw[site] != snapshot:
                 archive_snapshot(

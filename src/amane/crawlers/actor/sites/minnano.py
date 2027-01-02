@@ -136,6 +136,7 @@ class MinnanoActorCrawler(ActorCrawler):
             yield
 
     async def _search(self, name: str) -> str | None:
+        # (fork)
         return (await self._search_page(name))[0]
 
     async def _search_page(self, name: str) -> tuple[str | None, str | None]:
@@ -143,6 +144,7 @@ class MinnanoActorCrawler(ActorCrawler):
         再取一次; 否则原文为 ``None``."""
         search_url = self._search_url(name)
         # 与按作品查的 minnano_film 来源同一主机: 经主机门合计限速.
+        # (fork)
         text = await get_minnano_page(self.client, search_url, self.cookies)
         html = Selector(text=text)
 
@@ -181,12 +183,14 @@ class MinnanoActorCrawler(ActorCrawler):
 
     def _pick_search_hit(self, html: Selector, name: str) -> str | None:
         """行标题与查找名 (去掉注记括号后) 相等才算命中; 确认不了返回 None."""
+        # (fork)
         hits = self.search_hits(html, name)
         return hits[0] if hits else None
 
     def search_hits(self, html: Selector, name: str) -> list[str]:
         """搜索结果里行标题与查找名 (去掉注记括号后) 相等的全部演员页地址, 按页面顺序 (同名多人时不止一个)."""
         if not name.strip():
+            # (fork)
             return []
         out: list[str] = []
         rows = html.xpath('//table[contains(@class,"tbllist") and contains(@class,"actress")]//tr[td]')
@@ -196,6 +200,7 @@ class MinnanoActorCrawler(ActorCrawler):
             if not title or not href or not _ACTRESS_HREF_RE.search(href):
                 continue
             if is_same_name(_strip_annotations(title), name):
+                # (fork)
                 url = urljoin(self.base_url + "/", href.split("?", 1)[0])
                 if url not in out:
                     out.append(url)
@@ -343,6 +348,7 @@ def parse_minnano_detail(html_text: str, *, page_url: str, base_url: str) -> Act
         or page_url
     )
 
+    # (fork)
     titles, oldest, truncated, film_dates = _parse_works(html)
     return ActorMetadata(
         name=name,
@@ -359,6 +365,7 @@ def parse_minnano_detail(html_text: str, *, page_url: str, base_url: str) -> Act
         image_urls=image_urls,
         source_url=source,
         provider_ids={"minnano": source} if source else {},
+        # (fork)
         film_titles=titles,
         film_dates=film_dates,
         # 作品表分页 (「次へ」); 站点不给番号, 只给标题与发售日.
@@ -368,6 +375,7 @@ def parse_minnano_detail(html_text: str, *, page_url: str, base_url: str) -> Act
     )
 
 
+# (fork)
 def _parse_works(html: Selector) -> tuple[list[str], str | None, bool, dict[str, str]]:
     """出演作品表的作品标题 (原文, 去重保序, 最多 ``_MAX_TITLES`` 个)、留下的作品里最早的发售日 (``YYYY-MM-DD``)、是否被截断."""
     dated: dict[str, str | None] = {}

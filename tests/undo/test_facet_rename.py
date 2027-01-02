@@ -3,7 +3,7 @@
 import pytest
 from sqlmodel import SQLModel, select
 
-from amane.db.models import FacetDedupReview, FacetKind, FacetRule
+from amane.db.models import FacetDedupReview, FacetKind, FacetRule, FacetRuleAction
 from amane.db.repository import Repository
 from amane.enums import Language
 
@@ -113,3 +113,25 @@ async def test_program_rename_is_marked_as_such(repo: Repository) -> None:
 
     records, _ = await repo.list_undo_records(kind="facet_rename")
     assert [r.origin for r in records] == ["auto"]
+
+
+@pytest.mark.parametrize(
+    ("kind", "old"), [(FacetKind.TAG, "旧标签"), (FacetKind.STUDIO, "旧片商")], ids=["tag", "studio"]
+)
+async def test_q627_rename_to_blocked_name_restores_inbound_alias(repo: Repository, kind: FacetKind, old: str) -> None:
+    """(Q627②) 改成屏蔽掉的名字时, 指向旧名的别名规则被压成屏蔽; 放回这次改名要把它放回别名."""
+    await _film(repo)
+    facet = await _facet_id(repo, kind, old)
+    async with repo._write_session() as session:
+        session.add(FacetRule(kind=kind, source_name="又名", action=FacetRuleAction.ALIAS, target_name=old))
+        session.add(FacetRule(kind=kind, source_name="屏蔽名", action=FacetRuleAction.BLOCK))
+        await session.commit()
+
+    await repo.rename_facet_change(kind, facet, "屏蔽名")
+    records, _ = await repo.list_undo_records(kind="facet_rename")
+    assert records[0].id is not None
+    result = await repo.restore_undo(records[0].id)
+
+    assert result is not None and not result.missing and not result.skipped
+    rules = {r.source_name: (r.action, r.target_name) for r in await _all(repo, FacetRule)}
+    assert rules == {"又名": (FacetRuleAction.ALIAS, old), "屏蔽名": (FacetRuleAction.BLOCK, None)}

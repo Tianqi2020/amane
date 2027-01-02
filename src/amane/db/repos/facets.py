@@ -7,7 +7,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, NamedTuple, Unpack, cast
 
-from sqlalchemy import String, asc, func, or_, text
+from sqlalchemy import String, asc, exists, func, or_, text
 from sqlalchemy import cast as sa_cast
 from sqlalchemy import delete as sqla_delete
 from sqlalchemy.exc import IntegrityError
@@ -258,8 +258,6 @@ def _sorted_hits(hits: Mapping[str, Collection[str]]) -> tuple[tuple[str, tuple[
     return tuple((key, tuple(sorted(numbers))) for key, numbers in sorted(hits.items()))
 
 
-# 查性别证据时按子串粗筛影片的写法个数上限; 超过 (多为整批写出) 就整库读出影片快照, 不拼过长的 OR.
-_EVIDENCE_PATTERN_LIMIT = 128
 _EVIDENCE_FETCH_SIZE = 200
 GENDER_AWARE_SITES = frozenset({"javdb", "avbase", "r18dev", "avwiki_perfect", "minnano_film", "theporndb"})
 """(fork) 影片名单里分得出性别的来源 (能分别标男 / 女); 其余来源 (wayback_dmm 等) 名单一律默认标女, 它们的「女」不当证据."""
@@ -833,7 +831,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
     async def _films_mentioning(self, terms: Collection[str]) -> AsyncGenerator[tuple[str, Mapping[str, object]]]:
         """站点快照可能提到这些名字的影片 (番号, raw).
 
-        先按子串粗筛 (库里的 JSON 有 ``\\uXXXX`` 转义与原文两种写法, 都试), 写法太多时整库读出.
+        先按子串粗筛 (库里的 JSON 有 ``\\uXXXX`` 转义与原文两种写法, 都试), 在库里筛完才读出.
         粗筛只认原样与 NFKC 写法: 别的影片里空格位置不同的写法筛不到 (比对本身不计空格).
         """
         patterns: set[str] = set()
@@ -841,12 +839,16 @@ class FacetsRepoMixin(RepositoryMixinBase):
             for form in {term, unicodedata.normalize("NFKC", term)}:
                 if form:
                     patterns.update({form, json.dumps(form)[1:-1]})
-        stmt = select(Metadata.number, Metadata.raw)
-        if len(patterns) <= _EVIDENCE_PATTERN_LIMIT:
-            text = sa_cast(col(Metadata.raw), String)
-            stmt = stmt.where(or_(*(func.instr(text, p) > 0 for p in sorted(patterns))))
+        if not patterns:
+            return
+        # (fork, Q494) 写法整批作一个参数在库里比对, 再多也不整库读出 (仍要扫一遍影片表: 子串匹配没有索引可用)
+        wanted = func.json_each(json.dumps(sorted(patterns), ensure_ascii=False)).table_valued("value")
+        text = sa_cast(col(Metadata.raw), String)
+        stmt = select(Metadata.number, Metadata.raw).where(
+            exists(select(wanted.c.value).where(func.instr(text, wanted.c.value) > 0).correlate(Metadata))
+        )
         async with self._session() as session:
-            # 分批取: 不加条件时是整表, 一次读进内存会把每部片的快照全留着
+            # 分批取: 一次读进内存会把每部片的快照全留着
             result = await session.stream(stmt.execution_options(yield_per=_EVIDENCE_FETCH_SIZE))
             async for number, raw in result:
                 yield number, raw or {}
@@ -1989,7 +1991,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
             ) as rec:
                 before = await rename_snapshot(session, scope)
                 change = await self._rename_entity(session, kind, facet_id, new_name)
-                add_changes(rec, before, await rename_snapshot(session, scope))
+                add_changes(rec, before, await rename_snapshot(session, scope, before))
                 if kind == FacetKind.TAG:
                     await add_translation_follow(session, rec, scope)
                 rec.payload["stamp"] = _utcnow().isoformat()  # 这一步写完的时刻, 之后定的规则算新变化

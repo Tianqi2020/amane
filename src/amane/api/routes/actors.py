@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from ...crawlers.actor import actor_registry
 from ...db.actor_overview import OverviewSource, display_overview, display_tagline, overview_source, overview_status
 from ...db.models import (
+    # (fork)
     Actor,
     ActorOverviewFilter,
     ActorOverviewTranslation,
@@ -39,9 +40,11 @@ from ..models import (
     ActorBatchAction,
     ActorBatchRequest,
     ActorBatchResponse,
+    # (fork)
     ActorFieldReviewResponse,
     ActorGenderBatchRequest,
     ActorGenderBatchResponse,
+    # (fork)
     ActorIdentityRecordResponse,
     ActorIdentityResponse,
     ActorListResponse,
@@ -92,6 +95,7 @@ def _from_browse(item: ActorBrowseItem) -> ActorResponse:
     )
 
 
+# (fork)
 def _status_filter(status: OverviewTranslationStatus | str | None) -> ActorOverviewFilter | None:
     return ActorOverviewFilter(str(status)) if status is not None else None
 
@@ -103,14 +107,17 @@ def _from_actor(
     aliases: list[str] | None = None,
     user_tags: list[UserTagResponse] | None = None,
     include_raw: bool = False,
+    # (fork)
     translation: ActorOverviewTranslation | None = None,
     tagline_row: ActorTaglineTranslation | None = None,
 ) -> ActorResponse:
+    # (fork)
     """``overview`` 是显示值 (``display_overview``); 原文与来源在 ``overview_source``, 译文记录在 ``overview_translation``.
 
     ``translation`` 是仓储按原文哈希挑出的记录 (``live_overview_translations``), 与当前原文对应.
     """
     assert actor.id is not None
+    # (fork)
     live = translation
     source = overview_source(actor) if include_raw else None
     return ActorResponse(
@@ -139,11 +146,13 @@ def _from_actor(
         field_sources=dict(actor.field_sources or {}),
         raw=dict(actor.raw or {}) if include_raw else {},
         locked_fields=normalize_actor_locks(actor.locked_fields),
+        # (fork)
         data_exhausted_at=actor.data_exhausted_at,
         updated_at=actor.updated_at,
     )
 
 
+# (fork)
 def _source_response(source: OverviewSource | None) -> ActorOverviewSourceResponse | None:
     if source is None:
         return None
@@ -272,6 +281,7 @@ async def recompute_actors(
 
 
 @router.post("/batch/user-tags")
+# (fork)
 async def batch_actor_user_tags(req: ActorUserTagsRequest, repo: RepoDep, response: Response) -> UserTagLinksResponse:
     """把一组用户标签应用到一组演员; 未知标签 id 返回 404, 不存在的演员 id 计入 missing."""
     batch = new_batch()  # (fork)
@@ -286,11 +296,13 @@ async def batch_actor_user_tags(req: ActorUserTagsRequest, repo: RepoDep, respon
         unchanged=result.unchanged,
         missing=result.missing,
     )
+    # (fork)
     offer_undo(response, batch, result.changed)
     return UserTagLinksResponse(changed=result.changed, unchanged=result.unchanged, missing=result.missing)
 
 
 @router.post("/batch/gender")
+# (fork)
 async def batch_actor_gender(
     req: ActorGenderBatchRequest, repo: RepoDep, response: Response
 ) -> ActorGenderBatchResponse:
@@ -303,6 +315,7 @@ async def batch_actor_gender(
 
 
 @router.post("/batch")
+# (fork)
 async def batch_actors(
     req: ActorBatchRequest, repo: RepoDep, config: ConfigDep, response: Response
 ) -> ActorBatchResponse:
@@ -321,6 +334,7 @@ async def batch_actors(
                 name=config.hot.feature_tags.favorite,
                 action="attach" if req.action == ActorBatchAction.FAVORITE else "detach",
                 scope="actor",
+                # (fork)
                 batch=batch,
             )
             logger.info(
@@ -330,6 +344,7 @@ async def batch_actors(
                 unchanged=result.unchanged,
                 missing=result.missing,
             )
+            # (fork)
             offer_undo(response, batch, result.changed)
             return ActorBatchResponse(
                 changed=result.changed,
@@ -338,6 +353,7 @@ async def batch_actors(
                 skipped=skipped,
             )
         case ActorBatchAction.CLEAR_PERSON:
+            # (fork)
             cleared, missing = await repo.batch_clear_actor_person(ids, batch=batch)
             logger.info("actor person batch cleared", cleared=cleared, missing=missing)
             offer_undo(response, batch, cleared)  # (fork)
@@ -388,13 +404,16 @@ async def update_actor(actor_id: int, req: ActorUpdateRequest, repo: RepoDep) ->
         if raw_bday is None or (isinstance(raw_bday, str) and not raw_bday.strip()):
             updates["birthday"] = None
         elif isinstance(raw_bday, str):
+            # (fork)
             normalized = normalize_partial_date(raw_bday)
             if normalized is None:
+                # (fork)
                 raise HTTPException(
                     status_code=422, detail="生日必须为 YYYY-MM-DD (只知道年份 / 年月时写 YYYY / YYYY-MM)"
                 )
             updates["birthday"] = normalized
         else:
+            # (fork)
             raise HTTPException(status_code=422, detail="生日必须为 YYYY-MM-DD (只知道年份 / 年月时写 YYYY / YYYY-MM)")
     actor = await repo.update_actor(actor_id, mode=WriteMode.MANUAL, **updates)
     if actor is None:
@@ -467,6 +486,7 @@ async def crop_actor_avatar(
     return await _detail_response(repo, updated)
 
 
+# (fork)
 @router.post("/{actor_id}/image")
 async def import_actor_image(
     actor_id: int,
@@ -494,6 +514,7 @@ async def import_actor_image(
 
 
 @router.post("/{actor_id}/scrape", status_code=202, deprecated=True)
+# (fork)
 async def scrape_actor(
     actor_id: int, request: Request, repo: RepoDep, config: ConfigDep, req: ActorScrapeRequest | None = None
 ) -> TaskResponse:

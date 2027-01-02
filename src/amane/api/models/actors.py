@@ -30,6 +30,7 @@ def normalize_actor_locks(value: object) -> list[ActorField]:
     return out
 
 
+# (fork)
 class ActorOverviewSourceResponse(BaseModel):
     """简介原文 (第一层数据) 及其来源; 来源只在快照里的简介与当前简介一致时才填, 手写 / 合并带来的没有来源站."""
 
@@ -83,6 +84,7 @@ class ActorResponse(BaseModel):
     waist: int | None = None
     hip: int | None = None
     cup: str | None = None
+    # (fork)
     overview: str | None = Field(default=None, description="简介显示值: 翻译成功时是译文, 否则是原文")
     overview_translation_status: ActorOverviewFilter | None = Field(
         default=None,
@@ -123,6 +125,7 @@ class ActorResponse(BaseModel):
         """非法存量锁值忽略."""
         return normalize_actor_locks(value)
 
+    # (fork)
     @computed_field(
         description="生日的精度: day 完整日期 / month 只有年月 / year 只有年份 (不显示假日期); 没有生日为空"
     )  # type: ignore[prop-decorator]
@@ -284,6 +287,7 @@ __all__ = [
     "ActorGenderBatchResponse",
     "ActorListResponse",
     "ActorLocksRequest",
+    # (fork)
     "ActorOverviewSourceResponse",
     "ActorOverviewTranslationResponse",
     "ActorResponse",

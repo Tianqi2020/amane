@@ -116,3 +116,11 @@ async def test_q494_same_site_id_lookup_sees_the_current_transaction(repo: Repos
         actors["甲"].provider_ids = {"fanza": "21"}
         found = await costars._provider_kin(session, [actors["甲"]])
     assert found == {("fanza", "21"): {actors["甲"].id, actors["乙"].id}}
+
+
+async def test_q494_many_spellings_still_filter_films_inside_the_database(repo: Repository) -> None:
+    for index in range(5):
+        await repo.upsert_metadata(f"SP-{index:03d}", raw={"r18dev:jp": {"actors": [{"name": f"人{index}"}]}})
+    many = [*(f"查无{i}" for i in range(200)), "人3"]
+
+    assert [number async for number, _ in repo._films_mentioning(many)] == ["SP-003"]

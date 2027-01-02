@@ -114,11 +114,14 @@ def build_actor_ops_capability() -> Capability[AgentDeps]:
         if not cleaned:
             return {"error": "名字不能为空"}
         try:
+            # (fork)
             change = await ctx.deps.repo.rename_facet_change(FacetKind.ACTOR, actor_id, cleaned)
         except ValueError as exc:
             return {"error": str(exc)}
+        # (fork)
         if change.item is None:
             return {"error": f"actor {actor_id} 不存在"}
+        # (fork)
         await follow_nfo(ctx.deps.repo, change, sync_nfo=False, enabled=False)
         return TOOL_OK
 
@@ -140,13 +143,16 @@ def build_actor_ops_capability() -> Capability[AgentDeps]:
             if raw_bday is None or (isinstance(raw_bday, str) and not raw_bday.strip()):
                 updates["birthday"] = None
             elif isinstance(raw_bday, str):
+                # (fork)
                 normalized = normalize_partial_date(raw_bday)  # 允许 YYYY / YYYY-MM / 00 写法, 统一成 00 写法
                 if normalized is None:
+                    # (fork)
                     return {
                         "error": "birthday 须为 YYYY-MM-DD, 或只知道年 / 年月时写 YYYY / YYYY-MM (存成 YYYY-00-00 / YYYY-MM-00)"
                     }
                 updates["birthday"] = normalized
             else:
+                # (fork)
                 return {
                     "error": "birthday 须为 YYYY-MM-DD, 或只知道年 / 年月时写 YYYY / YYYY-MM (存成 YYYY-00-00 / YYYY-MM-00)"
                 }
@@ -213,6 +219,7 @@ def build_actor_ops_capability() -> Capability[AgentDeps]:
                 missing += 1
                 continue
             await ctx.deps.repo.create_task(
+                # (fork)
                 task_type=TaskType.ACTOR_SCRAPE,
                 payload=ActorScrapePayload(
                     actor_id=actor_id, use_cache=cache_kinds, sync_nfo=True, recheck_misses=True

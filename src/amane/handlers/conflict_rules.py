@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..aggregate.actor_dup import is_short_kana
-from ..aggregate.actor_merge import ActorEntity, costar_matcher, costar_pieces, settle_by_film_pages
+from ..aggregate.actor_merge import ActorEntity, _Matcher, costar_matcher, costar_pieces, settle_by_film_pages
 from ..crawlers.models import FilmActor
 from ..enums import ActorGender
 from ..parsing.actor_name import year_marked_base
@@ -69,7 +69,7 @@ async def _identity_matcher(
     nfo_names: Sequence[str],
     online_names: Sequence[str],
     site_lists: Mapping[str, Sequence[str]],
-):
+) -> _Matcher:
     """旧 NFO 演员筛选与最终名单去重共用的认人 (演员库实体 + 比对键 + 括号别名), 与聚合同一口径."""
     identity: Mapping[str, ActorEntity] = {}
     if ctx is not None and ctx.actor_identity is not None:

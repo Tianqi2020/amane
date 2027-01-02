@@ -136,6 +136,7 @@ class ActorPushHandler(TaskHandler[ActorPushPayload, ActorPushResult]):
         aliases = await self._repo.get_actor_aliases_map(None if not payload.actor_ids else actor_ids)
 
         # 简介取显示值 (译文对应当前原文且 ok 时是译文); 记录上次推送的摘要, 摘要变了就覆盖服务器上的简介.
+        # (fork)
         translations = await self._repo.live_overview_translations(actors)
         digests = await self._repo.get_overview_push_digests(actor_ids)
         overviews = {
@@ -172,6 +173,7 @@ class ActorPushHandler(TaskHandler[ActorPushPayload, ActorPushResult]):
                     seen_persons=seen_persons,
                     force=payload.force,
                     counts=counts,
+                    # (fork)
                     overview=overviews.get(actor.id or 0),
                 )
                 await self.report_progress(done, len(actors), actor.name)
@@ -214,6 +216,7 @@ class ActorPushHandler(TaskHandler[ActorPushPayload, ActorPushResult]):
         seen_persons: set[str],
         force: bool,
         counts: _Counts,
+        # (fork)
         overview: _OverviewPush | None = None,
     ) -> None:
         names = [actor.name, *aliases]
@@ -238,6 +241,7 @@ class ActorPushHandler(TaskHandler[ActorPushPayload, ActorPushResult]):
                 continue
             seen_persons.add(person.id)
             counts.matched += 1
+            # (fork)
             await self._sync_person(
                 actor, person, portrait, client, aliases=aliases, force=force, counts=counts, overview=overview
             )
@@ -275,6 +279,7 @@ class ActorPushHandler(TaskHandler[ActorPushPayload, ActorPushResult]):
             try:
                 data, mime = await _read_portrait(path)
             except OSError as exc:
+                # (fork)
                 task_issues.warn("读演员头像", actor.name, exc)
                 logger.warning("actor push: 头像文件读取失败", url=url, path=str(path), error=str(exc))
                 continue
@@ -295,6 +300,7 @@ class ActorPushHandler(TaskHandler[ActorPushPayload, ActorPushResult]):
         aliases: Sequence[str],
         force: bool,
         counts: _Counts,
+        # (fork)
         overview: _OverviewPush | None = None,
     ) -> None:
         # (fork) 服务器上已是我们要推 / 推过没收到应答的文本: 补记成已确认, 之后照常跟着更新
@@ -320,6 +326,7 @@ class ActorPushHandler(TaskHandler[ActorPushPayload, ActorPushResult]):
                 counts.failure(f"{actor.name} / {person.name}", f"字段写入失败: {exc}")
             else:
                 counts.updated += 1
+                # (fork)
                 if overview is not None and "Overview" in updates and actor.id is not None:
                     await self._repo.set_overview_push_digest(actor.id, overview.digest)
 
@@ -356,6 +363,7 @@ class ActorPushHandler(TaskHandler[ActorPushPayload, ActorPushResult]):
         )
 
 
+# (fork)
 _LF = chr(10)
 _CR = chr(13)
 _CRLF = _CR + _LF
@@ -449,6 +457,7 @@ def _profile_updates(
 ) -> dict[str, object]:
     """按覆盖规则给出目标字段; 不把空值写成清空动作."""
     updates: dict[str, object] = {}
+    # (fork)
     text = overview.text if overview is not None else _overview_text(actor, aliases)
     if text is not None and (
         force or not _has_text(person.overview) or (overview is not None and overview.should_replace(person.overview))
@@ -461,6 +470,7 @@ def _profile_updates(
             updates["PremiereDate"] = actor.birthday
         if force or person.production_year is None:
             updates["ProductionYear"] = int(actor.birthday[:4])
+    # (fork)
     elif precision in ("year", "month") and actor.birthday:
         # 只知道年份 / 年月: 不写假的出生日期 (PremiereDate), 只写出生年份 (人物的 ProductionYear)
         if force or person.production_year is None:
@@ -473,6 +483,7 @@ def _profile_updates(
     return updates
 
 
+# (fork)
 def _snapshot_birthdays(actor: Actor) -> set[str]:
     """演员各站快照 (``Actor.raw``) 里给过的完整生日 (``YYYY-MM-DD``): 以前精度没降时, 推上服务器的就是其中之一."""
     raw = actor.raw if isinstance(actor.raw, dict) else {}
@@ -504,6 +515,7 @@ def _overview_text(
     简介取显示值 (``display_overview``): 译文对应当前原文且 ok 时是译文.
     每次由 Amane 的数据重建, 不读取服务器上的现有文本, 重复推送不会累积.
     """
+    # (fork)
     return _compose_overview(actor, aliases, display_overview(actor, translation))
 
 

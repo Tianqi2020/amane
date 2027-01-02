@@ -72,12 +72,15 @@ async def films_of(session: AsyncSession, kind: FacetKind, facet_id: int, name: 
     return tuple(sorted(int(row[0]) for row in (await conn.execute(text(sql), {"value": value})).all()))
 
 
-async def snapshot(session: AsyncSession, scope: RenameScope) -> Rows:
+async def snapshot(session: AsyncSession, scope: RenameScope, also: Rows | None = None) -> Rows:
+    """``also`` 传改前取到的行: (Q627) 它们里的规则按来源名再取一次 —— 指向旧名的别名规则被压成屏蔽后不再指向任何名字,
+    只按指向取不到, 会被当成删掉了."""
     await session.flush()
     names = [scope.old, scope.new]
+    sources = names + [row["source_name"] for (table, _), row in (also or {}).items() if table == "facet_rules"]
     wanted: list[tuple[str, str, list[Any]]] = [
         (FACET_TABLES[scope.kind], "id", list(scope.ids or (scope.facet_id,))),
-        ("facet_rules", "source_name", names),
+        ("facet_rules", "source_name", sources),
         ("facet_rules", "target_name", names),
         ("metadata", "id", list(scope.films)),
     ]

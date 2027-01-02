@@ -1,5 +1,5 @@
 import json
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Protocol
@@ -8,6 +8,7 @@ import structlog
 from sqlalchemy import delete as sqla_delete
 from sqlalchemy import select as sa_select
 from sqlmodel import col, func, select
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ...aggregate.stale import IDENTITY_DEMOTED, IDENTITY_DISPUTED, IDENTITY_MARK, current_sources
 from ...enums import SiteName
@@ -27,6 +28,7 @@ from ...parsing import (
     mgs_bonus_minutes,
     mgs_runtime_sites,
 )
+from ...reviews.rejudge.rows import capture, restore  # (fork, Q627)
 from ..models import (
     DuplicateReview,
     DuplicateReviewStatus,
@@ -46,6 +48,7 @@ from ..repo_types import DurationFacts, DurationSyncResult, _utcnow
 from ..review_sort import IdentityReviewSortField, order_clauses
 from ..task_group_context import stamp_group
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
+from .review_reopen import RETURNED, add_reopen_log, reopen_logs  # (fork, Q627)
 
 
 def runtime_from_old_nfo(field_sources: dict[str, str] | None) -> bool:
@@ -138,6 +141,72 @@ def _stays_confirmed(
     )
 
 
+_USER_RESOLUTIONS = (IdentityResolution.CONFIRMED, IdentityResolution.NFO, IdentityResolution.ONLINE)
+_DECISION_COLUMNS = (
+    "status",
+    "resolution",
+    "verdict",
+    "confidence",
+    "reason",
+    "file_duration",
+    "difference_reasons",
+    "differences",
+    "metadata_id",
+    "prev_state",
+)
+
+
+def _user_decision(review: IdentityReview | None) -> dict[str, Any] | None:
+    """(fork, Q627) 行上现在是用户的结论时取它的列值, 改写之后交给 ``_log_reopen``."""
+    if review is None or review.status is not IdentityReviewStatus.RESOLVED:
+        return None
+    return capture(review, _DECISION_COLUMNS) if review.resolution in _USER_RESOLUTIONS else None
+
+
+def _as_row(values: dict[str, Any]) -> IdentityReview:
+    row = IdentityReview(media_file_id=0, metadata_id=0, status=IdentityReviewStatus.PENDING)
+    restore(row, values)
+    return row
+
+
+async def _log_reopen(session: AsyncSession, review: IdentityReview, before: dict[str, Any] | None) -> None:
+    if before is None:
+        return
+    await session.flush()
+    assert review.id is not None
+    after = capture(review, _DECISION_COLUMNS)
+    add_reopen_log(session, "identity", "identity_reviews", review.id, before, after)
+
+
+async def _recall_decision(
+    session: AsyncSession,
+    review: IdentityReview,
+    *,
+    same_inputs: Callable[[IdentityReview], bool],
+    still_holds: Callable[[IdentityReview], bool],
+) -> bool:
+    """(fork, Q627) 改写之前: 用户以前的结论还适用就保住它, 返回 ``True`` (本行已处理好).
+
+    - 用户撤销过同样输入的那次改回 (``same_inputs`` 认改回后的样子): 维持现在的结论.
+    - 输入改回到用户定过的那一次 (``still_holds`` 认改回前的样子): 放回当时的结论."""
+    if review.id is None:
+        return False
+    logs = await reopen_logs(session, "identity_reviews", review.id)
+    if _user_decision(review) is not None:
+        return any(
+            log.undone_at is not None and log.undo_note != RETURNED and same_inputs(_as_row(log.after)) for log in logs
+        )
+    for log in logs:
+        if log.undone_at is None and still_holds(_as_row(log.before)):
+            restore(review, log.before)
+            review.updated_at = log.undone_at = _utcnow()
+            log.undo_note = RETURNED
+            session.add(review)
+            session.add(log)
+            return True
+    return False
+
+
 class IdentityAlreadyResolved(Exception):
     """待审已被别人处理 (并发点击的后到者)."""
 
@@ -227,6 +296,16 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
             review = (await session.exec(stmt)).first()
             if review is not None and _stays_confirmed(review, metadata_id, verdict, differences):
                 return review
+            if review is not None and await _recall_decision(  # (fork, Q627)
+                session,
+                review,
+                same_inputs=lambda p: (p.metadata_id, p.verdict, p.differences) == (metadata_id, verdict, differences),
+                still_holds=lambda p: _stays_confirmed(p, metadata_id, verdict, differences),
+            ):
+                await session.commit()
+                await session.refresh(review)
+                return review
+            decided = _user_decision(review)
             if review is None:
                 review = IdentityReview(
                     media_file_id=media_file_id,
@@ -247,6 +326,7 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
             review.resolution = None
             review.updated_at = _utcnow()
             session.add(review)
+            await _log_reopen(session, review, decided)  # (fork, Q627)
             await session.commit()
             await session.refresh(review)
             return review
@@ -736,6 +816,16 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
                 gap = explain_duration_gap(
                     site_runtimes, mismatch.total_seconds, percent=tolerance_percent, minutes=tolerance_minutes
                 )
+                if review is not None and await _recall_decision(  # (fork, Q627)
+                    session,
+                    review,
+                    same_inputs=lambda p, m=mismatch: (p.metadata_id, p.reason) == (metadata_id, m.reason),
+                    still_holds=lambda p, m=mismatch: (
+                        p.resolution is IdentityResolution.CONFIRMED and self._duration_review_same(p, metadata_id, m)
+                    ),
+                ):
+                    continue
+                decided = _user_decision(review)
                 if review is None:
                     review = IdentityReview(
                         media_file_id=primary,
@@ -782,6 +872,7 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
                 review.updated_at = now
                 stamp_group(review)  # 在任务里新建 / 转回待审: 记下拦下它的请求分组 (任务页按组聚合「等审核」)
                 session.add(review)
+                await _log_reopen(session, review, decided)  # (fork, Q627)
             await session.commit()
         return result
 

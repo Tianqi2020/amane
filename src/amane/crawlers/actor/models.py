@@ -144,4 +144,5 @@ class ActorMetadata(BaseModel):
         if not isinstance(value, str):
             msg = "birthday must be a string"
             raise TypeError(msg)
+        # (fork)
         return normalize_partial_date(value)  # 允许只有年份 / 年月 (占位日期降精度后的值)

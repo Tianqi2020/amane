@@ -13,7 +13,7 @@
 """
 
 import re
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from ..aggregate.actor_merge import (
@@ -138,7 +138,7 @@ def _old_keys(entry: str) -> set[str]:
 def _vote_writing(
     person: str,
     lists: Mapping[str, Sequence[str]],
-    same,
+    same: Callable[[str, str], bool],
     olds: Collection[str] = (),
 ) -> tuple[str, dict[str, int]] | None:
     """这个人 (括号外的名字) 在各站点组原写法里的票数: (得票最多的写法, 写法 -> 票数); 没有站点写过时 None.
@@ -184,7 +184,7 @@ async def online_only_decision(
     # 身份一并查快照里的名字 (各站写法可能与合并名单不同, 受保护 / 确认是男的信息挂在实体上)
     snapshot_names = [a.name for _key, actors in _snapshot_actors(snapshots or {}) for a in actors]
     matcher = await _identity_matcher(ctx, [], online, {**lists, "_snapshots": snapshot_names})
-    known = dict(matcher.identity) if hasattr(matcher, "identity") else {}
+    known = dict(matcher.identity)
     if snapshots is not None and online:
         males = _screened_males(snapshots, known)
         gone = [n for n in online if any(n == m or matcher.same(n, m) for m in males)]
