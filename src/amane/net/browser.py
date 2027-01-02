@@ -34,6 +34,7 @@ from curl_cffi.requests import AsyncSession
 from ..enums import BrowserBackendName
 from .backends import MODULE_BACKENDS, module_available
 from .bsk import BskBackend
+from .camoufox_program import launch_kwargs  # (fork, Q630)
 from .challenge import ChallengeMemory, pause_bypass
 from .clearance_gate import DirectAccess  # (fork)
 from .errors import (
@@ -1304,7 +1305,7 @@ class _CamoufoxOptions(TypedDict):
 
 
 class CamoufoxBackend(_LocalBackend):
-    """stealth Firefox; 浏览器二进制在首次启动时下载."""
+    """stealth Firefox; 浏览器本体的来源见 ``camoufox_program``."""
 
     async def _launch(self, stack: AsyncExitStack) -> _BrowserLike:
         from camoufox.async_api import AsyncCamoufox  # noqa: PLC0415  # 延后加载: 重依赖或平台专用
@@ -1318,7 +1319,7 @@ class CamoufoxBackend(_LocalBackend):
         if self._proxy:
             # (fork)
             options["proxy"] = playwright_proxy(self._proxy)
-        browser = await stack.enter_async_context(AsyncCamoufox(**options))
+        browser = await stack.enter_async_context(AsyncCamoufox(**options, **launch_kwargs()))  # (fork, Q630)
         # 未启用 persistent_context, 返回值必为 Browser.
         if not isinstance(browser, Browser):
             raise RuntimeError("camoufox persistent context is not supported")

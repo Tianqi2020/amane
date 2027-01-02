@@ -135,6 +135,7 @@ async def test_anonymous_wall_cooldown_shows_yellow_with_until(client: HttpxClie
 async def test_login_check_turns_status_green_then_red(
     client: HttpxClient, app: FastAPI, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Q509: 重新导入 cookie 后状态页即时更新."""
     await client.post(
         "config/sites/javlibrary/cookies/import",
         json={"text": _cookies(_c("userid", expirationDate=FUTURE), _c("session", expirationDate=FUTURE))},

@@ -24,6 +24,7 @@ from camoufox.async_api import AsyncCamoufox
 
 from ..enums import ForumWindowMode
 from ..net.browser import playwright_proxy
+from ..net.camoufox_program import launch_kwargs  # (fork, Q630)
 from ..net.login_window import BROWSER_PREFS
 from .offscreen import DEFAULT_CORNER, CornerSpec, corner_position, guarded, primary_work_area
 
@@ -114,6 +115,7 @@ def camoufox_options(profile_dir: Path, options: ForumLaunchOptions, *, display:
         "humanize": True,
         "locale": "ja-JP",
         "firefox_user_prefs": dict(BROWSER_PREFS),
+        **launch_kwargs(),  # (fork, Q630)
     }
     if options.window_mode is ForumWindowMode.OFFSCREEN:
         # Playwright 给有窗口的 Firefox 默认加 -foreground (启动就抢前台); 屏外模式不要 (实测去掉后启动仍会抢前台, 但不加更少一点打扰).

@@ -57,6 +57,7 @@ from .browser import (
     clearance_impersonate,
     filter_clearance_cookies,
 )
+from .camoufox_program import browser_ready  # (fork, Q630)
 from .challenge import pause_bypass
 from .errors import BROWSER_PAUSED_DETAIL, FailureKind, FailureReason, RequestFailure, classify_block
 from .login_window import claim_profile, login_window_running, release_profile
@@ -177,8 +178,8 @@ def default_launcher(profile_dir: Path, proxy: str | None, corner: CornerSpec) -
 
 
 def default_available() -> bool:
-    """本机跑得了角落小窗: Windows (有守护与桌面) 且装了 camoufox."""
-    return sys.platform == "win32" and module_available("camoufox")
+    """本机跑得了角落小窗: Windows (有守护与桌面)、装了 camoufox, 打包版还要下载过浏览器本体."""
+    return sys.platform == "win32" and module_available("camoufox") and browser_ready()  # (fork, Q630)
 
 
 def _default_available_now() -> bool:

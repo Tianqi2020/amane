@@ -28,6 +28,7 @@ from amane.dependencies.journal import Journal
 from amane.dependencies.records import Choice, RecordBook
 from amane.dependencies.service import DependencyBusy, DependencyService, UnknownDependency
 from tests.dependencies.fakes import Site
+from tests.helpers import wait_until
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -113,8 +114,12 @@ class Bench:
 
     async def settled(self) -> None:
         """等正在做的操作做完."""
-        while any(row.operation and not row.operation.finished_at for row in (await self.service.overview()).rows):
-            await asyncio.sleep(0)
+
+        async def idle() -> bool:
+            rows = (await self.service.overview()).rows
+            return not any(row.operation and not row.operation.finished_at for row in rows)
+
+        await wait_until(idle, interval=0)
 
     async def tick(self, *, days: float = 0) -> None:
         self.clock += timedelta(days=days)
@@ -231,8 +236,7 @@ async def test_progress_and_one_operation_at_a_time(bench: Bench) -> None:
     await bench.service.check()
     item.release.clear()
     await bench.service.run("mihomo", UPDATE)
-    while not item.tried:
-        await asyncio.sleep(0)
+    await wait_until(lambda: item.tried, interval=0)
     row = (await bench.service.overview()).rows[0]
     assert row.operation is not None and row.probe.actions == []
     assert (row.operation.message, row.operation.done, row.operation.total) == ("下载 2.0", 1, 2)
@@ -283,8 +287,7 @@ async def test_closing_stops_a_running_update(bench: Bench) -> None:
     item.release.clear()
     bench.service.start()
     await bench.service.run("mihomo", UPDATE)
-    while not item.tried:
-        await asyncio.sleep(0)
+    await wait_until(lambda: item.tried, interval=0)
     await bench.service.aclose()
     assert item.version == "1.0"
     assert bench.said()[-1] == ("error", "程序关闭, 没有做完")

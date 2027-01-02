@@ -475,6 +475,7 @@ class TestGroupApi:
     async def test_clear_only_removes_fully_finished_groups(
         self, client: AsyncClient, repo: Repository, stop_worker: None
     ) -> None:
+        """Q512: 不带分组 id 回 422, 取清单之后新出现的请求不被清."""
         finished_gid, finished_ids = await self._batch(client, 2)
         for task_id in finished_ids:
             await _set(repo, task_id, status=TaskStatus.DONE, finished_at=_utcnow())

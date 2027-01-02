@@ -150,6 +150,7 @@ def test_requeue_of_transient_failures_fails_at_startup(tmp_path: Path, monkeypa
 
 @pytest.mark.asyncio
 async def test_group_hook_keeps_failing(board: AlertBoard) -> None:
+    """Q388."""
     broken = True
     ran: list[int] = []
 
@@ -194,6 +195,7 @@ class _StubWatcher:
 async def test_native_watch_not_started(
     repo: Repository, board: AlertBoard, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Q388."""
     library = await repo.create_library(name="甲", path=str(tmp_path))
     assert library.id is not None
     service = WatcherService(repo, EventBus())
@@ -220,6 +222,7 @@ async def test_native_watch_not_started(
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_file_listing_not_saved(repo: Repository, board: AlertBoard, tmp_path: Path) -> None:
+    """Q388."""
     root = tmp_path / "lib"
     library = await repo.create_library(name="甲", path=str(root))
     assert library.id is not None
@@ -249,5 +252,6 @@ async def test_file_listing_not_saved(repo: Repository, board: AlertBoard, tmp_p
     ],
 )
 def test_network_errors_are_not_disk_errors(error: OSError) -> None:
+    """Q388."""
     assert disk_reason(error) is None
     assert "磁盘" not in failures.reason_of(error)

@@ -10,11 +10,11 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 import pytest_asyncio
-from PIL import Image
+from PIL import Image, ImageChops
 
 from amane.api.models import FileMarksImageCounts, FileMarksNfoCounts
 from amane.config import HotSettings, WatermarkConfig
-from amane.enums import WatermarkTarget
+from amane.enums import WatermarkCorner, WatermarkKind, WatermarkTarget
 from amane.handlers import LibraryTaskLocks, TestModeUndoHandler, TestModeUndoPayload, file_marks
 from amane.handlers.file_marks import FileMarksImageOutcome, _ImageOutcome, _ImageReport, summarize_images
 from amane.library import TRASH_DIRNAME
@@ -953,3 +953,43 @@ async def test_test_mode_off_patches_nfo_atomically_without_journal(
     assert quiet.path is not None and not quiet.path.exists()
     assert not any(case.library_root.rglob(UNDO_DIRNAME))
     assert not list(case.folder.glob("*.tmp"))
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_q188_user_badge_style_top_left_on_poster_only(
+    client: AsyncClient, runtime: AppRuntime, make_case: Callable[..., Any]
+) -> None:
+    """Q188, 用户定的样式: 绿色「字幕」角标左上、高度 0.0625、其余角标不打、只打海报 (thumb、fanart、剧照干净)."""
+    corners = dict.fromkeys(WatermarkKind, WatermarkCorner.NONE) | {WatermarkKind.SUBTITLE: WatermarkCorner.TOP_LEFT}
+    runtime.config.update({"watermark": {"scale": 0.0625, "corners": corners, "targets": ["poster"]}})
+    case = await make_case("ABC-123-C.mp4", poster_urls=[POSTER_URL])
+    before = _snapshot(case.folder)
+
+    await _run(client, case.media_id)
+
+    for name in ("fanart.jpg", "extrafanart/1.jpg"):
+        assert _snapshot(case.folder)[name] == before[name], name
+    thumb_source = await runtime.resource_store.resolve(THUMB_URL)
+    poster_source = await runtime.resource_store.resolve(POSTER_URL)
+    assert thumb_source is not None and poster_source is not None
+    assert case.thumb.read_bytes() == thumb_source.read_bytes()
+    with Image.open(poster_source) as source, Image.open(case.poster) as stamped:
+        assert stamped.size == source.size
+        width, height = source.size
+        delta = ImageChops.difference(source.convert("RGB"), stamped.convert("RGB"))
+    # 有色差的范围就是角标 (阈值滤掉重压缩噪点)
+    red, green, blue = delta.split()
+    changed = ImageChops.lighter(ImageChops.lighter(red, green), blue).point([255 if v > 40 else 0 for v in range(256)])
+    box = changed.getbbox()
+    assert box is not None, "海报上没有角标"
+    left, top, right, bottom = box
+    target = round(height * 0.0625)
+    assert left < target and top < target, box
+    assert bottom <= 2 * target and right < width / 2, box
+    assert target * 0.6 <= bottom - top <= target + 2, box
+    with Image.open(case.poster) as stamped:
+        area = stamped.convert("RGB").crop(box)
+    colors = area.getcolors(area.width * area.height) or []
+    # 角标底色是亮绿 (约 62,190,80), 比测试海报的纯绿亮得多
+    rgb = [color for _, color in colors if isinstance(color, tuple)]
+    assert any(30 <= r <= 95 and 165 <= g <= 215 and 50 <= b <= 110 for r, g, b, *_ in rgb)

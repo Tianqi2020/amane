@@ -5,9 +5,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from ..enums import BrowserBackendName
+from ..net import camoufox_program
 from .base import Context
 from .fetch import WebFetch
 from .items.bundled import BrowserEngine, SemanticModel
+from .items.camoufox import CamoufoxBrowser
 from .items.ffmpeg import Ffmpeg
 from .items.installed import BrowserSkill, ClaudeCli, Psql, Solver, WinRar
 from .items.mihomo import Mihomo
@@ -45,7 +47,7 @@ def build_dependencies(
         Upscaler(context),
         Solver(context),
         BrowserEngine(context, BrowserBackendName.PATCHRIGHT),
-        BrowserEngine(context, BrowserBackendName.CAMOUFOX),
+        CamoufoxBrowser(context),  # (fork, Q630)
         BrowserSkill(context),
         SemanticModel(context),
         Psql(context),
@@ -62,6 +64,7 @@ def build_dependency_service(
     catalog: NodeCatalog,
     transcoding: Callable[[], bool],
 ) -> DependencyService:
+    camoufox_program.configure(data_dir)  # (fork, Q630)
     records = RecordBook(data_dir)
     context = Context(hot, data_dir, WebFetch(lambda: hot().network.proxy), records)
     items = build_dependencies(context, llm_service=llm_service, hub=hub, catalog=catalog, transcoding=transcoding)

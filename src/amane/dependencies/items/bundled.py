@@ -1,4 +1,4 @@
-"""(fork) 随本程序一起更新的: 两个浏览器引擎与语义检索模型."""
+"""(fork) 随本程序一起更新的: patchright 与语义检索模型 (camoufox 见 ``camoufox.py``)."""
 
 from __future__ import annotations
 
@@ -6,13 +6,14 @@ import asyncio
 from importlib.metadata import PackageNotFoundError, version
 from typing import TYPE_CHECKING
 
-from ...net.backends import browser_extra_fix, configured_engine_backends, is_packaged, module_available
+from ...enums import BrowserBackendName
+from ...net.backends import configured_engine_backends
+from ...net.camoufox_program import package_fix, packaged
 from ...semantic.models import DEFAULT_SPEC, backend_for_platform, model_ready, model_root
 from ..base import Dependency, DependencyKind, DependencyState, Probe
 from .managed import folder_size
 
 if TYPE_CHECKING:
-    from ...enums import BrowserBackendName
     from ..base import Context
 
 
@@ -25,20 +26,22 @@ class BrowserEngine(Dependency):
         self._backend = backend
         self._version: str | None = None  # (fork) 读到后本进程内不再读
 
+    def _left_out(self) -> bool:
+        """(fork, Q630) 打包版不带 patchright."""
+        return self._backend is BrowserBackendName.PATCHRIGHT and packaged()
+
     def wanted(self) -> bool:
-        return self._backend in configured_engine_backends(self.hot)
+        return not self._left_out() and self._backend in configured_engine_backends(self.hot)
 
     async def probe(self) -> Probe:
+        if self._left_out():
+            return Probe(state=DependencyState.MISSING, detail="打包版不用")
         if self._version is None:
             try:
                 # (fork) 读安装目录放到线程里: 磁盘忙时能耗几十秒, 不能占住事件循环
                 self._version = await asyncio.to_thread(version, self.name)
             except PackageNotFoundError:
-                # (fork, Q630) 打包版带了模块却没带分发元数据时不算缺
-                if is_packaged() and module_available(self.name):
-                    return Probe(state=DependencyState.READY)
-                prefix = "没有安装" if is_packaged() else "没有安装, 补装"
-                return Probe(state=DependencyState.MISSING, detail=f"{prefix}: {browser_extra_fix()}")
+                return Probe(state=DependencyState.MISSING, detail=f"没有安装, 补装: {package_fix()}")
         return Probe(state=DependencyState.READY, version=self._version)
 
 

@@ -32,6 +32,7 @@ from amane.transcode.records import (
     plan_of,
 )
 from amane.transcode.runner import Hung, Source, Transcoder
+from tests.helpers import wait_until
 
 from .conftest import stuck_stat, x265
 
@@ -106,12 +107,16 @@ async def test_resumes_where_it_stopped(repo: Repository, tools: Tools, film: Pa
     first = _transcoder(repo, tools, tmp_path)
     job = await _job(repo, film)
     task = asyncio.create_task(first.run(job))
-    while True:
-        await asyncio.sleep(0.05)
-        row = await repo.transcode_job(job.id or 0)
-        assert row is not None and not task.done()
-        if plan_of(row).chunks:
-            break
+
+    async def first_chunk_done() -> bool:
+        current = await repo.transcode_job(job.id or 0)
+        assert current is not None and not task.done()
+        return bool(plan_of(current).chunks)
+
+    # 原来的循环不设时限; 真转码第一块在 CI 上可能超过默认 30 秒, 给足时限但不再无限等
+    await wait_until(first_chunk_done, timeout=300, interval=0.05)
+    row = await repo.transcode_job(job.id or 0)
+    assert row is not None
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task

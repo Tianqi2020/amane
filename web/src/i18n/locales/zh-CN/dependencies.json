@@ -110,7 +110,7 @@
     },
     "camoufox": {
       "name": "camoufox",
-      "note": "浏览器引擎, 登录窗口和验证小窗也用它"
+      "note": "浏览器引擎, 登录窗口和验证小窗也用它; 浏览器本体在这里下载"
     },
     "bsk": {
       "name": "BrowserSkill",

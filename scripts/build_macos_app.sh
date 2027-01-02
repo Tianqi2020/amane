@@ -51,6 +51,9 @@ MACOSX_DEPLOYMENT_TARGET=13.0 \
 rm -rf "$WORK" "$OUT"
 mkdir -p "$WORK" "$(dirname "$OUT")"
 
+# camoufox 的指纹模型装进包里 (首次启动浏览器时本来要现下载), 下载后按包里固定的校验值核对.
+.venv/bin/python -c "from camoufox.fpgen_model import ensure_fpgen_model; ensure_fpgen_model()"
+
 # 写出提交号 (amane.build_info.code_version 读取); 打包后删除, 避免源码运行读到过期值.
 .venv/bin/python scripts/write_build_info.py
 
@@ -60,7 +63,7 @@ while IFS= read -r name; do
   STDLIB_ARGS+=(--collect-submodules "$name")
 done < <(.venv/bin/python scripts/stdlib_modules.py)
 
-# Excludes: patchright / camoufox / playwright (本地引擎, 桌面端仅 solver 可用), IPython
+# Excludes: patchright (打包版不用; camoufox 与 playwright 要带上, 浏览器本体在依赖项页下载), IPython
 # (python-dotenv -> dotenv.ipython -> IPython.core.magic) 与 onnxruntime (pyproject 已按
 # sys_platform 只装到非 macOS; 这里再排除一次, 免得 amane.semantic.onnx 的 import 在分析期报警).
 .venv/bin/pyinstaller \
@@ -76,12 +79,17 @@ done < <(.venv/bin/python scripts/stdlib_modules.py)
   --add-data "$ROOT/alembic.ini:." \
   --collect-submodules amane \
   --exclude-module patchright \
-  --exclude-module camoufox \
-  --exclude-module playwright \
   --exclude-module IPython \
   --exclude-module onnxruntime \
   --exclude-module huggingface_hub \
   --exclude-module hf_xet \
+  --collect-all camoufox \
+  --collect-all playwright \
+  --collect-all fpgen \
+  --collect-all language_tags \
+  --collect-submodules screeninfo \
+  --copy-metadata camoufox \
+  --copy-metadata playwright \
   --collect-all pydantic_ai \
   --collect-all pydantic_graph \
   --collect-all genai_prices \

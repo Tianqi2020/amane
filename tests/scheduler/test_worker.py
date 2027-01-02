@@ -1025,7 +1025,7 @@ async def test_interrupt_count_resets_once_task_survives_grace(
 async def test_interrupt_count_clear_is_retried_after_failure(
     repo: Repository, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """清次数那一下库忙: 下一个宽限期再试, 不是这次运行就此放弃."""
+    """Q388: 清次数那一下库忙: 下一个宽限期再试, 不是这次运行就此放弃."""
     monkeypatch.setattr(worker_module, "INTERRUPT_GRACE_SECONDS", 0.05)
     real_clear = repo.clear_interrupt_count
     calls: list[int] = []

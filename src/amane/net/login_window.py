@@ -24,6 +24,7 @@ import structlog
 from ..crawlers.login_probe import LoginState, detect_login_state
 from ..secret_scrub import scrub_text
 from .browser import playwright_proxy
+from .camoufox_program import launch_kwargs  # (fork, Q630)
 from .cookie_import import domain_matches
 
 if TYPE_CHECKING:
@@ -137,7 +138,7 @@ def default_launcher(profile_dir: Path, proxy: str | None) -> AbstractAsyncConte
     }
     if proxy:
         options["proxy"] = playwright_proxy(proxy)
-    return cast("AbstractAsyncContextManager[Any]", AsyncCamoufox(**options))
+    return cast("AbstractAsyncContextManager[Any]", AsyncCamoufox(**options, **launch_kwargs()))  # (fork, Q630)
 
 
 def has_desktop_display() -> bool:

@@ -55,6 +55,12 @@ $StdlibArgs = @()
     if ($_ -ne "") { $StdlibArgs += @("--collect-submodules", $_) }
 }
 
+# camoufox 的指纹模型装进包里 (首次启动浏览器时本来要现下载), 下载后按包里固定的校验值核对.
+& (Join-Path $Root ".venv\Scripts\python.exe") -c "from camoufox.fpgen_model import ensure_fpgen_model; ensure_fpgen_model()"
+if ($LASTEXITCODE -ne 0) {
+    exit $LASTEXITCODE
+}
+
 # 写出提交号, 打包版据此回答"这部片是哪个代码版本刮的" (amane.build_info.code_version); 打包后删除, 避免源码运行读到过期值.
 & (Join-Path $Root ".venv\Scripts\python.exe") (Join-Path $Root "scripts\write_build_info.py")
 
@@ -72,11 +78,16 @@ $StdlibArgs = @()
     --add-data "$(Join-Path $Root 'alembic.ini');." `
     --collect-submodules amane `
     --exclude-module patchright `
-    --exclude-module camoufox `
-    --exclude-module playwright `
     --exclude-module IPython `
     --exclude-module huggingface_hub `
     --exclude-module hf_xet `
+    --collect-all camoufox `
+    --collect-all playwright `
+    --collect-all fpgen `
+    --collect-all language_tags `
+    --collect-submodules screeninfo `
+    --copy-metadata camoufox `
+    --copy-metadata playwright `
     --collect-all pydantic_ai `
     --collect-all pydantic_graph `
     --collect-all genai_prices `
