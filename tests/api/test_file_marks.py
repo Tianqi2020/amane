@@ -979,7 +979,7 @@ async def test_q188_user_badge_style_top_left_on_poster_only(
         delta = ImageChops.difference(source.convert("RGB"), stamped.convert("RGB"))
     # 有色差的范围就是角标 (阈值滤掉重压缩噪点)
     red, green, blue = delta.split()
-    changed = ImageChops.lighter(ImageChops.lighter(red, green), blue).point(lambda v: 255 if v > 40 else 0)
+    changed = ImageChops.lighter(ImageChops.lighter(red, green), blue).point([255 if v > 40 else 0 for v in range(256)])
     box = changed.getbbox()
     assert box is not None, "海报上没有角标"
     left, top, right, bottom = box
@@ -991,4 +991,5 @@ async def test_q188_user_badge_style_top_left_on_poster_only(
         area = stamped.convert("RGB").crop(box)
     colors = area.getcolors(area.width * area.height) or []
     # 角标底色是亮绿 (约 62,190,80), 比测试海报的纯绿亮得多
-    assert any(30 <= r <= 95 and 165 <= g <= 215 and 50 <= b <= 110 for _, (r, g, b) in colors)
+    rgb = [color for _, color in colors if isinstance(color, tuple)]
+    assert any(30 <= r <= 95 and 165 <= g <= 215 and 50 <= b <= 110 for r, g, b, *_ in rgb)

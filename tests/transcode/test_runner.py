@@ -113,7 +113,8 @@ async def test_resumes_where_it_stopped(repo: Repository, tools: Tools, film: Pa
         assert current is not None and not task.done()
         return bool(plan_of(current).chunks)
 
-    await wait_until(first_chunk_done, interval=0.05)
+    # 原来的循环不设时限; 真转码第一块在 CI 上可能超过默认 30 秒, 给足时限但不再无限等
+    await wait_until(first_chunk_done, timeout=300, interval=0.05)
     row = await repo.transcode_job(job.id or 0)
     assert row is not None
     task.cancel()
