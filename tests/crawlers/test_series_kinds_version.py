@@ -10,7 +10,7 @@ from amane.crawlers import series_kinds
 
 #: (规则版本, ``series_kinds.py`` 去掉文档串与注释后的指纹). 改了这个文件: 判定结果会变就把 ``RULE_VERSION`` 加 1, 两个值一起更新;
 #: 只是整理代码, 只更新指纹.
-PINNED = (6, "dd3806a215e2a51d")
+PINNED = (7, "850e8182d52ab2d2")
 
 
 def _fingerprint() -> str:
