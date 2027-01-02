@@ -1301,3 +1301,45 @@ def test_q565_a_single_source_credit_linked_to_a_person_is_adopted() -> None:
     assert judge_costar(short) == held
     renamed = CostarReason.POSSIBLE_RENAME
     assert judge_costar(linked, doubt=renamed) == (CostarStatus.PENDING, renamed)
+
+
+def _listed_by(*sites: str) -> ExtraCostar:
+    return ExtraCostar(FilmActor(name=C), dict.fromkeys(sites, C), sites)
+
+
+@pytest.mark.parametrize("identity", list(CostarIdentity))
+@pytest.mark.parametrize("sites", [("hmv",), ("javlibrary",), ("javlibrary", "hmv")], ids="+".join)
+def test_q408_reference_sites_alone_never_add_anyone(sites: tuple[str, ...], identity: CostarIdentity) -> None:
+    """(fork, Q408, 清单 A-39 / R-04) 只作参考 / 只佐证的站彼此不算数: 全是它们时不补 (演员库确认也一样, 作品佐证另说)."""
+    status, _ = judge_costar(_listed_by(*sites), identity, confirmed_by=set(sites))
+    assert status is CostarStatus.PENDING
+
+
+@pytest.mark.parametrize("identity", [CostarIdentity.PROFILED, CostarIdentity.ESTABLISHED])
+def test_q563_javlibrary_only_actress_with_independently_listed_works_is_adopted(identity: CostarIdentity) -> None:
+    """(fork, Q563, 用户 12-31) 只有 JavLibrary 列出: 演员库确认真实、她别的作品独立来源也署她 -> 按单一来源判, 不再一律待审."""
+    works = {"independent_works"}  # rescue.INDEPENDENT_WORKS
+    assert judge_costar(_listed_by("javlibrary"), identity, confirmed_by=works) == (
+        CostarStatus.ADOPTED,
+        CostarReason.PROFILE_BACKED,
+    )
+    assert judge_costar(_listed_by("javlibrary"), identity) == (CostarStatus.PENDING, CostarReason.REFERENCE_ONLY)
+    assert judge_costar(_listed_by("hmv"), identity, confirmed_by=works)[0] is CostarStatus.PENDING
+    assert judge_costar(_listed_by("javlibrary"), identity, confirmed_by=works, ts_film=True)[0] is CostarStatus.PENDING
+    assert judge_costar(_listed_by("javlibrary"), identity, confirmed_by=works, off_era=True) == (
+        CostarStatus.PENDING,
+        CostarReason.ERA_MISMATCH,
+    )
+
+
+@pytest.mark.parametrize("identity", [CostarIdentity.PROFILED, CostarIdentity.ESTABLISHED])
+def test_q560_absence_from_an_official_list_is_not_counter_evidence(identity: CostarIdentity) -> None:
+    """(fork, Q560, 用户 12-31) 带链接的官方名单里没有她不算反证: 演员库确认过的单一来源照补."""
+    got = judge_costar(_listed_by("sougouwiki_film"), identity, official_listed=True)
+    assert got == (CostarStatus.ADOPTED, CostarReason.PROFILE_BACKED)
+
+
+def test_q563_the_works_marker_is_not_counted_as_a_confirming_site() -> None:
+    """(fork, Q563) ``independent_works`` 是记号不是站: 不能让「另一个站的演员页有本片」成立."""
+    got = judge_costar(_listed_by("javdb"), CostarIdentity.CONFIRMED, confirmed_by={"javdb", "independent_works"})
+    assert got == (CostarStatus.ADOPTED, CostarReason.PROFILE_BACKED)

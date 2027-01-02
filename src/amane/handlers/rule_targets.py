@@ -2507,3 +2507,11 @@ async def _q565_films(repo: Repository, lineage: LineageStore, sources: SourcesS
 
 
 MOVIE_TARGETS["cast-q565-mentions"] = _q565_films
+
+
+async def _q563_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork, Q563 / Q561) 共演待审写着「只有参考站」或资料页反证 (名字相近的在内) 的片."""
+    return await repo.costar_films_pending(("reference_only", "page_counter"))
+
+
+MOVIE_TARGETS["cast-q563-reference"] = _q563_films

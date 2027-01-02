@@ -1356,7 +1356,11 @@ REFERENCE_ONLY_GROUPS = frozenset({"javlibrary"})
 """(fork) 只作参考的站点组: 单独列出一个人不构成补进名单的来源 (``CostarReason.REFERENCE_ONLY``); 别的站点组也列了才算数."""
 
 NOT_ENOUGH_ALONE_GROUPS = REFERENCE_ONLY_GROUPS | CORROBORATE_ONLY_SITES
-"""(fork) 单独列出一个人不能把她补进名单的站点组: 参考站与出演者只作佐证的站 (清单 A-39)."""
+"""(fork) 单独列出一个人不能把她补进名单的站点组: 参考站与出演者只作佐证的站 (清单 A-39). 几个这样的站一起列也不算数 (Q408)."""
+
+INDEPENDENT_WORKS = "independent_works"
+"""(fork, Q563) ``costar_identity_check`` 在 ``profiled`` / ``established`` 的站名里附带的记号 (不是站名): 演员库里她别的影片的名单
+来自独立来源 (不是参考 / 佐证站, 也不是旧 NFO), 即 JavLibrary 之外也有来源署她的作品."""
 
 _KANA = re.compile(r"^[\u3040-\u309f\u30a0-\u30ffー]+$")
 _CJK = re.compile(r"^[\u3400-\u9fff]+$")
@@ -1402,6 +1406,9 @@ def judge_costar(
     (``SHORT_NAME``, 素人常见短名会挂到同名职业演员上) 进待审; 个人级信号 ``ts_signal`` (名字标记 / 来源演员标记 / 演员库变性者标记) 为真时一律不自动补
     (``TS_SIGNAL``, 用户采纳的除外); 片级信号 ``ts_film`` (本片是变性题材) 只挡单一来源补入, 两个站点组都列了、或身份核对确认的不受它影响.
 
+    (fork, Q563, 用户 12-31) 只有 JavLibrary 列了的人: 演员库确认真实存在 (``PROFILED`` / ``ESTABLISHED``) 且她别的作品独立来源也署她
+    (``confirmed_by`` 带 ``INDEPENDENT_WORKS``) 时, 按单一来源补入的同一套限制判; 否则 ``REFERENCE_ONLY``. HMV 单列照旧待审.
+
     (fork) ``empty_cast``: 影片名单为空、没有别的来源 (用户 12-27): 没有冲突就补. 演员库里没确认 (``UNKNOWN``) 不算冲突, 记
     ``SINGLE_SOURCE_NO_CONFLICT`` (资料站作品表缺本片也给 ``UNKNOWN``, 同样不算); 短名只要演员库里不是几个人重名也补. 冲突 (重名 / 反证 / 变性信号 / 只有参考站) 照旧待审.
 
@@ -1419,14 +1426,14 @@ def judge_costar(
         return CostarStatus.PENDING, CostarReason.IDENTITY_SUSPECT
     if ts_signal:
         return CostarStatus.PENDING, CostarReason.TS_SIGNAL
-    if len(extra.groups) >= MIN_COSTAR_GROUPS:
+    if len(extra.groups) >= MIN_COSTAR_GROUPS and not set(extra.groups) <= NOT_ENOUGH_ALONE_GROUPS:  # (fork, Q408)
         # 两个以上独立站点组都列了这个名字: 名单里要有它. 名字在演员库里对应多个实体 (同名异人) 只是「挂到哪个实体」定不下, 不是「补不补」
         # 定不下: 补入并留 ``IDENTITY_AMBIGUOUS`` 的原因, 引擎据此另记指认待审 (``PENDING``), 实体由人在待审里指认
         return CostarStatus.ADOPTED, CostarReason.IDENTITY_AMBIGUOUS if extra.ambiguous else None
     if (
         identity is CostarIdentity.CONFIRMED
         and extra.groups
-        and {site_group(site) for site in confirmed_by} - set(extra.groups)
+        and {site_group(site) for site in confirmed_by if site != INDEPENDENT_WORKS} - set(extra.groups)
     ):
         return CostarStatus.ADOPTED, CostarReason.IDENTITY_CONFIRMED
     # (fork) 身份核对确认 (``CONFIRMED``) 但证实本片的演员页与列了她的来源同属一个站点组 (sougouwiki 的演员页与作品表): 不多算独立来源,
@@ -1440,7 +1447,9 @@ def judge_costar(
     if (known or unbacked) and extra.groups:
         if ts_film:
             return CostarStatus.PENDING, CostarReason.TS_SIGNAL
-        if set(extra.groups) <= NOT_ENOUGH_ALONE_GROUPS:
+        # (fork, Q408 / Q563) 全是参考 / 佐证站: 只有 JavLibrary 列的人, 演员库确认过且她的作品别的来源也署她才往下判
+        reference_backed = bool(set(extra.groups) & REFERENCE_ONLY_GROUPS) and INDEPENDENT_WORKS in confirmed_by
+        if set(extra.groups) <= NOT_ENOUGH_ALONE_GROUPS and not (known and reference_backed):
             return CostarStatus.PENDING, CostarReason.REFERENCE_ONLY
         if not empty_cast and identity is not CostarIdentity.CONFIRMED and is_short_costar_name(extra.actor.name):
             if identity is CostarIdentity.PROFILED:
