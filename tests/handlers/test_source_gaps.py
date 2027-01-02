@@ -611,3 +611,23 @@ async def test_scan_yields_between_films(
     monkeypatch.setattr(source_gaps, "classify", classify_and_note)
     await scan_source_gaps(repo, _hot(), store=store, now=_NOW)
     assert order == ["film", "loop"] * 5
+
+
+@pytest.mark.parametrize("reason", ["rate_limited", "cloudflare_challenge"])
+@pytest.mark.asyncio
+async def test_blocked_primary_site_is_retried_with_online_backfill_off(
+    repo: Repository, store: SourcesStore, reason: str
+) -> None:
+    """(fork, Q286) 主路由站撞 429 / 人机验证、缺项补问关着时, 过一阵照样自动重试 (清单 E-15)."""
+    await _film(repo, raw={"javbus": {"title": "t", "actors": []}})
+    hot = _hot(online_backfill=False)
+    await store.record_observations(
+        subject_kind="movie",
+        subject_key="ABC-123",
+        observations=[],
+        attempts=[FetchAttempt(key="dmm", outcome="error", fetched_at=_NOW, reason=reason)],
+    )
+    await queue_source_gap_retries(repo, hot, now=_NOW)
+
+    assert await queue_source_gap_retries(repo, hot, now=_NOW + 2 * _DAY) == 1
+    assert (await _tasks(repo))[0]["only_sites"] == ["dmm"]

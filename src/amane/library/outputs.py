@@ -46,6 +46,7 @@ import structlog
 
 from .. import failures, task_issues  # (fork)
 from ..build_info import code_version
+from ..live_setting import live
 from ..sources.safeopen import DatabaseTooNew, DatabaseUnavailable, OpenBackoff, precheck, sqlite_uri, too_new
 from ..store_backup import backup_if_outdated
 from ..utils.path import link_target, path_key, strip_extended_prefix
@@ -503,7 +504,7 @@ class OutputQuery:
 class OutputsStore:
     """路径为 None 的清单永不启用, 用作未配置时的占位 (进程内的默认值, 单元测试里什么也不写)."""
 
-    def __init__(self, path: Path | None, *, busy_timeout_s: float = BUSY_TIMEOUT_S) -> None:
+    def __init__(self, path: Path | None, *, busy_timeout_s: float | None = None) -> None:
         self._path = path
         self._busy_timeout_s = busy_timeout_s
         self._conn: sqlite3.Connection | None = None
@@ -666,6 +667,12 @@ class OutputsStore:
 
     # --- 连接 ---
 
+    def _busy_timeout(self) -> float:
+        """(fork, Q576) 构造时给了就用给的, 否则现读设置."""
+        if self._busy_timeout_s is not None:
+            return self._busy_timeout_s
+        return live("nfo.outputs_busy_timeout_seconds", BUSY_TIMEOUT_S)
+
     def _connect(self, *, create: bool) -> sqlite3.Connection | None:
         """已有连接直接返回; 文件不存在且 ``create`` 为假时返回 None (只读调用不建文件)."""
         if self._path is None:
@@ -693,7 +700,7 @@ class OutputsStore:
         conn = sqlite3.connect(
             sqlite_uri(self._path, "rw" if exists else "rwc"),
             uri=True,
-            timeout=self._busy_timeout_s,
+            timeout=self._busy_timeout(),
             check_same_thread=False,
             isolation_level=None,
         )
@@ -714,7 +721,7 @@ class OutputsStore:
                 backup_if_outdated(self._path, SCHEMA_VERSION)  # (fork) 做不成就不升级
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA synchronous=NORMAL")
-            conn.execute(f"PRAGMA busy_timeout={int(self._busy_timeout_s * 1000)}")
+            conn.execute(f"PRAGMA busy_timeout={int(self._busy_timeout() * 1000)}")
             conn.executescript(_SCHEMA)
             if exists and version < 2:
                 _upgrade_to_v2(conn)

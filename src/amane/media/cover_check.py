@@ -7,6 +7,7 @@
 from enum import StrEnum
 from pathlib import Path
 
+from ..live_setting import live
 from .images import probe_oriented_size
 
 # DVD 封套 = 2 × 正面 (≈0.70) + 书脊 (≈0.07), 常见扫描图 800x538 ≈ 1.49. 上下限放宽到能容下
@@ -19,6 +20,11 @@ JACKET_RATIO_MAX_RELAXED = 1.65
 JACKET_PADDED_RATIO_MIN = 1.25
 # 宽高比不超过 正面比例 × 此值 的竖版图视为只有正面: 从右侧裁切几乎等于原图.
 _FRONT_RATIO_SLACK = 1.15
+
+
+def jacket_ratio_max() -> float:
+    """(fork, Q576) ``JACKET_RATIO_MAX`` 现在的设置值."""
+    return live("scraping.jacket_ratio_max", JACKET_RATIO_MAX)
 
 
 class CoverKind(StrEnum):
@@ -46,7 +52,7 @@ def assess_cover(path: Path, *, poster_ratio: float, relaxed: bool = False, padd
         return CoverKind.FRONT
     width, height = size
     ratio = width / height
-    if JACKET_RATIO_MIN <= ratio <= (JACKET_RATIO_MAX_RELAXED if relaxed else JACKET_RATIO_MAX):
+    if JACKET_RATIO_MIN <= ratio <= (JACKET_RATIO_MAX_RELAXED if relaxed else jacket_ratio_max()):
         return CoverKind.JACKET
     if relaxed and padded and JACKET_PADDED_RATIO_MIN <= ratio < JACKET_RATIO_MIN:
         return CoverKind.JACKET_PADDED

@@ -8,7 +8,7 @@
 - 竖图一律不当封套 (``arrange_cover``): 有横图就用横图 (降级站 / 比例被换掉 / 带水印的只在没有别的横图时才用);
   一张横图都没有时竖图从封套候选里去掉 (方图与取不到尺寸的照旧留着), 改当海报: 取最大的一张,
   长边不到 ``PORTRAIT_MIN_LONG_SIDE`` 的不用.
-- 横图分两档: DVD 封套比例 (``DVD_JACKET_MIN`` ~ ``DVD_JACKET_MAX``) 排在 16:9 这类更宽的前面, 同档保持站点顺序.
+- 横图分两档: DVD 封套比例 (``DVD_JACKET_MIN`` ~ ``jacket_ratio_max()``) 排在 16:9 这类更宽的前面, 同档保持站点顺序.
   首张更宽而后面有 DVD 封套 (不是降级站 / 比例被换掉 / 带水印的) 时换成它.
 - 封套扫描图可能只在 DMM 剧照首张 (``sample_jacket``): DMM 把封面位 (``pl``) 换成只有正面的图后, 完整封套仍是 jp-1.
   一张横版封套候选都没有 (或首张比 DVD 封套宽, 如 16:9) 时, 剧照首张是 DVD 封套比例、且正面与本片某张竖版封面是同一幅画的, 当封套用 (比例相符的普通剧照也很多,
@@ -34,7 +34,7 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 from ..crawlers.sites.dmm_cdn import PICS_CDN
-from .cover_check import JACKET_RATIO_MAX
+from .cover_check import jacket_ratio_max
 from .cover_ratio import short_hash
 from .cover_watermark import is_watermarked_url
 from .duga_cover import NEAR_FRONT, SAME_FRONT, clearly_larger, front_correlation, same_front, same_shape
@@ -56,8 +56,7 @@ PORTRAIT_MIN_LONG_SIDE = 800
 """(fork) 长边不到这么多像素的竖图不当封面也不当封套. 是本 fork 定的门槛, 取自现有检查脚本「封面图宽度不到 800 像素」的口径."""
 
 DVD_JACKET_MIN = 1.3
-DVD_JACKET_MAX = JACKET_RATIO_MAX
-"""(fork) DVD 封套比例的宽高比范围, 本 fork 定: 上限 1.61 取自用户认可 800x499 (1.603) 是完整封套; 更宽的 (16:9 约 1.78)
+"""(fork) DVD 封套比例的宽高比下限 (上限是 ``cover_check.jacket_ratio_max``), 本 fork 定: 上限默认 1.61 取自用户认可 800x499 (1.603) 是完整封套; 更宽的 (16:9 约 1.78)
 也能当封套, 但排在 DVD 封套后面."""
 
 PROMO_BANNER_HOST = "image.mgstage.com"
@@ -105,11 +104,11 @@ def comparable(a: Size | None, b: Size | None) -> bool:
 
 
 def is_dvd_jacket(size: Size | None) -> bool:
-    return size is not None and size[1] > 0 and DVD_JACKET_MIN <= size[0] / size[1] <= DVD_JACKET_MAX
+    return size is not None and size[1] > 0 and DVD_JACKET_MIN <= size[0] / size[1] <= jacket_ratio_max()
 
 
 def is_wider_than_jacket(size: Size | None) -> bool:
-    return size is not None and size[1] > 0 and size[0] / size[1] > DVD_JACKET_MAX
+    return size is not None and size[1] > 0 and size[0] / size[1] > jacket_ratio_max()
 
 
 HD_COMPARE_VERSION = 1

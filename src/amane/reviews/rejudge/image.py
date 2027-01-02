@@ -37,7 +37,7 @@ from ...lineage import runtime as lineage_runtime
 from ...lineage.guard import lineage_write, note_source
 from ...lineage.image_drift import duga_was_compared
 from ...lineage.store import VALUES
-from ...media.cover_hash import LOW_RESOLUTION_SHORT_SIDE, MISMATCH_DISTANCE, CoverFacts, distance, read_cover
+from ...media.cover_hash import LOW_RESOLUTION_SHORT_SIDE, CoverFacts, distance, mismatch_distance, read_cover
 from ...media.cover_orient import Lift, Size, cached_sizes, comparable, find_lift, is_promo_banner
 from ...media.cover_ratio import short_hash
 from ...media.cover_watermark import is_watermarked_url
@@ -179,8 +179,11 @@ def judge_image(
         known = [d for c in others if isinstance(d := c.get("distance"), int)]
         if not known:
             return RejudgeOutcome.KEEP, "候选没有记比对距离, 离线无法重判"
-        if not all(d >= MISMATCH_DISTANCE for d in known):
-            return RejudgeOutcome.WITHDRAW, f"有别的站的封面与主选足够接近 (距离小于 {MISMATCH_DISTANCE}), 不再算对不上"
+        if not all(d >= mismatch_distance() for d in known):
+            return (
+                RejudgeOutcome.WITHDRAW,
+                f"有别的站的封面与主选足够接近 (距离小于 {mismatch_distance()}), 不再算对不上",
+            )
         return RejudgeOutcome.KEEP, "各站封面与主选仍都对不上"
     # LOCAL_DIFFERS
     if keep_existing:
@@ -190,8 +193,8 @@ def judge_image(
     if local_size is not None and primary_size is not None and not comparable(primary_size, local_size):
         return RejudgeOutcome.WITHDRAW, "本地图与主选封面横竖不同, 不比对"
     dist = local.get("distance") if local is not None else None
-    if isinstance(dist, int) and dist < MISMATCH_DISTANCE:
-        return RejudgeOutcome.WITHDRAW, f"本地图与新图已足够接近 (距离 {dist} 小于 {MISMATCH_DISTANCE})"
+    if isinstance(dist, int) and dist < mismatch_distance():
+        return RejudgeOutcome.WITHDRAW, f"本地图与新图已足够接近 (距离 {dist} 小于 {mismatch_distance()})"
     return RejudgeOutcome.KEEP, "本地图与新图仍差别很大, 「保留已有图片」仍关着"
 
 
@@ -262,7 +265,7 @@ async def _rows_blocked(
             old = await asyncio.to_thread(read_cover, Path(str(local.get("url"))))
             if new is None or old is None:
                 return LiftBlocked(f"{head}; 读不到本地图或新主选的缓存, 离线无法核对本地图")
-            if distance(new, old) >= MISMATCH_DISTANCE:
+            if distance(new, old) >= mismatch_distance():
                 return LiftBlocked(f"{head}; 调整后的主选与本地图差别很大, 留给人看")
     return None
 
@@ -324,12 +327,12 @@ async def plan_majority_cover(
         if got is None:
             return None  # 有一张读不到就不下结论 (票数不全)
         facts[url] = got
-    if any(distance(front_facts, f) < MISMATCH_DISTANCE for f in facts.values()):
+    if any(distance(front_facts, f) < mismatch_distance() for f in facts.values()):
         return None  # 主选不是孤例
     clusters: list[list[str]] = []
     for url, fact in facts.items():
         for cluster in clusters:
-            if distance(facts[cluster[0]], fact) < MISMATCH_DISTANCE:
+            if distance(facts[cluster[0]], fact) < mismatch_distance():
                 cluster.append(url)
                 break
         else:
@@ -359,7 +362,7 @@ async def plan_majority_cover(
     if blocked is not None:
         return blocked
     reason = (
-        f"{head}, 其中 {len(best)} 张彼此一致 (差异均小于 {MISMATCH_DISTANCE}, 来自 {votes(best)} 个独立站点组, 本地图不单独计票): "
+        f"{head}, 其中 {len(best)} 张彼此一致 (差异均小于 {mismatch_distance()}, 来自 {votes(best)} 个独立站点组, 本地图不单独计票): "
         f"按少数服从多数把它们当中的一张调为主选封面, 原主选保留在候选表里, 这部片的封面待审随之结案"
     )
     return LiftPlan(lift, reason)
@@ -421,7 +424,7 @@ async def plan_cover_lift(
             other = await _facts_of(store, url)
             if front is None or other is None:
                 return LiftBlocked(f"{head}; 缓存里没有它们的文件, 离线无法核对, 要重刮")
-            near = near or distance(front, other) < MISMATCH_DISTANCE
+            near = near or distance(front, other) < mismatch_distance()
         if not near:
             return LiftBlocked(f"{head}; 横图候选之间也都对不上, 留给人看")
     blocked = await _rows_blocked(

@@ -25,12 +25,12 @@ import structlog
 
 from ..crawlers.editions import image_cid, url_names_number
 from ..db.models import ImageReviewKind
-from ..db.repos.image_reviews import ImageFinding
+from ..db.repos.image_reviews import SELF_IDENTIFIED_NOTE, ImageFinding
 from ..media.cover_hash import (
     LOW_RESOLUTION_SHORT_SIDE,
-    MISMATCH_DISTANCE,
     CoverFacts,
     distance,
+    mismatch_distance,
     read_cover,
 )
 from ..media.cover_orient import comparable
@@ -62,9 +62,6 @@ POSTER_LOW_KEY = "poster_source_low"
 
 
 WATERMARKED_LOCAL_NOTE = "本地封面是带水印的 javdb 图, 新主选是干净的图, 整理换成它, 自动结案"
-
-
-SELF_IDENTIFIED_NOTE = "主选封面网址就是本片的商品图, 别的站 / 本地图对不上是版本或设计不同, 自动结案"
 
 
 NOT_COMPARABLE_NOTE = "与主选封面同类 (横 / 竖 / 方) 的别站封面不足, 无从比对, 自动结案"
@@ -195,7 +192,7 @@ async def check_covers(
         out.notes[ImageReviewKind.COVER_MISMATCH] = NOT_COMPARABLE_NOTE
     if self_identified:
         out.notes[ImageReviewKind.COVER_MISMATCH] = SELF_IDENTIFIED_NOTE
-    elif same_class and all(dist >= MISMATCH_DISTANCE for dist in same_class):
+    elif same_class and all(dist >= mismatch_distance() for dist in same_class):
         out.findings.append(
             ImageFinding(
                 ImageReviewKind.COVER_MISMATCH, "主选封面与其他站的同类封面差别都很大, 可能是别的片的图", candidates()
@@ -209,14 +206,14 @@ async def check_covers(
         local = await asyncio.to_thread(read_cover, local_cover)
         if local is not None and comparable(primary_size, (local.width, local.height)):
             dist = distance(primary, local)
-            if dist >= MISMATCH_DISTANCE and not is_watermarked_url(primary_url):
+            if dist >= mismatch_distance() and not is_watermarked_url(primary_url):
                 # 本地图就是带水印的 javdb 图 (连水印一起复制), 新主选是干净图: 整理换掉它是想要的, 不必人工确认
                 for wm_path in watermarked_paths:
                     if await asyncio.to_thread(_confirmed_watermarked_copy, local_cover, wm_path, clean_paths):
                         out.notes[ImageReviewKind.LOCAL_DIFFERS] = WATERMARKED_LOCAL_NOTE
                         dist = 0
                         break
-            if dist >= MISMATCH_DISTANCE:
+            if dist >= mismatch_distance():
                 out.findings.append(
                     ImageFinding(
                         ImageReviewKind.LOCAL_DIFFERS,

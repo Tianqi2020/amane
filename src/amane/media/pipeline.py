@@ -16,7 +16,7 @@ from ..crawlers.sites.dmm_cdn import is_pics_preview_thumb, same_image_key
 from ..parsing import ContentType
 from ..sr import get_preset_meta
 from ..utils.settle import write_in_thread  # (fork)
-from .cover_check import JACKET_RATIO_MAX, CoverKind, assess_cover, is_front_shape
+from .cover_check import CoverKind, assess_cover, is_front_shape, jacket_ratio_max
 from .cover_orient import (  # (fork) 封面横竖
     HD_BEATS_DVD_TIER,
     Orientation,
@@ -379,7 +379,7 @@ async def _acquire_cover(
                 wide_matching is None
                 and kind is CoverKind.NOT_JACKET
                 and size is not None
-                and size[0] / size[1] > JACKET_RATIO_MAX
+                and size[0] / size[1] > jacket_ratio_max()
             ):
                 wide_matching = (url, local, size, verdict.basis or "")
         if fallback is None or _COVER_FALLBACK_ORDER.index(kind) < _COVER_FALLBACK_ORDER.index(fallback[2]):

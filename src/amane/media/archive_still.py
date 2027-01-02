@@ -43,6 +43,7 @@ from ..crawlers.archive import SNAPSHOT_ROOT, Snapshot, _gated, recovery_wait
 from ..crawlers.archive_pool import pooled_plan
 from ..crawlers.http import HttpClient
 from ..crawlers.queue_clock import QueueClock, bind_queue_clock, queue_wait
+from ..live_setting import live
 from ..net.errors import FailureKind, FailureReason, RequestError, RequestFailure, SourceError
 from ..sources import resource_context as rc
 from ..utils.dmm_images import is_sample_name
@@ -285,7 +286,7 @@ async def acquire_archived_stills(
     全部出口 / 门都在限速冷却时不放弃: 在预算内等最早恢复的出口再继续 (``_until_recovered``); 预算用完或等不起才停,
     已下到的保留, 没处理完的张数与原因记进 ``report`` (``archive_unfinished`` / ``archive_stop``), 供刮削记成可补抓.
     """
-    originals = archive_candidates(urls_by_site, limit=ARCHIVE_STILL_MAX)
+    originals = archive_candidates(urls_by_site, limit=live("scraping.archive_still_max", ARCHIVE_STILL_MAX))
     if not originals:
         return []
     http = HttpClient(web=client)

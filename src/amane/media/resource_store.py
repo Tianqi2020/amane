@@ -1106,7 +1106,7 @@ class ResourceStore:
             if is_image_mime(mime) and kind != VIDEO_KIND:
                 seen_dims = probe_size(tmp)  # (fork)
                 if (
-                    is_watermarked_url(url) and (stamp := carries_stamp(tmp))[0]
+                    is_watermarked_url(url) and (stamp := await asyncio.to_thread(carries_stamp, tmp))[0]
                 ):  # (fork) javdb 水印: 带水印或判断不了都不采用
                     logger.warning("image carries the source watermark, not adopted", url=url, score=stamp[1])
                     if verdict_out is not None:
@@ -1244,7 +1244,7 @@ class ResourceStore:
         """(fork) javdb 水印: 带水印来源的行第一次命中缓存时核一次水印 (``META_STAMP``); 返回这行是不是带水印 (之后当作没有)."""
         if not is_watermarked_url(record.url) or is_user_import(record) or META_STAMP in (record.meta or {}):
             return False
-        stamped, score = carries_stamp(path)
+        stamped, score = await asyncio.to_thread(carries_stamp, path)
         now = datetime.now(UTC).isoformat()
         if stamped:
             logger.warning("cached image carries the source watermark, no longer served", url=record.url, score=score)

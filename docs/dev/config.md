@@ -301,6 +301,8 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 | `forum.keepalive_idle_minutes` | 10 | 续期只在离开电脑这么多分钟之后才做 |
 | `forum.keepalive_retry_minutes` | 60 | 续期没成隔这么多分钟再试 |
 | `actor_scraping.xslist_concurrent_actors` | 2 | 同时用 xslist 查询的演员任务数 |
+| `scraping.archive_still_max` / `jacket_ratio_max` / `cover_mismatch_distance` | 60 / 1.61 / 16 | 存档兜底剧照张数、DVD 封套最大宽高比、封面差别很大的汉明距离 |
+| `nfo.outputs_busy_timeout_seconds` | 1 | 写出清单库被占时的等待秒数 |
 | `series_shelf.min_films` | 2 | 系列启用门槛 (已启用的不因调高而停用; 调低后下次启动才生效, 只升不降) |
 
 来源各自的主机门间隔 (avwiki、javdatabase、javtrailers、surugaya、av_league、dmm、wikidata) 不另设字段:

@@ -349,6 +349,18 @@
         "label": "Stills edition sample size",
         "description": "How many leading images of the other-edition set are compared; more than half must be found in a same-edition set"
       },
+      "archive_still_max": {
+        "label": "Archive fallback stills limit",
+        "description": "Most stills taken per film from the web archive for removed titles, in images, 1-200, default 60; only a guard against abnormally long lists"
+      },
+      "jacket_ratio_max": {
+        "label": "Widest DVD jacket ratio",
+        "description": "Landscape images whose width-to-height ratio (times) exceeds this are not treated as DVD jackets: they rank after jackets and are not cropped into posters; 1.49-1.65, default 1.61"
+      },
+      "cover_mismatch_distance": {
+        "label": "Cover mismatch threshold",
+        "description": "Two covers differ a lot when the Hamming distance of their 64-bit perceptual hashes reaches this, in bits, 1-64, default 16; higher values raise fewer cover reviews"
+      },
       "poster_crop_skip_ratio": {
         "label": "Poster crop skip threshold",
         "description": "Skip cropping when the existing poster's height exceeds this fraction of the cover height"
@@ -1926,6 +1938,10 @@
       "male_actors": {
         "label": "Write male actors to NFO",
         "description": "When off, the NFO lists only female and gender-unknown actors; actors marked male (in the actor library, or explicitly by a site or actor profile with no female evidence) are left out; turn on to write everyone"
+      },
+      "outputs_busy_timeout_seconds": {
+        "label": "Output manifest wait (seconds)",
+        "description": "Longest wait when another process holds the output manifest database, in seconds, 0.1-30, default 1; applies the next time the database is opened"
       },
       "series_folder_check": {
         "label": "Check series folder",

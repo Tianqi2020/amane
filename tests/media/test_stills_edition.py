@@ -522,6 +522,49 @@ async def test_downloaded_but_unreadable_hd_counts_as_cached_like_the_redo_picke
     assert broken not in settled
 
 
+@pytest.mark.parametrize("cached", [True, False])
+@pytest.mark.asyncio
+async def test_a_redrawn_official_set_gives_way_to_the_original_even_with_the_same_pictures(
+    tmp_path: Path, cached: bool
+) -> None:
+    """(fork, Q306) AI 重制版与本体画面相同: 官方站的重制版整套 (更大) 仍不能顶掉非官方站的本体剧照."""
+    remaster, original = _group("dmm"), _group("javbus")
+    pictures = {url: _scene(i, (1280, 720)) for i, url in enumerate(remaster)}
+    pictures |= {url: _scene(i, (800, 450)) for i, url in enumerate(original)}
+    store = _Stills(tmp_path, pictures if cached else {})
+    store.download = _Stills(tmp_path, pictures).download  # ty: ignore[invalid-assignment]
+    winner, _ = await pick_still_set(
+        {"dmm": remaster, "javbus": original}, ["dmm", "javbus"], store.download, store.known_path,
+        other_edition={"dmm"}, compare=EditionCompare(redrawn={"dmm"}),
+    )  # fmt: skip
+    assert winner == "javbus"
+
+
+@pytest.mark.asyncio
+async def test_a_redrawn_set_on_screen_is_not_kept_over_the_original(tmp_path: Path) -> None:
+    """(fork, Q306) 现用的是重制版那套: 重挑时换回本体, 不按「同一批画面」留用."""
+    remaster, original = _group("dmm"), _group("javbus")
+    pictures = {url: _scene(i, (1280, 720)) for i, url in enumerate(remaster)}
+    pictures |= {url: _scene(i, (800, 450)) for i, url in enumerate(original)}
+    store = _Stills(tmp_path, pictures)
+    winner, _ = await pick_still_set(
+        {"dmm": remaster, "javbus": original}, ["dmm", "javbus"], store.download, store.known_path,
+        other_edition={"dmm"}, compare=EditionCompare(redrawn={"dmm"}), current=remaster,
+    )  # fmt: skip
+    assert winner == "javbus"
+
+
+@pytest.mark.asyncio
+async def test_a_redrawn_set_is_used_when_the_original_cannot_be_downloaded(tmp_path: Path) -> None:
+    remaster, original = _group("dmm"), _group("javbus")
+    store = _Stills(tmp_path, {url: _scene(i) for i, url in enumerate(remaster)})
+    winner, _ = await pick_still_set(
+        {"dmm": remaster, "javbus": original}, ["dmm", "javbus"], store.download, store.known_path,
+        other_edition={"dmm"}, compare=EditionCompare(redrawn={"dmm"}),
+    )  # fmt: skip
+    assert winner == "dmm"
+
+
 @pytest.mark.parametrize("other_layout", [True, False])
 @pytest.mark.asyncio
 async def test_hd_cover_with_another_front_than_the_standard_jacket_is_settled(

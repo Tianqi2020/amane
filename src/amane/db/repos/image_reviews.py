@@ -20,6 +20,8 @@ from ..repo_types import _utcnow
 from .base import RepositoryMixinBase, acquire_write_lock
 from .review_record import keep_conclusion
 
+SELF_IDENTIFIED_NOTE = "主选封面网址就是本片的商品图, 别的站 / 本地图对不上是版本或设计不同, 自动结案"
+
 
 class ImageAlreadyResolved(Exception):
     """封面待审已经被处理过."""
@@ -60,6 +62,20 @@ def findings_fingerprint(finding: ImageFinding) -> str:
     """只算网络地址; 本地图 (``role=local``) 的路径不参与: 整理搬家后路径变了, 用户的「保留本地图」结论不能因此重开."""
     urls = sorted(str(c.get("url", "")) for c in finding.candidates if c.get("role") != "local")
     return hashlib.sha256((f"{finding.kind.value}\n" + "\n".join(urls)).encode()).hexdigest()[:16]
+
+
+def _judged_own_image(row: ImageReview, finding: ImageFinding) -> bool:
+    """(fork, Q550) 这一行是否已按「主选就是本片商品图」结案, 而这次又因同一张 DUGA 主选记待审.
+
+    DUGA 图能否自证身份取决于第二层有没有比对记录; 没有记录的存量片重刮时认不出番号, 不能因此把判过的行重开.
+    ``row.fingerprint`` 与 ``finding`` 是否同一批候选由调用方判."""
+    from ...media.duga_cover import is_duga  # 媒体层经资源缓存引到本包, 导入期不能互引
+
+    return (
+        row.resolution is ImageReviewResolution.CLEARED
+        and row.note.endswith(SELF_IDENTIFIED_NOTE)  # 重审撤回的带前缀
+        and any(c.get("role") == "primary" and is_duga(str(c.get("url", ""))) for c in finding.candidates)
+    )
 
 
 class ImageReviewsRepoMixin(RepositoryMixinBase):
@@ -103,7 +119,8 @@ class ImageReviewsRepoMixin(RepositoryMixinBase):
                 if (
                     row is not None
                     and row.status is ImageReviewStatus.RESOLVED
-                    and (row.resolution is not ImageReviewResolution.CLEARED and row.fingerprint == fingerprint)
+                    and row.fingerprint == fingerprint
+                    and (row.resolution is not ImageReviewResolution.CLEARED or _judged_own_image(row, finding))
                 ):
                     continue
                 if (

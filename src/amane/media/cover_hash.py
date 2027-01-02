@@ -11,6 +11,8 @@ from pathlib import Path
 
 from PIL import Image
 
+from ..live_setting import live
+
 HASH_WIDTH = 9
 HASH_HEIGHT = 8
 HASH_BITS = (HASH_WIDTH - 1) * HASH_HEIGHT
@@ -25,6 +27,11 @@ LOW_RESOLUTION_SHORT_SIDE = 300
 
 WIDE_RATIO = 1.3
 """宽高比不小于它的图当封套扫描图, 另取右半张 (正面) 参与比较."""
+
+
+def mismatch_distance() -> int:
+    """(fork, Q576) ``MISMATCH_DISTANCE`` 现在的设置值."""
+    return live("scraping.cover_mismatch_distance", MISMATCH_DISTANCE)
 
 
 @dataclass(frozen=True)

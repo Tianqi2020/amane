@@ -1,9 +1,9 @@
 """(fork) 从各来源组里挑一套剧照. 刮削与整理经 ``ResourceStore.acquire_extrafanart`` 走同一套.
 
-- 版次与文件不同的组 (``other_edition``) 只在画面确实不同时排最后: 同版次的官方组、其余来源都一张大图也下不到时才用它们
-  (在它们中间照下面同样的规则挑). 不然官方站的 AI 重制版整套会盖过非官方站的原版整套. 本机缓存里两边都有图时比前几张
-  (感知哈希, ``cover_hash``), 同一批画面 (如 MGS 特典版与 DVD 版的同一套剧照) 就不让位; 比不了时只有画面会改的版次
-  (``EditionCompare.redrawn``, 如 AI 重制版) 让位. 画面相同而同版次某组张数不少、图不小, 且张数更多或长边大到 1.2 倍时也让位
+- 版次与文件不同的组 (``other_edition``) 排最后的两种情形: 同版次的官方组、其余来源都一张大图也下不到时才用它们
+  (在它们中间照下面同样的规则挑). 不然官方站的 AI 重制版整套会盖过非官方站的原版整套. 画面会改的版次
+  (``EditionCompare.redrawn``, 如 AI 重制版) 一律让位: 重制版与本体构图相同, 比画面分不出来. 其余版次本机缓存里两边都有图时
+  比前几张 (感知哈希, ``cover_hash``), 同一批画面 (如 MGS 特典版与 DVD 版的同一套剧照) 就不让位. 画面相同而同版次某组张数不少、图不小, 且张数更多或长边大到 1.2 倍时也让位
   (换过去没有损失; 张数按本机已有的算). 官方组之间张数、大小一样时文件版次的组在前 (其余来源按给定顺序).
 - 库里现用的那组与挑出的是同一批画面时留用现用, 除非挑出的张数更多或长边大到 1.2 倍 (同封面「同一画面留用现用」).
   现用组按地址与现用重合多少认; 挑出的组重合不少于别的组时它就算现用, 不换.
@@ -69,7 +69,7 @@ LARGER = 1.2
 
 @dataclass(frozen=True)
 class EditionCompare:
-    """版次不同的组要不要让位的判法. ``redrawn`` 是比不了画面时也让位的组, ``None`` = 全部 (``other_edition`` 一律让位);
+    """版次不同的组要不要让位的判法. ``redrawn`` 是画面会改、一律让位的组, ``None`` = 没有区分 (比得出同一批画面就不让位, 比不了就让位);
     ``distance`` 是两张图的感知哈希汉明距离不超过它算同一画面, ``count`` 是各组拿前几张来比."""
 
     redrawn: Collection[str] | None = None
@@ -207,9 +207,12 @@ async def _giving_way(
     for key, urls in urls_by_site.items():
         if key not in other_edition:
             continue
+        if compare.redrawn is not None and key in compare.redrawn:
+            later.add(key)  # 重制版与本体构图相同, 比画面分不出来
+            continue
         same = await _same_stills(urls, own, known_path, compare) if own else None
         if same is None:
-            same = not (compare.redrawn is None or key in compare.redrawn)
+            same = compare.redrawn is not None
         elif same and await _as_good(urls, own, known_path):
             same = False
             replaced = max(replaced, len(listed(urls)))
@@ -271,6 +274,9 @@ async def pick_still_set(
             best = other
     if current and best is not None and best.count:
         ordered = sorted(priority, key=lambda k: k in other_edition)  # 现用地址重合一样多时认文件版次那组
+        # 现用的是让了位的重制版那套时不留用
+        stale = set(compare.redrawn or ()) & set(other_edition) if best.key not in other_edition else set()
+        ordered = [k for k in ordered if k not in stale]
         kept = await _kept_current(current, best, urls_by_site, ordered, download, known_path, compare)
         best = kept or best
     return (best.key, best.paths) if best is not None else (None, [])
