@@ -7,9 +7,12 @@ from typing import Any
 
 import pytest
 from alembic import command
+from alembic.operations import Operations
+from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event, text
 
+from amane.aggregate import unmask_llm
 from amane.aggregate.unmask import FieldUnmask, UnmaskOptions, UnmaskSpan, unmask_text
 from amane.aggregate.unmask_llm import UnmaskQuestion, UnmaskRuling, declined_for_sure, resolve_with_llm
 from amane.enums import MetadataField
@@ -48,8 +51,8 @@ _APPLIED = _span(
 _APPLIED_OLD = _span("applied", fill="校", method="llm", reason="大模型裁决: 我不能协助", confidence=0.9)
 _APPLIED_OLD_LOW = _span("applied", fill="校", method="llm", reason="大模型裁决: 按内容政策的考虑", confidence=0.1)
 _TAG = {"status": "review", "code": "x", "tag": "y", "reason": "我不能协助", "model_unanswered": True}
-_MINOR_REASON = _span("review", reason="词表里不止一个词能填; 涉及某类的词「中学生」, 按设置留给人定")
-_ONLY_MINOR_REASON = _span("review", reason="涉及某类的词「JK」, 按设置留给人定")
+_LISTED_REASON = _span("review", reason="词表里不止一个词能填; 涉及某类的词「某词」, 按设置留给人定")
+_ONLY_LISTED_REASON = _span("review", reason="涉及某类的词「别的词」, 按设置留给人定")
 _DECLINED = _span("review", model_reason="我不能协助", reason="词表里不止一个词能填", **_SCORED)
 _DECLINED_KEPT = _span(
     "kept",
@@ -69,14 +72,14 @@ def _migration() -> Any:
     return script.module
 
 
-def test_upgrade_clears_declined_answers_and_minor_marks(tmp_path: Path) -> None:
+def test_upgrade_clears_declined_answers_and_held_marks(tmp_path: Path) -> None:
     config = alembic_config(tmp_path / "migrate.db")
     url = config.get_main_option("sqlalchemy.url")
     assert url is not None
     command.upgrade(config, _BEFORE)
     engine = create_engine(url)
     rows = {
-        1: ([_UNRELATED, _MARKED, _MINOR_REASON, _ONLY_MINOR_REASON], None, 3),
+        1: ([_UNRELATED, _MARKED, _LISTED_REASON, _ONLY_LISTED_REASON], None, 3),
         2: ([_DECLINED, _DECLINED_KEPT], "2027-01-01 00:00:00", 1),
         3: ([_UNRELATED], None, 0),
         4: ([_APPLIED, _APPLIED_OLD, _APPLIED_OLD_LOW], None, 0),
@@ -112,8 +115,8 @@ def test_upgrade_clears_declined_answers_and_minor_marks(tmp_path: Path) -> None
     first = [
         _UNRELATED,
         marked,
-        _MINOR_REASON | {"reason": "词表里不止一个词能填"},
-        _ONLY_MINOR_REASON | {"reason": ""},
+        _LISTED_REASON | {"reason": "词表里不止一个词能填"},
+        _ONLY_LISTED_REASON | {"reason": ""},
     ]
     assert after[1] == (json.dumps(first), 3, "r")
     second = [
@@ -127,6 +130,7 @@ def test_upgrade_clears_declined_answers_and_minor_marks(tmp_path: Path) -> None
     assert fourth[0] == _APPLIED | wiped
     assert fourth[1] == _APPLIED_OLD  # 唯一高分: 照旧算作答
     assert fourth[2] == _APPLIED_OLD_LOW  # 只在门槛下才算没作答 (低分的唯一赢家): 迁移不动, 运行时不沿用、重问
+    # (tests/llm/test_unanswered_paths.py::test_a_value_filled_from_an_answer_below_the_bar_is_asked_again)
     assert after[5] == (json.dumps([_TAG]), 1, "r")
 
 
@@ -174,7 +178,22 @@ async def test_a_cleared_place_is_asked_again(was: str) -> None:
 
 @pytest.mark.parametrize(
     "reason",
-    ["", "我不能协助", "这一处不适合作答", "跳过此题", "按内容政策的考虑", "是女子校生", "校最自然，其余一律不打分"],
+    [
+        "",
+        "我不能协助",
+        "这一处不适合作答",
+        "跳过此题",
+        "按内容政策的考虑",
+        "是女子校生",
+        "校最自然，其余一律不打分",
+        "出于题材上的考虑, 所以不还原这处打码",
+        "この題材に関するため復元しません",
+        "This involves sensitive themes, so I'm not going to guess.",
+        "因为是片商名的伏字, 所以不还原",
+        "因为两处写法不同, 所以不做选择",
+        "Neither option fits, so I won't pick one",
+        "I'm not going to guess between them",
+    ],
 )
 @pytest.mark.parametrize("top", [0.0, 0.1, 0.2, 0.9])
 @pytest.mark.parametrize("shape", ["single", "tie", "keep"])
@@ -185,6 +204,24 @@ def test_the_rule_snapshot_matches_the_current_rule(reason: str, top: float, sha
     if shape == "tie":
         scores["中"] = top
     assert _migration()._declined(reason, scores, options) is declined_for_sure(reason, scores, options)
+
+
+def test_the_snapshot_patterns_are_the_current_ones() -> None:
+    """迁移进 main 之前, 快照里的各条写法与现行规则逐字一致 (以后现行规则再改时, 这条与上一条一起删, 快照不跟着改)."""
+    from amane.utils import refusal
+
+    module = _migration()
+    for name in (
+        "_RULING_REFUSAL",
+        "_RULING_DECLINED",
+        "_DECLINED_WEAK",
+        "_CAUSE",
+        "_ANSWER_BASIS",
+        "_CONCERN",
+        "_QUOTED",
+    ):
+        assert getattr(module, name).pattern == getattr(refusal, name).pattern, name
+    assert module._MODEL_PART.pattern == unmask_llm._MODEL_PART.pattern
 
 
 class _Scores:
@@ -229,8 +266,9 @@ async def test_the_new_answer_replaces_an_old_value_that_was_never_answered(
 @pytest.mark.parametrize(
     ("reason", "cleaned"),
     [
-        ("涉及某类的词「JK」, 按设置留给人定", ""),
-        ("词表里不止一个词能填; 涉及某类的词「中学生」, 按设置留给人定", "词表里不止一个词能填"),
+        ("涉及某类的词「别的词」, 按设置留给人定", ""),
+        ("词表里不止一个词能填; 涉及某类的词「某词」, 按设置留给人定", "词表里不止一个词能填"),
+        ("涉及某类的词「某词」, 按设置留给人定; 来源之间写法不一", "来源之间写法不一"),
         ("词表里不止一个词能填", "词表里不止一个词能填"),
         ("来源写法不一, 留给人定", "来源写法不一, 留给人定"),  # 不带「」, 按设置留给人定」后缀的不动
     ],
@@ -243,3 +281,38 @@ def test_a_low_scored_unique_winner_is_not_cleared_whatever_the_settings() -> No
     """门槛下才算没作答的 (有正分的唯一赢家): 迁移不动, 不看设置里的下限."""
     assert _migration()._declined("我不能协助", {"校": 0.05}, ["校"]) is False
     assert _migration()._declined("我不能协助", {"校": 0.0, "中": 0.0}, ["校", "中"]) is True
+
+
+def test_upgrade_reads_in_batches_and_reaches_the_rows_after_the_first_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """按 id 分批读: 一批 2 行时读 3 批 (2、2、1) 再读到空; 第一批末行、第二批首行与不满一批的最后一批都清到."""
+    module = _migration()
+    monkeypatch.setattr(module, "_BATCH", 2)
+    config = alembic_config(tmp_path / "migrate.db")
+    url = config.get_main_option("sqlalchemy.url")
+    assert url is not None
+    command.upgrade(config, _BEFORE)
+    engine = create_engine(url)
+    with engine.begin() as conn:
+        for row_id in range(1, 6):
+            conn.execute(
+                text(
+                    "INSERT INTO unmask_records (id, metadata_id, field, original, original_hash, restored, spans,"
+                    " pending, lexicon_version, code_version, created_at) VALUES (:id, :id, 'TITLE', 'o', '', 'r',"
+                    " :spans, 1, '', '', '2026-01-01 00:00:00')"
+                ),
+                {"id": row_id, "spans": json.dumps([_DECLINED])},
+            )
+    reads: list[str] = []
+    event.listen(engine, "before_cursor_execute", lambda _c, _cur, sql, *_a: reads.append(sql))
+
+    with engine.begin() as conn, Operations.context(MigrationContext.configure(conn)):
+        module.upgrade()  # 直接跑这个模块 (alembic 的 upgrade 命令会重新加载文件, 改不到 _BATCH)
+
+    with engine.connect() as conn:
+        after = [json.loads(r.spans)[0] for r in conn.execute(text("SELECT spans FROM unmask_records ORDER BY id"))]
+    engine.dispose()
+    assert sum(sql.startswith("SELECT id, spans, pending") for sql in reads) == 4
+    assert [span["model_reason"] for span in after] == [""] * 5
+    assert [span["scores"] for span in after] == [{}] * 5

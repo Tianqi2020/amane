@@ -1177,6 +1177,7 @@ async def test_films_to_rerun_after_the_held_words_rule_was_dropped(
     assert now_weak.method is None and still.method is not None and many.method is None
     scored = {"status": UnmaskStatus.REVIEW, "reason": ""}
     filled = {"status": UnmaskStatus.APPLIED, "method": UnmaskMethod.LEXICON, "fill": "x", "reason": ""}
+    model_filled = {"status": UnmaskStatus.APPLIED, "method": UnmaskMethod.LLM, "fill": "撮"}
     cases = [
         (named, still, {"status": UnmaskStatus.REVIEW}),
         (named, still, {"status": UnmaskStatus.APPLIED, "method": UnmaskMethod.LLM, "reason": UNMASK_REASK_REASON}),
@@ -1193,6 +1194,13 @@ async def test_films_to_rerun_after_the_held_words_rule_was_dropped(
         (named, still, scored | {"model_reason": "我不能协助", "scores": {"撮": 0.9}}),
         # 只在门槛下才算没作答的 (分数低): 迁移不清、运行时不沿用, 要重问, 挑
         (named, still, scored | {"model_reason": "我不能协助", "scores": {"撮": 0.1}}),
+        # 模型填着字、记下的答复按现行门槛算没作答的: 旧格式 (只有 reason / confidence) 与新格式都挑
+        (named, still, model_filled | {"reason": "大模型裁决: 我不能协助", "confidence": 0.5}),
+        (named, still, model_filled | {"reason": "大模型裁决: 按内容政策的考虑", "confidence": 0.1}),
+        (named, still, model_filled | {"model_reason": "我不能协助", "scores": {"撮": 0.5}, "confidence": 0.5}),
+        # 模型填着字、有把握的答复 (达到门槛): 不挑
+        (named, still, model_filled | {"reason": "大模型裁决: 我不能协助", "confidence": 0.9}),
+        (named, still, model_filled | {"reason": "大模型裁决: 按内容政策的考虑", "confidence": 0.3}),
     ]
     ids: list[int] = []
     for i, (value, span, update) in enumerate(cases):
@@ -1204,7 +1212,7 @@ async def test_films_to_rerun_after_the_held_words_rule_was_dropped(
         ids.append(meta.id)
 
     assert "unmask-same-rules" in MOVIE_RULES_AFFECTED_ONLY
-    assert await movie_targets(["unmask-same-rules"], repo, lineage, sources) == {*ids[:3], ids[9], ids[10]}
+    assert await movie_targets(["unmask-same-rules"], repo, lineage, sources) == {*ids[:3], *ids[9:14]}
 
 
 def test_a_filled_spot_the_weak_kana_exception_now_sends_through_same_film_evidence_is_picked(
