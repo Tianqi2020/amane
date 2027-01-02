@@ -4,6 +4,7 @@ import json
 import re
 from collections import Counter
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from dataclasses import replace
 from typing import Any
 
 from pydantic_core import to_jsonable_python
@@ -13,7 +14,7 @@ from sqlalchemy.sql.functions import count
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from ...aggregate.actor_dup import SITE_KEYS, ActorDupInput, normalize_id
+from ...aggregate.actor_dup import SITE_KEYS, ActorDupInput, nfo_only_cast, normalize_id, one_char_candidates
 from ...aggregate.actor_site_ids import signed_person_ids
 from ...enum_text import enum_text  # (fork)
 from ...reviews.rejudge.rows import capture  # (fork)
@@ -1117,7 +1118,31 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                     mixed_ids=mixed.get(int(actor_id), {}),
                 )
             )
-        return out
+        return await self._mark_nfo_films(out)
+
+    async def _mark_nfo_films(self, actors: list[ActorDupInput]) -> list[ActorDupInput]:
+        """(fork, Q548) 差一个字的对里的共同作品: 标出只靠旧 NFO 挂上某一方的那些 (``ActorDupInput.nfo_films``). 只读这几部的快照."""
+        by_id = {a.id: a for a in actors}
+        shared: dict[int, set[int]] = {}
+        for first, second in one_char_candidates(actors):
+            for film in by_id[first].films & by_id[second].films:
+                shared.setdefault(film, set()).update((first, second))
+        if not shared:
+            return actors
+        raws: dict[int, Mapping[str, object]] = {}
+        async with self._session() as session:
+            for chunk in chunks(sorted(shared)):
+                for metadata_id, raw in (
+                    await session.exec(select(col(Metadata.id), col(Metadata.raw)).where(col(Metadata.id).in_(chunk)))
+                ).all():
+                    raws[int(metadata_id or 0)] = raw or {}
+        found: dict[int, set[int]] = {}
+        for film, members in shared.items():
+            for actor_id in members:
+                actor = by_id[actor_id]
+                if nfo_only_cast(raws.get(film, {}), (actor.name, *actor.aliases)):
+                    found.setdefault(actor_id, set()).add(film)
+        return [replace(a, nfo_films=frozenset(found[a.id])) if a.id in found else a for a in actors]
 
     async def get_metadata_numbers(self, ids: Collection[int]) -> dict[int, str]:
         """影片 id -> 番号 (只取这两列, 不读整行); 交叉署名核对用 (Q185)."""

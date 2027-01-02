@@ -147,3 +147,15 @@ class TestEngine:
         result = await _run([A], [A], suppressed_costars=(C,))
         assert _names(result) == [A]
         assert result.costars == []
+
+
+@pytest.mark.asyncio
+async def test_q563_a_verified_actress_with_independently_listed_works_stays_listed() -> None:
+    """(fork, Q563, 用户 12-31) 只有 JavLibrary 列、完整演员表都没有: 演员库确认真实、她别的作品独立来源也署她 -> 不再一律转待审."""
+
+    async def check(ids_by_name: Mapping[str, Collection[int]]) -> dict[str, tuple[str, frozenset[str]]]:
+        return {name: ("profiled", frozenset({"independent_works"})) for name in ids_by_name}
+
+    result = await _run([A], [A], check_costar_identity=check)
+    assert _names(result) == [A, C]
+    assert _costars(result).get(C, ("", None))[0] != "pending"

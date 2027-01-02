@@ -6,7 +6,14 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from amane.aggregate.actor_pair_settle import PageList, PairSide, pages_listing_both, settle_pair
+from amane.aggregate.actor_pair_settle import (
+    PageList,
+    PairSide,
+    pages_listing_both,
+    pages_sharing_id,
+    profiles_apart,
+    settle_pair,
+)
 from amane.aggregate.actor_second_evidence import Evidence2, SecondEvidence, Side
 from amane.crawlers.actor import ActorMetadata
 from amane.utils.name_key import match_key
@@ -263,3 +270,33 @@ def test_a_page_listing_both_keeps_the_pair_open() -> None:
     evidence = _evidence("minnano", "javdb", "wikipedia", items=[_ALIAS])
     assert settle_pair(a, b, evidence) is not None
     assert settle_pair(a, b, evidence, same_page=["javdb"]) is None
+
+
+def test_q328_two_actors_holding_the_same_site_id_are_found() -> None:
+    """(fork, Q328) 两人给着同一个站点编号 (一方那页只是挂起、没采用也算)."""
+    page = ActorMetadata(name="ひなた", provider_ids={"javdb": "AbCdE"})
+    other = ActorMetadata(name="月島こあ", provider_ids={"javdb": "AbCdE"})
+    shared = pages_sharing_id(({"javdb": page}, {"javdb": other}))
+    assert shared == ["javdb"]
+
+
+def test_q328_different_or_url_only_pages_are_not_a_shared_id() -> None:
+    one = {"javdb": ActorMetadata(name="a", provider_ids={"javdb": "AbCdE"}), "sougouwiki": ActorMetadata(name="a")}
+    two = {"javdb": ActorMetadata(name="b", provider_ids={"javdb": "FgHiJ"}), "sougouwiki": ActorMetadata(name="b")}
+    assert pages_sharing_id((one, two)) == []
+
+
+def _profile_pages(birthday: str, height: int, sites: tuple[str, ...]) -> dict[str, ActorMetadata]:
+    return {site: ActorMetadata(name="x", birthday=birthday, height=height) for site in sites}
+
+
+def test_q569_profiles_agreed_by_many_sites_that_differ_are_two_people() -> None:
+    """(fork, Q569, 1991 椎名ゆきの / 椎菜える 形态) 两边各有三个以上独立站点组写同一个完整生日、年份差得开、身高也不同: 两个人."""
+    sites = ("minnano", "javstash", "av_league")
+    a = _profile_pages("2001-11-08", 155, sites)
+    assert profiles_apart((a, _profile_pages("1998-06-30", 161, sites))) is not None
+    assert profiles_apart((a, _profile_pages("1998-06-30", 155, sites))) is None  # 身高一致
+    assert profiles_apart((a, _profile_pages("2000-11-08", 161, sites))) is None  # 只差一年 (虚报常见)
+    assert profiles_apart((a, _profile_pages("1998-06-30", 161, sites[:2]))) is None  # 站不够
+    mixed = {**_profile_pages("1998-06-30", 161, sites), **_profile_pages("2001-11-08", 155, ("avbase",))}
+    assert profiles_apart((a, mixed)) is None  # 一边自己都不一致

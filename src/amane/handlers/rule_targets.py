@@ -21,6 +21,7 @@ from ..aggregate.actor_identity import (
     FILL_ONLY,
     PAGE_MIXED,
     PASSIVE_SITES,
+    RIVAL_PAGE,
     VOTE_FIELDS,
     ZERO_OVERLAP,
     Evidence,
@@ -123,7 +124,7 @@ from ..crawlers.parsing import fold_number
 from ..crawlers.same_number import norm_text
 from ..crawlers.site_roles import STUDIO_OFFICIAL_SITES
 from ..db.actor_person import locked_fields_of
-from ..db.models import ActorFieldReviewStatus, CostarStatus
+from ..db.models import ActorFieldReviewStatus, CostarStatus, FacetKind
 from ..db.repos.actor_field_reviews import NAME_OVERLAP_FIELD
 from ..enums import ActorField, ActorGender, Language, MetadataField, SiteName
 from ..lineage.first_layer import held_in_current
@@ -2419,6 +2420,29 @@ ACTOR_TARGETS["actor-q595-gender-settled"] = _q595_unchecked
 ACTOR_TARGETS["actor-q273-held-name"] = _name_usage_changed
 
 
+async def _q328_stranded(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork, Q328) 共有页因合并审核未结而挂起、这一对却已没有待审的演员 (待审被旧规则撤掉了): 重刮后重新提待审."""
+    held = [
+        r
+        for r in await repo.list_actor_identity_records()
+        if r.status == SiteStatus.HELD and r.detail.get(RIVAL_PAGE) and r.actor_id in set(actor_ids)
+    ]
+    if not held:
+        return set()
+    wanted = {r.actor_id for r in held} | {i for r in held for i in r.detail.get("page_claims", ())}
+    names = {a.id: a.name for a in await repo.get_actors(sorted(wanted))}
+    found: set[int] = set()
+    for record in held:
+        mine = names.get(record.actor_id)
+        rivals = [names[i] for i in record.detail.get("page_claims", ()) if i in names]
+        if mine and not any([await repo.find_pending_facet_dedup(FacetKind.ACTOR, [mine, other]) for other in rivals]):
+            found.add(record.actor_id)
+    return found
+
+
+ACTOR_TARGETS["actor-q328-stranded-page"] = _q328_stranded
+
+
 async def _q567_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
     """(fork, Q567) 共演待审因「有反证 / 发行早于出道 / 只有镜像站写」挂着的片 (按现行规则重判, 定不定得下由规则决定)."""
     return await repo.costar_films_pending(("page_counter", "before_debut", "mirror_unchecked"))
@@ -2512,3 +2536,19 @@ async def _placeholder_covered_films(repo: Repository, lineage: LineageStore, so
 
 
 MOVIE_TARGETS["part7a-placeholder-cover"] = _placeholder_covered_films
+
+
+async def _q565_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork, Q565 / Q560) 共演待审写着「单一来源」的片 (按现行规则重判)."""
+    return await repo.costar_films_pending(("single_source",))
+
+
+MOVIE_TARGETS["cast-q565-mentions"] = _q565_films
+
+
+async def _q563_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork, Q563 / Q561) 共演待审写着「只有参考站」或资料页反证 (名字相近的在内) 的片."""
+    return await repo.costar_films_pending(("reference_only", "page_counter"))
+
+
+MOVIE_TARGETS["cast-q563-reference"] = _q563_films

@@ -247,6 +247,7 @@ from .release_dates import DateSource, ReleaseReview, disagrees, pick_dates
 from .release_dates import source_of as date_source_of
 from .rescue import (
     EMPTY_CAST_ONLY_SITES,
+    INDEPENDENT_WORKS,
     MIN_COSTAR_GROUPS,
     RESCUE_MARK,
     SINGLE_SOURCE_ADOPTIONS,
@@ -5948,7 +5949,11 @@ def _stored_costar_gap(
     return any(key in keys for extra in extras for key in extra.sources)
 
 
-def _hold_unbacked_references(state: ExecutionState, sources: Sequence[tuple[str, Sequence[FilmActor]]]) -> list[str]:
+async def _hold_unbacked_references(
+    state: ExecutionState,
+    sources: Sequence[tuple[str, Sequence[FilmActor]]],
+    check_costar_identity: CheckCostarIdentity | None,
+) -> list[str]:
     """(fork) 名单上只有参考站列了、完整演员表都没有的人 (``reference_cast``) 从名单上拿掉、转待审 ``reference_only``, 返回这些名字 (不再当补入候选).
     名单只靠参考站一个站点组时第三段总会触发 (``_costar_gap``), 所以只在共演补充里查."""
     names = unbacked_reference_names(
@@ -5958,9 +5963,33 @@ def _hold_unbacked_references(state: ExecutionState, sources: Sequence[tuple[str
         approved=state.approved_costars,
         stated=_stated_headcount(state),
     )
+    matcher = costar_matcher(state.actor_identity, _costar_lists(state, sources))
+    # (fork, Q563) 演员库确认真实、她别的作品别的来源也署她的, 按 ``judge_costar`` 判得出能补的留在名单上, 不再一律转待审
+    if names and check_costar_identity is not None:
+        wanted = {name: frozenset(entity.ids if (entity := state.actor_identity.get(name)) else ()) for name in names}
+        try:
+            verdicts = await check_costar_identity(wanted)
+        except Exception as error:
+            current().warning("reference-only cast check failed, holding them", error=str(error))
+            verdicts = {}
+        names = [
+            item.name
+            for item in state.result.actors
+            if item.name in names
+            and (
+                judge_costar(
+                    _listed_extra(item, sources, matcher.same),
+                    _strongest_identity({str(verdicts.get(item.name, (CostarIdentity.UNKNOWN,))[0])}),
+                    confirmed_by=verdicts.get(item.name, ("", frozenset()))[1],
+                    ts_signal=_costar_protected(state, _listed_extra(item, sources, matcher.same), film=False),
+                    ts_film=is_trans_film(_costar_texts(state)),
+                    off_era=off_era(state.actor_identity.get(item.name), state.result.release),
+                )[0]
+                is not CostarStatus.ADOPTED
+            )
+        ]
     if not names:
         return []
-    matcher = costar_matcher(state.actor_identity, _costar_lists(state, sources))
     gone = [item for item in state.result.actors if item.name in names]
     _drop_listed(state, names)
     state.costars.extend(
@@ -6302,7 +6331,7 @@ async def _supplement_costars(
                 state.actor_sources.setdefault(name, []).extend(sorted(support[name]))
         state.replaced_costars.extend(_replaced_costar_entry(item) for item in replaced)
         state.primary_actors = [n for n in state.primary_actors if n not in before - {a.name for a in swapped}]
-    references = _hold_unbacked_references(state, sources)
+    references = await _hold_unbacked_references(state, sources, check_costar_identity)
     # (fork) 主合并后已按官方名单转了待审的人 (``state.official_held``) 与刚转待审的人不再当候选: 待审行已记, 补不补已由官方名单 / 完整演员表定了
     extras = find_extra_costars(
         state.result.actors,
@@ -6359,6 +6388,8 @@ async def _supplement_costars(
             continue
         identity = _strongest_identity(found)
         confirmed_by = {site for verdict, sites in results if verdict == CostarIdentity.CONFIRMED for site in sites}
+        # (fork, Q563) 「她的作品别的来源也署她」的记号不是确认站, 单独带过去
+        confirmed_by |= {site for _, sites in results for site in sites if site == INDEPENDENT_WORKS}
         if identity is CostarIdentity.CONFIRMED and any(matcher.same(extra.actor.name, n) for n in other_cast):
             # (fork) 她也在同番号另一部片的名单里: 作品表只记番号, 证明不了列的是本片
             identity, confirmed_by = CostarIdentity.UNKNOWN, set()

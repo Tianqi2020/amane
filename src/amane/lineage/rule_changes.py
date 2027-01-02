@@ -928,6 +928,15 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         affected_only=True,
     ),
     RuleChange(
+        id="actor-q328-stranded-page",
+        title="两人同一站点编号的合并待审只要还有一页挂着就不撤回; 页面挂着而待审已撤的重刮后重新提",
+        effective_at=datetime(2027, 1, 2, 0, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
+    RuleChange(
         id="actor-q319-conflict-release",
         title="按官方名单冲突判的不是同一人, 不因一两个作品号重合放回",
         effective_at=datetime(2027, 1, 2, 2, 0, tzinfo=UTC),

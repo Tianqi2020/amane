@@ -14,7 +14,12 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from ... import failures, operator_context  # (fork, Q336)
 from ...aggregate.actor_identity import FILL_ONLY
 from ...aggregate.actor_merge import costar_pieces
-from ...aggregate.rescue import ESTABLISHED_MIN_FILMS, CostarReason
+from ...aggregate.rescue import (
+    ESTABLISHED_MIN_FILMS,
+    INDEPENDENT_WORKS,
+    NOT_ENOUGH_ALONE_GROUPS,
+    CostarReason,
+)
 from ...crawlers.actor.film_numbers import expand_listed_numbers  # (fork)
 from ...crawlers.cast_names import stored_cast_names  # (fork)
 from ...crawlers.parsing import NumberMatch, fold_number, number_match
@@ -1308,6 +1313,7 @@ class CostarsRepoMixin(RepositoryMixinBase):
         profiled: set[int] = set()
         established: set[int] = set()
         with_profile: set[int] = set()
+        independent: set[int] = set()  # (fork, Q563) 别的片的名单来自独立来源的
         async with self._session() as session:
             for batch in chunks(ids):
                 for rec in (
@@ -1329,8 +1335,11 @@ class CostarsRepoMixin(RepositoryMixinBase):
                     films = films.where(col(MetadataActor.metadata_id) != exclude_metadata_id)
                 counts: dict[int, int] = {}
                 for actor_id, sources in (await session.exec(films)).all():
-                    if str((sources or {}).get("actors", "")).split(",")[0].split(":", 1)[0] == NFO_SOURCE:
+                    primary = str((sources or {}).get("actors", "")).split(",")[0].split(":", 1)[0]
+                    if primary == NFO_SOURCE:
                         continue  # 名单是旧 NFO 并进来的: 不算网上来源列出的作品
+                    if primary and primary not in NOT_ENOUGH_ALONE_GROUPS:  # (fork, Q563)
+                        independent.add(actor_id)
                     counts[actor_id] = counts.get(actor_id, 0) + 1
                 profiled.update(i for i, n in counts.items() if n >= PROFILED_MIN_FILMS)
                 established.update(i for i, n in counts.items() if n >= ESTABLISHED_MIN_FILMS and i in with_profile)
@@ -1358,6 +1367,8 @@ class CostarsRepoMixin(RepositoryMixinBase):
                 verdict = "established" if next(iter(found)) in established else "profiled"
             else:
                 verdict = "unknown"
+            if verdict in ("established", "profiled") and next(iter(found)) in independent:  # (fork, Q563)
+                sites = sites | {INDEPENDENT_WORKS}
             out[name] = (verdict, sites)
         if exclude_metadata_id is not None:  # (fork) 拆开的两位同片: 单一来源不硬归, 要两个独立来源
             halves = await self._split_counterparts_on(exclude_metadata_id)

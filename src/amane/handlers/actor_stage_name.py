@@ -18,9 +18,17 @@ from dataclasses import dataclass
 import structlog
 
 from ..aggregate.actor_dup import is_short_kana, is_weak_name, profile_evidence
-from ..aggregate.actor_identity import FILL_ONLY, SiteStatus  # (fork)
+from ..aggregate.actor_identity import FILL_ONLY, RIVAL_PAGE, SiteStatus  # (fork)
 from ..aggregate.actor_identity_rules import has_real_profile
-from ..aggregate.actor_pair_settle import PageList, PairSide, common_names, pages_listing_both, settle_pair  # (fork)
+from ..aggregate.actor_pair_settle import (  # (fork)
+    PageList,
+    PairSide,
+    common_names,
+    pages_listing_both,
+    pages_sharing_id,
+    profiles_apart,
+    settle_pair,
+)
 from ..aggregate.actor_second_evidence import (
     PairCast,
     SecondEvidence,
@@ -542,6 +550,8 @@ class StageNameUpdater:
         same_page: Collection[str] = (),
     ) -> tuple[str | None, str | None]:
         """(fork) 按库里已有的材料看这一对是不是不构成同一人的证据 (``settle_pair``); 返回看 ``same_page`` 与不看它的两个结论."""
+        if why := profiles_apart((await self._held_pages(first), await self._held_pages(second))):  # (fork, Q569)
+            return why, why
         a, b = await self._pair_side(first, side_a), await self._pair_side(second, side_b)
         pair = (a.name, b.name)
         shared = [n for n in common_names(a, b) if await alias_is_shared(self._repo, n, ignore=pair)]
@@ -587,6 +597,22 @@ class StageNameUpdater:
         """(fork) ``pair_check`` 的 ``settled``, 按两个展示名查; 不是正好两位在库的演员时为 ``None``. 提待审的各处写之前先问这里."""
         ids = [a.id for a in await self._repo.get_actors_by_names(list(names)) if a.id is not None]
         return (await self.pair_check(ids[0], ids[1])).settled if len(ids) == 2 else None
+
+    async def shared_id_sites(self, names: Sequence[str]) -> list[str]:
+        """(fork, Q328) 两位在库的演员手里的快照给着同一个站点编号 (``pages_sharing_id``)、且一方那页因合并审核未结而挂起
+        (身份记录 ``held`` 带 ``RIVAL_PAGE``) 的站; 不是正好两位时为空. 因别的原因没用上的页 (已判给对方) 不算."""
+        actors = await self._repo.get_actors_by_names(list(names))
+        if len(actors) != 2:
+            return []
+        held = (await self._held_pages(actors[0]), await self._held_pages(actors[1]))
+        waiting = {
+            r.site
+            for a in actors
+            if a.id is not None
+            for r in await self._repo.list_actor_identity_records(a.id)
+            if r.status == SiteStatus.HELD and r.detail.get(RIVAL_PAGE)
+        }
+        return [site for site in pages_sharing_id(held) if site in waiting]
 
     async def second_evidence(self, first_id: int, second_id: int) -> SecondEvidence:
         """两个演员之间的第二条独立证据 (只读库里已存的快照, 不联网); 演员不存在时为空."""

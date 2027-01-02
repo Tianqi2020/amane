@@ -926,3 +926,30 @@ async def test_solo_credit_votes_outweigh_different_site_ids_but_not_different_d
     assert result.groups[0].outcome == ("auto_declined" if dmm_apart else "nothing")
     [review] = (await repo.list_facet_dedup_reviews())[0]
     assert review.status is (FacetDedupStatus.REJECTED if dmm_apart else FacetDedupStatus.PENDING)
+
+
+async def test_q561_similar_names_with_page_id_and_birthday_merge(repo: Repository, sources: SourcesStore) -> None:
+    """(fork, Q561, 用户 12-31) 名字相近的一对另有名字以外的证据 (同一资料页编号 + 同一生日): 自动合并并留依据."""
+    page = {"minnano": "https://www.minnano-av.com/actress9.html"}
+    a = await _actor(repo, "白石 美咲", ["E-1", "E-2"], provider_ids=page, birthday="1999-01-01")
+    b = await _actor(repo, "海野 美咲", ["F-1"], provider_ids=page, birthday="1999-01-01")
+    result = await _run(repo, sources, dry_run=False)
+    assert result.merged_groups == 1
+    assert await _exists(repo, a) and not await _exists(repo, b)
+    reviews, _ = await repo.list_facet_dedup_reviews()
+    [review] = reviews
+    assert review.status is FacetDedupStatus.AUTO_MERGED and "1999-01-01" in review.reason
+
+
+async def test_q562_alias_only_pair_queues_a_profile_lookup_before_waiting(
+    repo: Repository, sources: SourcesStore
+) -> None:
+    """(fork, Q562, 用户 12-31) 只靠别名对上、没有共同作品: 两人先排演员资料刮削补查, 待审里写明."""
+    b = await _actor(repo, "赤西涼", ["H-1"])
+    a = await _actor(repo, "川瀬さやか", ["G-1"], aliases=["赤西涼"])
+    result = await _run(repo, sources, dry_run=False)
+    assert result.pending_added == 1
+    queued = await repo.active_actor_ids()
+    assert {a, b} <= queued
+    [review] = (await repo.list_facet_dedup_reviews())[0]
+    assert "补查" in review.reason
