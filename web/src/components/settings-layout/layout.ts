@@ -534,7 +534,12 @@ export const SETTINGS_LAYOUT = [
       },
       {
         id: "media_server",
-        blocks: [{ section: "media_server", fields: ["carry_bif", "refresh_after_nfo", "playback_page_size"] }],
+        blocks: [
+          {
+            section: "media_server",
+            fields: ["carry_bif", "refresh_after_nfo", "playback_page_size"],
+          },
+        ],
       },
       {
         id: "cleanup",

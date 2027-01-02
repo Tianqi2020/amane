@@ -26,7 +26,9 @@ pytestmark = pytest.mark.asyncio(loop_scope="function")
 async def _setup(
     app: FastAPI, client: AsyncClient, repo: Repository, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[FakeCloud115, dict[str, str]]:
-    session = Session(cookies={"UID": "1"}, user_id="1", user_name="t", app=Cloud115LoginApp.TV, logged_in_at=datetime.now(UTC))
+    session = Session(
+        cookies={"UID": "1"}, user_id="1", user_name="t", app=Cloud115LoginApp.TV, logged_in_at=datetime.now(UTC)
+    )
     save_session(app.state.runtime.config.cold.data_dir, session)
     fake = FakeCloud115()
     monkeypatch.setattr(routes, "build_web_api", lambda *_, **__: fake)
