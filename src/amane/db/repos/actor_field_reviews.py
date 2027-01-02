@@ -617,6 +617,24 @@ def record_manual_ids(session: AsyncSession, actor: Actor, wanted: Mapping[str, 
         )
 
 
+async def _record_once(session: AsyncSession, fix: ActorCorrection) -> ActorCorrection:
+    """(fork, Q320) 同一位、同一项、同一原值的撤销记录还生效时不另写一条: 原记录换成这一次的批次与依据."""
+    stmt = select(ActorCorrection).where(
+        col(ActorCorrection.actor_id) == fix.actor_id,
+        col(ActorCorrection.kind) == fix.kind,
+        col(ActorCorrection.target) == fix.target,
+        col(ActorCorrection.reverted_at).is_(None),
+    )
+    for row in (await session.exec(stmt)).all():
+        if row.old_value == fix.old_value and row.old_position == fix.old_position:
+            row.batch_id, row.new_value, row.applied_by = fix.batch_id, fix.new_value, fix.applied_by
+            row.reason, row.evidence = fix.reason, {**(row.evidence or {}), **(fix.evidence or {})}
+            session.add(row)
+            return row
+    session.add(fix)
+    return fix
+
+
 async def apply_corrections_in_session(
     session: AsyncSession, batch_id: str, drafts: Sequence[ActorCorrectionDraft], *, applied_by: str
 ) -> ActorCorrectionResult:
@@ -655,7 +673,7 @@ async def apply_corrections_in_session(
                 evidence=draft.evidence,
                 applied_by=applied_by,
             )
-            session.add(alias_fix)
+            alias_fix = await _record_once(session, alias_fix)
             await session.delete(row)
             await session.flush()
             # (审查第 3 轮) 这个名字少了一位持有者, 可能不再是「多人共用」: 页面标题列着它的人, 与别人的艺名配对要重看
@@ -682,7 +700,7 @@ async def apply_corrections_in_session(
                 evidence=draft.evidence,
                 applied_by=applied_by,
             )
-            session.add(id_fix)
+            id_fix = await _record_once(session, id_fix)
             await session.flush()
             if id_fix.id is not None:
                 result.ids.append(id_fix.id)
@@ -713,7 +731,7 @@ async def apply_corrections_in_session(
                 evidence=draft.evidence,
                 applied_by=applied_by,
             )
-            session.add(url_fix)
+            url_fix = await _record_once(session, url_fix)
             await session.flush()
             if url_fix.id is not None:
                 result.ids.append(url_fix.id)
@@ -744,7 +762,7 @@ async def apply_corrections_in_session(
                 evidence=draft.evidence,
                 applied_by=applied_by,
             )
-            session.add(correction)
+            correction = await _record_once(session, correction)
             await session.flush()
             if correction.id is not None:
                 result.ids.append(correction.id)

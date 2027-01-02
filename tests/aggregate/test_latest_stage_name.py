@@ -10,9 +10,12 @@ from amane.aggregate.film_name_credits import NameCredit
 from amane.aggregate.latest_stage_name import (
     SOUGOUWIKI_BASIS,
     CurrentName,
+    _is_role_name,
     decide_current_name,
+    name_usage,
     settle_current_name,
 )
+from amane.aggregate.reissue_works import WorkIndex, WorkRecord
 from amane.crawlers.actor import ActorMetadata
 
 CREDIT = "avbase 最新原创作品 NEW-001 (2025-12-27) 的署名"
@@ -602,3 +605,121 @@ def test_a_name_both_updated_sites_agree_on_is_not_held_back() -> None:
     avbase = snapshots["avbase"].model_copy(update={"name": "架空再", "aliases": ["架空旧", "架空新"]})
     decided = settle_current_name({**snapshots, "avbase": avbase}, None, "架空新")
     assert decided is not None and decided.name == "架空再"
+
+
+@pytest.mark.parametrize(
+    ("short", "old", "later", "held"),
+    [
+        pytest.param("ERIKA", "2019-01-10", "2025-04-11", True, id="现名之后署罗马字短名"),
+        pytest.param("みやむ", "2019-01-10", "2025-04-11", True, id="现名之后署只有名的短假名"),
+        pytest.param("ERIKA", "2025-06-01", "2025-04-11", False, id="短名比现名早: 不提"),
+        pytest.param("ゆら", "2019-01-10", "2025-04-11", False, id="短名是现名的一部分: 不提"),
+    ],
+)
+def test_newer_short_name_is_not_dropped_silently(short: str, old: str, later: str, held: bool) -> None:
+    avbase = ActorMetadata(name="最上ゆら", solo_credits={"最上ゆら": [[old, "ZZA-001"]], short: [[later, "ZZB-002"]]})
+    snapshots = {"avbase": avbase, "minnano": ActorMetadata(name="最上ゆら", aliases=[short])}
+    decided = settle_current_name(snapshots, None, "最上ゆら")
+    doubted = decided is not None and bool(decided.doubt)
+    assert doubted is held
+    if held:
+        assert decided is not None
+        assert (decided.name, decided.other) == ("最上ゆら", short)
+
+
+@pytest.mark.parametrize(
+    ("numbers", "main_new", "main_old", "backed"),
+    [
+        (["AAA-001"], [], [], False),  # 只在一个片商用过 (955)
+        (["AAA-001"], ["minnano"], [], True),  # 一个片商的作品署名加一个资料站主名, 两个独立来源
+        (["AAA-001"], ["gfriends"], [], False),  # 图片源不算
+        (["AAA-001", "BBB-001"], ["minnano"], [], True),
+        (["AAA-001"], ["minnano", "javdb"], [], True),  # 两个独立站的主名
+        (["AAA-001", "BBB-001"], [], ["minnano", "javdb"], True),  # 两个片商用过就够
+    ],
+)
+def test_a_new_name_needs_a_second_independent_source(
+    numbers: list[str], main_new: list[str], main_old: list[str], backed: bool
+) -> None:
+    """(fork) 换主名要两个独立来源."""
+    from amane.aggregate.latest_stage_name import second_source_missing  # 函数内导入: 别的用例在修前代码上也能跑
+
+    credits = {"架空新": [["2026-01-01", number] for number in numbers]}
+    snapshots = {"avbase": ActorMetadata(name="架空旧", solo_credits=credits)}
+    for site in main_new:
+        snapshots[site] = ActorMetadata(name="架空新")
+    for site in main_old:
+        snapshots[site] = ActorMetadata(name="架空旧", aliases=["架空新"])
+    found = second_source_missing("架空新", "架空旧", snapshots, None)
+    assert (found is None) is backed
+
+
+def test_a_fill_only_page_does_not_back_a_new_name() -> None:
+    from amane.aggregate.latest_stage_name import second_source_missing  # 函数内导入: 别的用例在修前代码上也能跑
+
+    credits = {"架空新": [["2026-01-01", "AAA-001"]]}
+    snapshots = {
+        "avbase": ActorMetadata(name="架空旧", solo_credits=credits),
+        "minnano": ActorMetadata(name="架空新"),
+    }
+    assert second_source_missing("架空新", "架空旧", snapshots, None, fill_only={"minnano"}) is not None
+
+
+def test_a_name_in_the_old_nfo_is_not_a_second_source() -> None:
+    """(fork, 用户 12-19) 旧 NFO 里的名字不算来源、不计数、不当第二来源."""
+    from amane.aggregate.latest_stage_name import second_source_missing
+
+    snapshots = {
+        "avbase": ActorMetadata(name="架空旧", solo_credits={"架空新": [["2026-01-01", "AAA-001"]]}),
+        "local_nfo": ActorMetadata(name="架空新"),
+    }
+    assert second_source_missing("架空新", "架空旧", snapshots, None) is not None
+
+
+def test_the_old_nfo_does_not_veto_a_name_other_sources_give() -> None:
+    """(fork, 用户 12-19) 旧 NFO 简介写的改名不能否掉别的来源给的名字 (那也是拿它当依据)."""
+    from amane.aggregate.latest_stage_name import rename_unsupported
+
+    snapshots = {
+        "avbase": ActorMetadata(name="架空旧", solo_credits={"架空新": [["2026-01-01", "AAA-001"]]}),
+        "minnano": ActorMetadata(name="架空新"),
+        "local_nfo": ActorMetadata(name="架空旧", overview="架空新は後に「架空旧」に改名"),
+    }
+    assert rename_unsupported("架空新", "架空旧", snapshots, None, works_index=WorkIndex()) is None
+
+
+def test_a_name_used_earlier_is_not_taken_however_many_makers_reuse_it() -> None:
+    """(fork) 834: 新名在现名之前就用过, 两家片商重新署它也不自动改."""
+    credits = {
+        "架空新": [["2018-01-01", "AAA-001"], ["2026-01-01", "BBB-002"], ["2026-02-01", "CCC-003"]],
+        "架空旧": [["2020-01-01", "DDD-004"]],
+    }
+    snapshots = {
+        "avbase": ActorMetadata(name="架空旧", solo_credits=credits),
+        "minnano": ActorMetadata(name="架空旧", aliases=["架空新"]),
+    }
+    decided = settle_current_name(snapshots, None, "架空旧", works_index=WorkIndex())
+    assert decided is not None and (decided.name, decided.other) == ("架空旧", "架空新")
+    assert decided.doubt
+
+
+def test_a_staff_name_behind_a_year_mark_is_still_a_role_name() -> None:
+    """(fork) 2900: 「部」与人名之间夹着「中途1年目」."""
+    assert _is_role_name("架空優利", "SOD性科学ラボ 営業部 中途1年目 架空優利")
+    assert not _is_role_name("架空優利", "部活の後輩 架空優利")
+
+
+def test_compilation_packs_do_not_count_as_the_latest_use() -> None:
+    """(fork) 合辑、旧素材再编辑的署名不参与「谁是最新的名字」."""
+    snapshots = {
+        "avbase": ActorMetadata(name="架空旧", solo_credits={"架空旧": [["2026-01-01", "AAA-001"]]}),
+        "minnano": ActorMetadata(name="架空旧", aliases=["架空新"]),
+    }
+    credits = {"架空新": [["2026-02-01", "BBB-001"]]}
+    snapshots["javdb"] = ActorMetadata(name="架空旧", solo_credits=credits)
+    snapshots["avbase"] = snapshots["avbase"].model_copy(
+        update={"solo_credits": {**snapshots["avbase"].solo_credits, **credits}}
+    )
+    index = WorkIndex([WorkRecord("BBB-001", title="【お得パック】架空新")])
+    names = [p.name for p in name_usage(snapshots, None, "架空旧", works_index=index)]
+    assert names == ["架空旧"]

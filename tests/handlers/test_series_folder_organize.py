@@ -120,14 +120,10 @@ async def test_mismatch_holds_file(repo: Repository, resource_store: ResourceSto
 @pytest.mark.parametrize(
     ("folder", "meta"),
     [
-        ("片商X", {"studio": "片商X", "series": "别的系列"}),
-        ("发行Y", {"publisher": "发行Y", "series": "别的系列"}),
-        ("(自定义)合集", {"series": "别的系列"}),
-        ("（自定义）合集", {"series": "别的系列"}),
         ("系列A", {"series": "系列A"}),
     ],
 )
-async def test_consistent_or_exempt_organizes(
+async def test_consistent_organizes(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path, folder: str, meta: dict[str, str | None]
 ) -> None:
     lib_id, _, media_id, _ = await _setup(
@@ -206,12 +202,12 @@ async def test_not_series_layout_organizes(repo: Repository, resource_store: Res
 @pytest.mark.asyncio(loop_scope="function")
 @pytest.mark.parametrize(
     ("folder", "studio"),
-    [("Unknown", None), ("unknown", None), ("S1", "S1")],
+    [("Unknown", None), ("unknown", None), ("Unknown", "S1")],
 )
 async def test_empty_series_passes(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path, folder: str, studio: str | None
 ) -> None:
-    """系列为空: 模板回退值 Unknown 与制作商都算一致."""
+    """系列为空: 只有模板回退值 Unknown 算一致 (清单 R-95: 和制作商一样的不放行)."""
     lib_id, _, media_id, _ = await _setup(repo, tmp_path, folder=folder, studio=studio)
     result = await _run(repo, resource_store, lib_id, media_id)
     assert (result.organized, result.conflicted) == (1, 0)
@@ -242,3 +238,45 @@ async def test_empty_series_accept_new_flow(repo: Repository, resource_store: Re
     assert (result.organized, result.conflicted) == (0, 1)
     held = await repo.get_series_folder_review_by_media(media_id)
     assert held is not None and held.status is SeriesFolderReviewStatus.PENDING
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    ("folder", "meta"),
+    [
+        ("片商X", {"studio": "片商X", "series": "别的系列"}),
+        ("发行Y", {"publisher": "发行Y", "series": "别的系列"}),
+    ],
+)
+async def test_maker_names_are_held(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, folder: str, meta: dict[str, str]
+) -> None:
+    """(fork, Q584 / 清单 R-95) 只和系列字段比."""
+    lib_id, _, media_id, _ = await _setup(
+        repo,
+        tmp_path,
+        folder=folder,
+        series=meta.get("series"),
+        studio=meta.get("studio"),
+        publisher=meta.get("publisher"),
+    )
+    result = await _run(repo, resource_store, lib_id, media_id)
+    assert (result.organized, result.conflicted) == (0, 1)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(("folder", "series"), [("(自定义)合集", "别的系列"), ("（自定义）合集", None)])
+async def test_custom_folder_is_not_compared_and_films_follow_their_series(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, folder: str, series: str | None
+) -> None:
+    """(fork, 清单 R-95) 「(自定义)」文件夹不比不拦; 里面的片照自己的系列字段整理, 没有系列的按单集片 (模板不带系列)."""
+    lib_id, _, media_id, video = await _setup(repo, tmp_path, folder=folder, series=series)
+    if series:
+        await repo.update_library(lib_id, video_template="{series}/{number}/{number}.{ext}")
+    result = await _run(repo, resource_store, lib_id, media_id)
+    assert (result.organized, result.conflicted, result.failed) == (1, 0, 0)
+    moved = Path((await _media(repo, media_id)).path)
+    root = tmp_path / "lib"
+    assert moved.parent == (root / series / NUMBER if series else root / NUMBER)
+    assert not video.exists()
+    assert await repo.get_series_folder_review_by_media(media_id) is None

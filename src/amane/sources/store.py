@@ -884,23 +884,30 @@ class SourcesStore:
         return missed
 
     async def _movie_rows(
-        self, column: str, values: Sequence[Any]
+        self,
+        column: str,
+        values: Sequence[Any],
+        owners: Mapping[int, str] | None = None,
     ) -> list[tuple[Any, Any, str, tuple[str, int], bytes, str, str]]:
-        """``column`` (``metadata_id`` / ``subject_key``) 在 ``values`` 里的影片当前快照: ``(值, metadata_id, 站点键, (抓取时间, id), 正文, 详情页网址, 写入来源)``."""
+        """``column`` (``metadata_id`` / ``subject_key``) 在 ``values`` 里的影片当前快照: ``(值, metadata_id, 站点键, (抓取时间, id), 正文, 详情页网址, 写入来源)``.
+
+        (fork, Q544) ``owners`` (``metadata_id`` -> 番号): 按 ``metadata_id`` 认归属时番号也要对得上. 影片编号会复用 (删掉最大号的片后新片拿到同一编号),
+        不核对的话新片读到旧片的快照."""
         out: list[tuple[Any, Any, str, tuple[str, int], bytes, str, str]] = []
         conn = await self.connection()
         for start in range(0, len(values), 500):
             chunk = list(values[start : start + 500])
             marks = ",".join("?" * len(chunk))
             async with conn.execute(
-                f"SELECT id, {column}, metadata_id, site_key, fetched_at, payload, detail_url, source FROM {SNAPSHOTS} "
+                f"SELECT id, {column}, metadata_id, site_key, fetched_at, payload, detail_url, source, subject_key FROM {SNAPSHOTS} "
                 f"WHERE subject_kind = 'movie' AND superseded_by IS NULL AND {column} IN ({marks})",
                 chunk,
             ) as cur:
                 rows = await cur.fetchall()
             out.extend(
                 (v, mid, str(site), (str(at), int(rid)), blob, str(url or ""), str(source or ""))
-                for rid, v, mid, site, at, blob, url, source in rows
+                for rid, v, mid, site, at, blob, url, source, key in rows
+                if owners is None or str(key).upper() == owners[int(v)].upper()
             )
         return out
 
@@ -912,7 +919,8 @@ class SourcesStore:
         conn = await self.connection()
         queries: list[tuple[str, list[Any]]] = []
         if metadata_id is not None:
-            queries.append(("metadata_id = ?", [metadata_id]))
+            # (fork, Q544) 番号也要对得上: 编号会复用
+            queries.append(("metadata_id = ? AND upper(subject_key) = ?", [metadata_id, number.upper()]))
         if by_number:
             numbers = list(dict.fromkeys([number, number.upper()]))
             marks = ",".join("?" * len(numbers))
@@ -974,7 +982,9 @@ class SourcesStore:
                 latest[site] = (rank, blob, source)
 
         if metadata_id is not None:
-            for _, _, site, order, blob, url, source in await self._movie_rows("metadata_id", [metadata_id]):
+            for _, _, site, order, blob, url, source in await self._movie_rows(
+                "metadata_id", [metadata_id], owners={metadata_id: number}
+            ):
                 offer(site, order, blob, url, source)
         if by_number:
             for _, mid, site, order, blob, url, source in await self._movie_rows(
@@ -1029,7 +1039,9 @@ class SourcesStore:
             if (film, site) not in latest or order > latest[film, site][0]:
                 latest[film, site] = (order, blob)
 
-        for film, _, site, order, blob, _url, _source in await self._movie_rows("metadata_id", sorted(films)):
+        for film, _, site, order, blob, _url, _source in await self._movie_rows(
+            "metadata_id", sorted(films), owners=films
+        ):
             offer(int(film), site, order, blob)
         by_number: dict[str, list[int]] = {}
         for film, number in films.items():

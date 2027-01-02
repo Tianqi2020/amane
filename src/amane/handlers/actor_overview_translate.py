@@ -52,6 +52,7 @@ from ..llm.translator import (
     only_names_have_kana,
     translating_for,
 )
+from ..parsing.bio_template import rename_chain_only
 from ..parsing.bio_text import intro_tagline
 from ..utils import zhconv
 from ..utils.language import has_han, has_kana, is_romanized, needs_llm_translation
@@ -427,6 +428,8 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
         if source.kind == "manual":
             # 用户手写并加锁的文字不翻译 (锁只防重刮覆盖原文, 不挡翻译; 手写的是例外), 记为 skipped 不再算待翻译.
             record.source_lang = source.lang
+        elif rename_chain_only(source.text):  # (fork, Q330) 只有专名的改名记录: 照原文显示, 记 skipped 不再算待翻译
+            record.source_lang = lang
         elif lang is None or lang == "zh" or _TARGET_LANG_CODE.get(target) == lang:
             self._finish_without_llm(record, source.text, lang, target)
             if lang == "zh" and target in _ZH_LOCALE:

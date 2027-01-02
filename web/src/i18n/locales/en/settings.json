@@ -1925,7 +1925,7 @@
       },
       "series_folder_check": {
         "label": "Check series folder",
-        "description": "Before organizing, check the \"series folder\\number folder\" path: if the folder name matches none of the series, studio or publisher, hold the file and send it to the To review page. Folders starting with \"(自定义)\" are skipped"
+        "description": "Before organizing, check the \"series folder\\number folder\" layout: hold the file for review when the folder name does not match the series"
       },
       "duplicate_check": {
         "label": "Check duplicates",

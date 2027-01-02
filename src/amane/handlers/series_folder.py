@@ -28,18 +28,11 @@ def folder_name_for(metadata: Metadata) -> str | None:
 
 
 def _alias_matches(folder: str, metadata: Metadata, rules: RulesByKind) -> bool:
-    """文件夹名经分类的别名规则解析后与条目当前值一致 (合并或改名前的旧写法)."""
-    for kind, value in (
-        (FacetKind.SERIES, metadata.series),
-        (FacetKind.STUDIO, metadata.studio),
-        (FacetKind.PUBLISHER, metadata.publisher),
-    ):
-        if not value:
-            continue
-        target = resolve_name(folder, rules.get(kind, {}))
-        if target is not None and target != folder and folder_matches(target, [value]):
-            return True
-    return False
+    """文件夹名经系列的别名规则解析后与条目当前系列一致 (合并或改名前的旧写法)."""
+    if not metadata.series:
+        return False
+    target = resolve_name(folder, rules.get(FacetKind.SERIES, {}))
+    return target is not None and target != folder and folder_matches(target, [metadata.series])
 
 
 def mismatched_folder(
@@ -47,13 +40,14 @@ def mismatched_folder(
 ) -> str | None:
     """不一致时返回系列文件夹名; 不适用校验 / 豁免 / 一致时返回 None. 不看已批准的记录.
 
+    (fork, Q584 / 清单 R-95) 只和系列字段比: 文件夹名和片商、发行商一样的不放行; 「(自定义)」开头的不比不拦.
     系列为空时, 整理模板会把系列写成 ``UNKNOWN_FIELD``, 同名文件夹也算一致.
     ``rules`` 是以文件夹名为候选读出的分类规则 (见 ``current_mismatched_folder``): 文件夹名是旧写法而规则已把它指向当前值也算一致.
     """
     folder = series_folder_of(video, metadata.number, library_root)
     if folder is None or is_exempt_folder(folder):
         return None
-    candidates = [metadata.series, metadata.studio, metadata.publisher]
+    candidates = [metadata.series]
     if not (metadata.series or "").strip():
         candidates.append(UNKNOWN_FIELD)
     if folder_matches(folder, candidates):
@@ -70,9 +64,7 @@ async def current_mismatched_folder(
     folder = series_folder_of(video, metadata.number, library_root)
     if folder is None or is_exempt_folder(folder):
         return None
-    rules = await repo.load_rules_for_names(
-        {FacetKind.SERIES: [folder], FacetKind.STUDIO: [folder], FacetKind.PUBLISHER: [folder]}
-    )
+    rules = await repo.load_rules_for_names({FacetKind.SERIES: [folder]})
     return mismatched_folder(video, metadata, library_root, rules)
 
 

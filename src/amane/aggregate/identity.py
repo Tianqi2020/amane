@@ -1906,7 +1906,9 @@ def _judge_with_witness(
         plain.witness = report
         return plain
     opposing = {v.site for v in plan.opp}
-    if all(v.site in opposing or v.site in plain.excluded for v in views):  # (fork, Q591) 支持方为空
+    # (fork, Q591 / Q621) 支持方为空: 有「比不出」的中立站也一样; 用户放行过的站算支持方
+    unsupported = report.decision is WitnessDecision.USER and not plan.sup and not released_sites(views, witness)
+    if unsupported or all(v.site in opposing or v.site in plain.excluded for v in views):
         for v in plan.opp:
             plain.disputed[v.site] = dispute_by_witness(v, witness)
         plain.witness = dataclasses.replace(report, decision=WitnessDecision.UNMATCHED, supporting=[])

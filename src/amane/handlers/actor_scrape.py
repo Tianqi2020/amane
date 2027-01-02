@@ -2022,21 +2022,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             for vote in resolution.votes.values()
             if vote.alt_years and not vote.conflict
         )
-        drafts.extend(  # (fork) 表决有胜者 (同档按独立来源多数) 但少数来源差得太多: 多数已定, 落败值记成已结案 (有依据, 可在审核页改判), 不进待审 (用户 12-19)
-            ActorFieldReviewDraft(
-                field=vote.field,
-                kind=ActorFieldReviewKind.CONFLICT,
-                candidates={value: [str(s) for s in sites] for value, sites in vote.candidates.items()},
-                kept_value=_scalar_of(vote.winner),
-                reason=f"同档来源按独立来源多数取值: 采用 {vote.winner} ({vote.winner_site}); 落败的值 "
-                + "、".join(
-                    f"{v} ({'/'.join(str(s) for s in sites)})"
-                    for v, sites in vote.candidates.items()
-                    if v != vote.winner
-                )
-                + (f"; 另一个年份: {_alt_years_text(vote)}" if vote.alt_years else ""),
-                resolution=AUTO_MAJORITY,
-            )
+        drafts.extend(  # (fork) 表决有胜者 (同档按独立来源多数) 但少数来源差得太多
+            _minority_draft(vote, self._config.actor_scraping.height_review_gap_cm)
             for vote in minority_conflicts(
                 resolution,
                 self._config.actor_scraping.birthday_source_tiers,
@@ -2092,7 +2079,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                     status=resolution.status[site].value if site in resolution.status else "",
                     common_films=assessment.common,
                     listed_films=assessment.listed,
-                    reason=resolution.reasons.get(site) or assessment.reason,
+                    reason=_record_reason(resolution, site, assessment.reason),
                     detail=dict(assessment.detail),
                     snapshot_fetched_at=snapshot_times.get(site),
                 )
@@ -2840,6 +2827,29 @@ def _alt_years_text(vote: FieldVote) -> str:
     return "; ".join(f"{v} ({'、'.join(str(x) for x in sites)})" for v, sites in vote.alt_years)
 
 
+def _minority_draft(vote: FieldVote, height_gap: int) -> ActorFieldReviewDraft:
+    """(fork) 值照多数取. 生日: 多数已定, 落败值记成已结案 (有依据, 可在审核页改判), 不进待审 (用户 12-19).
+    身高差到门槛的进待审 (清单 B-18, Q587): 指纹带门槛记号, 此前按多数结掉的同一组候选重开, 用户结过的不动."""
+    dissent = "、".join(
+        f"{v} ({'/'.join(str(s) for s in sites)})" for v, sites in vote.candidates.items() if v != vote.winner
+    )
+    if vote.field == "height":
+        reason = f"按多数取 {vote.winner} ({vote.winner_site}), 但别的来源给出的身高差 {height_gap} 厘米以上: {dissent}"
+    else:
+        reason = f"同档来源按独立来源多数取值: 采用 {vote.winner} ({vote.winner_site}); 落败的值 {dissent}" + (
+            f"; 另一个年份: {_alt_years_text(vote)}" if vote.alt_years else ""
+        )
+    return ActorFieldReviewDraft(
+        field=vote.field,
+        kind=ActorFieldReviewKind.CONFLICT,
+        candidates={value: [str(s) for s in sites] for value, sites in vote.candidates.items()},
+        kept_value=_scalar_of(vote.winner),
+        reason=reason,
+        resolution=None if vote.field == "height" else AUTO_MAJORITY,
+        evidence_digest="gap" if vote.field == "height" else "",
+    )
+
+
 def _one_draft_per_field(drafts: Sequence[ActorFieldReviewDraft]) -> list[ActorFieldReviewDraft]:
     """同一个字段只留一条草稿 (``actor_field_reviews`` 每个演员每个字段一行, 唯一约束): 需要人审的 (没有 ``resolution``) 压过程序已结案的,
     同类的合成一条, 理由并在一起; 来源是 ``source:`` 的各站互不相同, 原样保留."""
@@ -2862,6 +2872,13 @@ def _closed(draft: ActorFieldReviewDraft, resolution: Resolution) -> ActorFieldR
         return draft
     code, reason, digest = found
     return replace(draft, reason=reason, resolution=code, evidence_digest=digest)
+
+
+def _record_reason(resolution: Resolution, site: str, fallback: str) -> str:
+    """(fork, Q320) 身份记录的理由: 按规则结了案的来源写结案的理由, 不再留着「请人核对」."""
+    if (found := resolution.closures.get(site)) is not None:
+        return found[1].replace(", 请人核对", "")
+    return resolution.reasons.get(site) or fallback
 
 
 def _stated_dissent(

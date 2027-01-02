@@ -239,6 +239,8 @@ class AggregateResult:
     """名单之外的非男共演的处置 (``rescue.costar_entry``): ``name`` / ``status`` (已补入 / 待审) / ``reason`` / ``sources`` / ``groups`` / ``written``."""
     agreed_cast: list[list[str]] = field(default_factory=list)
     """(fork) 两个独立站点组一致的完整演员表 (非男, 各一份; ``costar_gate``)."""
+    remaster_dropped: list[str] = field(default_factory=list)
+    """(fork, Q559) 文件不是重制版时, 链接和站内编号被去掉的重制版快照键: 重算据此知道少掉它们是有意的."""
     cast_evidence: dict[str, CastEvidence] = field(default_factory=dict)
     """(fork, Q336) 名字 → 各来源与资料页里列了她的证据 (``cast_evidence.build_cast_evidence``); 只用于演员表改动的依据记录, 不影响取值."""
     stills_context: StillsContext | None = None  # (fork) 下架片剧照兜底

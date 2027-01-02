@@ -31,6 +31,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlmodel.sql.expression import SelectOfScalar
 
 from ... import task_issues  # (fork)
+from ...aggregate.actor_identity import FILL_ONLY  # (fork)
 from ...lineage.guard import detached_scope  # (fork)
 from ...operator_context import UNATTENDED, UnattendedRefused, current_consent, current_operator  # (fork)
 from ...parsing.placeholder import is_placeholder
@@ -38,7 +39,8 @@ from ...task_warnings import RESULT_KEY as WARNINGS_KEY  # (fork)
 from ...transient import RESULT_KEY as TRANSIENT_KEY  # (fork)
 from ...undo import BATCH_SIZE, new_batch, staged  # (fork)
 from ...utils.language import is_romanized  # (fork)
-from ..actor_lookup import CREATED_ACTORS_KEY, IDENTITY_RECHECK_KEY, RELINK_NAMES_KEY
+from ...utils.name_key import match_key  # (fork)
+from ..actor_lookup import CAST_CREDITS_KEY, CREATED_ACTORS_KEY, IDENTITY_RECHECK_KEY, RELINK_NAMES_KEY
 from ..actor_recheck import PARTNER_RECHECK_KEY, PartnerRecheck
 from ..models import (
     RESULT_RETRIED_BY_KEY,
@@ -46,6 +48,7 @@ from ..models import (
     ActorIdentityRecord,
     MediaFile,
     Metadata,
+    MetadataActor,
     SortOrder,
     Task,
     TaskGroup,
@@ -1202,6 +1205,9 @@ class TasksRepoMixin(RepositoryMixinBase):
         created = session.info.pop(CREATED_ACTORS_KEY, None)
         gate = self._actor_scrape_gate
         recheck = session.info.pop(IDENTITY_RECHECK_KEY, None)
+        credits = session.info.pop(CAST_CREDITS_KEY, None)  # (fork, Q601)
+        if credits and gate is not None and gate():
+            await self._enqueue_credit_rechecks(session, credits)
         if recheck and gate is not None and gate():
             await self._enqueue_identity_rechecks(session, {int(i) for i in recheck} - {int(i) for i in created or ()})
         if not created or gate is None or not gate():
@@ -1303,8 +1309,35 @@ class TasksRepoMixin(RepositoryMixinBase):
                 skipped=len(unsettled) - len(pending),
                 enqueued=len(pending),
             )
-        if not pending:
-            return
+        if pending:
+            await self._enqueue_offline_actor_scrapes(session, pending)
+
+    async def _enqueue_credit_rechecks(self, session: AsyncSession, credits: Mapping[int, set[str]]) -> None:
+        """(fork, Q601) 影片的网上出演名单多出名字 (``credits``: 影片 -> 名字) 时, 挂在这部片上、有只填空或身份没定的站、
+        而新名字正是那一页写着的名字 (展示名除外: 它本来就对得上) 的演员, 排离线复核. 影片侧佐证变了, 快照没变, 不看输入指纹."""
+        pending: list[int] = []
+        for metadata_id, names in credits.items():
+            new = {key for name in names if (key := match_key(name))}
+            rows = await session.exec(
+                select(ActorIdentityRecord, Actor)
+                .join(Actor, col(Actor.id) == col(ActorIdentityRecord.actor_id))
+                .join(MetadataActor, col(MetadataActor.actor_id) == col(ActorIdentityRecord.actor_id))
+                .where(col(MetadataActor.metadata_id) == metadata_id)
+            )
+            for record, actor in rows.all():
+                if record.status not in UNSETTLED_IDENTITY_STATUSES and not (record.detail or {}).get(FILL_ONLY):
+                    continue
+                page = (actor.raw or {}).get(record.site)
+                if not isinstance(page, Mapping):
+                    continue
+                written = [page.get("name"), page.get("current_name"), *(page.get("aliases") or ())]
+                if new & ({match_key(n) for n in written if isinstance(n, str)} - {match_key(actor.name), ""}):
+                    pending.append(record.actor_id)
+        if pending:
+            await self._enqueue_offline_actor_scrapes(session, pending)
+
+    async def _enqueue_offline_actor_scrapes(self, session: AsyncSession, actor_ids: Collection[int]) -> None:
+        pending = sorted(set(actor_ids))
         group = await _resolve_group_id(session, None)
         await _insert_tasks(
             session,
@@ -1316,11 +1349,11 @@ class TasksRepoMixin(RepositoryMixinBase):
                     None,
                     group,
                 )
-                for i in sorted(pending)
+                for i in pending
             ],
         )
         session.info.setdefault(ENQUEUED_GROUPS_KEY, set()).add(group)
-        logger.info("actor identity recheck enqueued (offline)", actor_ids=sorted(pending))
+        logger.info("actor identity recheck enqueued (offline)", actor_ids=pending)
 
     def _notify_groups(self, group_ids: Iterable[int | None]) -> None:
         """分组计数变了: 交给推送节流合并 (由运行时挂接; 没挂接时无操作)."""

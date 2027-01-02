@@ -199,6 +199,22 @@ async def test_copying_sites_do_not_outvote_an_independent_source(repo: Reposito
     assert review.kept_value == "1993-11-11" and "1990-02-02" in review.candidates
 
 
+async def test_outvoted_height_ten_cm_away_goes_to_review(repo: Repository) -> None:
+    """(fork, Q587) 值照多数取, 但落败的身高差 10 厘米以上: 进待审 (清单 B-18), 不记成已结案."""
+    actor_id = await _actor_with_films(repo, "Alice", ["AAA-001"])
+    pages = {
+        SiteName.MINNANO: ActorMetadata(name="Alice", height=158),
+        SiteName.AV_LEAGUE: ActorMetadata(name="Alice", height=158),
+        SiteName.JAVDB: ActorMetadata(name="Alice", height=170),
+    }
+    await _scrape(repo, actor_id, pages)
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None and actor.height == 158
+    (review,) = await repo.list_actor_field_reviews(actor_id=actor_id)
+    assert (review.field, review.status, review.resolution) == ("height", ActorFieldReviewStatus.PENDING, None)
+    assert set(review.candidates) == {"158", "170"}
+
+
 async def test_body_data_tie_is_adopted_by_source_order_and_recorded_resolved(repo: Repository) -> None:
     """身体数据票数相同: 不进待审, 按资料来源顺序采用优先站的值, 记一行已结案 (auto_priority) 保留各方候选; 生日平票同样按来源顺序 (Q207)."""
     actor_id = await _actor_with_films(repo, "Alice", ["AAA-001"])
