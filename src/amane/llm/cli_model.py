@@ -8,6 +8,7 @@ from pydantic_ai.exceptions import ContentFilterError, ModelHTTPError
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, SystemPromptPart, TextPart, UserPromptPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
+from . import offline
 from .claude_cli import ClaudeCliClient
 from .fallback import FailureCause, classify_cli_failure
 
@@ -43,6 +44,7 @@ def cli_translate_model(client: ClaudeCliClient, model: str) -> FunctionModel:
         parts = [part for message in messages if isinstance(message, ModelRequest) for part in message.parts]
         system = "\n".join(p.content for p in parts if isinstance(p, SystemPromptPart))
         user = "\n".join(str(p.content) for p in parts if isinstance(p, UserPromptPart))
+        offline.check("translate:cli")  # (fork) 离线重算的模型闸门
         answer = await client.ask_answer("translate", system, user, model=model)
         if answer.text is None:
             _raise(answer.failure, model)

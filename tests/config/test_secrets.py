@@ -47,6 +47,7 @@ NOT_SECRET_PATHS: frozenset[str] = frozenset(
     {
         "agent.model",
         "cloud115.read_retry_waits",  # (fork, Q576) 重发等待的秒数列表
+        "llm.cli_model",  # (fork, Q586) Claude 订阅翻译的型号名, 不是凭据
         "llm.fallback_model",  # (fork) 备用型号名
         "nfo_import.fallback_model",  # (fork) 同上
         "unmask.fallback_model",  # (fork) 打码还原备用型号名
