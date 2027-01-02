@@ -135,7 +135,10 @@ from ..net.proxy_pool import ExitHealth  # (fork) 代理池
 from ..net.rate_headers import RATE_HEADERS_KEY, RateHeaderTracker, apply_rate_settings  # (fork) 按响应头限速
 from ..net.site_session import SessionStore, SettingsChanged
 from ..net.surfshark_exits import build_exit_router  # (fork) 代理池与 Surfshark 节点
-from ..observability import get_task_id  # (fork)
+from ..observability import (
+    get_task_id,  # (fork)
+    note_interrupted,
+)
 from ..observability.logging import apply_debug_modules
 from ..playback import PlaybackFactory, PlaybackState
 from ..plugins.manager import PluginManager
@@ -1283,9 +1286,12 @@ class AppRuntime:
             if self.review_retry is not None:
                 await self.review_retry.aclose()
             # 刮削类放回队列, 下次启动自动重跑 (uvicorn --reload 的重载也走这里); 其余标失败.
+            swept: list[tuple[int, bool]] = []  # (fork, Q491)
+            stopped = "Task marked as failed due to application restart"
             requeued, failed = await self.repo.recover_interrupted_tasks(
-                REQUEUE_ON_SHUTDOWN, error="Task marked as failed due to application restart"
+                REQUEUE_ON_SHUTDOWN, error=stopped, swept=swept
             )
+            await asyncio.to_thread(note_interrupted, self.config.cold.log_dir, swept, stopped)
             for task in list(self._retire_tasks):
                 with suppress(Exception):
                     await task

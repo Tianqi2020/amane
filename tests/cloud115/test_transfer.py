@@ -187,7 +187,21 @@ async def test_download_opens_link_no_more_than_allowed(
 ) -> None:
     bench.fake.link_query, bench.fake.open_limit, bench.fake.delay_s = query, server_allows, 0.05
     target = tmp_path / "a.rar"
-    await bench.download(target).run()
+    download = bench.download(target)
+    stream, refuse, started, seen = download._stream, download._refused, [], []
+
+    async def late(*args: Any) -> str | None:
+        started.append(None)  # (fork, Q343) 各条连接错开到达, 像繁忙的机器上那样
+        await asyncio.sleep(0.1 * min(len(started) - 1, 4))
+        return await stream(*args)
+
+    async def count(*args: Any) -> None:
+        await refuse(*args)
+        seen.append(None)
+
+    download._stream, download._refused = late, count  # type: ignore[method-assign]
+    bench.fake.release_when = lambda: bench.fake.active >= most and len(seen) >= refused
+    await download.run()
     assert target.read_bytes() == CONTENT
     assert bench.fake.most_active == most
     assert bench.fake.refused == refused

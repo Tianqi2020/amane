@@ -167,6 +167,7 @@ class NfoFieldSyncHandler(TaskHandler[NfoFieldSyncPayload, NfoFieldSyncResult]):
 
     async def handle(self, payload: NfoFieldSyncPayload) -> TaskResult[NfoFieldSyncResult]:
         failed_ids: list[int] = []  # (fork) 「重做失败项」只改这几部
+        failed_files: list[int] = []  # (fork, Q395) 里的这几个文件
         renames = [r for r in payload.renames if r.kind in NFO_SYNC_KINDS and r.old != r.new]
         result = NfoFieldSyncResult()
         libraries = {lib.id: lib for lib in await self._repo.list_libraries() if lib.id is not None}
@@ -180,6 +181,9 @@ class NfoFieldSyncHandler(TaskHandler[NfoFieldSyncPayload, NfoFieldSyncResult]):
                 await stack.enter_async_context(await self._locks.get(library_id))
             metadata = {m.id: m for m in await self._repo.get_metadata_by_ids(payload.metadata_ids) if m.id is not None}
             files = await self._repo.list_media_files(metadata_ids=sorted(metadata), limit=None)
+            if payload.media_file_ids is not None:
+                only = set(payload.media_file_ids)
+                files = [media for media in files if media.id in only]
             by_library: dict[int, list[MediaFile]] = {}
             for media in files:
                 by_library.setdefault(media.library_id, []).append(media)
@@ -202,6 +206,7 @@ class NfoFieldSyncHandler(TaskHandler[NfoFieldSyncPayload, NfoFieldSyncResult]):
                         # (fork) 只有写不进的能重做成功: 链接模板库、没有 NFO、多份对不上的, 原样再跑还是一样.
                         if outcome is FileMarksNfoOutcome.FAILED:
                             failed_ids.append(media.metadata_id or 0)
+                            failed_files.append(media.id or 0)
                     done += 1
                     await self.report_progress(done, len(files), f"{done}/{len(files)}")
 
@@ -209,7 +214,9 @@ class NfoFieldSyncHandler(TaskHandler[NfoFieldSyncPayload, NfoFieldSyncResult]):
         result.reorganize_tasks = len(followups)
         again = None
         if ids := sorted({i for i in failed_ids if i}):  # (fork)
-            retry_payload = payload.model_copy(update={"metadata_ids": ids}).model_dump(mode="json")
+            retry_payload = payload.model_copy(update={"metadata_ids": ids, "media_file_ids": failed_files}).model_dump(
+                mode="json"
+            )
             again = RetryPlan("NFO 写不进", retry_payload, len(ids), network=False)
         return TaskResult(success=True, result=result, followups=followups, retry=again)
 

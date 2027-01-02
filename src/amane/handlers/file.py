@@ -2085,7 +2085,7 @@ def _is_nonempty_file_sync(path: Path) -> bool:
         return False
 
 
-_is_nonempty_file = in_thread(_is_nonempty_file_sync)
+_is_nonempty_file = read_in_thread(_is_nonempty_file_sync)  # (fork, Q425)
 
 
 @in_thread
@@ -2220,7 +2220,7 @@ async def _download_images_via_store(
     trailer_target = paths.trailer
     extrafanart_legacy = False
     legacy_stills_present = False  # (fork) 源目录或目标位置上有旧剧照
-    present = await _present_targets(paths)
+    present = await look(partial(_present_targets.sync, paths), path=paths.video)  # (fork, Q425)
     thumb_needed = DownloadableResource.thumb in kinds and thumb_local is None and not {"thumb", "fanart"} <= present
     poster_needed = DownloadableResource.poster in kinds and poster_local is None and "poster" not in present
     trailer_needed = (
@@ -2288,7 +2288,7 @@ async def _download_images_via_store(
         and metadata.extrafanart_urls
         and (deferred_keys or archive_still)
         and not legacy_stills_present
-        and not await _has_extrafanart_files(paths)
+        and not await look(partial(_has_extrafanart_files.sync, paths), path=paths.extrafanart_dir)
     ):
         extrafanart = await store.acquire_extrafanart(
             metadata.extrafanart_urls,
@@ -2375,7 +2375,7 @@ async def _snapshot_source_titles(
     return snapshot
 
 
-@in_thread
+@read_in_thread  # (fork, Q425)
 def _find_legacy_assets(
     source_video: Path,
     metadata: Metadata,

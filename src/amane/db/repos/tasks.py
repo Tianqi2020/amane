@@ -94,6 +94,14 @@ from .task_transient import (  # (fork)
 
 logger = structlog.get_logger()
 
+_LISTED_IDS = 200
+
+
+def listed_ids(ids: Sequence[int | None]) -> list[int | None]:
+    """(fork, Q491) 日志里最多列这么多个任务号, 总数另记."""
+    return list(ids[:_LISTED_IDS])
+
+
 #: 批量产生的演员任务不能抢占影片任务 (与刮削后继一致).
 ACTOR_FOLLOWUP_PRIORITY = -1
 PARTNER_RECHECK_PRIORITY = -1
@@ -2094,6 +2102,7 @@ class TasksRepoMixin(RepositoryMixinBase):
         count_types: Iterable[TaskType] = (),
         max_interrupts: int = 3,
         grace_seconds: float | None = None,
+        swept: list[tuple[int, bool]] | None = None,
     ) -> tuple[int, int]:
         """清扫残留的 RUNNING: 启动时 (进程被强杀, 没走优雅关停) 须在 worker 认领前调用; 优雅关停在全部 worker 处置完后调用.
 
@@ -2123,6 +2132,7 @@ class TasksRepoMixin(RepositoryMixinBase):
         async with self._write_session() as session:
             requeued = 0
             looped = 0
+            running = list((await session.exec(select(Task.id).where(col(Task.status) == TaskStatus.RUNNING))).all())
             if counted:
                 result = await session.exec(
                     update(Task)
@@ -2181,8 +2191,20 @@ class TasksRepoMixin(RepositoryMixinBase):
                 )
             )
             await session.commit()
+            back: set[int | None] = set()  # (fork, Q491)
+            for part in chunks(running):
+                stmt = select(Task.id).where(col(Task.id).in_(part), col(Task.status) == TaskStatus.QUEUED)
+                back.update((await session.exec(stmt)).all())
         for task_id, payload in told:
             announce_organize_dropped(task_id, payload)
+        if running:
+            logger.warning(
+                "interrupted tasks swept",
+                requeued_ids=listed_ids([i for i in running if i in back]),
+                failed_ids=listed_ids([i for i in running if i not in back]),
+            )
+        if swept is not None:
+            swept.extend((task_id or 0, task_id in back) for task_id in running)
         return requeued, result.rowcount + looped
 
     async def active_exclusive_ids(self, task_types: Iterable[TaskType], key: str, ids: Sequence[int]) -> set[int]:
@@ -2512,6 +2534,7 @@ class TasksRepoMixin(RepositoryMixinBase):
             conditions.append(col(Task.type).in_(list(task_types)))
         if group_id is not None:
             conditions.append(col(Task.group_id) == group_id)
+        cancelled: list[int] = []  # (fork, Q491) 日志里逐件列出
         parts = [conditions] if ids is None else [[*conditions, col(Task.id).in_(part)] for part in chunks(ids)]
         values = {
             col(Task.status): TaskStatus.FAILED,
@@ -2524,9 +2547,13 @@ class TasksRepoMixin(RepositoryMixinBase):
         async with self._write_session() as session:
             for part in parts:
                 # 先取受影响的组: 取消 / 失败标记不经 worker, 分组计数的推送要靠这里通知.
-                groups.extend((await session.exec(select(col(Task.group_id)).where(*part).distinct())).all())
+                for task_id, group in (await session.exec(select(col(Task.id), col(Task.group_id)).where(*part))).all():
+                    cancelled.append(task_id or 0)
+                    groups.append(group)
                 changed += (await session.exec(update(Task).where(*part).values(values))).rowcount
             await session.commit()
+        if changed:
+            logger.info("queued tasks cancelled", count=changed, task_ids=listed_ids(cancelled), error=error)
         self._notify_groups(list(dict.fromkeys(groups)))
         return changed
 

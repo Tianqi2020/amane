@@ -13,9 +13,10 @@ import structlog
 from pymediainfo import MediaInfo
 
 from .. import task_issues  # (fork)
+from ..concurrency import stall  # (fork, Q425)
 from ..library.rules import POINTER_EXTENSIONS
 from ..parsing import VideoSize
-from ..utils.threads import existing_disk_path, in_thread
+from ..utils.threads import existing_disk_path, read_in_thread
 
 logger = structlog.get_logger()
 
@@ -107,7 +108,7 @@ def _container_duration(general: object, video: object) -> float | None:
     return duration
 
 
-@in_thread
+@read_in_thread  # (fork, Q425)
 def probe_video_size(path: Path) -> VideoSize | None:
     """读取失败、没有视频轨、宽高无效、指针文件 (``.strm``) 均返回 None, 不抛出."""
     if path.suffix.lower() in POINTER_EXTENSIONS:
@@ -150,6 +151,7 @@ _REPORT_PATH = re.compile(r"^(Complete name\s*: ).*$", re.MULTILINE)
 _WHOLE_FILE_FACTS = re.compile(r"^(?:File size|Duration|Overall bit rate|Stream size)\b.*\n", re.MULTILINE)
 
 
+@stall.watching  # (fork, Q425)
 def media_report(path: Path, shown: str) -> str | None:
     """(fork) (同步) MediaInfo 的文字报告 (编码、码率、帧率、音轨、字幕等), 用于随文件保存. ``shown`` 代替报告里的本机路径.
 
