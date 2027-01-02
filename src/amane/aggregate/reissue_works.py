@@ -129,16 +129,16 @@ class WorkIndex:
         return len(self._works)
 
     def source_work(self, number: str) -> tuple[str, date] | None:
-        """切片的母片与它的发行日期, 只给不在任何作品表里 (自己没参与使用时间)、知道是单人作品且发售得更早的; 有几部取最早的."""
+        """重发 / 切片的原片与它的发行日期 (清单 B-07: 按原片的发行日期算), 只给不在任何作品表里 (自己没参与使用时间) 且发售得更早的;
+        有几部取最早的. 日期用收录关系条目写着的; 没写时只认别处查得到日期、又知道是单人作品的."""
         entry = self._works.get(fold_number(number))
         if entry is None or entry.record.released is None:
             return None
         found = [
             (day, mother)
-            for mother, _ in entry.record.parents
+            for mother, given in entry.record.parents
             if (key := fold_number(mother)) not in self._works
-            and key in self._external_solo
-            and (day := self._external.get(key)) is not None
+            and (day := given or (self._external.get(key) if key in self._external_solo else None)) is not None
             and day < entry.record.released
         ]
         if not found:

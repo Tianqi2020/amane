@@ -504,3 +504,71 @@ def test_q288_a_reissue_is_not_the_newest_work() -> None:
     index = WorkIndex([WorkRecord("ZZB-294", date(2023, 11, 24), "【廉価版】ある日", "甲")])
     decided = settle_current_name(pages, None, reissued, works_index=index)
     assert decided is not None and decided.name == current
+
+
+def test_q273_a_reissue_counts_on_the_original_release_date() -> None:
+    """(fork, Q273, 清单 B-07「重发沿用原片的署名, 按原片的发行日期算」) 来源写着原片发行日、原片又不在任何作品表里: 署名记在原片那天."""
+    pages = _pages({NEW: [["2026-05-08", "ZZA-900"]]})
+    index = WorkIndex([_work("ZZA-900", date(2026, 5, 8), parents=(("ZZB-019", date(2019, 3, 1)),))])
+    periods = name_usage(pages, None, OLD, works_index=index)
+    assert [(p.name, p.first, p.first_number) for p in periods] == [(NEW, "2019-03-01", "ZZB-019")]
+
+
+def test_q273_a_reissue_of_an_undated_original_is_not_the_newest_work() -> None:
+    """(fork, Q273) 原片发行日查不到的重发 (2552 的 MGFX-252): 不拿重发那天当「最近一部」."""
+    first, current = "逢坂架空", "中田架空"
+    solo = {first: [["2020-11-01", "ZZA-001"], ["2026-05-08", "MGFX-252"]], current: [["2022-09-10", "ZZA-004"]]}
+    pages = {
+        "avbase": ActorMetadata(name=current, solo_credits=solo),
+        "minnano": ActorMetadata(name=current, aliases=[first]),
+    }
+    index = WorkIndex(
+        [_work("MGFX-252", date(2026, 5, 8), parents=(("YAKO-019", None),)), _work("YAKO-037", date(2022, 12, 27))]
+    )
+    decided = settle_current_name(pages, None, current, works_index=index)
+    assert decided is not None and decided.name == current
+
+
+UNSOLO, LATER = "甲野旧子", "乙川新美"
+
+
+def _unsolo_pages(solo: list[list[str]], others: list[list[str]] | None = None) -> dict[str, ActorMetadata]:
+    """现名 ``UNSOLO`` 只署过多人原创 (2020), ``LATER`` 的单人作品是 ``solo``; ``others``: ``LATER`` 的多人原创."""
+    original = {UNSOLO: [["2020-01-01", "片商甲", "ZZM-001"]]}
+    if others:
+        original[LATER] = others
+    return {
+        "avbase": ActorMetadata(name=UNSOLO, solo_credits={LATER: solo} if solo else {}, original_credits=original),
+        "minnano": ActorMetadata(name=UNSOLO, aliases=[LATER]),
+    }
+
+
+@pytest.mark.parametrize("credited", [True, False], ids=["现名署过多人原创", "现名什么作品都查不到"])
+def test_q273_a_current_name_without_solo_works_takes_the_newer_solo_name(credited: bool) -> None:
+    """(fork, Q273, 清单 B-07) 现名没有单人作品不挡改名: 另一名字较新的单人非再版作品定现名."""
+    pages = _unsolo_pages([["2026-05-01", "ZZA-002"]])
+    if not credited:
+        pages["avbase"].original_credits = {}
+    decided = settle_current_name(pages, None, UNSOLO, works_index=WorkIndex([]))
+    assert decided is not None and decided.name == LATER and not decided.doubt
+    assert "ZZA-002" in decided.basis
+
+
+@pytest.mark.parametrize(
+    ("pages", "index"),
+    [
+        pytest.param(_unsolo_pages([], [["2026-05-01", "片商乙", "ZZA-002"]]), WorkIndex([]), id="只是多人作品"),
+        pytest.param(
+            _unsolo_pages([["2026-05-01", "ZZA-002"]]),
+            WorkIndex([_work("ZZA-002", date(2026, 5, 1), title="総集編 BEST")]),
+            id="只是再版",
+        ),
+        pytest.param(_unsolo_pages([["2019-05-01", "ZZA-002"]]), WorkIndex([]), id="比现名的多人原创早"),
+    ],
+)
+def test_q273_a_current_name_without_solo_works_is_not_dropped_without_a_newer_solo_work(
+    pages: dict[str, ActorMetadata], index: WorkIndex
+) -> None:
+    """(fork, Q273) 反面: 较新的只是多人或再版, 或另一名字的单人作品更早, 现名不动."""
+    decided = settle_current_name(pages, None, UNSOLO, works_index=index)
+    assert decided is None or decided.name == UNSOLO

@@ -543,3 +543,18 @@ async def test_q319_rerun_picks_pages_released_despite_an_official_conflict(repo
         await repo.replace_actor_identity_records(actor_id, [draft])
     picked = await rule_targets.actor_targets(["actor-q319-conflict-release"], repo, [released, plain])
     assert set(picked) == {released}
+
+
+async def test_q319_rerun_picks_pages_whose_numbers_carry_series_digits(repo: Repository) -> None:
+    """(fork, Q319) 已有数据: 页面番号带系列数字段、现在对出官方名单冲突的演员 (2044) 也按登记挑中."""
+    for number in ("EEE-001", "EEE-002"):
+        raw = {"dmm": {"title": "単体", "tags": ["単体作品"], "actors": [{"name": "乙野桃子", "gender": "female"}]}}
+        await repo.upsert_metadata(number=number, actors=["乙野桃子"], release="2021-01-01", raw=raw)
+    hit = await _actor(repo, "甲庚", "UC-41", gender=ActorGender.FEMALE)
+    plain = await _actor(repo, "甲辛", "UC-42", gender=ActorGender.FEMALE)
+    for actor_id, numbers in ((hit, ["071EEE-001", "263EEE-002"]), (plain, ["EEE-001"])):
+        [actor] = await repo.get_actors([actor_id])
+        actor.raw = {"avwiki_perfect": {"name": actor.name, "film_numbers": numbers}}
+        await repo.save_actor(actor)
+    picked = await rule_targets.actor_targets(["actor-q319-conflict-release"], repo, [hit, plain])
+    assert set(picked) == {hit}

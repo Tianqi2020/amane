@@ -123,7 +123,7 @@ from ..crawlers.actor.avbase_credits import label_alias
 from ..crawlers.actor.minnano_overview import parse_minnano_overview
 from ..crawlers.editions import FORMAT_KINDS, EditionKind, marker_kind, strip_edition_markers
 from ..crawlers.models import FilmActor, MediaMetadata
-from ..crawlers.parsing import fold_number
+from ..crawlers.parsing import fold_number, without_leading_digits
 from ..crawlers.same_number import norm_text
 from ..crawlers.site_roles import RESCUE_SOURCE_IDS, STUDIO_OFFICIAL_SITES
 from ..db.actor_person import locked_fields_of
@@ -1435,7 +1435,7 @@ async def _name_usage_changed(repo: Repository, actor_ids: Sequence[int]) -> set
             found.add(actor.id)
             continue
         current = await updater.latest_name(actor.model_copy(update={"raw": raw}), sougouwiki)
-        if current is not None and match_key(current.name) != match_key(actor.name):
+        if current is not None and (current.doubt or match_key(current.name) != match_key(actor.name)):
             found.add(actor.id)
     return found
 
@@ -2221,12 +2221,25 @@ ACTOR_TARGETS["actor-q319-conflicts"] = _q319_conflicts
 
 
 async def _q319_released(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
-    """(fork, Q319) 有官方名单冲突、却靠作品号重合放回的资料页记录的演员 (放不放得住按现行规则重判)."""
-    return set(actor_ids) & {
+    """(fork, Q319) 有官方名单冲突、却靠作品号重合放回的资料页记录的演员 (放不放得住按现行规则重判); 以及页面番号带系列数字段
+    (``071MXGS-1303``, 以前对不上库里的片)、现在对出至少 2 部官方名单冲突的演员."""
+    found = set(actor_ids) & {
         row.actor_id
         for row in await repo.list_actor_identity_records()
         if row.detail.get("official_conflict_count") and row.detail.get("cross_site_with")
     }
+    for actor in await repo.get_actors(actor_ids):
+        if actor.id is None or actor.id in found:
+            continue
+        for page in (actor.raw or {}).values():
+            numbers = (page.get("film_numbers") or []) if isinstance(page, Mapping) else []
+            if not any(without_leading_digits(str(n)) != fold_number(str(n)) for n in numbers):
+                continue
+            _, conflicts = await repo.page_official_conflicts(actor.id, numbers, [str(page.get("name") or "")])
+            if len(conflicts) >= 2:
+                found.add(actor.id)
+                break
+    return found
 
 
 ACTOR_TARGETS["actor-q319-conflict-release"] = _q319_released
