@@ -130,3 +130,53 @@ def test_push_to_main_ignores_other_remote_branches(base: str, monkeypatch: pyte
 
     assert push("refs/heads/x") == 0
     assert push("refs/heads/main") == 1
+
+
+def _tag(name: str, tagger: str, zone: str) -> str:
+    env = {
+        "GIT_COMMITTER_NAME": tagger,
+        "GIT_COMMITTER_EMAIL": "a@example.invalid",
+        "GIT_COMMITTER_DATE": f"2026-01-02T03:04:05 {zone}",
+    }
+    _git("-c", "tag.gpgsign=false", "tag", "-a", "-m", "release", name, env=env)
+    return _git("rev-parse", f"refs/tags/{name}")
+
+
+def _push_tag(monkeypatch: pytest.MonkeyPatch, sha: str) -> int:
+    monkeypatch.setattr("sys.stdin", io.StringIO(f"refs/tags/t {sha} refs/tags/t {'0' * 40}\n"))
+    return check_commit_meta.main(["--pre-push", "origin"])
+
+
+def test_pre_push_checks_annotated_tagger(
+    base: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _push_tag(monkeypatch, _tag("good", "amane-fork", "+0000")) == 0
+    assert _push_tag(monkeypatch, _tag("bad", "Someone", "-0400")) == 1
+    err = capsys.readouterr().err
+    assert "标签者名" in err and "标签时区" in err and "Someone" not in err and "-0400" not in err
+
+
+def test_pre_push_skips_upstream_tag(base: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    theirs = _commit(author="someone", committer="someone", zone="+0800")
+    _git("update-ref", "refs/remotes/upstream/main", theirs)
+    assert _push_tag(monkeypatch, _tag("up", "someone", "+0800")) == 0
+
+
+def test_web_merge_commit_is_reported(base: str) -> None:
+    main = _git("symbolic-ref", "--short", "HEAD")
+    _git("checkout", "-qb", "side")
+    _commit(message="side")
+    _git("checkout", "-q", main)
+    _commit(message="mine")
+    env = {
+        "GIT_AUTHOR_NAME": "amane-fork",
+        "GIT_AUTHOR_EMAIL": "a@example.invalid",
+        "GIT_AUTHOR_DATE": "2026-01-02T03:04:05 -0400",
+        "GIT_COMMITTER_NAME": "GitHub",
+        "GIT_COMMITTER_EMAIL": "a@example.invalid",
+        "GIT_COMMITTER_DATE": "2026-01-02T03:04:05 -0400",
+    }
+    _git("-c", "commit.gpgsign=false", "merge", "--no-ff", "--no-verify", "-qm", "Merge pull request", "side", env=env)
+    assert check_commit_meta.violations([f"{base}..HEAD"]) == [
+        f"{_git('rev-parse', 'HEAD')[:9]}: 提交者名、作者时区、提交时区"
+    ]
