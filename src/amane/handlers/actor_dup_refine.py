@@ -21,6 +21,8 @@ from enum import StrEnum
 from typing import TYPE_CHECKING
 
 from ..aggregate.actor_dup import Verdict, WeakKind, birthday_conflict
+from ..aggregate.actor_identity import witness_group  # (fork, Q561)
+from ..aggregate.actor_merge import NON_INDEPENDENT_SITES  # (fork, Q561)
 from ..aggregate.cast_counter import may_be_same_name  # (fork, Q561)
 from ..aggregate.cast_ruling import writing_key  # (fork, Q561)
 from ..aggregate.name_strength import is_given_only, is_weak_name  # (fork, Q561)
@@ -172,13 +174,18 @@ async def refine_group(group: DupGroup, by_id: Mapping[int, ActorDupInput], upda
 
 def _similar_name_basis(group: DupGroup, by_id: Mapping[int, ActorDupInput]) -> str:
     """(fork, Q561, 用户 12-31) 名字相近的一对另有名字以外的证据能确认同一人时的依据, 否则空. 证据要两样: 资料页 / 站点编号一致
-    (``agree_groups``, 链接页) 加完整生日相同. 短名、只有名的展示名不算."""
+    (``agree_groups``, 链接页) 加完整生日相同, 且至少一边的生日出自这些站点组之外 (同一页投出来的两个生日只是同一来源).
+    短名、只有名的展示名不算."""
     if len(group.members) != 2 or not group.agree_groups:
         return ""
     a, b = (by_id[m] for m in group.members)
     if not a.birthday or a.birthday != b.birthday or len(a.birthday) != 10:
         return ""
     if any(is_weak_name(x.name) or is_given_only(x.name) for x in (a, b)):
+        return ""
+    linked = {witness_group(site) for site in group.agree_groups}
+    origins = (x.birthday_source.split(":", 1)[0] for x in (a, b))
+    if not any(o and o not in NON_INDEPENDENT_SITES and witness_group(o) not in linked for o in origins):
         return ""
     similar = any(e.startswith("展示名只差一个字") for e in group.evidence) or bool(
         may_be_same_name(a.name, (), b.name, (), writing_key)

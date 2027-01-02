@@ -1057,6 +1057,16 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         rerun_task=TaskType.RECOMPUTE,
         affected_only=True,
     ),
+    RuleChange(
+        id="actor-q561-birthday-origin",
+        title="演员重复: 名字相近的一对自动合并, 要求至少一边的生日出自站点编号一致的那些站之外",
+        effective_at=datetime(2027, 1, 2, 4, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+        note="只收紧以后的判定: 不联网、不重算; 已经合并的不由重跑撤回",
+    ),
 )
 
 

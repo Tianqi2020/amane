@@ -2238,6 +2238,7 @@ async def _no_rescrape(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
 
 
 ACTOR_TARGETS["actor-orphan-restore"] = _no_rescrape
+ACTOR_TARGETS["actor-q561-birthday-origin"] = _no_rescrape  # (fork) 只收紧以后的自动合并
 
 ACTOR_ACTIONS: dict[str, Callable[[Repository], Awaitable[object]]] = {
     "actor-orphan-restore": restore_complete_orphan_actors,

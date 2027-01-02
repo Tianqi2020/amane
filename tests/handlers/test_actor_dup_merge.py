@@ -933,12 +933,29 @@ async def test_q561_similar_names_with_page_id_and_birthday_merge(repo: Reposito
     page = {"minnano": "https://www.minnano-av.com/actress9.html"}
     a = await _actor(repo, "白石 美咲", ["E-1", "E-2"], provider_ids=page, birthday="1999-01-01")
     b = await _actor(repo, "海野 美咲", ["F-1"], provider_ids=page, birthday="1999-01-01")
+    await repo.update_actor(a, field_sources={"birthday": "minnano"})
+    await repo.update_actor(b, field_sources={"birthday": "wikipedia"})  # 另一个来源写的同一天: 第二样证据
     result = await _run(repo, sources, dry_run=False)
     assert result.merged_groups == 1
     assert await _exists(repo, a) and not await _exists(repo, b)
     reviews, _ = await repo.list_facet_dedup_reviews()
     [review] = reviews
     assert review.status is FacetDedupStatus.AUTO_MERGED and "1999-01-01" in review.reason
+
+
+@pytest.mark.parametrize("origin", ["minnano", None])
+async def test_q561_a_birthday_from_the_shared_page_is_not_a_second_proof(
+    repo: Repository, sources: SourcesStore, origin: str | None
+) -> None:
+    """(fork, Q561) 两人挂同一个资料页, 生日也都出自这一页 (或说不出出处): 只有一个来源, 不自动合并."""
+    page = {"minnano": "https://www.minnano-av.com/actress9.html"}
+    a = await _actor(repo, "白石 美咲", ["E-1", "E-2"], provider_ids=page, birthday="1999-01-01")
+    b = await _actor(repo, "海野 美咲", ["F-1"], provider_ids=page, birthday="1999-01-01")
+    for actor_id in (a, b):
+        await repo.update_actor(actor_id, field_sources={"birthday": origin} if origin else {})
+    result = await _run(repo, sources, dry_run=False)
+    assert result.merged_groups == 0
+    assert await _exists(repo, a) and await _exists(repo, b)
 
 
 async def test_q562_alias_only_pair_queues_a_profile_lookup_before_waiting(

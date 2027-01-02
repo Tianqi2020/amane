@@ -179,6 +179,8 @@ class ActorDupInput:
     """站点 (``Actor.raw`` 的键) -> 该站快照里的 provider_ids; 票按这里的站点分组."""
     source_urls: Mapping[str, str] = field(default_factory=dict)
     birthday: str | None = None
+    birthday_source: str = ""
+    """(fork, Q561) 生日库值出自哪个站 (``Actor.field_sources["birthday"]``); 说不出为空."""
     films: frozenset[int] = frozenset()
     nfo_films: frozenset[int] = frozenset()
     """(fork, Q548) ``films`` 里只靠旧 NFO 出演名单挂上她的片: 不算作品重合 (只在查差一个字的对时填)."""

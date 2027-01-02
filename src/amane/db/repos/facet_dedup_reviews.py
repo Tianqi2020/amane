@@ -1010,9 +1010,16 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                     if actor_id is not None and value:
                         body.setdefault(int(actor_id), {})[key] = int(value)
             extra = {
-                int(actor_id): (source_urls or {}, locked or [])
-                for actor_id, source_urls, locked in (
-                    await session.exec(select(col(Actor.id), col(Actor.source_urls), col(Actor.locked_fields)))
+                int(actor_id): (source_urls or {}, locked or [], str((origins or {}).get("birthday") or ""))
+                for actor_id, source_urls, locked, origins in (
+                    await session.exec(
+                        select(
+                            col(Actor.id),
+                            col(Actor.source_urls),
+                            col(Actor.locked_fields),
+                            col(Actor.field_sources),
+                        )
+                    )
                 ).all()
                 if actor_id is not None
             }
@@ -1097,7 +1104,7 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
         out: list[ActorDupInput] = []
         for actor_id, name, birthday, provider_ids in people:
             assert actor_id is not None
-            source_urls, locked = extra[int(actor_id)]
+            source_urls, locked, birthday_source = extra[int(actor_id)]
             out.append(
                 ActorDupInput(
                     id=int(actor_id),
@@ -1107,6 +1114,7 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                     site_ids=site_ids.get(int(actor_id), {}),
                     source_urls={str(k): str(v) for k, v in source_urls.items() if v},
                     birthday=str(birthday) if birthday else None,
+                    birthday_source=birthday_source,
                     films=frozenset(films.get(int(actor_id), ())),
                     page_names=page.get(int(actor_id), {}),
                     page_aliases=page_aliases.get(int(actor_id), {}),
