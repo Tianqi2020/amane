@@ -121,11 +121,13 @@ async def test_missing_lineage_store_is_reported_in_chinese(
     app: FastAPI, client: AsyncClient, repo: Repository, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     meta = await _locked_entry(repo)
-    monkeypatch.setattr(app.state.runtime, "lineage_store", None)
-    for resp in (
-        await client.post("lineage/trace", json={}),
-        await client.get(f"lineage/movie/{meta.id}"),
-        await client.get("lineage/cast-changes"),
-        await client.get("recompute/runs"),
-    ):
+    with monkeypatch.context() as patch:  # 应用收尾前要还原, 否则记录库连接没人关, 进程退不出
+        patch.setattr(app.state.runtime, "lineage_store", None)
+        responses = [
+            await client.post("lineage/trace", json={}),
+            await client.get(f"lineage/movie/{meta.id}"),
+            await client.get("lineage/cast-changes"),
+            await client.get("recompute/runs"),
+        ]
+    for resp in responses:
         assert (resp.status_code, resp.json()["detail"]) == (503, "来源记录库没有启动")
